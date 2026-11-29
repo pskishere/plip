@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use tauri::ipc::Response;
 use tauri_plugin_fs::FilePath;
 
-fn supported_book_name(name: &str) -> bool {
+pub(crate) fn supported_book_name(name: &str) -> bool {
     static FORMATS: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
     let formats = FORMATS.get_or_init(|| {
         serde_json::from_str(include_str!("../../src/lib/parsers/book-formats.json"))

@@ -105,7 +105,6 @@ interface ReaderViewProps {
   onBack: () => void;
   onStartListening: (chapterIndex: number, blockIndex: number) => void;
   onToggleAudioPlay?: () => void;
-  onJumpAudioBlock?: (chapterIndex: number, blockIndex: number) => void;
   onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
   onReadingActivity: (seconds: number) => void;
   onUpdateSettings: (patch: Partial<ReaderSettings>) => void;
@@ -159,7 +158,6 @@ export function ReaderView({
   onBack,
   onStartListening,
   onToggleAudioPlay,
-  onJumpAudioBlock,
   onUpdateBook,
   onReadingActivity,
   onUpdateSettings,
@@ -224,6 +222,7 @@ export function ReaderView({
 
   // Immersive HUD: starts hidden in paginated/dual modes for pure paper calm (tap center or press H to reveal!)
   const [showHud, setShowHud] = useState(() => pdfOriginalOpen || settings.readingMode === 'scroll');
+  const showBottomHud = showHud || hasMiniPlayer;
   const [scrubPreviewChapter, setScrubPreviewChapter] = useState<number | null>(null);
   const mobileChapterScrubbing = useRef(false);
   const [undoJumpTarget, setUndoJumpTarget] = useState<{
@@ -958,43 +957,6 @@ export function ReaderView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageIndex, totalPages, isPaginatedMode]);
 
-  // Follow inline audio highlight smoothly when reading the same chapter
-  useEffect(() => {
-    if (
-      pdfOriginalOpen ||
-      !isAudioPlayingForThisBook ||
-      audioChapterIndex !== chapterIndex ||
-      audioActiveBlockIndex === null ||
-      pdfScanPages
-    ) {
-      return;
-    }
-    const el =
-      readerContentRef.current?.querySelector<HTMLElement>('[data-tts-highlight="true"]') ??
-      readerContentRef.current?.querySelector<HTMLElement>(
-        `[data-block-idx="${audioActiveBlockIndex}"]`
-      );
-    if (!el) return;
-    if (!isPaginatedMode) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } else {
-      const page = Math.max(0, Math.min(totalPages - 1, Math.floor(el.offsetLeft / pageStepPx)));
-      if (page !== pageIndex) setPageIndex(page);
-    }
-  }, [
-    audioChapterIndex,
-    audioActiveBlockIndex,
-    audioSentenceText,
-    chapterIndex,
-    isAudioPlayingForThisBook,
-    isPaginatedMode,
-    pageStepPx,
-    pdfOriginalOpen,
-    pdfScanPages,
-    totalPages,
-    pageIndex,
-  ]);
-
   const nextPageOrChapter = useCallback((clientY?: number) => {
     if (loading) return;
     setActiveFootnote(null);
@@ -1265,6 +1227,7 @@ export function ReaderView({
           else prevPageOrChapter();
           break;
         case ' ':
+          if (target?.closest('button, a[href]')) return;
           e.preventDefault();
           if (pdfOriginalOpen) turnPdfPage(e.shiftKey ? -1 : 1);
           else if (autoScrollActive) setAutoScrollPaused((p) => !p);
@@ -1529,25 +1492,12 @@ export function ReaderView({
     };
   };
 
-  // Page tap zones and paragraph selection during narration.
+  // The reading surface keeps the same tap zones while narration is active.
   const handleReadingSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     const target = e.target as HTMLElement;
     if (target.closest('button, a, img, .plip-mark')) return;
-
-    // Tapping a paragraph during playback moves narration to that paragraph.
-    if ((isAudioPlayingForThisBook || isAudioPausedForThisBook) && onJumpAudioBlock) {
-      if (target.closest('[data-tts-highlight="true"]')) return;
-      const blockEl = target.closest<HTMLElement>('[data-block-idx]');
-      if (blockEl) {
-        const bIdx = Number(blockEl.dataset.blockIdx);
-        if (!Number.isNaN(bIdx)) {
-          onJumpAudioBlock(chapterIndex, bIdx);
-          return;
-        }
-      }
-    }
 
     if (!isPaginatedMode) {
       // In scroll mode, clicking neutral blank margin gently toggles HUD on mobile
@@ -1667,12 +1617,6 @@ export function ReaderView({
     return null;
   }, [editingAnnotation, selectionState]);
 
-  // Detect when user is reading a DIFFERENT chapter than the currently playing AI audiobook!
-  const audioLocationDiverged =
-    isAudioPlayingForThisBook &&
-    audioChapterIndex !== null &&
-    audioChapterIndex !== chapterIndex;
-
   const renderedBlocks = useMemo(() => (
     currentChapter?.blocks.map((block, bIdx) => block.type === 'image' ? (
       <ReaderImage
@@ -1703,7 +1647,6 @@ export function ReaderView({
         }
         isFlashing={flashingBlock === bIdx}
         searchHighlight={searchQuery}
-        onClickTtsHighlight={onToggleAudioPlay}
         onClickAnnotation={(anno, rect) => {
           setSelectionState(null);
           setActiveFootnote(null);
@@ -1724,7 +1667,7 @@ export function ReaderView({
   ), [
     currentChapter, chapterIndex, chapterAnnotationsByBlock, settings, flashingBlock, searchQuery,
     isAudioPlayingForThisBook, isAudioPausedForThisBook, audioChapterIndex, audioActiveBlockIndex,
-    audioSentenceText, openImagePreview, onToggleAudioPlay,
+    audioSentenceText, openImagePreview,
   ]);
 
   const modeIcon =
@@ -1840,6 +1783,9 @@ export function ReaderView({
 
   const navIndex = pdfOriginalOpen ? (pdfPageInfo?.page ?? 1) - 1 : chapterIndex;
   const navCount = pdfOriginalOpen ? pdfPageInfo?.count ?? 0 : allChapters.length;
+  const bottomPopoverPosition = hasMiniPlayer
+    ? (!pdfOriginalOpen && allChapters.length > 1 ? 'bottom-4 md:bottom-14' : 'bottom-4')
+    : 'bottom-16';
   const navPreview = scrubPreviewChapter ?? navIndex;
   const pdfPageLabel = translate("第 {page} / {total} 页", { page: navPreview + 1, total: navCount });
   const setNavIndex = (next: number, recordUndo = false) => {
@@ -1866,6 +1812,7 @@ export function ReaderView({
         if (activeFootnote) setActiveFootnote(null);
       }}
     >
+      <div className={hasMiniPlayer ? 'relative flex min-h-0 flex-1 flex-col' : 'contents'}>
       {/* Software Brightness Dimming & Warm Eye-Care Filter */}
       {brightnessOpacity > 0.01 && (
         <div
@@ -2047,7 +1994,7 @@ export function ReaderView({
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={() => { touchStartRef.current = null; }}
-          className={`plip-page-gutter plip-gutter flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)] ${
+          className={`plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)] ${
             hasMiniPlayer
               ? 'pb-4 sm:pb-6'
               : 'pb-[calc(env(safe-area-inset-bottom,0px)+88px)] sm:pb-14'
@@ -2138,7 +2085,7 @@ export function ReaderView({
       ) : (
         /* ==================== FULL-VIEWPORT ADAPTIVE PAGED / DUAL-COLUMN PAPER MODE ==================== */
         <div
-          className={`relative flex flex-1 flex-col overflow-hidden ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
+          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
           onWheel={handlePaginatedWheel}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -2336,17 +2283,17 @@ export function ReaderView({
         </div>
       )}
 
-      {/* Auto-Hide Floating Bottom Chapter Progress Scrubber Pill (hidden while MiniPlayerBar is floating to avoid duplicate bars!) */}
-      {allChapters.length > 1 && !hasMiniPlayer && (
+      {/* Desktop chapter control */}
+      {allChapters.length > 1 && (
         <div
-          inert={!showHud}
-          className={`plip-reader-chrome pointer-events-none hidden md:flex absolute bottom-4 inset-x-0 z-30 items-center justify-center px-6 ${
-            showHud ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'
-          }`}
+          inert={!showBottomHud}
+          className={`plip-reader-chrome pointer-events-none hidden md:flex z-30 items-center justify-center px-6 ${
+            hasMiniPlayer ? 'relative shrink-0 pb-2' : 'absolute bottom-4 inset-x-0'
+          } ${showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'}`}
         >
           <div
             className={`${
-              showHud ? 'pointer-events-auto' : 'pointer-events-none'
+              showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
             } flex w-full max-w-xl items-center gap-3 rounded-full bg-[var(--plip-surface)]/92 px-5 py-2.5 text-[11px] text-[var(--plip-ink-muted)] shadow-[0_10px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl`}
           >
             <button
@@ -2410,8 +2357,8 @@ export function ReaderView({
               className="truncate max-w-full rounded-full bg-[#5c6169]/82 px-4 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-md hover:bg-[#494e56] transition cursor-pointer"
             >
               {isAudioPlayingForThisBook
-                ? translate("点击高亮文字暂停朗读")
-                : translate("已暂停 · 点击高亮文字继续朗读")}
+                ? translate("暂停听书")
+                : translate("继续听书")}
             </button>
           </div>
         )}
@@ -2419,9 +2366,7 @@ export function ReaderView({
       {/* Auto-Read Floating Controller Pill */}
       {autoScrollActive && (
         <div
-          className={`absolute right-3 md:right-18 z-30 flex max-w-[calc(100%-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-all duration-200 ${
-            hasMiniPlayer ? 'bottom-4' : 'bottom-16'
-          }`}
+          className={`absolute right-3 md:right-18 z-30 flex max-w-[calc(100%-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-all duration-200 ${bottomPopoverPosition}`}
         >
           <span className="font-semibold text-[var(--plip-accent)] shrink-0">{translate("自动阅读")}</span>
           <button
@@ -2456,34 +2401,10 @@ export function ReaderView({
 
       </div>
 
-      {/* Thoughtful Pill: Audio & Reading Position Diverged */}
-      {audioLocationDiverged && audioChapterIndex !== null && (
-        <div
-          className={`absolute left-3 sm:left-6 z-30 transition-all duration-200 ${
-            hasMiniPlayer ? 'bottom-4' : 'bottom-16'
-          }`}
-        >
-          <button
-            onClick={() =>
-              jumpToReaderPosition(audioChapterIndex, {
-                jumpBlock: audioActiveBlockIndex ?? 0,
-                recordUndo: true,
-              })
-            }
-            className="flex items-center gap-2 rounded-full bg-[var(--plip-accent)] px-3.5 sm:px-4 py-2 text-xs font-semibold text-white shadow-xl hover:bg-[var(--plip-accent-hover)] transition cursor-pointer"
-          >
-            <Headphones className="h-3.5 w-3.5 animate-pulse" />
-            <span>{translate("定位到当前朗读位置")}</span>
-          </button>
-        </div>
-      )}
-
       {/* Undo Jump Pill (返回跳转前位置) */}
       {undoJumpTarget && (
         <div
-          className={`absolute left-1/2 z-30 -translate-x-1/2 max-w-[calc(100%-24px)] transition-all duration-200 ${
-            hasMiniPlayer ? 'bottom-4' : 'bottom-16'
-          }`}
+          className={`absolute left-1/2 z-30 -translate-x-1/2 max-w-[calc(100%-24px)] transition-all duration-200 ${bottomPopoverPosition}`}
         >
           <div className="flex items-center gap-2 rounded-full bg-[var(--plip-popover-bg)] px-3.5 sm:px-4 py-2 text-xs text-[var(--plip-popover-text)] shadow-xl">
             <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[#52aeff]" />
@@ -2539,19 +2460,19 @@ export function ReaderView({
           );
         })}
       </nav>
+      </div>
 
-      {/* Compact / iOS Floating Liquid-Glass Bottom Reading HUD (<768px, auto-hides when MiniPlayerBar is open) */}
-      {!hasMiniPlayer && (
+      {/* Reserve space for the reading tools above the player while listening. */}
         <div
-          className={`plip-reader-chrome ${pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'} pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-center px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
-            showHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'
-          }`}
+          className={`plip-reader-chrome ${pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'} pointer-events-none z-30 flex justify-center px-3.5 ${
+            hasMiniPlayer ? 'relative shrink-0 pb-2' : 'absolute inset-x-0 bottom-0 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))]'
+          } ${showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'}`}
         >
           <nav
             aria-label={translate("移动端阅读工具栏")}
-            inert={!showHud}
+            inert={!showBottomHud}
             className={`${
-              showHud ? 'pointer-events-auto' : 'pointer-events-none'
+              showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
             } w-full max-w-[430px] overflow-hidden rounded-[24px] bg-[var(--plip-surface)]/86 shadow-[0_12px_34px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150`}
           >
             {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
@@ -2649,7 +2570,6 @@ export function ReaderView({
             </div>
           </nav>
         </div>
-      )}
 
       {/* Inline footnote popover, constrained to the viewport */}
       <PopoverPresence>{activeFootnote && (() => {

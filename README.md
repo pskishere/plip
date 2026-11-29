@@ -6,7 +6,7 @@ Plip is a local-first reader for ebooks, documents, and comics. Import EPUBs, PD
 
 ## Install
 
-When a build is available, download it from [Releases](https://github.com/pskishere/plip/releases). On macOS, open the DMG and drag Plip into Applications.
+Download Plip from [the official website](https://plip.ycheung.cn/). On macOS, open the DMG and drag Plip into Applications. Test builds are under **Actions → Package Plip → Artifacts**.
 
 ## Run from source
 

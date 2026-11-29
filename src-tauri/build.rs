@@ -30,6 +30,7 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSBackGesture.swift");
         sources.push("apple-account/IOSAudiobook.swift");
         sources.push("apple-account/IOSPrivateShelf.swift");
+        sources.push("apple-account/IOSGoogleSignIn.swift");
     }
     if include_account {
         sources.extend([
@@ -105,8 +106,10 @@ fn build_apple_bridges() {
         println!("cargo:rustc-link-lib=framework=MediaPlayer");
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
     }
-    if include_account {
+    if include_account || target_os == "ios" {
         println!("cargo:rustc-link-lib=framework=AuthenticationServices");
+    }
+    if include_account {
         println!("cargo:rustc-link-lib=framework=CloudKit");
     }
 }

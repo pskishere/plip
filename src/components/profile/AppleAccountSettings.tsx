@@ -6,6 +6,7 @@ const errors: Record<string, Message> = {
   appleKeychain: '暂时无法访问系统钥匙串。',
   appleReadingStats: '暂时无法读取阅读统计。',
   appleCredentialUnavailable: '暂时无法验证 Apple 登录。',
+  googleSignInFailed: 'Google 登录未完成，请重试。',
   icloudUnavailable: '请在系统设置中登录 iCloud 后重试。',
   icloudAccountChanged: '系统 iCloud 账号已变更。请关闭同步后重新开启。',
   icloudConflict: '书架正在更新，请稍后重试。',
@@ -15,14 +16,20 @@ const errors: Record<string, Message> = {
   icloudNeedsSignIn: '请重新使用 Apple 登录。',
 };
 
-const action = 'inline-flex min-h-11 min-w-11 items-center justify-end rounded-md ps-2 text-end text-xs leading-4 font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:underline disabled:opacity-50';
+const loginProviders = [
+  { id: 'apple', available: 'supported', action: 'signIn', label: '使用 Apple 登录', accountLabel: 'Apple 账号' },
+  { id: 'google', available: 'googleSupported', action: 'signInGoogle', label: '使用 Google 登录', accountLabel: 'Google 账号' },
+] as const;
 
 export function AppleAccountSettings({ account }: { account: ReturnType<typeof useAppleAccount> }) {
   const { status, pending, error, run } = account;
   const signedIn = Boolean(status.readingStatsKey);
+  const availableProviders = loginProviders.filter((provider) => status[provider.available]);
+  const title = loginProviders.find(({ id }) => id === status.provider)?.accountLabel ?? '账号';
+  const canSync = signedIn && status.provider === 'apple';
   const syncing = pending === 'enableICloud' || pending === 'syncICloud';
   let syncDetail = translate('使用 Apple 登录后即可开启 iCloud 同步。');
-  if (signedIn) {
+  if (canSync) {
     if (syncing) {
       syncDetail = translate('正在同步…');
     } else if (!status.icloudEnabled) {
@@ -35,65 +42,72 @@ export function AppleAccountSettings({ account }: { account: ReturnType<typeof u
   }
 
   return (
-    <section aria-labelledby="profile-account-title" className="plip-settings-account">
-      <div className="plip-settings-account-row min-h-12">
-        <UserRound aria-hidden="true" className="plip-settings-row-icon" />
-        <div className="min-w-0">
-          <h2 id="profile-account-title" className="plip-settings-row-label">
-            {translate(status.supported ? 'Apple 账号' : '游客模式')}
-          </h2>
-          {status.supported && (
-            <p className="plip-settings-account-meta mt-0.5 text-[var(--plip-ink-soft)]">{translate(signedIn ? '已登录' : '游客模式')}</p>
+    <div className="plip-settings-account">
+      <div className="plip-settings-account-grid" data-has-sync={status.icloudSupported || undefined}>
+        <section aria-labelledby="profile-account-title" className="plip-settings-account-panel">
+          <div className="plip-settings-account-row">
+            <UserRound aria-hidden="true" className="plip-settings-row-icon" />
+            <div className="min-w-0">
+              <h2 id="profile-account-title" className="plip-settings-row-label">{translate(title)}</h2>
+              <p className="plip-settings-account-meta">{translate(signedIn ? '已登录' : '游客模式')}</p>
+            </div>
+            {signedIn && (
+              <button
+                type="button"
+                className="plip-settings-account-action"
+                disabled={pending !== null}
+                onClick={() => void run('signOut')}
+              >
+                {translate('退出登录')}
+              </button>
+            )}
+          </div>
+          {!signedIn && availableProviders.length > 0 && (
+            <div className="plip-settings-sign-in">
+              {availableProviders.map(({ action, label }) => (
+                <button key={action} type="button" disabled={pending !== null} onClick={() => void run(action)}>
+                  <span>{translate(label)}</span>
+                </button>
+              ))}
+            </div>
           )}
-        </div>
-        {status.supported && (
-          <button
-            type="button"
-            className={`${action} max-w-32 ${signedIn ? 'text-[var(--plip-ink-soft)]' : 'text-[var(--plip-accent)]'}`}
-            disabled={pending !== null}
-            onClick={() => void run(signedIn ? 'signOut' : 'signIn')}
-          >
-            {translate(signedIn ? '退出登录' : '使用 Apple 登录')}
-          </button>
+        </section>
+        {status.icloudSupported && (
+          <section aria-labelledby="profile-icloud-title" className="plip-settings-account-panel plip-settings-sync">
+            <div className="plip-settings-account-row">
+              <RefreshCw aria-hidden="true" className="plip-settings-row-icon" />
+              <div className="min-w-0">
+                <h2 id="profile-icloud-title" className="plip-settings-row-label">{translate('iCloud 同步')}</h2>
+                <p id="profile-icloud-detail" className="plip-settings-account-meta" aria-live="polite">{syncDetail}</p>
+              </div>
+              {canSync && (
+                <label className="grid min-h-11 min-w-11 cursor-pointer items-center justify-items-end">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="plip-setting-switch disabled:opacity-50"
+                    aria-labelledby="profile-icloud-title"
+                    checked={status.icloudEnabled}
+                    disabled={pending !== null}
+                    aria-describedby="profile-icloud-detail"
+                    onChange={() => void run(status.icloudEnabled ? 'disableICloud' : 'enableICloud')}
+                  />
+                </label>
+              )}
+            </div>
+            {canSync && status.icloudEnabled && (
+              <button
+                type="button"
+                className="plip-settings-account-action plip-settings-sync-now"
+                disabled={pending !== null}
+                onClick={() => void run('syncICloud')}
+              >
+                {translate('立即同步')}
+              </button>
+            )}
+          </section>
         )}
       </div>
-      {status.supported && (
-        <div className="plip-settings-account-row plip-settings-sync">
-          <RefreshCw aria-hidden="true" className="plip-settings-row-icon" />
-          <h3 id="profile-icloud-title" className="plip-settings-row-label">{translate('iCloud 同步')}</h3>
-          {signedIn && (
-            <label className="col-start-3 row-start-1 grid min-h-11 min-w-11 cursor-pointer items-center justify-items-end">
-              <input
-                type="checkbox"
-                role="switch"
-                className="plip-setting-switch disabled:opacity-50"
-                aria-labelledby="profile-icloud-title"
-                checked={status.icloudEnabled}
-                disabled={pending !== null}
-                aria-describedby="profile-icloud-detail"
-                onChange={() => void run(status.icloudEnabled ? 'disableICloud' : 'enableICloud')}
-              />
-            </label>
-          )}
-          <p
-            id="profile-icloud-detail"
-            aria-live="polite"
-            className={`plip-settings-account-meta col-start-2 row-start-2 text-[var(--plip-ink-soft)] ${status.icloudEnabled ? '' : 'col-end-4 pb-2'}`}
-          >
-            {syncDetail}
-          </p>
-          {signedIn && status.icloudEnabled && (
-            <button
-              type="button"
-              className={`${action} col-start-3 row-start-2 text-[var(--plip-accent)]`}
-              disabled={pending !== null}
-              onClick={() => void run('syncICloud')}
-            >
-              {translate('立即同步')}
-            </button>
-          )}
-        </div>
-      )}
       <div
         role="status"
         className={`plip-settings-account-meta plip-settings-account-status empty:hidden ${error ? 'text-red-600 dark:text-red-400' : 'text-[var(--plip-ink-soft)]'}`}
@@ -102,6 +116,6 @@ export function AppleAccountSettings({ account }: { account: ReturnType<typeof u
           ? translate(errors[error] ?? (error.startsWith('icloud') ? 'iCloud 同步失败，请重试。' : 'Apple 登录未完成，请重试。'))
           : pending && !syncing ? translate('正在处理…') : null}
       </div>
-    </section>
+    </div>
   );
 }

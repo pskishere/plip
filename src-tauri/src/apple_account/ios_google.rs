@@ -1,0 +1,61 @@
+use super::{local, AppleAccountStatus};
+use crate::db::DbState;
+use std::ffi::{c_char, c_void, CStr};
+use tauri::async_runtime::{channel, Sender};
+
+extern "C" {
+    fn plip_ios_google_sign_in(
+        context: *mut c_void,
+        callback: extern "C" fn(*mut c_void, i32, *const c_char),
+    );
+}
+
+extern "C" fn complete(context: *mut c_void, status: i32, message: *const c_char) {
+    let sender = unsafe { Box::from_raw(context.cast::<Sender<Result<String, String>>>()) };
+    let value = unsafe { CStr::from_ptr(message) }
+        .to_string_lossy()
+        .into_owned();
+    let _ = sender.try_send(if status == 0 { Ok(value) } else { Err(value) });
+}
+
+#[cfg(not(target_abi = "sim"))]
+pub(super) fn has_session() -> bool {
+    local::credential("ios-google")
+        .and_then(|entry| local::read(&entry))
+        .is_ok_and(|value| value.is_some())
+}
+
+pub(super) async fn execute(action: &str, db: &DbState) -> Result<AppleAccountStatus, String> {
+    let _guard = local::LOCK.lock().await;
+    let credential = local::credential("ios-google")?;
+    let subject = match action {
+        "status" | "verify" => local::read(&credential)?,
+        "signInGoogle" => {
+            let (sender, mut receiver) = channel::<Result<String, String>>(1);
+            unsafe { plip_ios_google_sign_in(Box::into_raw(Box::new(sender)).cast(), complete) };
+            Some(receiver.recv().await.ok_or("googleSignInFailed")??)
+        }
+        "signOut" => {
+            local::clear(&credential)?;
+            None
+        }
+        _ => return Err("appleUnsupported".into()),
+    };
+    let mut status = AppleAccountStatus {
+        google_supported: true,
+        ..Default::default()
+    };
+    if let Some(subject) = subject {
+        if subject.is_empty() || subject.len() > 255 {
+            return Err("googleSignInFailed".into());
+        }
+        status.provider = Some("google");
+        status.reading_stats_key = Some(local::stats_key("google", &subject, db)?);
+        if action == "signInGoogle" {
+            credential
+                .set_password(&subject)
+                .map_err(|_| "appleKeychain")?;
+        }
+    }
+    Ok(status)
+}

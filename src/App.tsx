@@ -11,6 +11,7 @@ import { createPortal, flushSync } from 'react-dom';
 import {
   BookOpen,
   Bot,
+  CheckCircle2,
   Highlighter,
   Moon,
   Search,
@@ -237,9 +238,9 @@ export function App() {
   const [agentWasOpened, setAgentWasOpened] = useState(false);
   const [agentLaunchPayload, setAgentLaunchPayload] = useState<AgentLaunchPayload | null>(null);
   const agentLaunchSeqRef = useRef(0);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | { label: string; bookTitle: string; chapterCount: string } | null>(null);
 
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: NonNullable<typeof toast>) => {
     setToast(message);
   }, []);
 
@@ -424,6 +425,7 @@ export function App() {
 
   const handleAudioBookProgress = useCallback(
     (targetBook: BookMeta, chapterIdx: number, blockIdx: number) => {
+      if (activeReader?.bookId === targetBook.id) return;
       const total = Math.max(1, targetBook.totalChars);
       let before = 0;
       for (let i = 0; i < chapterIdx && i < targetBook.toc.length; i++) {
@@ -439,7 +441,7 @@ export function App() {
         },
       });
     },
-    [handleUpdateBook]
+    [activeReader?.bookId, handleUpdateBook]
   );
 
   useEffect(() => {
@@ -597,7 +599,11 @@ export function App() {
         if (!failures.length) {
           showToast(
             imported === 1 && lastImported
-              ? translate("已导入《{title}》（{totalChapters} 章）", { title: lastImported.title, totalChapters: lastImported.totalChapters })
+              ? {
+                label: translate("导入成功"),
+                bookTitle: lastImported.title,
+                chapterCount: translate("{count} 章", { count: lastImported.totalChapters }),
+              }
               : translate("成功导入 {successCount} 本电子书", { successCount: imported })
           );
         }
@@ -737,9 +743,15 @@ export function App() {
   );
 
   const handleImportCloudBook = useCallback(async (file: File) => {
-    const parsed = await parseBookFile(file);
-    await saveBookWithChapters(parsed.meta, parsed.chapters, file);
-    await refreshLibrary();
+    if (importBusy.current) throw new Error(translate('请等待当前导入完成。'));
+    importBusy.current = true;
+    try {
+      const parsed = await parseBookFile(file);
+      await saveBookWithChapters(parsed.meta, parsed.chapters, file);
+      await refreshLibrary();
+    } finally {
+      importBusy.current = false;
+    }
   }, [refreshLibrary]);
 
   const handleExportBookNotes = useCallback(
@@ -988,7 +1000,6 @@ export function App() {
                   });
                 }}
                 onToggleAudioPlay={audiobook.togglePlay}
-                onJumpAudioBlock={(chIdx, blockIdx) => audiobook.jumpToBlock(chIdx, blockIdx)}
                 onUpdateBook={handleUpdateBook}
                 onUpdateSettings={handleUpdateSettings}
                 onOpenAgentDrawer={openAgentDrawer}
@@ -1215,6 +1226,7 @@ export function App() {
                   onPreviewEdgeVoice={audiobook.previewEdgeVoice}
                   importSupport={importSupport}
                   onImportCloudBook={handleImportCloudBook}
+                  onPickCloudFiles={handleTriggerImport}
                 />
               )}
             </main>
@@ -1395,11 +1407,30 @@ export function App() {
           </ul>
         </Drawer>
       )}</MotionPresence>
+      <div role="status" className="sr-only">
+        {toast && (typeof toast === 'string' ? toast : [toast.label, toast.chapterCount, toast.bookTitle].join(' · '))}
+      </div>
       <PopoverPresence>{toast ? (
-        <div className="pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+10px)] sm:top-14 left-1/2 z-[80] -translate-x-1/2">
-          <div className="rounded-full bg-[var(--plip-popover-bg)] px-4 py-2 text-xs font-medium text-[var(--plip-popover-text)] shadow-xl">
-            {toast}
-          </div>
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+10px)] z-[80] sm:top-14 ${typeof toast === 'string' ? 'left-1/2 -translate-x-1/2' : 'inset-x-3 flex justify-center'}`}
+        >
+          {typeof toast === 'string' ? (
+            <div className="rounded-full bg-[var(--plip-popover-bg)] px-4 py-2 text-xs font-medium text-[var(--plip-popover-text)] shadow-xl">
+              {toast}
+            </div>
+          ) : (
+            <div className="flex w-max max-w-[min(100%,18rem)] items-center gap-2.5 rounded-xl bg-[var(--plip-surface)] px-3 py-2 text-[var(--plip-ink)] shadow-[var(--plip-shadow-lg)]">
+              <CheckCircle2 className="size-5 text-[var(--plip-accent)]" />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <span className="text-[0.8125rem] leading-5 font-semibold">{toast.label}</span>
+                  <span className="text-xs text-[var(--plip-ink-soft)]">{toast.chapterCount}</span>
+                </div>
+                <p dir="auto" className="truncate text-xs leading-4 text-[var(--plip-ink-soft)]">{toast.bookTitle}</p>
+              </div>
+            </div>
+          )}
         </div>
       ) : null}</PopoverPresence>
     </div>

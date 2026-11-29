@@ -1,5 +1,6 @@
 mod apple_account;
 mod book_conversion;
+mod cloud_import;
 mod db;
 mod edge_tts;
 mod fs_bridge;
@@ -27,14 +28,18 @@ use tauri::Manager;
 
 #[tauri::command]
 fn mac_update_version(app: tauri::AppHandle) -> Option<String> {
-    cfg!(all(target_os = "macos", not(debug_assertions), not(feature = "app-store")))
+    #[cfg(target_os = "linux")]
+    std::env::var_os("APPIMAGE")?;
+    cfg!(all(desktop, not(debug_assertions), not(feature = "app-store")))
         .then(|| app.package_info().version.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
-    #[cfg(all(target_os = "macos", not(feature = "app-store")))]
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(tauri_plugin_plip_google::init());
+    #[cfg(all(desktop, not(feature = "app-store")))]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
@@ -102,6 +107,7 @@ pub fn run() {
             ios_audiobook::ios_audiobook_command,
             webdav::webdav_list,
             webdav::webdav_download,
+            cloud_import::cloud_share_download,
             rag::rag_index_book,
             rag::rag_index_all_books,
             rag::rag_get_stats,

@@ -45,6 +45,8 @@ targets:
       path: plip_iOS/Info.plist
       properties:
         CFBundleDisplayName: Plip
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [com.googleusercontent.apps.603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9]
         LSRequiresIPhoneOS: true
         NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
         UIBackgroundModes: [audio]

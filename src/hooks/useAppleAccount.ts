@@ -1,19 +1,38 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isTauriApp } from '../lib/native/tauriBridge';
+import { prepareWebGoogle, signInWebGoogle, signOutWebGoogle, webGoogleStatus } from '../lib/googleWebSignIn';
+import { signInWebApple, signOutWebApple, webAppleStatus } from '../lib/appleWebSignIn';
 
 interface AppleAccountStatus {
   supported: boolean;
+  googleSupported: boolean;
+  provider: 'apple' | 'google' | null;
   readingStatsKey: string | null;
+  icloudSupported: boolean;
   icloudEnabled: boolean;
   lastIcloudSync?: number | null;
   libraryChanged?: boolean;
 }
 
-type AccountAction = 'signIn' | 'signOut' | 'enableICloud' | 'disableICloud' | 'syncICloud';
-const guest: AppleAccountStatus = { supported: false, readingStatsKey: null, icloudEnabled: false };
+type AccountAction = 'signIn' | 'signInGoogle' | 'signOut' | 'enableICloud' | 'disableICloud' | 'syncICloud';
+const guest: AppleAccountStatus = {
+  supported: false, googleSupported: false, provider: null,
+  readingStatsKey: null, icloudSupported: false, icloudEnabled: false,
+};
 const readAccount = (action: 'status' | 'verify' | AccountAction) =>
   invoke<AppleAccountStatus>('apple_account_action', { action });
+
+function webAccountStatus(): AppleAccountStatus {
+  const google = webGoogleStatus();
+  const apple = webAppleStatus();
+  return {
+    ...google,
+    supported: apple.supported,
+    provider: apple.readingStatsKey ? 'apple' : google.provider,
+    readingStatsKey: apple.readingStatsKey ?? google.readingStatsKey,
+  };
+}
 
 export function useAppleAccount() {
   const [status, setStatus] = useState(guest);
@@ -23,7 +42,14 @@ export function useAppleAccount() {
   const actionVersion = useRef(0);
 
   useEffect(() => {
-    if (!isTauriApp()) return;
+    if (!isTauriApp()) {
+      let active = true;
+      setStatus(webAccountStatus());
+      void prepareWebGoogle()
+        .then(() => { if (active) setStatus(webAccountStatus()); })
+        .catch(() => {});
+      return () => { active = false; };
+    }
     let active = true;
     let refreshing = false;
     const refresh = async () => {
@@ -61,7 +87,18 @@ export function useAppleAccount() {
     setPending(action);
     setError('');
     try {
-      setStatus(await readAccount(action));
+      if (isTauriApp()) setStatus(await readAccount(action));
+      else if (action === 'signIn') {
+        await signInWebApple();
+        setStatus(webAccountStatus());
+      } else if (action === 'signInGoogle') {
+        await signInWebGoogle();
+        setStatus(webAccountStatus());
+      } else if (action === 'signOut') {
+        signOutWebApple();
+        signOutWebGoogle();
+        setStatus(webAccountStatus());
+      }
     } catch (cause) {
       if (cause !== 'cancelled') {
         setError(typeof cause === 'string' ? cause : 'appleSignInFailed');

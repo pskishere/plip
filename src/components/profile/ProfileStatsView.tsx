@@ -38,6 +38,7 @@ import type {
 } from '../../types/book';
 import { EDGE_NEURAL_VOICES, getEdgeVoiceById } from '../../lib/audio/edgeVoices';
 import { isTauriApp } from '../../lib/native/tauriBridge';
+import { downloadCloudShare } from '../../lib/native/cloudImport';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import {
   downloadWebDavFile,
@@ -68,10 +69,11 @@ interface ProfileStatsViewProps {
   onPreviewEdgeVoice: (voiceId: string, lang: 'zh' | 'en') => void;
   importSupport?: BookConversionSupport;
   onImportCloudBook: (file: File) => Promise<void>;
+  onPickCloudFiles: () => void;
 }
 
 
-type SettingsDetail = 'chat' | 'embedding' | 'voice' | 'webdav' | 'external';
+type SettingsDetail = 'chat' | 'embedding' | 'voice' | 'cloud' | 'webdav' | 'external';
 
 function SettingsRow({ icon: Icon, label, value, onClick }: {
   icon: IconComponent;
@@ -111,6 +113,7 @@ export function ProfileStatsView({
   onPreviewEdgeVoice,
   importSupport,
   onImportCloudBook,
+  onPickCloudFiles,
 }: ProfileStatsViewProps) {
   const signedIn = Boolean(appleAccount.status.readingStatsKey);
   const section = signedIn ? requestedSection : 'settings';
@@ -126,6 +129,9 @@ export function ProfileStatsView({
   const [cloudFiles, setCloudFiles] = useState<WebDavFile[] | null>(null);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudNotice, setCloudNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [shareLink, setShareLink] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareNotice, setShareNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
   const statsMap = useMemo(() => new Map(dailyStats.map((d) => [d.date, d.seconds])), [dailyStats]);
   const todaySeconds = statsMap.get(getLocalDateKey()) ?? 0;
@@ -232,11 +238,31 @@ export function ProfileStatsView({
     });
   }
 
+  async function handleImportShare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (shareBusy) return;
+    setShareBusy(true);
+    setShareNotice({ text: translate("正在下载电子书…") });
+    try {
+      const file = await downloadCloudShare(shareLink);
+      const issue = bookImportProblem(file.name, importSupport);
+      if (issue) throw new Error(issue);
+      await onImportCloudBook(file);
+      setShareLink('');
+      setShareNotice({ text: translate("《{name}》已导入书架。", { name: file.name }) });
+    } catch (error) {
+      setShareNotice({ text: localizeNativeError(error), error: true });
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
   const cloudBooks = [...(cloudFiles ?? [])].sort((a, b) => a.name.localeCompare(b.name, locale));
   const detailTitles = {
     chat: translate("对话模型"),
     embedding: translate("语义增强检索（可选）"),
     voice: translate("微软神经语音"),
+    cloud: translate("云盘导入"),
     webdav: translate("WebDAV 云盘导入"),
     external: translate("外部 AI"),
   };
@@ -450,10 +476,17 @@ export function ProfileStatsView({
                 </div>
               </section>
 
-              <section className="plip-settings-group plip-settings-more" aria-labelledby="profile-more">
+              <section className="plip-settings-group" aria-labelledby="profile-integrations">
+                <h2 id="profile-integrations" className="plip-settings-group-title">{translate("服务接入")}</h2>
+                <div className="plip-settings-rows">
+                  <SettingsRow icon={Download} label={detailTitles.cloud} value="Dropbox · Google Drive" onClick={() => setSettingsDetail('cloud')} />
+                  {native && <SettingsRow icon={Database} label={detailTitles.webdav} value={connection ? translate("WebDAV 已连接") : undefined} onClick={() => setSettingsDetail('webdav')} />}
+                </div>
+              </section>
+
+              <section className="plip-settings-group" aria-labelledby="profile-more">
                 <h2 id="profile-more" className="plip-settings-group-title">{translate("更多设置")}</h2>
                 <div className="plip-settings-rows">
-                  {native && <SettingsRow icon={Download} label={detailTitles.webdav} value={connection ? translate("WebDAV 已连接") : undefined} onClick={() => setSettingsDetail('webdav')} />}
                   <SettingsRow icon={ExternalLink} label={detailTitles.external} onClick={() => setSettingsDetail('external')} />
                   <MacSoftwareUpdate update={macUpdate} />
                 </div>
@@ -507,6 +540,50 @@ export function ProfileStatsView({
                             </div>
                           );
                         })}
+                      </div>
+                    </div>
+                  )}
+                  {settingsDetail === 'cloud' && (
+                    <div className="grid gap-4">
+                      {native && (
+                        <form onSubmit={handleImportShare} className="grid gap-2">
+                          <label htmlFor="cloud-share-link" className="text-sm font-semibold">{translate("文件分享链接")}</label>
+                          <input
+                            id="cloud-share-link"
+                            name="link"
+                            type="url"
+                            required
+                            maxLength={4096}
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            placeholder="https://"
+                            value={shareLink}
+                            disabled={shareBusy}
+                            aria-invalid={shareNotice?.error || undefined}
+                            aria-describedby={shareNotice ? 'cloud-share-status' : undefined}
+                            onChange={(event) => {
+                              setShareLink(event.target.value);
+                              setShareNotice(null);
+                            }}
+                            className="plip-profile-input w-full rounded-lg px-3 text-base"
+                          />
+                          <button type="submit" disabled={shareBusy} className="plip-settings-action min-h-11 justify-self-start rounded-lg bg-[var(--plip-accent-soft)] px-3 text-sm font-semibold text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50">
+                            {translate("导入")}
+                          </button>
+                          <p id="cloud-share-status" role="status" className={`empty:hidden text-xs ${shareNotice?.error ? 'text-red-600 dark:text-red-400' : 'text-[var(--plip-ink-soft)]'}`}>
+                            {shareNotice?.text}
+                          </p>
+                        </form>
+                      )}
+                      <div className={`grid gap-2 ${native ? 'border-t border-[var(--plip-border)] pt-3' : ''}`}>
+                        <p className="text-sm text-[var(--plip-ink-soft)]">{translate("从系统文件选择器中的 Dropbox 或 Google Drive 选书。")}</p>
+                        <button type="button" disabled={shareBusy} onClick={() => {
+                          closeSettings();
+                          onPickCloudFiles();
+                        }} className="plip-settings-action min-h-11 justify-self-start rounded-lg bg-[var(--plip-surface-muted)] px-3 text-sm font-semibold enabled:cursor-pointer disabled:opacity-50">
+                          {translate("从设备选择文件")}
+                        </button>
                       </div>
                     </div>
                   )}

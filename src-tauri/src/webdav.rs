@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::time::Duration;
 use tauri::ipc;
 
-const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/></prop></propfind>"#;
@@ -87,7 +87,7 @@ impl WebDav {
     }
 }
 
-fn network_error(error: reqwest::Error) -> String {
+pub(crate) fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "连接云盘超时，请检查网络后重试。".into()
     } else {
@@ -108,7 +108,7 @@ fn status_error(status: StatusCode) -> String {
     }
 }
 
-async fn read_body(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_body(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
     let too_large = "云盘响应超过大小限制。";
     if response
         .content_length()

@@ -18,7 +18,6 @@ interface BlockRendererProps {
   onClickAnnotation: (annotation: Annotation, anchorRect: DOMRect) => void;
   onOpenThought: (annotation: Annotation) => void;
   onClickFootnote: (footnote: InlineFootnote, anchorRect: DOMRect) => void;
-  onClickTtsHighlight?: () => void;
 }
 
 function renderSearchHighlights(text: string, offset: number, ranges: SearchRange[]): React.ReactNode {
@@ -51,7 +50,6 @@ function renderSegmentTextWithTts(
   segStart: number,
   searchRanges: SearchRange[],
   ttsRange?: { start: number; end: number } | null,
-  onClickTtsHighlight?: () => void
 ): React.ReactNode {
   if (!ttsRange) {
     return renderSearchHighlights(text, segStart, searchRanges);
@@ -72,19 +70,7 @@ function renderSegmentTextWithTts(
   return (
     <>
       {before ? renderSearchHighlights(before, segStart, searchRanges) : null}
-      <mark
-        data-tts-highlight="true"
-        title={translate("点击高亮文字暂停或继续朗读")}
-        onClick={(e) => {
-          const sel = window.getSelection();
-          if (sel && !sel.isCollapsed) return;
-          if (onClickTtsHighlight) {
-            e.stopPropagation();
-            onClickTtsHighlight();
-          }
-        }}
-        className="plip-tts-inline-highlight"
-      >
+      <mark data-tts-highlight="true" className="plip-tts-inline-highlight">
         {renderSearchHighlights(mid, ovStart, searchRanges)}
       </mark>
       {after ? renderSearchHighlights(after, ovEnd, searchRanges) : null}
@@ -150,7 +136,6 @@ export const BlockRenderer = React.memo(function BlockRenderer({
   onClickAnnotation,
   onOpenThought,
   onClickFootnote,
-  onClickTtsHighlight,
 }: BlockRendererProps) {
   useLocale();
   const rawBlockText = 'text' in block ? block.text : '';
@@ -202,7 +187,6 @@ export const BlockRenderer = React.memo(function BlockRenderer({
           seg.start,
           searchRanges,
           ttsRange,
-          onClickTtsHighlight
         );
         return (
           <React.Fragment key={`${seg.start}-${seg.end}-${idx}`}>

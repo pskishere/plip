@@ -618,17 +618,6 @@ export function useAudiobook({
     [speakSentenceAt]
   );
 
-  // Move narration to the selected paragraph.
-  const jumpToBlock = useCallback(
-    (chIdx: number, blockIndex: number) => {
-      const targetBook = bookRef.current;
-      if (!targetBook) return;
-      const chapterIndex = Math.max(0, Math.min(targetBook.totalChapters - 1, chIdx));
-      void speakSentenceAt(targetBook, { chapterIndex, sentenceIndex: 0, blockIndex });
-    },
-    [speakSentenceAt]
-  );
-
   const prevSentence = useCallback(() => {
     const targetBook = bookRef.current;
     const { chapterIndex, sentenceIndex } = targetRef.current;
@@ -810,7 +799,6 @@ export function useAudiobook({
     togglePlay,
     stop,
     jumpToSentence,
-    jumpToBlock,
     prevSentence,
     nextSentence,
     skipSeconds,

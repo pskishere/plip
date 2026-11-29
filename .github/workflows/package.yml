@@ -35,6 +35,8 @@ jobs:
 
       - name: Build web app
         if: matrix.platform == 'Web'
+        env:
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID }}
         run: |
           pnpm test
           pnpm build
@@ -42,23 +44,45 @@ jobs:
 
       - name: Build Windows installer
         if: matrix.platform == 'Windows'
+        env:
+          PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          pnpm tauri build --ci --bundles nsis
+          update=()
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          pnpm tauri build --ci --bundles nsis "${update[@]}"
           cp src-tauri/target/release/bundle/nsis/*.exe packages/
+          find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.sig' -exec cp {} packages/ \;
 
       - name: Build Linux packages
         if: matrix.platform == 'Linux'
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
+          PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libxdo-dev patchelf
-          pnpm tauri build --ci --bundles deb,appimage
+          update=()
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          pnpm tauri build --ci --bundles deb,appimage "${update[@]}"
           cp src-tauri/target/release/bundle/deb/*.deb packages/
           cp src-tauri/target/release/bundle/appimage/*.AppImage packages/
+          find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.sig' -exec cp {} packages/ \;
 
       - name: Build macOS test disk image
         if: matrix.platform == 'macOS'
+        env:
+          PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
         run: |
           pnpm tauri build --ci --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}'
           cp src-tauri/target/release/bundle/dmg/*.dmg packages/

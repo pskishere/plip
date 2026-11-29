@@ -488,6 +488,7 @@ pub fn db_add_reading_seconds(
     seconds: u64,
 ) -> Result<Vec<DailyReading>, String> {
     let valid_key = key.strip_prefix("daily_stats:apple:")
+        .or_else(|| key.strip_prefix("daily_stats:google:"))
         .is_some_and(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
     if !valid_key || !valid_reading_date(&date) {
         return Err("Invalid reading statistics entry".into());

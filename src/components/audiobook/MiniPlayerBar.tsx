@@ -78,7 +78,7 @@ export function MiniPlayerBar({
           <button
             onClick={onExpand}
             aria-label={inReader ? translate("定位《{title}》当前朗读位置", { title: book.title }) : translate("打开《{title}》阅读页", { title: book.title })}
-            title={inReader ? translate("边听边看 · 点击正文任意段即可跳读") : undefined}
+            title={inReader ? translate("定位到当前朗读位置") : undefined}
             className="group flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left sm:min-h-0 sm:gap-3"
           >
             <div className="relative shrink-0">

@@ -5,10 +5,39 @@ use serde::Serialize;
 pub struct AppleAccountStatus {
     supported: bool,
     reading_stats_key: Option<String>,
+    google_supported: bool,
+    provider: Option<&'static str>,
+    icloud_supported: bool,
     icloud_enabled: bool,
     last_icloud_sync: Option<u64>,
     library_changed: bool,
 }
+
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "android",
+))]
+mod local;
+
+#[cfg(target_os = "android")]
+mod android_google;
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+mod desktop;
+
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+))]
+mod hosted_apple;
+
+#[cfg(target_os = "ios")]
+mod ios_google;
 
 #[cfg(any(
     all(target_os = "ios", not(target_abi = "sim")),
@@ -21,14 +50,10 @@ mod icloud;
     all(target_os = "macos", feature = "app-store")
 ))]
 mod native {
-    use super::{icloud, AppleAccountStatus};
+    use super::{icloud, local, AppleAccountStatus};
     use crate::db::DbState;
-    use keyring::{Entry, Error as KeyringError};
-    use sha2::{Digest, Sha256};
     use std::ffi::{c_char, c_void, CStr, CString};
-    use tauri::async_runtime::{channel, Mutex, Sender};
-
-    static LOCK: Mutex<()> = Mutex::const_new(());
+    use tauri::async_runtime::{channel, Sender};
 
     // Swift copies the two strings and calls the completion once. The callback
     // takes ownership of the sender, even if the original request was cancelled.
@@ -71,47 +96,16 @@ mod native {
             .ok_or_else(|| "appleSignInFailed".to_owned())?
     }
 
-    fn clear(keychain: &Entry) -> Result<(), String> {
-        match keychain.delete_credential() {
-            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
-            Err(_) => Err("appleKeychain".into()),
-        }
-    }
-
-    fn migrate_reading_stats(
-        conn: &mut rusqlite::Connection,
-        account_key: &str,
-    ) -> rusqlite::Result<()> {
-        let tx = conn.transaction()?;
-        let first_account = tx.execute(
-            "INSERT OR IGNORE INTO kv (key, value) VALUES ('daily_stats:apple:migrated', 'true')",
-            [],
-        )? == 1;
-        if first_account {
-            tx.execute(
-                "INSERT OR IGNORE INTO kv (key, value) SELECT ?1, value FROM kv WHERE key = 'daily_stats'",
-                [account_key],
-            )?;
-        }
-        tx.commit()
-    }
-
     pub async fn execute(action: String, db: &DbState) -> Result<AppleAccountStatus, String> {
-        let _guard = LOCK.lock().await;
-        let keychain = Entry::new("com.pskishere.plip.apple-account", "user-identifier")
-            .map_err(|_| "appleKeychain")?;
-        let read_user = || match keychain.get_password() {
-            Ok(user) => Ok(Some(user)),
-            Err(KeyringError::NoEntry) => Ok(None),
-            Err(_) => Err("appleKeychain"),
-        };
+        let _guard = local::LOCK.lock().await;
+        let keychain = local::credential("user-identifier")?;
         let user = match action.as_str() {
             "status" | "verify" | "enableICloud" | "disableICloud" | "syncICloud" => {
-                let mut user = read_user()?;
+                let mut user = local::read(&keychain)?;
                 if matches!(action.as_str(), "verify" | "enableICloud" | "syncICloud") {
                     if let Some(current) = &user {
                         if call("credential", current).await? == "expired" {
-                            clear(&keychain)?;
+                            local::clear(&keychain)?;
                             user = None;
                         }
                     }
@@ -124,7 +118,7 @@ mod native {
                 Some(user)
             }
             "signOut" => {
-                clear(&keychain)?;
+                local::clear(&keychain)?;
                 None
             }
             _ => return Err("appleUnsupported".into()),
@@ -139,14 +133,14 @@ mod native {
             }
             return Ok(AppleAccountStatus {
                 supported: true,
+                icloud_supported: true,
                 ..Default::default()
             });
         };
-        let stats = format!("daily_stats:apple:{:x}", Sha256::digest(user));
+        let stats = local::stats_key("apple", &user, db)?;
         let preference = icloud::preference_key(&stats);
         let mut cloud_user = {
-            let mut conn = db.0.lock().map_err(|_| "appleReadingStats")?;
-            migrate_reading_stats(&mut conn, &stats).map_err(|_| "appleReadingStats")?;
+            let conn = db.0.lock().map_err(|_| "appleReadingStats")?;
             icloud::read_preference(&conn, &preference)?
         };
         let mut library_changed = false;
@@ -178,39 +172,13 @@ mod native {
         Ok(AppleAccountStatus {
             supported: true,
             reading_stats_key: Some(stats),
+            google_supported: false,
+            provider: Some("apple"),
+            icloud_supported: true,
             icloud_enabled: cloud_user.is_some(),
             last_icloud_sync,
             library_changed,
         })
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn legacy_reading_history_is_preserved_for_the_first_account_only() {
-            let mut db = rusqlite::Connection::open_in_memory().unwrap();
-            db.execute_batch(
-                "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 INSERT INTO kv VALUES ('daily_stats', '[{\"date\":\"2026-11-28\",\"seconds\":120}]');",
-            ).unwrap();
-            migrate_reading_stats(&mut db, "daily_stats:apple:first").unwrap();
-            migrate_reading_stats(&mut db, "daily_stats:apple:other").unwrap();
-            let value = |key| {
-                db.query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
-                    row.get::<_, String>(0)
-                })
-            };
-            assert_eq!(
-                value("daily_stats:apple:first").unwrap(),
-                value("daily_stats").unwrap()
-            );
-            assert!(matches!(
-                value("daily_stats:apple:other"),
-                Err(rusqlite::Error::QueryReturnedNoRows)
-            ));
-        }
     }
 }
 
@@ -218,16 +186,58 @@ mod native {
 pub async fn apple_account_action(
     action: String,
     db: tauri::State<'_, crate::db::DbState>,
+    _app: tauri::AppHandle,
 ) -> Result<AppleAccountStatus, String> {
+    #[cfg(all(target_os = "macos", feature = "app-store"))]
+    {
+        if action == "signOut" && desktop::has_session() {
+            desktop::execute(action, &db, &_app).await?;
+            let mut status = native::execute("status".into(), &db).await?;
+            status.google_supported = desktop::google_configured();
+            return Ok(status);
+        }
+        if action == "signInGoogle" || desktop::has_session() {
+            return desktop::execute(action, &db, &_app).await;
+        }
+        let mut status = native::execute(action, &db).await?;
+        status.google_supported = desktop::google_configured();
+        return Ok(status);
+    }
     #[cfg(any(
-        all(target_os = "ios", not(target_abi = "sim")),
-        all(target_os = "macos", feature = "app-store")
+        target_os = "windows",
+        target_os = "linux",
+        all(target_os = "macos", not(feature = "app-store"))
     ))]
-    return native::execute(action, &db).await;
+    return desktop::execute(action, &db, &_app).await;
+
+    #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
+    {
+        if action == "signInGoogle" || (action != "signOut" && ios_google::has_session()) {
+            return ios_google::execute(&action, &db).await;
+        }
+        if action == "signOut" && ios_google::has_session() {
+            ios_google::execute(&action, &db).await?;
+            let mut status = native::execute("status".into(), &db).await?;
+            status.google_supported = true;
+            return Ok(status);
+        }
+        let mut status = native::execute(action, &db).await?;
+        status.google_supported = true;
+        return Ok(status);
+    }
+
+    #[cfg(all(target_os = "ios", target_abi = "sim"))]
+    return ios_google::execute(&action, &db).await;
+
+    #[cfg(target_os = "android")]
+    return android_google::execute(&action, &db, &_app).await;
 
     #[cfg(not(any(
-        all(target_os = "ios", not(target_abi = "sim")),
-        all(target_os = "macos", feature = "app-store")
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
     )))]
     {
         let _ = db;

@@ -27,19 +27,27 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 sha2 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "system-proxy"] }
+percent-encoding = "2"
 
 keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 tauri-plugin-http = { version = "2", default-features = false }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
-percent-encoding = "2"
 tempfile = "3"
+getrandom = "0.3"
+tokio = { version = "1", features = ["time", "net", "io-util"] }
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-keyring = { version = "0.2", features = ["ndk-context"] }
+getrandom = "0.3"
+ring = "0.17"
+tauri-plugin-plip-google = { path = "android-google" }
+tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 flate2 = "1"
@@ -51,10 +59,6 @@ tempfile = "3"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes", "objc2"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-tauri-plugin-process = "2"
-tauri-plugin-updater = "2"
 
 [profile.release]
 strip = "debuginfo"
