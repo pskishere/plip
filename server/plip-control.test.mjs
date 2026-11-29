@@ -46,6 +46,34 @@ test('only authenticated same-origin administrators can publish a desktop update
   }
 });
 
+test('serves same-version updates only to older builds on the matching platform', async t => {
+  const request = await start(t);
+  const version = '1.0.2';
+  const packageInfo = { url: 'https://example.org/Plip.app.tar.gz', signature: 'c2lnbmF0dXJl' };
+  const publish = build => request('/admin/release', {
+    method: 'POST', headers: { origin, authorization: adminAuth }, redirect: 'manual',
+    body: new URLSearchParams({ manifest: JSON.stringify({
+      version, platforms: { 'darwin-aarch64': { ...packageInfo, build } },
+    }) }),
+  });
+  const update = (version, build, target = 'darwin/aarch64') => request(
+    '/api/updates/' + target + '/' + version,
+    { headers: build == null ? undefined : { 'x-plip-update-build': build } },
+  );
+
+  assert.equal((await publish('19')).status, 400);
+  assert.equal((await publish(19)).status, 303);
+  assert.equal((await (await update(version, '18')).json()).version, version + '+build.19');
+  assert.equal((await (await update(version, '9')).json()).version, version + '+build.19');
+  for (const build of [undefined, '0', '019', '19', '20']) {
+    assert.equal((await update(version, build)).status, 204);
+  }
+  assert.equal((await update('1.0.3', '1')).status, 204);
+  assert.equal((await update(version, '18', 'windows/x86_64')).status, 204);
+  assert.equal((await (await update('1.0.1', '40')).json()).version, version + '+build.19');
+  assert.equal((await (await update('1.0.1')).json()).version, version + '+build.19');
+});
+
 test('Google OAuth binds the callback and token to the initiating device and records each identity once', async t => {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const clientId = 'fake-web.apps.googleusercontent.com';

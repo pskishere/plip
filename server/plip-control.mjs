@@ -163,7 +163,7 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
       <fieldset><legend>各平台的 HTTPS 下载地址</legend><div class="grid">${downloadFields}</div></fieldset>
       <details${desktop !== '{}' || error ? ' open' : ''}><summary>桌面自动更新包</summary>
         <div class="field"><label for="platforms">已签名包（JSON）</label>
-        <p class="quiet" id="platforms-help">填写目标平台、包的 HTTPS 地址和 .sig 文件内容。</p>
+        <p class="quiet" id="platforms-help">填写目标平台、包的 HTTPS 地址、.sig 文件内容和构建号（build）。</p>
         <textarea id="platforms" name="platforms" rows="5" spellcheck="false" aria-describedby="platforms-help">${htmlEscape(desktop)}</textarea></div>
       </details>
       <button type="submit">发布当前版本</button>
@@ -191,7 +191,7 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     }
     const match = /^\/api\/updates\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(route);
     if (req.method === 'GET' && match) {
-      const update = updateFor(releases.latest(), match[1] + '-' + match[2], match[3]);
+      const update = updateFor(releases.latest(), match[1] + '-' + match[2], match[3], req.headers['x-plip-update-build']);
       return update ? json(res, 200, update) : reply(res, 204, '');
     }
     if (req.method === 'GET' && route === '/api/auth/providers') {

@@ -4,9 +4,13 @@ The service runs on `tx` as `plip-control.service`. Nginx exposes `https://plip.
 
 ## Release management
 
-Open `/admin` and sign in as `plip-admin`. Fill in the current version, release notes, and per-platform download links. Use the desktop update section to enter signed artifacts. `GET /api/releases/latest` returns the published manifest. `GET /api/updates/{target}/{arch}/{current_version}` returns an update for a newer signed version, or HTTP 204.
+Open `/admin` and sign in as `plip-admin`. Fill in the current version, release notes, and per-platform download links. Use the desktop update section to enter signed artifacts. `GET /api/releases/latest` returns the published manifest. `GET /api/updates/{target}/{arch}/{current_version}` returns a newer build or HTTP 204.
 
-Tauri desktop updates use the signed updater artifact and its `.sig` contents. Put a DMG in `downloads.macos` for manual installation, and its corresponding signed `.app.tar.gz` and signature in `platforms.darwin-aarch64` for in-app updates. Windows NSIS installers and Linux AppImages can use their platform entry in the same manifest. At the same version, the download link can change and installed apps keep reporting current. iOS and App Store Mac builds receive updates through the App Store or TestFlight. Use a store link for a mobile store release.
+Tauri desktop updates use the signed updater artifact and its `.sig` contents. Put a DMG in `downloads.macos` for manual installation, and its corresponding signed `.app.tar.gz` and signature in `platforms.darwin-aarch64` for in-app updates. Windows NSIS installers and Linux AppImages can use their platform entry in the same manifest. iOS and App Store Mac builds receive updates through the App Store or TestFlight.
+
+To publish another desktop build of the same version, increment the platform entry's `build` integer and sign the updater artifact with `pnpm tauri signer sign --app-version 1.0.2+build.19 <artifact>` using that version and build. Set `PLIP_UPDATE_BUILD` when running `pnpm app:release:mac` to set the bundle's build and stage a matching signature. The Package Plip workflow takes the Windows and Linux build number through its `desktop_build` input. Older desktop clients that do not send a build number need a one-time reinstall to receive same-version updates.
+
+When manually archiving a Mac app, run `COPYFILE_DISABLE=1 tar -czf Plip.app.tar.gz Plip.app` from the app's parent directory. This keeps AppleDouble metadata out of the updater archive.
 
 The backend keeps only the current release. Keep the signing key in the release build environment. Packages can be hosted on GitHub Releases or served from the root-owned `/var/www/plip-downloads` directory on `tx`.
 

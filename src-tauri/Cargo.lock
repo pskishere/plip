@@ -3371,6 +3371,7 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "percent-encoding",
+ "plist",
  "reqwest 0.12.28",
  "ring",
  "rusqlite",

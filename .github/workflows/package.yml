@@ -1,6 +1,11 @@
 name: Package Plip
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_build:
+        description: 'Windows and Linux update build number'
+        type: number
 
 permissions:
   contents: read
@@ -45,6 +50,7 @@ jobs:
       - name: Build Windows installer
         if: matrix.platform == 'Windows'
         env:
+          PLIP_UPDATE_BUILD: ${{ inputs.desktop_build || '' }}
           PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
           PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -55,12 +61,20 @@ jobs:
             update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           pnpm tauri build --ci --bundles nsis "${update[@]}"
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -n "$PLIP_UPDATE_BUILD" ]]; then
+            [[ "$PLIP_UPDATE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
+            version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+            for artifact in src-tauri/target/release/bundle/nsis/*.exe; do
+              pnpm tauri signer sign --app-version "${version}+build.${PLIP_UPDATE_BUILD}" "$artifact"
+            done
+          fi
           cp src-tauri/target/release/bundle/nsis/*.exe packages/
           find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.sig' -exec cp {} packages/ \;
 
       - name: Build Linux packages
         if: matrix.platform == 'Linux'
         env:
+          PLIP_UPDATE_BUILD: ${{ inputs.desktop_build || '' }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
           PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
           PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
@@ -74,6 +88,13 @@ jobs:
             update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
           pnpm tauri build --ci --bundles deb,appimage "${update[@]}"
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -n "$PLIP_UPDATE_BUILD" ]]; then
+            [[ "$PLIP_UPDATE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
+            version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+            for artifact in src-tauri/target/release/bundle/appimage/*.AppImage; do
+              pnpm tauri signer sign --app-version "${version}+build.${PLIP_UPDATE_BUILD}" "$artifact"
+            done
+          fi
           cp src-tauri/target/release/bundle/deb/*.deb packages/
           cp src-tauri/target/release/bundle/appimage/*.AppImage packages/
           find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.sig' -exec cp {} packages/ \;

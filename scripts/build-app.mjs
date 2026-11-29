@@ -15,7 +15,15 @@ const localTargets = {
   win32: ['nsis'],
 };
 const localConfig = { bundle: { targets: localTargets[process.platform], createUpdaterArtifacts: false } };
-const buildArgs = localBuild ? ['--config', JSON.stringify(localConfig), ...args] : args;
+const releaseBuild = env.PLIP_UPDATE_BUILD;
+if (releaseBuild && !/^[1-9]\d{0,8}$/.test(releaseBuild)) {
+  throw new Error('PLIP_UPDATE_BUILD must be a positive build number of up to nine digits.');
+}
+const macReleaseConfig = releaseBuild && process.platform === 'darwin'
+  ? { bundle: { macOS: { bundleVersion: releaseBuild } } }
+  : null;
+const config = localBuild ? localConfig : macReleaseConfig;
+const buildArgs = config ? ['--config', JSON.stringify(config), ...args] : args;
 
 if (process.platform === 'darwin' && !localBuild && !env.TAURI_SIGNING_PRIVATE_KEY) {
   const keyPath = join(homedir(), '.tauri', 'plip-updater.key');

@@ -2,6 +2,8 @@ mod apple_account;
 mod book_conversion;
 mod cloud_import;
 mod db;
+#[cfg(all(desktop, not(feature = "app-store")))]
+mod desktop_update;
 mod edge_tts;
 mod fs_bridge;
 #[cfg(target_os = "ios")]
@@ -43,7 +45,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_plip_google::init());
     #[cfg(all(desktop, not(feature = "app-store")))]
     let builder = builder
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(desktop_update::plugin())
         .plugin(tauri_plugin_process::init());
     builder
         .plugin(tauri_plugin_dialog::init())

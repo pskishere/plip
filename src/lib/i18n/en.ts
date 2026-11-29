@@ -1326,6 +1326,11 @@ export const english = {
   "更新并重启": "Update and restart",
   "检查更新": "Check for updates",
   "稍后提醒": "Remind me later",
+  "正在下载更新…": "Downloading update…",
+  "更新已下载，空闲时自动安装并重启。": "Update downloaded. Plip will install it and restart when idle.",
+  "更新已下载，随时可以安装。": "Update downloaded and ready to install.",
+  "更新未能下载，请重试。": "Couldn’t download the update. Try again.",
+  "稍后安装": "Install later",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

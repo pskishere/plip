@@ -126,7 +126,6 @@ function readProfileSection(): 'stats' | 'settings' {
 
 export function App() {
   useEffect(observeIosKeyboard, []);
-  const macUpdate = useMacUpdate();
   const locale = useLocale();
   useEffect(() => {
     syncDocumentLanguage();
@@ -482,6 +481,11 @@ export function App() {
     onListeningActivity: recordListeningTime,
     onToast: showToast,
   });
+  const macUpdate = useMacUpdate(() =>
+    !activeReader && !importBusy.current && !importReport && !appleAccount.pending &&
+    activeTab !== 'agent' && !agentDrawerOpen && !isDraggingFile &&
+    audiobook.status !== 'playing' && audiobook.status !== 'loading'
+  );
 
   const canSyncInForeground = Boolean(
     appleAccount.status.icloudEnabled && !activeReader && !importing &&
