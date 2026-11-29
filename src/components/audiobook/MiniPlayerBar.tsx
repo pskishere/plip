@@ -30,6 +30,7 @@ interface MiniPlayerBarProps {
   status: AudioPlaybackStatus;
   rate: number;
   inReader?: boolean;
+  desktopOnly?: boolean;
   onExpand: () => void;
   onTogglePlay: () => void;
   onSkipSeconds?: (delta: number) => void;
@@ -48,6 +49,7 @@ export function MiniPlayerBar({
   status,
   rate,
   inReader = false,
+  desktopOnly = false,
   onExpand,
   onTogglePlay,
   onSkipSeconds,
@@ -67,7 +69,7 @@ export function MiniPlayerBar({
     <div
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-mini-player pointer-events-none z-30 flex justify-center px-3.5 sm:px-6 ${
+      className={`plip-mini-player pointer-events-none z-30 ${desktopOnly ? 'hidden md:flex' : 'flex'} justify-center px-3.5 sm:px-6 ${
         inReader
           ? 'relative shrink-0 bg-[var(--plip-paper)] pt-2 pb-[max(14px,env(safe-area-inset-bottom,0px))] sm:pb-[max(16px,env(safe-area-inset-bottom,0px))]'
           : 'relative'

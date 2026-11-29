@@ -211,6 +211,11 @@ pub(crate) fn delete_book(tx: &rusqlite::Transaction<'_>, book_id: &str) -> rusq
     tx.execute("DELETE FROM bookmarks WHERE book_id = ?1", params![book_id])?;
     tx.execute("DELETE FROM ai_chats WHERE book_id = ?1", params![book_id])?;
     tx.execute("DELETE FROM rag_chunks WHERE book_id = ?1", params![book_id])?;
+    let translation_prefix = format!("book_translation_v1:{}:{book_id}:", book_id.chars().count());
+    tx.execute(
+        "DELETE FROM kv WHERE substr(key, 1, length(?1)) = ?1",
+        params![translation_prefix],
+    )?;
     Ok(())
 }
 

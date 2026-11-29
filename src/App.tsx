@@ -907,6 +907,13 @@ export function App() {
   }, []);
 
   const showMiniPlayer = Boolean(audiobook.book && (canReadPrivate || !audiobook.book.isPrivate));
+  const goToNarration = () => {
+    if (!audiobook.book) return;
+    openBook(audiobook.book, {
+      chapterIndex: audiobook.chapterIndex,
+      blockIndex: audiobook.currentSentence?.blockIndex,
+    });
+  };
 
   const activeVoiceName = useMemo(
     () => localizeLabel(getEdgeVoiceById(ttsSettings.edgeVoice).name),
@@ -991,6 +998,13 @@ export function App() {
                   audiobook.book?.id === activeBookForReader.id && audiobook.status === 'paused'
                 }
                 hasMiniPlayer={showMiniPlayer && Boolean(audiobook.book)}
+                mobilePlayback={showMiniPlayer ? {
+                  status: audiobook.status,
+                  onLocate: goToNarration,
+                  onTogglePlay: audiobook.togglePlay,
+                  onSkipSeconds: audiobook.skipSeconds,
+                  onStop: audiobook.stop,
+                } : undefined}
                 onBack={returnToBookshelf}
                 onStartListening={(chIdx, blockIdx) => {
                   audiobook.openBookForListening(activeBookForReader, {
@@ -1020,13 +1034,8 @@ export function App() {
               status={audiobook.status}
               rate={audiobook.rate}
               inReader
-              onExpand={() => {
-                if (!audiobook.book) return;
-                openBook(audiobook.book, {
-                  chapterIndex: audiobook.chapterIndex,
-                  blockIndex: audiobook.currentSentence?.blockIndex,
-                });
-              }}
+              desktopOnly
+              onExpand={goToNarration}
               onTogglePlay={audiobook.togglePlay}
               onSkipSeconds={audiobook.skipSeconds}
               onCycleRate={handleCycleMiniRate}

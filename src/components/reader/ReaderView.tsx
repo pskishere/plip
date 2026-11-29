@@ -68,6 +68,9 @@ import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
 import { BlockRenderer, ReaderImage } from './BlockRenderer';
 import { beginPaperTurn, finishPaperTurn, paperContentBounds } from './paperTurn';
 import { PdfPageSpread, type PdfScanPage } from './PdfPageSpread';
+import { ReaderPlaybackMenu, type ReaderPlaybackControls } from '../audiobook/ReaderPlaybackMenu';
+import { useBookTranslation } from '../../hooks/useBookTranslation';
+import { ReaderTranslationPanel } from './ReaderTranslationPanel';
 import { pdfPageForPosition, pdfPositionForPage } from './pdfPageLocations';
 import { SelectionToolbar } from './SelectionToolbar';
 import { ThoughtDrawer } from './ThoughtDrawer';
@@ -102,6 +105,7 @@ interface ReaderViewProps {
   isAudioPlayingForThisBook: boolean;
   isAudioPausedForThisBook?: boolean;
   hasMiniPlayer?: boolean;
+  mobilePlayback?: ReaderPlaybackControls;
   onBack: () => void;
   onStartListening: (chapterIndex: number, blockIndex: number) => void;
   onToggleAudioPlay?: () => void;
@@ -127,6 +131,8 @@ type ActivePanel =
   | 'toc'
   | 'notes'
   | 'appearance'
+  | 'playback'
+  | 'translation'
   | 'search'
   | 'ai'
   | 'mindmap'
@@ -155,6 +161,7 @@ export function ReaderView({
   isAudioPlayingForThisBook,
   isAudioPausedForThisBook = false,
   hasMiniPlayer = false,
+  mobilePlayback,
   onBack,
   onStartListening,
   onToggleAudioPlay,
@@ -191,6 +198,11 @@ export function ReaderView({
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
+  const closePlaybackMenu = useCallback(() => setActivePanel(panel => panel === 'playback' ? 'none' : panel), []);
+  const hasMobilePlayback = Boolean(mobilePlayback);
+  useEffect(() => {
+    if (!hasMobilePlayback) closePlaybackMenu();
+  }, [hasMobilePlayback, closePlaybackMenu]);
 
   const [selectionState, setSelectionState] = useState<SelectionExtraction | null>(null);
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -370,6 +382,11 @@ export function ReaderView({
   }, [book.id, loadAttempt]);
 
   const currentChapter: ChapterData | undefined = allChapters[chapterIndex];
+  const translation = useBookTranslation(book.id, allChapters, currentChapter, aiSettings);
+  const [inlineTranslation, setInlineTranslation] = useState<{ chapterId: string; paragraphs: Record<number, string> } | null>(null);
+  const inlineParagraphs = inlineTranslation?.chapterId === currentChapter?.id ? inlineTranslation?.paragraphs : undefined;
+  const lastTranslationChapter = useRef<string | undefined>(undefined);
+  const translationAnchor = useRef<{ chapterId: string; blockIndex: number; offset: number } | null>(null);
   const isImageBookFormat = IMAGE_BOOK_FORMATS.has(book.format);
   const canReflowPdf = useMemo(() => book.format === 'pdf' && allChapters.some(chapter =>
     chapter.blocks.some((block, index) => 'text' in block &&
@@ -377,6 +394,9 @@ export function ReaderView({
     chapter.blocks.every(block => block.type !== 'image'),
   ), [book.format, allChapters]);
   const showScanPdfHeader = book.format === 'pdf' && !loading && !canReflowPdf;
+  const canTranslate = useMemo(() => !isImageBookFormat && (!pdfOriginalOpen && (book.format !== 'pdf' || canReflowPdf)) &&
+    allChapters.some(chapter => chapter.blocks.some(block => 'text' in block && block.type !== 'code' && block.text.trim())),
+  [allChapters, book.format, canReflowPdf, isImageBookFormat, pdfOriginalOpen]);
   const showTopHeader = showScanPdfHeader || showHud || bookLoadStatus === 'error';
   const pdfScanPages = useMemo(() => {
     if (!isPaginatedMode || !isImageBookFormat || !currentChapter) return null;
@@ -471,7 +491,7 @@ export function ReaderView({
       if (host && viewport && (settings.pageFlipStyle ?? 'curl') === 'curl' && !isViewportResizing &&
         !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         beginPaperTurn(host, viewport, dir, isTwoColumnSpread, clientY,
-          document.documentElement.hasAttribute('data-ios'));
+          document.documentElement.hasAttribute('data-ios') || window.matchMedia('(pointer: coarse)').matches);
       }
       setPageTurn({ dir, seq: ++pageTurnSequence.current, chapterIndex: targetChapter, targetPage });
     },
@@ -523,9 +543,8 @@ export function ReaderView({
     };
     const observer = expected ? new MutationObserver(play) : null;
     observer?.observe(viewport, { subtree: true, attributes: true, attributeFilter: ['data-pdf-active-spread'] });
-    const frame = requestAnimationFrame(play);
+    play();
     return () => {
-      cancelAnimationFrame(frame);
       observer?.disconnect();
     };
   }, [scanPageTurn, currentChapter, pageIndex, pagesPerSpread, pdfScanPages]);
@@ -837,6 +856,8 @@ export function ReaderView({
     const prevTotal = prevTotalPagesRef.current;
     prevTotalPagesRef.current = pages;
     setTotalPages(pages);
+    const translationPosition = translationAnchor.current;
+    translationAnchor.current = null;
 
     // Exact resume in paginated/dual mode!
     if (pendingPositionRef.current) {
@@ -872,6 +893,16 @@ export function ReaderView({
       }
     }
 
+    if (translationPosition && translationPosition.chapterId === currentChapter?.id) {
+      const translatedPage = pageForBlock(translationPosition.blockIndex, step);
+      if (translatedPage !== undefined) {
+        const restoredPage = Math.min(pages - 1, Math.max(0, translatedPage));
+        pageRatioRef.current = pages <= 1 ? 0 : restoredPage / (pages - 1);
+        setPageIndex(restoredPage);
+        return;
+      }
+    }
+
     // Preserve proportional reading position when window resizes or font size changes
     if (pages !== prevTotal && prevTotal > 1) {
       const proportionalPage = Math.max(
@@ -883,7 +914,31 @@ export function ReaderView({
     }
 
     setPageIndex((prev) => Math.min(prev, pages - 1));
-  }, [isPaginatedMode, settings.readingMode, pdfScanPages, pageForBlock]);
+  }, [isPaginatedMode, settings.readingMode, pdfScanPages, pageForBlock, currentChapter?.id]);
+
+  useLayoutEffect(() => {
+    const previousChapter = lastTranslationChapter.current;
+    lastTranslationChapter.current = currentChapter?.id;
+    if (inlineParagraphs === translation.paragraphs) return;
+    const root = readerContentRef.current;
+    const viewport = isPaginatedMode ? pagedViewportRef.current : scrollContainerRef.current;
+    if (root && viewport && currentChapter && currentChapter.id === previousChapter) {
+      const view = viewport.getBoundingClientRect();
+      for (const element of root.children) {
+        const block = element.getAttribute('data-block-idx') ?? element.getAttribute('data-translation-for');
+        if (block === null) continue;
+        const fragment = Array.from(element.getClientRects()).find(rect =>
+          rect.right > view.left && rect.left < view.right && rect.bottom > view.top && rect.top < view.bottom
+        );
+        if (!fragment) continue;
+        translationAnchor.current = { chapterId: currentChapter.id, blockIndex: Number(block), offset: fragment.top - view.top };
+        break;
+      }
+    }
+    setInlineTranslation(currentChapter && translation.paragraphs
+      ? { chapterId: currentChapter.id, paragraphs: translation.paragraphs }
+      : null);
+  }, [currentChapter, inlineParagraphs, isPaginatedMode, translation.paragraphs]);
 
   useLayoutEffect(() => {
     if (!isPaginatedMode) return;
@@ -935,9 +990,20 @@ export function ReaderView({
     settings.zhConvert,
     chapterIndex,
     currentChapter,
+    inlineParagraphs,
     viewportMetrics,
     recalculatePages,
   ]);
+
+  useLayoutEffect(() => {
+    const anchor = translationAnchor.current;
+    const viewport = scrollContainerRef.current;
+    if (isPaginatedMode || !anchor || !viewport || inlineParagraphs !== translation.paragraphs) return;
+    translationAnchor.current = null;
+    if (anchor.chapterId !== currentChapter?.id) return;
+    const block = readerContentRef.current?.querySelector(`[data-block-idx="${anchor.blockIndex}"]`);
+    if (block) viewport.scrollTop += block.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset;
+  }, [currentChapter, inlineParagraphs, isPaginatedMode, translation.paragraphs]);
 
   useLayoutEffect(() => {
     const jump = pendingJumpRef.current;
@@ -1559,7 +1625,7 @@ export function ReaderView({
       }
     }
 
-    if (isPaginatedMode && Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+    if (isPaginatedMode && Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.25) {
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed) return;
       swipeClickUntil.current = performance.now() + 300;
@@ -1627,8 +1693,8 @@ export function ReaderView({
         onClickImage={openImagePreview}
       />
     ) : (
+      <React.Fragment key={`${chapterIndex}-${bIdx}`}>
       <BlockRenderer
-        key={`${chapterIndex}-${bIdx}`}
         block={block}
         blockIndex={bIdx}
         annotations={chapterAnnotationsByBlock.get(bIdx) ?? []}
@@ -1646,6 +1712,7 @@ export function ReaderView({
             : null
         }
         isFlashing={flashingBlock === bIdx}
+        hasTranslation={Boolean(inlineParagraphs?.[bIdx])}
         searchHighlight={searchQuery}
         onClickAnnotation={(anno, rect) => {
           setSelectionState(null);
@@ -1663,11 +1730,23 @@ export function ReaderView({
           setActiveFootnote({ note, rect });
         }}
       />
+      {inlineParagraphs?.[bIdx] && (
+        <div
+          lang={translation.language}
+          data-translation-for={bIdx}
+          data-ignore-offset="true"
+          className="plip-paragraph-translation"
+          style={{ marginBottom: `${settings.paragraphSpacing}em` }}
+        >
+          {inlineParagraphs[bIdx]}
+        </div>
+      )}
+      </React.Fragment>
     ))
   ), [
     currentChapter, chapterIndex, chapterAnnotationsByBlock, settings, flashingBlock, searchQuery,
     isAudioPlayingForThisBook, isAudioPausedForThisBook, audioChapterIndex, audioActiveBlockIndex,
-    audioSentenceText, openImagePreview,
+    audioSentenceText, openImagePreview, translation.language, inlineParagraphs,
   ]);
 
   const modeIcon =
@@ -1923,12 +2002,27 @@ export function ReaderView({
               <span>Aa</span>
             </button>
 
+            {canTranslate && (
+              <button
+                type="button"
+                onClick={() => setActivePanel(panel => panel === 'translation' ? 'none' : 'translation')}
+                title={translate("整本翻译")}
+                aria-label={translate("整本翻译")}
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold sm:text-xs ${
+                  translation.visible || activePanel === 'translation'
+                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                    : 'text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
+                }`}
+              >
+                {translate("翻译")}
+              </button>
+            )}
             {(!pdfOriginalOpen || canReflowPdf) && (
               <button
                 onClick={startAtReadingPosition}
                 disabled={loading}
                 title={translate("原位边看边听")}
-                className={`flex items-center gap-1 rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
+                className={`${hasMobilePlayback ? 'hidden md:flex' : 'flex'} items-center gap-1 rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
                   isAudioPlayingForThisBook
                     ? 'bg-[var(--plip-accent)] text-white shadow-xs'
                     : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white'
@@ -2085,7 +2179,7 @@ export function ReaderView({
       ) : (
         /* ==================== FULL-VIEWPORT ADAPTIVE PAGED / DUAL-COLUMN PAPER MODE ==================== */
         <div
-          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
+          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pan-y_pinch-zoom] ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
           onWheel={handlePaginatedWheel}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -2465,7 +2559,7 @@ export function ReaderView({
       {/* Reserve space for the reading tools above the player while listening. */}
         <div
           className={`plip-reader-chrome ${pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'} pointer-events-none z-30 flex justify-center px-3.5 ${
-            hasMiniPlayer ? 'relative shrink-0 pb-2' : 'absolute inset-x-0 bottom-0 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))]'
+            hasMiniPlayer ? 'relative shrink-0 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] md:pb-2' : 'absolute inset-x-0 bottom-0 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))]'
           } ${showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'}`}
         >
           <nav
@@ -2473,7 +2567,7 @@ export function ReaderView({
             inert={!showBottomHud}
             className={`${
               showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
-            } w-full max-w-[430px] overflow-hidden rounded-[24px] bg-[var(--plip-surface)]/86 shadow-[0_12px_34px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150`}
+            } relative w-full max-w-[430px] rounded-[24px] bg-[var(--plip-surface)]/86 shadow-[0_12px_34px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150`}
           >
             {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
               <div className="relative grid grid-cols-[minmax(3.25rem,1fr)_minmax(0,3.6fr)_minmax(3.25rem,1fr)] items-center gap-x-3 px-3.5 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-[var(--plip-border)]/70">
@@ -2549,14 +2643,21 @@ export function ReaderView({
                 <Type className="size-5" />
                 <span>{translate("排版")}</span>
               </button>
-              <button
+              {mobilePlayback ? (
+                <ReaderPlaybackMenu
+                  controls={mobilePlayback}
+                  open={activePanel === 'playback'}
+                  onToggle={() => setActivePanel(panel => panel === 'playback' ? 'none' : 'playback')}
+                  onClose={closePlaybackMenu}
+                />
+              ) : <button
                 onClick={startAtReadingPosition}
                 disabled={pdfOriginalOpen && !canReflowPdf}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] enabled:active:scale-95 disabled:opacity-40 transition"
               >
                 <Headphones className="size-5" />
                 <span>{translate("听书")}</span>
-              </button>
+              </button>}
               <button
                 onClick={() => {
                   if (onOpenAgentDrawer) onOpenAgentDrawer({ bookId: book.id });
@@ -2702,7 +2803,7 @@ export function ReaderView({
       )}
 
       {/* Reader Drawers */}
-      <MotionPresence>{!leavingScreen && activePanel !== 'none' && <>
+      <MotionPresence>{!leavingScreen && activePanel !== 'none' && activePanel !== 'playback' && <>
       {activePanel === 'toc' && (
         <TocDrawer
           book={book}
@@ -2758,6 +2859,14 @@ export function ReaderView({
           toggleKey="a"
           onChange={updateReaderSettings}
           onClose={() => setActivePanel('none')}
+        />
+      )}
+
+      {activePanel === 'translation' && (
+        <ReaderTranslationPanel
+          translation={translation}
+          onClose={() => setActivePanel('none')}
+          onOpenAiSettings={() => { setActivePanel('none'); onOpenAiSettings(); }}
         />
       )}
 

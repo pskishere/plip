@@ -14,6 +14,7 @@ interface BlockRendererProps {
   isTtsActive: boolean;
   ttsActiveSentenceText?: string | null;
   isFlashing: boolean;
+  hasTranslation?: boolean;
   searchHighlight?: string;
   onClickAnnotation: (annotation: Annotation, anchorRect: DOMRect) => void;
   onOpenThought: (annotation: Annotation) => void;
@@ -132,6 +133,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
   isTtsActive,
   ttsActiveSentenceText,
   isFlashing,
+  hasTranslation = false,
   searchHighlight,
   onClickAnnotation,
   onOpenThought,
@@ -248,7 +250,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
 
   const extraStateClasses = isFlashing ? 'plip-flash-block' : '';
   const spacingStyle = {
-    marginBottom: `${settings.paragraphSpacing}em`,
+    marginBottom: `${hasTranslation ? 0.28 : settings.paragraphSpacing}em`,
     letterSpacing: `${settings.letterSpacing ?? 0.02}em`,
   };
 
@@ -272,6 +274,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
       <h2
         data-block-idx={blockIndex}
         data-plain-text={displayBlockText}
+        style={hasTranslation ? { marginBottom: '.28em' } : undefined}
         className={`${headingClass} ${extraStateClasses}`}
       >
         {renderSegments()}

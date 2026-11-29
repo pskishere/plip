@@ -27,6 +27,7 @@ import { isTauriApp } from '../native/tauriBridge';
 import { getEdgeVoiceById } from '../audio/edgeVoices';
 import { findSearchMatch, foldSearchText } from '../text/librarySearch';
 import { getLocalDateKey } from '../utils';
+import type { BookTranslationPreferences, ChapterTranslation, TranslationLanguage } from '../ai/bookTranslation';
 
 const DB_NAME = 'plip-db';
 const DB_VERSION = 2;
@@ -264,12 +265,14 @@ export async function deleteBook(bookId: string): Promise<void> {
 
   const db = await openDB();
   const tx = db.transaction(
-    [STORES.BOOKS, STORES.CHAPTERS, STORES.ANNOTATIONS, STORES.BOOKMARKS, STORES.AI_CHATS, STORES.ORIGINAL_PDFS],
+    [STORES.BOOKS, STORES.CHAPTERS, STORES.ANNOTATIONS, STORES.BOOKMARKS, STORES.AI_CHATS, STORES.ORIGINAL_PDFS, STORES.KV],
     'readwrite'
   );
   tx.objectStore(STORES.BOOKS).delete(bookId);
   tx.objectStore(STORES.AI_CHATS).delete(bookId);
   tx.objectStore(STORES.ORIGINAL_PDFS).delete(bookId);
+  const translationKey = bookTranslationPrefix(bookId);
+  tx.objectStore(STORES.KV).delete(IDBKeyRange.bound(translationKey, translationKey + '\uffff'));
 
   const deleteByIndex = (storeName: string) => {
     const store = tx.objectStore(storeName);
@@ -502,6 +505,26 @@ async function setKV<T>(key: string, value: T): Promise<void> {
   const tx = db.transaction(STORES.KV, 'readwrite');
   tx.objectStore(STORES.KV).put({ key, value });
   await txDone(tx);
+}
+
+function bookTranslationPrefix(bookId: string) {
+  return `book_translation_v1:${Array.from(bookId).length}:${bookId}:`;
+}
+
+export function getBookTranslationPreferences(bookId: string) {
+  return getKV<BookTranslationPreferences>(bookTranslationPrefix(bookId) + 'preferences');
+}
+
+export function saveBookTranslationPreferences(bookId: string, preferences: BookTranslationPreferences) {
+  return setKV(bookTranslationPrefix(bookId) + 'preferences', preferences);
+}
+
+export function getChapterTranslation(bookId: string, chapterIndex: number, language: TranslationLanguage) {
+  return getKV<ChapterTranslation>(bookTranslationPrefix(bookId) + language + ':' + chapterIndex);
+}
+
+export function saveChapterTranslation(bookId: string, chapterIndex: number, language: TranslationLanguage, translation: ChapterTranslation) {
+  return setKV(bookTranslationPrefix(bookId) + language + ':' + chapterIndex, translation);
 }
 
 export async function getReaderSettings(): Promise<ReaderSettings> {

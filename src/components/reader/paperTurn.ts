@@ -223,41 +223,77 @@ interface Sheet {
 const sheets = new WeakMap<HTMLElement, Sheet>();
 const fastTurnUntil = new WeakMap<HTMLElement, number>();
 
+interface MobileSheet {
+  mask: HTMLElement;
+  face: HTMLElement;
+  fold: HTMLElement;
+  angle: number;
+  normalX: number;
+  normalY: number;
+  extent: number;
+}
+
+const mobileSheets = new WeakMap<HTMLElement, MobileSheet>();
+
+function mobileCrease(sheet: MobileSheet, distance: number) {
+  return `translate3d(${sheet.normalX * distance}px,${sheet.normalY * distance}px,0) rotate(${sheet.angle}rad)`;
+}
+
+function mobileFace(sheet: MobileSheet, distance: number) {
+  return `translate3d(${-distance}px,0,0) rotate(${-sheet.angle}rad)`;
+}
+
 function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Direction, clientY?: number) {
-  const bounds = viewport.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return;
-  const { layout } = pageFace(viewport, 'full', true);
+  const { top, width, height } = viewport.getBoundingClientRect();
+  if (!width || !height) return;
+  const { layout: face } = pageFace(viewport, 'full', true);
   const stage = layer('plip-mobile-paper-turn');
-  stage.dataset.direction = dir;
-  stage.dataset.corner = clientY !== undefined && clientY < (bounds.top + bounds.bottom) / 2 ? 'top' : 'bottom';
+  const mask = layer('plip-mobile-paper-mask');
   const fold = layer('plip-mobile-paper-fold');
-  stage.append(layout, fold);
+  const corner = clientY !== undefined && clientY < top + height / 2 ? 'top' : 'bottom';
+  const tilt = Math.atan(width * 0.44 / height);
+  const normalX = Math.cos(tilt) * (dir === 'next' ? 1 : -1);
+  const normalY = Math.sin(tilt) * (corner === 'bottom' ? 1 : -1);
+  const angle = Math.atan2(normalY, normalX);
+  const extent = Math.ceil((width * Math.abs(normalX) + height * Math.abs(normalY)) / 2) + 2;
+  const halfHeight = Math.ceil((width * Math.abs(normalY) + height * Math.abs(normalX)) / 2) + 2;
+  const foldWidth = Math.min(38, Math.max(22, width * 0.085));
+  const sheet = { mask, face, fold, angle, normalX, normalY, extent };
+
+  // Move a straight crease across the corner. The inverse transform keeps the
+  // outgoing text and illustrations stationary without repainting polygon clips.
+  const crease = mobileCrease(sheet, extent);
+  Object.assign(mask.style, {
+    left: `${width / 2 - 2 * extent}px`, top: `${height / 2 - halfHeight}px`,
+    width: `${2 * extent}px`, height: `${2 * halfHeight}px`, transform: crease,
+  });
+  Object.assign(face.style, {
+    left: `${2 * extent - width / 2}px`, top: `${halfHeight - height / 2}px`,
+    width: `${width}px`, height: `${height}px`, transform: mobileFace(sheet, extent),
+  });
+  Object.assign(fold.style, {
+    left: `${width / 2 - foldWidth}px`, top: `${height / 2 - halfHeight}px`,
+    width: `${foldWidth}px`, height: `${2 * halfHeight}px`, transform: crease,
+  });
+  mask.append(face);
+  stage.append(mask, fold);
+  mobileSheets.set(stage, sheet);
   host.replaceChildren(stage);
 }
 
 function finishMobilePaperTurn(stage: HTMLElement) {
-  const [face, fold] = Array.from(stage.children);
-  const point = ([x, y]: number[]) => `${stage.dataset.direction === 'next' ? x : 100 - x}% ${stage.dataset.corner === 'bottom' ? y : 100 - y}%`;
-  const cut = (sum: number): number[][] => [
-    [Math.min(100, sum), Math.max(0, sum - 100)],
-    [Math.max(0, sum - 100), Math.min(100, sum)],
-  ];
-  const polygon = (points: number[][]) => `polygon(${points.map(point).join(',')})`;
-  const offsets = [0, 0.5, 1];
-  const edge = [200, 100, 0];
-  const timing: KeyframeAnimationOptions = { duration: 255, easing: 'cubic-bezier(0.25, 0.65, 0.32, 1)', fill: 'both' };
-  const animations = [
-    face.animate(edge.map((sum, i) => ({
-      offset: offsets[i],
-      clipPath: polygon([[0, 0], [Math.min(100, sum), 0], ...cut(sum), [0, Math.min(100, sum)]]),
-    })), timing),
-    fold.animate(edge.map((sum, i) => ({
-      offset: offsets[i],
-      clipPath: polygon([...cut(sum), ...cut(Math.max(0, sum - 12)).reverse()]),
-      opacity: i === 1 ? 1 : 0,
-    })), timing),
-  ];
-  void Promise.allSettled(animations.map(animation => animation.finished)).then(() => stage.remove());
+  const sheet = mobileSheets.get(stage);
+  if (!sheet) return;
+  const { mask, face, fold, extent } = sheet;
+  const distances = [extent, -extent];
+  const timing: KeyframeAnimationOptions = { duration: 230, easing: 'cubic-bezier(.23,.68,.3,1)', fill: 'both' };
+  const crease = distances.map(distance => ({ transform: mobileCrease(sheet, distance) }));
+  const sweep = mask.animate(crease, timing);
+  face.animate(distances.map(distance => ({ transform: mobileFace(sheet, distance) })), timing);
+  fold.animate(crease, timing);
+  fold.animate([{ opacity: 0 }, { opacity: 0.95, offset: 0.22 }, { opacity: 0.55, offset: 0.76 }, { opacity: 0 }],
+    { duration: timing.duration });
+  void sweep.finished.then(() => stage.remove(), () => stage.remove());
 }
 
 export function beginPaperTurn(
@@ -265,6 +301,13 @@ export function beginPaperTurn(
 ) {
   const current = host.firstElementChild as HTMLElement | null;
   const now = performance.now();
+  if (mobile && !dual) {
+    current?.remove();
+    if (now < (fastTurnUntil.get(host) ?? 0)) return;
+    fastTurnUntil.set(host, now + 80);
+    beginMobilePaperTurn(host, viewport, dir, clientY);
+    return;
+  }
   if (current || now < (fastTurnUntil.get(host) ?? 0)) {
     // Keep navigation immediate under key repeat. Release the visible sheet from
     // its current pose once, instead of restarting the curl from a flat page.
@@ -274,10 +317,6 @@ export function beginPaperTurn(
       const fade = current.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, fill: 'forwards' });
       fade.onfinish = () => current.remove();
     }
-    return;
-  }
-  if (mobile && !dual) {
-    beginMobilePaperTurn(host, viewport, dir, clientY);
     return;
   }
   const source = paperContentBounds(viewport);

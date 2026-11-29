@@ -2,6 +2,17 @@
 type CountedMessage = readonly [parameter: string, one: string, other: string];
 
 export const english = {
+  "整本翻译": "Book Translation",
+  "翻译": "Translate",
+  "目标语言": "Target language",
+  "显示段落译文": "Show paragraph translations",
+  "原文会发送到当前 AI 接口，译文保存在本机。": "Text is sent to the configured AI endpoint. Translations are stored on this device.",
+  "翻译进度": "Translation progress",
+  "已翻译 {completed}/{total} 章": "Translated {completed}/{total} chapters",
+  "翻译中断。请检查 AI 设置后继续，已完成的章节会保留。": "Translation stopped. Check your AI settings and resume. Completed chapters are kept.",
+  "暂停翻译": "Pause translation",
+  "继续翻译": "Resume translation",
+  "翻译全书": "Translate whole book",
   "PDF 原文件": "PDF Original",
   "切换到 PDF 原文件": "Switch to the original PDF",
   "阅读版": "Reading view",
