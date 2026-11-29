@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "macOS": {
+      "files": {
+        "Resources/en.lproj/InfoPlist.strings": "locales/macos/en.lproj/InfoPlist.strings",
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "locales/macos/zh-Hans.lproj/InfoPlist.strings",
+        "Resources/zh-Hant.lproj/InfoPlist.strings": "locales/macos/zh-Hant.lproj/InfoPlist.strings",
+        "Resources/ja.lproj/InfoPlist.strings": "locales/macos/ja.lproj/InfoPlist.strings"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGOUI2NEIyNTY3OEI1MzgKUldRNHRYaFdzbVNiejlUUmFxV3NYQWwycERWVEdhdDBNYVlNbEtlemFRcDNCdnlmSlh3a2VxNVMK",
+      "endpoints": [
+        "https://github.com/pskishere/plip/releases/latest/download/plip.json"
+      ]
+    }
+  }
+}

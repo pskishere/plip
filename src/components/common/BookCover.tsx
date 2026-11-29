@@ -1,0 +1,93 @@
+import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
+import type { BookMeta } from '../../types/book';
+import { getCoverPalette } from '../../lib/parsers/coverGenerator';
+
+interface BookCoverProps {
+  book: Pick<BookMeta, 'title' | 'author' | 'format' | 'coverDataUrl' | 'coverTheme'>;
+  size?: 'sm' | 'md' | 'lg';
+  className?: string;
+}
+
+export function BookCover({ book, size = 'md', className = '' }: BookCoverProps) {
+  const palette = getCoverPalette(book.coverTheme);
+
+  const sizeClasses =
+    size === 'sm'
+      ? 'w-11 h-[60px] text-[9px]'
+      : size === 'lg'
+      ? 'w-32 h-[176px] text-sm'
+      : 'w-full aspect-[3/4.15]';
+
+  if (book.coverDataUrl) {
+    return (
+      <div className={`plip-book-cover bg-[var(--plip-surface-muted)] ${sizeClasses} ${className}`}>
+        <img
+          src={book.coverDataUrl}
+          alt={book.title}
+          className="h-full w-full object-cover select-none"
+          loading="lazy"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`plip-book-cover select-none flex flex-col justify-between ${sizeClasses} ${className}`}
+      style={{ background: palette.bg, color: palette.text }}
+    >
+      {/* Subtle geometric editorial accent */}
+      <div
+        className="pointer-events-none absolute top-0 right-0 h-24 w-24 rounded-full blur-2xl opacity-25"
+        style={{ background: palette.accent }}
+      />
+      <div
+        className="pointer-events-none absolute left-3 top-0 bottom-0 w-px"
+        style={{ background: palette.stripe }}
+      />
+
+      {size === 'sm' ? (
+        <div className="relative z-[1] flex h-full flex-col justify-between p-1.5 pl-2.5">
+          <div className="line-clamp-3 font-serif font-semibold leading-tight tracking-tight text-[9px]">
+            {book.title}
+          </div>
+          <div className="text-[7px] uppercase opacity-70">{book.format}</div>
+        </div>
+      ) : (
+        <div className="relative z-[1] flex h-full flex-col justify-between p-4 pl-5">
+          <div className="flex items-center justify-between">
+            <span
+              className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
+              style={{
+                background: palette.stripe,
+                color: palette.text,
+              }}
+            >
+              {book.format}
+            </span>
+            <span className="h-1.5 w-1.5 rounded-full opacity-60" style={{ background: palette.accent }} />
+          </div>
+
+          <div className="my-auto py-2">
+            <div
+              className="mb-2.5 h-[2px] w-6 rounded-full opacity-70"
+              style={{ background: palette.accent }}
+            />
+            <h3 className="plip-font-serif line-clamp-3 text-[15px] sm:text-[16px] font-bold leading-snug tracking-wide">
+              {book.title}
+            </h3>
+          </div>
+
+          <div className="pt-2 border-t" style={{ borderColor: palette.stripe }}>
+            <p
+              className="truncate text-[11px] font-medium"
+              style={{ color: palette.subtext }}
+            >
+              {formatBookAuthor(book.author)}
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,822 @@
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::Manager;
+
+pub struct DbState(pub Mutex<Connection>);
+const DB_FILE: &str = "plip.db";
+
+pub fn init_db(app_dir: PathBuf) -> Result<Connection, String> {
+    std::fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create app dir: {e}"))?;
+    let db_path = app_dir.join(DB_FILE);
+    let conn = Connection::open(db_path).map_err(|e| format!("Failed to open SQLite DB: {e}"))?;
+
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS books (
+            id TEXT PRIMARY KEY,
+            updated_at INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS chapters (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL,
+            chapter_index INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chapters_book ON chapters(book_id, chapter_index);
+
+        CREATE TABLE IF NOT EXISTS original_pdfs (
+            book_id TEXT PRIMARY KEY,
+            data BLOB NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS annotations (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id);
+
+        CREATE TABLE IF NOT EXISTS bookmarks (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id);
+
+        CREATE TABLE IF NOT EXISTS ai_chats (
+            book_id TEXT PRIMARY KEY,
+            data TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS kv (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rag_chunks (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL,
+            book_title TEXT NOT NULL,
+            chapter_index INTEGER NOT NULL,
+            chapter_title TEXT NOT NULL,
+            block_start INTEGER NOT NULL,
+            block_end INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            tokens_json TEXT NOT NULL,
+            char_count INTEGER NOT NULL,
+            embedding BLOB,
+            embedding_model TEXT,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rag_chunks_book ON rag_chunks(book_id);
+        ",
+    )
+    .map_err(|e| format!("Failed to initialize DB schema: {e}"))?;
+
+    Ok(conn)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookImportMetadata {
+    updated_at: i64,
+    json: String,
+}
+
+#[tauri::command]
+pub fn db_save_book_with_chapters(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+    metadata: Option<BookImportMetadata>,
+    chapters: Vec<(String, i64, String)>,
+) -> Result<(), String> {
+    let mut conn = state.0.lock().map_err(|e| e.to_string())?;
+    save_book_batch(&mut conn, &book_id, metadata.as_ref(), &chapters).map_err(|e| e.to_string())
+}
+
+fn save_book_batch(
+    conn: &mut Connection,
+    book_id: &str,
+    metadata: Option<&BookImportMetadata>,
+    chapters: &[(String, i64, String)],
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    if let Some(metadata) = metadata {
+        tx.execute(
+            "INSERT INTO books (id, updated_at, data) VALUES (?1, ?2, ?3)",
+            params![book_id, metadata.updated_at, metadata.json],
+        )?;
+    } else {
+        tx.query_row("SELECT 1 FROM books WHERE id = ?1", [book_id], |_| Ok(()))?;
+    }
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO chapters (id, book_id, chapter_index, data) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (id, index, json) in chapters {
+            stmt.execute(params![id, book_id, index, json])?;
+        }
+    }
+    tx.commit()
+}
+
+#[tauri::command]
+pub fn db_get_all_books(state: tauri::State<'_, DbState>) -> Result<Vec<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT data FROM books ORDER BY updated_at DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn db_update_book(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+    patch_json: String,
+    reading_seconds_delta: i64,
+    minimum_progress_percent: Option<f64>,
+) -> Result<Option<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    update_book(
+        &conn,
+        &book_id,
+        &patch_json,
+        reading_seconds_delta,
+        minimum_progress_percent,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn update_book(
+    conn: &Connection,
+    book_id: &str,
+    patch_json: &str,
+    reading_seconds_delta: i64,
+    minimum_progress_percent: Option<f64>,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "UPDATE books
+         SET data = json_patch(
+             json_patch(data, ?2),
+             json_patch(
+                 CASE WHEN ?3 = 0 THEN '{}' ELSE
+                     json_object('readingSeconds', COALESCE(json_extract(data, '$.readingSeconds'), 0) + ?3)
+                 END,
+                 CASE WHEN ?4 IS NULL THEN '{}' ELSE
+                     json_object('progress', json_object(
+                         'percent', MAX(COALESCE(json_extract(data, '$.progress.percent'), 0), ?4)
+                     ))
+                 END
+             )
+         ),
+         updated_at = MAX(updated_at, COALESCE(json_extract(?2, '$.lastReadAt'), updated_at))
+         WHERE id = ?1
+         RETURNING data",
+        params![book_id, patch_json, reading_seconds_delta, minimum_progress_percent],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+#[tauri::command]
+pub fn db_delete_book(state: tauri::State<'_, DbState>, book_id: String) -> Result<(), String> {
+    let mut conn = state.0.lock().map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    delete_book(&tx, &book_id).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn delete_book(tx: &rusqlite::Transaction<'_>, book_id: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM books WHERE id = ?1", params![book_id])?;
+    tx.execute("DELETE FROM chapters WHERE book_id = ?1", params![book_id])?;
+    tx.execute("DELETE FROM original_pdfs WHERE book_id = ?1", params![book_id])?;
+    tx.execute("DELETE FROM annotations WHERE book_id = ?1", params![book_id])?;
+    tx.execute("DELETE FROM bookmarks WHERE book_id = ?1", params![book_id])?;
+    tx.execute("DELETE FROM ai_chats WHERE book_id = ?1", params![book_id])?;
+    tx.execute("DELETE FROM rag_chunks WHERE book_id = ?1", params![book_id])?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_save_original_pdf(
+    state: tauri::State<'_, DbState>,
+    request: Request<'_>,
+) -> Result<(), String> {
+    use serde::Deserialize;
+    use std::borrow::Cow;
+
+    let book_id = request
+        .headers()
+        .get("x-plip-book-id")
+        .and_then(|header| header.to_str().ok())
+        .ok_or_else(|| "无法打开 PDF 原文件。".to_owned())?;
+    let pdf = match request.body() {
+        InvokeBody::Raw(bytes) => Cow::Borrowed(bytes.as_slice()),
+        // Android's postMessage bridge serializes the ArrayBuffer as a JSON array.
+        InvokeBody::Json(value) => Cow::Owned(
+            Vec::<u8>::deserialize(value).map_err(|_| "无法打开 PDF 原文件。")?,
+        ),
+    };
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let changed = conn
+        .execute(
+            "INSERT OR REPLACE INTO original_pdfs (book_id, data)
+             SELECT id, ?2 FROM books WHERE id = ?1 AND json_extract(data, '$.format') = 'pdf'",
+            params![book_id, pdf.as_ref()],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("无法打开 PDF 原文件。".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_get_original_pdf(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+) -> Result<Response, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let pdf: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT data FROM original_pdfs WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(Response::new(pdf.unwrap_or_default()))
+}
+
+#[tauri::command]
+pub fn db_get_chapters_for_book(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+) -> Result<Vec<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![book_id], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn db_get_chapter(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+    chapter_index: usize,
+) -> Result<Option<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT data FROM chapters WHERE book_id = ?1 AND chapter_index = ?2",
+        params![book_id, chapter_index],
+        |row| row.get(0),
+    ).optional().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn db_get_annotations(
+    state: tauri::State<'_, DbState>,
+    book_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    if let Some(bid) = book_id {
+        let mut stmt = conn
+            .prepare("SELECT data FROM annotations WHERE book_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![bid], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare("SELECT data FROM annotations")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn db_save_annotation(
+    state: tauri::State<'_, DbState>,
+    id: String,
+    book_id: String,
+    data_json: String,
+) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO annotations (id, book_id, data) VALUES (?1, ?2, ?3)",
+        params![id, book_id, data_json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_delete_annotation(state: tauri::State<'_, DbState>, id: String) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM annotations WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_get_bookmarks(
+    state: tauri::State<'_, DbState>,
+    book_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    if let Some(bid) = book_id {
+        let mut stmt = conn
+            .prepare("SELECT data FROM bookmarks WHERE book_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![bid], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare("SELECT data FROM bookmarks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn db_save_bookmark(
+    state: tauri::State<'_, DbState>,
+    id: String,
+    book_id: String,
+    data_json: String,
+) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO bookmarks (id, book_id, data) VALUES (?1, ?2, ?3)",
+        params![id, book_id, data_json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_delete_bookmark(state: tauri::State<'_, DbState>, id: String) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM bookmarks WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_get_ai_chat(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+) -> Result<Option<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT data FROM ai_chats WHERE book_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(params![book_id]).map_err(|e| e.to_string())?;
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        return Ok(Some(row.get::<_, String>(0).map_err(|e| e.to_string())?));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub fn db_save_ai_chat(
+    state: tauri::State<'_, DbState>,
+    book_id: String,
+    data_json: String,
+) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO ai_chats (book_id, data) VALUES (?1, ?2)",
+        params![book_id, data_json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn db_get_kv(state: tauri::State<'_, DbState>, key: String) -> Result<Option<String>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT value FROM kv WHERE key = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(params![key]).map_err(|e| e.to_string())?;
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        return Ok(Some(row.get::<_, String>(0).map_err(|e| e.to_string())?));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub fn db_set_kv(
+    state: tauri::State<'_, DbState>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+        params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct DailyReading {
+    pub date: String,
+    pub seconds: u64,
+}
+
+pub fn valid_reading_date(date: &str) -> bool {
+    date.len() == 10 && date.bytes().enumerate().all(|(i, byte)| match i {
+        4 | 7 => byte == b'-',
+        _ => byte.is_ascii_digit(),
+    })
+}
+
+#[tauri::command]
+pub fn db_add_reading_seconds(
+    state: tauri::State<'_, DbState>,
+    key: String,
+    date: String,
+    seconds: u64,
+) -> Result<Vec<DailyReading>, String> {
+    let valid_key = key.strip_prefix("daily_stats:apple:")
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    if !valid_key || !valid_reading_date(&date) {
+        return Err("Invalid reading statistics entry".into());
+    }
+    let mut conn = state.0.lock().map_err(|error| error.to_string())?;
+    let tx = conn.transaction().map_err(|error| error.to_string())?;
+    let value: Option<String> = tx.query_row("SELECT value FROM kv WHERE key = ?1", [&key], |row| row.get(0))
+        .optional().map_err(|error| error.to_string())?;
+    let mut days: Vec<DailyReading> = value.as_deref().map(serde_json::from_str)
+        .transpose().map_err(|error| error.to_string())?.unwrap_or_default();
+    if let Some(day) = days.iter_mut().find(|day| day.date == date) {
+        day.seconds = day.seconds.saturating_add(seconds);
+    } else {
+        days.push(DailyReading { date, seconds });
+    }
+    let value = serde_json::to_string(&days).map_err(|error| error.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)", params![key, value])
+        .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(days)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSearchHit {
+    pub book_id: String,
+    pub chapter_index: i64,
+    pub chapter_title: String,
+    pub block_index: usize,
+    pub text_offset: usize,
+    pub snippet: String,
+}
+
+#[tauri::command]
+pub async fn db_search_all_chapters(
+    app: tauri::AppHandle,
+    query: String,
+    limit: Option<usize>,
+    book_ids: Option<Vec<String>>,
+) -> Result<Vec<GlobalSearchHit>, String> {
+    let q = fold_search_text(query.trim());
+    let max_hits = limit.unwrap_or(80).min(200);
+    if q.is_empty() || max_hits == 0 || book_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join(DB_FILE);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        search_chapters(&tx, &q, max_hits, book_ids).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn fold_search_text(text: &str) -> String {
+    let folded = text.to_lowercase();
+    if folded.contains('ς') {
+        folded.replace('ς', "σ")
+    } else {
+        folded
+    }
+}
+
+fn find_search_match(text: &str, folded_query: &str) -> Option<(usize, String)> {
+    let match_start = fold_search_text(text).find(folded_query)?;
+    let match_end = match_start + folded_query.len();
+    // Locate the original characters even when lowercasing expands a character such as İ.
+    let characters: Vec<char> = text.chars().collect();
+    let mut folded_offset = 0;
+    let mut start_character: usize = 0;
+    let mut end_character = 0;
+    while end_character < characters.len() && folded_offset < match_end {
+        folded_offset += characters[end_character]
+            .to_lowercase()
+            .map(char::len_utf8)
+            .sum::<usize>();
+        end_character += 1;
+        if folded_offset <= match_start {
+            start_character = end_character;
+        }
+    }
+
+    let start = start_character.saturating_sub(24);
+    let end = (end_character + 48).min(characters.len());
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push('…');
+    }
+    snippet.extend(&characters[start..end]);
+    if end < characters.len() {
+        snippet.push('…');
+    }
+    let text_offset = characters[..start_character]
+        .iter()
+        .map(|character| character.len_utf16())
+        .sum();
+    Some((text_offset, snippet))
+}
+
+fn search_chapters(
+    conn: &Connection,
+    folded_query: &str,
+    max_hits: usize,
+    book_ids: Option<Vec<String>>,
+) -> rusqlite::Result<Vec<GlobalSearchHit>> {
+    let ids = match book_ids {
+        Some(ids) => ids,
+        None => {
+            let mut stmt = conn.prepare("SELECT id FROM books ORDER BY updated_at DESC, id")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    let mut stmt = conn.prepare(
+        "SELECT chapter_index,
+                CASE WHEN json_valid(chapters.data) THEN
+                    CASE WHEN json_type(chapters.data, '$.title') = 'text'
+                         THEN json_extract(chapters.data, '$.title') END
+                END,
+                blocks.key,
+                CASE blocks.type WHEN 'object' THEN
+                    CASE WHEN json_type(blocks.value, '$.text') = 'text'
+                         THEN json_extract(blocks.value, '$.text') END
+                END
+         FROM chapters
+         JOIN json_each(CASE WHEN json_valid(chapters.data) THEN chapters.data ELSE '{}' END, '$.blocks') AS blocks
+         WHERE book_id = ?1 AND typeof(blocks.key) = 'integer'
+         ORDER BY chapter_index, blocks.key",
+    )?;
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    for book_id in &ids {
+        if !seen.insert(book_id) {
+            continue;
+        }
+        let mut rows = stmt.query([book_id])?;
+        while let Some(row) = rows.next()? {
+            let Some(text) = row.get::<_, Option<String>>(3)? else {
+                continue;
+            };
+            let Some((text_offset, snippet)) = find_search_match(&text, folded_query) else {
+                continue;
+            };
+            hits.push(GlobalSearchHit {
+                book_id: book_id.clone(),
+                chapter_index: row.get(0)?,
+                chapter_title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                block_index: row.get(2)?,
+                text_offset,
+                snippet,
+            });
+            if hits.len() >= max_hits {
+                return Ok(hits);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn full_text_search_matches_literal_decoded_text_and_respects_book_order(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let conn = init_db(directory.path().to_path_buf())?;
+        let text = r#"😀İ Vale "ÉCHO" \ _% et ΟΣ"#;
+        let chapter = json!({
+            "title": "Chapter",
+            "blocks": [
+                {"type": "image", "src": text},
+                "legacy block",
+                {"type": "paragraph", "text": "Vale ÉCHO et ΟΣ"},
+                {"type": "paragraph", "text": text}
+            ]
+        });
+        for id in ["a", "b", "private"] {
+            conn.execute(
+                "INSERT INTO chapters VALUES (?1, ?2, 2, ?3)",
+                params![format!("{id}:2"), id, chapter.to_string()],
+            )?;
+        }
+        conn.execute("INSERT INTO chapters VALUES ('b:1', 'b', 1, 'invalid')", [])?;
+        let conn = Connection::open_with_flags(
+            directory.path().join(DB_FILE),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let scope = Some(vec!["b".into(), "a".into(), "b".into()]);
+        let query = fold_search_text(r#""écho" \ _%"#);
+        let hits = search_chapters(&conn, &query, 80, scope.clone())?;
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.book_id.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert!(hits.iter().all(|hit| {
+            hit.chapter_index == 2
+                && hit.block_index == 3
+                && hit.text_offset == 9
+                && hit.snippet == text
+        }));
+        assert_eq!(serde_json::to_value(&hits[0])?["textOffset"], 9);
+        assert_eq!(search_chapters(&conn, &query, 1, scope.clone())?.len(), 1);
+        assert_eq!(
+            search_chapters(&conn, &fold_search_text("οσ"), 80, scope)?.len(),
+            4
+        );
+        assert!(search_chapters(&conn, &query, 80, Some(vec![]))?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn full_text_snippets_preserve_character_boundaries_after_lowercasing() {
+        let prefix = "😀".repeat(10) + &"İ".repeat(30);
+        let text = format!("{prefix}\"ÉCHO\"{}", "🙂".repeat(60));
+        let expected = format!("…{}\"ÉCHO\"{}…", "İ".repeat(24), "🙂".repeat(48));
+        assert_eq!(
+            find_search_match(&text, &fold_search_text("\"écho\"")),
+            Some((50, expected))
+        );
+    }
+
+    #[test]
+    fn import_continuations_keep_book_metadata_and_require_the_book(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut conn = init_db(directory.path().to_path_buf())?;
+        let metadata = BookImportMetadata {
+            updated_at: 10,
+            json: r#"{"title":"Original"}"#.into(),
+        };
+        let first = [("book:0".into(), 0, "{}".into())];
+        let second = [("book:1".into(), 1, "{}".into())];
+        save_book_batch(&mut conn, "book", Some(&metadata), &first)?;
+        update_book(&conn, "book", r#"{"title":"Edited"}"#, 0, None)?;
+        save_book_batch(&mut conn, "book", None, &second)?;
+        assert!(save_book_batch(&mut conn, "book", Some(&metadata), &[]).is_err());
+
+        let title: String = conn.query_row(
+            "SELECT json_extract(data, '$.title') FROM books WHERE id = 'book'",
+            [],
+            |row| row.get(0),
+        )?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM chapters", [], |row| row.get(0))?;
+        assert_eq!(title, "Edited");
+        assert_eq!(count, 2);
+
+        let tx = conn.transaction()?;
+        delete_book(&tx, "book")?;
+        tx.commit()?;
+        assert!(save_book_batch(&mut conn, "book", None, &second).is_err());
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM chapters", [], |row| row.get(0))?;
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn book_updates_preserve_metadata_and_accumulate_reading_time(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let conn = init_db(directory.path().to_path_buf())?;
+        let initial = json!({
+            "id": "book",
+            "title": "Original title",
+            "coverDataUrl": "old cover",
+            "lastReadAt": 10,
+            "progress": { "chapterIndex": 1, "blockIndex": 5, "pageIndex": 3, "percent": 35 },
+        });
+        conn.execute(
+            "INSERT INTO books VALUES ('book', 10, ?1)",
+            [initial.to_string()],
+        )?;
+        update_book(
+            &conn,
+            "book",
+            r#"{"title":"New title","coverDataUrl":null,"isPrivate":true}"#,
+            0,
+            None,
+        )?;
+        update_book(&conn, "book", r#"{"lastReadAt":20}"#, 15, None)?;
+        update_book(
+            &conn,
+            "book",
+            r#"{"lastReadAt":30,"progress":{"chapterIndex":2,"blockIndex":1,"pageIndex":null}}"#,
+            15,
+            Some(45.0),
+        )?;
+        let stored = update_book(
+            &conn,
+            "book",
+            r#"{"progress":{"blockIndex":2}}"#,
+            0,
+            Some(20.0),
+        )?
+        .expect("updated book");
+        let book: Value = serde_json::from_str(&stored)?;
+        assert_eq!(
+            book,
+            json!({
+                "id": "book",
+                "title": "New title",
+                "isPrivate": true,
+                "lastReadAt": 30,
+                "readingSeconds": 30,
+                "progress": { "chapterIndex": 2, "blockIndex": 2, "percent": 45.0 },
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn book_update_cannot_restore_deleted_book() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut conn = init_db(directory.path().to_path_buf())?;
+        conn.execute("INSERT INTO books VALUES ('book', 10, '{}')", [])?;
+        let tx = conn.transaction()?;
+        delete_book(&tx, "book")?;
+        tx.commit()?;
+        assert!(update_book(&conn, "book", r#"{"lastReadAt":20}"#, 15, None)?.is_none());
+        Ok(())
+    }
+}

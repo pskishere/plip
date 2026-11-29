@@ -1,0 +1,443 @@
+import { MotionPresence } from '../common/MotionPresence';
+import { formatDate, localizeLabel, translate } from '../../lib/i18n';
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  BookOpen,
+  Download,
+  Highlighter,
+  Pencil,
+  Search,
+  Trash2,
+  X,
+} from '../icons/IconfontIcons';
+import type { Annotation, BookMeta, HighlightColor } from '../../types/book';
+import { BookCover } from '../common/BookCover';
+import { HIGHLIGHT_COLORS } from '../reader/SelectionToolbar';
+import { ThoughtDrawer } from '../reader/ThoughtDrawer';
+
+export interface NotesFilters {
+  bookId: string;
+  color: HighlightColor | 'all';
+  kind: 'all' | 'thoughts' | 'highlights';
+  query: string;
+}
+
+export const DEFAULT_NOTES_FILTERS: NotesFilters = { bookId: 'all', color: 'all', kind: 'all', query: '' };
+
+interface NotesCenterViewProps {
+  books: BookMeta[];
+  annotations: Annotation[];
+  filters: NotesFilters;
+  onFiltersChange: Dispatch<SetStateAction<NotesFilters>>;
+  onOpenBookAt: (book: BookMeta, annotation: Annotation) => void;
+  onAskAiAboutNote: (book: BookMeta, annotation: Annotation) => void;
+  onUpdateAnnotation: (updated: Annotation) => Promise<void>;
+  onDeleteAnnotation: (id: string) => Promise<void>;
+  onExportBookNotes: (book: BookMeta) => void;
+}
+
+function formatShortDate(ts: number): string {
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return '';
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear()) {
+    return formatDate(d, { month: "short", day: "numeric" });
+  }
+  return formatDate(d);
+}
+
+export function NotesCenterView({
+  books,
+  annotations,
+  filters,
+  onFiltersChange,
+  onOpenBookAt,
+  onAskAiAboutNote,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onExportBookNotes,
+}: NotesCenterViewProps) {
+  const { bookId: selectedBookId, color: colorFilter, kind, query } = filters;
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const bookMap = useMemo(() => new Map(books.map((b) => [b.id, b])), [books]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return annotations.filter((a) => {
+      if (selectedBookId !== 'all' && a.bookId !== selectedBookId) return false;
+      if (colorFilter !== 'all' && a.color !== colorFilter) return false;
+      if (kind === 'thoughts' && a.thoughts.length === 0) return false;
+      if (kind === 'highlights' && a.thoughts.length > 0) return false;
+      if (!q) return true;
+      return (
+        a.quote.toLowerCase().includes(q) ||
+        a.thoughts.some((t) => t.content.toLowerCase().includes(q)) ||
+        (bookMap.get(a.bookId)?.title.toLowerCase().includes(q) ?? false) ||
+        a.chapterTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [annotations, selectedBookId, colorFilter, kind, query, bookMap]);
+
+  const editingNote = useMemo(
+    () => annotations.find((a) => a.id === editingNoteId) ?? null,
+    [annotations, editingNoteId]
+  );
+
+  const bookNoteCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of annotations) {
+      counts.set(note.bookId, (counts.get(note.bookId) ?? 0) + 1);
+    }
+    return counts;
+  }, [annotations]);
+
+  const booksWithNotes = useMemo(
+    () => books.filter((book) => bookNoteCounts.has(book.id)),
+    [books, bookNoteCounts]
+  );
+
+  const selectedBook = bookMap.get(selectedBookId);
+  const editingBook = editingNote ? bookMap.get(editingNote.bookId) : undefined;
+  const hasFilters = Boolean(query.trim()) || selectedBookId !== 'all' || colorFilter !== 'all' || kind !== 'all';
+
+  function patchFilters(patch: Partial<NotesFilters>) {
+    onFiltersChange((current) => ({ ...current, ...patch }));
+  }
+
+  return (
+    <section
+      aria-labelledby="notes-center-title"
+      className="flex h-full min-w-0 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]"
+    >
+      {/* Unified Compact Header */}
+      <header
+        data-tauri-drag-region
+        className="plip-page-gutter shrink-0 border-b border-[var(--plip-border)]/75 bg-[var(--plip-surface)]/92 pt-2.5 pb-3 @[520px]/page:pt-3.5 @[820px]/page:pt-4 backdrop-blur-md"
+      >
+        <div className="flex flex-col gap-2.5">
+          <div className={`flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between ${annotations.length ? '' : 'page-desktop:hidden'}`}>
+            <label className="relative flex min-w-0 flex-1 page-desktop:max-w-sm items-center">
+              <Search className="pointer-events-none absolute left-3 size-3.5 text-[var(--plip-ink-muted)]" />
+              <input
+                aria-label={translate("搜索笔记")}
+                type="search"
+                value={query}
+                onChange={(event) => patchFilters({ query: event.target.value })}
+                placeholder={translate("搜索划线、想法或书名…")}
+                className="h-8.5 w-full rounded-full @[640px]/page:rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/90 pl-8.5 pr-8 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] transition focus:border-[var(--plip-accent)]/45 focus:bg-[var(--plip-surface)] outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => patchFilters({ query: '' })}
+                  aria-label={translate("清空搜索")}
+                  className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer"
+                >
+                  <X className="size-4" />
+                </button>
+              )}
+            </label>
+
+            {annotations.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <div role="group" aria-label={translate("按笔记类型筛选")} className="flex items-center gap-0.5 rounded-lg bg-[var(--plip-surface-muted)] p-0.5">
+                  {([
+                    { id: 'all', label: '全部' },
+                    { id: 'thoughts', label: '含想法' },
+                    { id: 'highlights', label: '仅划线' },
+                  ] as const).map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={kind === id}
+                      onClick={() => patchFilters({ kind: id })}
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition cursor-pointer ${
+                        kind === id
+                          ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-2xs'
+                          : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'
+                      }`}
+                    >
+                      {translate(label)}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  role="group"
+                  aria-label={translate("按标注颜色筛选")}
+                  className="flex shrink-0 items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={colorFilter === 'all'}
+                    onClick={() => patchFilters({ color: 'all' })}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                      colorFilter === 'all'
+                        ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-semibold'
+                        : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'
+                    }`}
+                  >
+                    {translate("全色")}
+                  </button>
+                  {HIGHLIGHT_COLORS.map((color) => {
+                    const active = colorFilter === color.id;
+                    return (
+                      <button
+                        key={color.id}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={translate("筛选{label}划线", { label: localizeLabel(color.label) })}
+                        onClick={() => patchFilters({ color: active ? 'all' : color.id })}
+                        className={`flex h-6 w-6 items-center justify-center rounded-full transition cursor-pointer ${
+                          active
+                            ? 'scale-110 ring-2 ring-offset-1 ring-offset-[var(--plip-surface)]'
+                            : 'opacity-75 hover:opacity-100 hover:scale-105'
+                        }`}
+                        style={
+                          active
+                            ? ({ '--tw-ring-color': color.hex } as React.CSSProperties)
+                            : undefined
+                        }
+                      >
+                        <span
+                          className="h-3.5 w-3.5 rounded-full shadow-2xs"
+                          style={{ backgroundColor: color.hex }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className={`items-center justify-between gap-2.5 page-desktop:order-first ${annotations.length ? 'flex' : 'sr-only page-desktop:not-sr-only page-desktop:flex'}`}>
+            <div className="flex min-w-0 items-baseline gap-2">
+              <h1
+                id="notes-center-title"
+                className="sr-only page-desktop:not-sr-only text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)] shrink-0"
+              >
+                {translate("笔记")}
+              </h1>
+              {annotations.length > 0 && (
+                <span className="text-[11.5px] font-medium tabular-nums text-[var(--plip-ink-muted)]">
+                  {filtered.length === annotations.length
+                    ? translate("{length} 条", { length: annotations.length })
+                    : translate("{length} / {length2} 条", { length: filtered.length, length2: annotations.length })}
+                </span>
+              )}
+            </div>
+
+            {selectedBook && (
+              <button
+                type="button"
+                onClick={() => onExportBookNotes(selectedBook)}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)] transition cursor-pointer"
+              >
+                <Download className="size-4" />
+                <span>{translate("导出 MD")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 3: Sleek Horizontal Book Filter Pills */}
+        {booksWithNotes.length > 0 && (
+          <div className="plip-no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              aria-pressed={selectedBookId === 'all'}
+              onClick={() => patchFilters({ bookId: 'all' })}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                selectedBookId === 'all'
+                  ? 'bg-[var(--plip-ink)] text-[var(--plip-surface)] font-semibold'
+                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+              }`}
+            >
+              <span>{translate("全部书籍")}</span>
+              <span className="tabular-nums opacity-70">{annotations.length}</span>
+            </button>
+
+            {booksWithNotes.map((book) => {
+              const active = selectedBookId === book.id;
+              return (
+                <button
+                  key={book.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => patchFilters({ bookId: book.id })}
+                  className={`inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                    active
+                      ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] ring-1 ring-[var(--plip-accent)]/35 font-semibold'
+                      : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                  }`}
+                >
+                  <BookCover
+                    book={book}
+                    size="sm"
+                    className="!h-5 !w-3.5 shrink-0 !rounded-[2px_3px_3px_2px]"
+                  />
+                  <span className="truncate">{book.title}</span>
+                  <span className="tabular-nums text-[10.5px] opacity-70">
+                    {bookNoteCounts.get(book.id)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </header>
+
+      {/* Main Content Stage */}
+      <div
+        className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-4"
+      >
+        {filtered.length === 0 ? (
+          <div className="mt-2 flex w-full flex-col items-center rounded-2xl bg-[var(--plip-surface-muted)]/35 px-6 py-14 text-center">
+            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
+              <Highlighter className="size-5" />
+            </div>
+            <h2 className="text-sm font-semibold text-[var(--plip-ink)]">
+              {hasFilters ? translate("没有符合筛选条件的笔记") : translate("还没有读书笔记")}
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--plip-ink-muted)]">
+              {hasFilters
+                ? translate("试试更换关键词或调整筛选条件。")
+                : translate("在阅读页选中文字，即可添加划线或写想法。")}
+            </p>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => onFiltersChange(DEFAULT_NOTES_FILTERS)}
+                className="mt-4 inline-flex h-8 items-center rounded-full bg-[var(--plip-accent-soft)] px-4 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
+              >
+                {translate("清除全部筛选")}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 @[760px]/page:grid-cols-2">
+            {filtered.map((note) => {
+              const book = bookMap.get(note.bookId);
+              const accentHex =
+                HIGHLIGHT_COLORS.find((item) => item.id === note.color)?.hex ?? 'var(--plip-accent)';
+              return (
+                <article
+                  key={note.id}
+                  className="group flex min-w-0 flex-col rounded-2xl bg-[var(--plip-surface)] p-4 transition hover:bg-[var(--plip-surface-hover)] hover:shadow-[var(--plip-shadow)]"
+                >
+                  {/* Card Top: Book Cover + Title + Chapter + Date */}
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {book && (
+                      <BookCover
+                        book={book}
+                        size="sm"
+                        className="!h-7.5 !w-5.5 shrink-0 !rounded-[2px_4px_4px_2px]"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-semibold text-[var(--plip-ink)]">
+                          {book?.title ?? translate("本地书籍")}
+                        </span>
+                        <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--plip-ink-muted)]">
+                          {formatShortDate(note.updatedAt)}
+                        </span>
+                      </div>
+                      <p className="truncate text-[11px] text-[var(--plip-ink-muted)]">
+                        {note.chapterTitle}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Highlighted Quote Body */}
+                  <blockquote
+                    className="plip-font-serif mt-3 rounded-xl px-3 py-2.5 text-[14px] leading-[1.75] text-[var(--plip-ink)] whitespace-pre-wrap [overflow-wrap:anywhere]"
+                    style={{
+                      backgroundColor: `color-mix(in srgb, ${accentHex} 6%, transparent)`,
+                    }}
+                  >
+                    {note.quote}
+                  </blockquote>
+
+                  {/* Thoughts */}
+                  {note.thoughts.length > 0 && (
+                    <div className="mt-2.5 space-y-2 rounded-xl bg-[var(--plip-surface-muted)]/75 px-3 py-2.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
+                      {note.thoughts.map((thought) => (
+                        <p key={thought.id} className="whitespace-pre-wrap text-[var(--plip-ink-soft)]">
+                          <span className="mr-1.5 inline-flex rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--plip-accent)] shadow-2xs">
+                            {thought.isAi ? translate("AI 伴读") : translate("想法")}
+                          </span>
+                          {thought.content}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Subtle Micro Footer Actions */}
+                  <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-[var(--plip-border)]/60">
+                    <div className="flex items-center gap-1">
+                      {book && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onOpenBookAt(book, note)}
+                            className="inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] transition cursor-pointer"
+                          >
+                            <BookOpen className="size-4" />
+                            <span>{translate("原文")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingNoteId(note.id)}
+                            className="inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] transition cursor-pointer"
+                          >
+                            <Pencil className="size-4" />
+                            <span>{note.thoughts.length > 0 ? translate("编辑想法") : translate("写想法")}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {deleteError === note.id && <span role="alert" className="text-[11px] text-red-500">{translate("笔记删除失败，请重试。")}</span>}
+                      <button
+                        type="button"
+                        aria-label={translate("删除笔记")}
+                        onClick={async () => {
+                          setDeleteError(null);
+                          try {
+                            await onDeleteAnnotation(note.id);
+                          } catch {
+                            setDeleteError(note.id);
+                          }
+                        }}
+                        className="flex h-6.5 w-6.5 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 transition cursor-pointer"
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <MotionPresence>{editingNote && editingBook && (
+        <ThoughtDrawer
+          key={editingNote.id}
+          annotation={editingNote}
+          onClose={() => setEditingNoteId(null)}
+          onUpdateAnnotation={onUpdateAnnotation}
+          onDeleteAnnotation={onDeleteAnnotation}
+          onAskAiAboutQuote={() => {
+            setEditingNoteId(null);
+            onAskAiAboutNote(editingBook, editingNote);
+          }}
+        />
+      )}</MotionPresence>
+    </section>
+  );
+}

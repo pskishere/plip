@@ -1,0 +1,116 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+
+import { MAGPIE_CHAT_DEFAULTS } from './src/types/book.ts';
+import { zlibApi } from './server/zlib-api.mjs';
+
+const offlineModules = [
+  '/src/components/agent/PlipAgentDrawer.tsx',
+  '/src/components/reader/ReaderView.tsx',
+  '/src/lib/parsers/epubParser.ts',
+  '/src/lib/parsers/markdownParser.ts',
+  '/src/lib/parsers/txtParser.ts',
+];
+
+export default defineConfig({
+  base: './',
+  plugins: [react(), tailwindcss(), {
+    name: 'book-decoder-resources',
+    apply: 'build',
+    generateBundle() {
+      // PDF.js looks up decoders and font resources by their original names.
+      for (const folder of ['cmaps', 'iccs', 'standard_fonts', 'wasm']) {
+        const directory = new URL(`./node_modules/pdfjs-dist/${folder}/`, import.meta.url);
+        for (const name of readdirSync(directory)) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `pdfjs/${folder}/${name}`,
+            source: readFileSync(new URL(name, directory)),
+          });
+        }
+      }
+      for (const name of ['worker-bundle.js', 'libarchive.wasm']) {
+        this.emitFile({
+          type: 'asset',
+          fileName: `book-decoders/archive/${name}`,
+          source: readFileSync(new URL(`./node_modules/libarchive.js/dist/${name}`, import.meta.url)),
+        });
+      }
+    },
+  }, {
+    name: 'offline-app',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const files = new Set<string>();
+      const include = (fileName: string) => {
+        if (files.has(fileName) || !bundle[fileName]) return;
+        files.add(fileName);
+        const item = bundle[fileName];
+        if (item.type === 'chunk') item.imports.forEach(include);
+      };
+
+      const deferredModules = new Set(offlineModules);
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'asset') {
+          if (item.fileName.endsWith('.css')) include(item.fileName);
+          continue;
+        }
+        if (item.isEntry) include(item.fileName);
+        const modules = Object.keys(item.modules).map(id => id.replaceAll('\\', '/'));
+        for (const module of deferredModules) {
+          if (!modules.some(id => id.endsWith(module))) continue;
+          include(item.fileName);
+          deferredModules.delete(module);
+        }
+      }
+      if (deferredModules.size) this.error(`Missing offline modules: ${[...deferredModules].join(', ')}`);
+
+      const assets = JSON.stringify([...files].sort().map(file => `./${file}`));
+      const worker = readFileSync(new URL('./src/service-worker.js', import.meta.url), 'utf8');
+      const buildId = createHash('sha256').update(assets).update(worker).digest('hex').slice(0, 16);
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sw.js',
+        source: `const BUILD_ID = "${buildId}";\nconst BUILD_ASSETS = ${assets};\n${worker}`,
+      });
+    },
+  }, {
+    name: 'zlib-api',
+    configureServer(server) { server.middlewares.use(zlibApi); },
+    configurePreviewServer(server) { server.middlewares.use(zlibApi); },
+  }],
+  server: {
+    port: 5173,
+    host: true,
+    proxy: {
+      '^/api/magpie/v1/(models|chat/completions)$': {
+        target: new URL(MAGPIE_CHAT_DEFAULTS.baseUrl).origin,
+        changeOrigin: true,
+        rewrite: path => path.slice('/api/magpie'.length),
+        bypass(req) {
+          const host = req.headers.host ?? '';
+          const origin = req.headers.origin;
+          const localClient = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+          const localHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+          const sameOrigin = !origin || origin === `http://${host}` || origin === `https://${host}`;
+          const method = req.url === '/api/magpie/v1/models' ? 'GET' : 'POST';
+          if (!localClient || !localHost || !sameOrigin || req.method !== method ||
+              req.headers['x-plip-magpie'] !== '1') return false;
+          delete req.headers.cookie;
+          delete req.headers['proxy-authorization'];
+          delete req.headers['x-plip-magpie'];
+          delete req.headers.origin;
+          delete req.headers.referer;
+        },
+      },
+    },
+  },
+  preview: { proxy: {} },
+  build: {
+    outDir: 'dist',
+    sourcemap: false,
+  },
+});

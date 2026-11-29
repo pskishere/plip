@@ -1,0 +1,2950 @@
+import { MotionPresence, PopoverPresence, useMotionClosing } from '../common/MotionPresence';
+import { formatDate, translate } from '../../lib/i18n';
+import { IMAGE_BOOK_FORMATS } from '../../lib/parsers/bookFormats';
+import { Drawer, DrawerCloseButton } from '../common/Drawer';
+import React, { lazy, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  AutoPageTurn,
+  Award,
+  Bookmark as BookmarkIcon,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Download,
+  GitBranch,
+  Headphones,
+  Highlighter,
+  Keyboard,
+  List,
+  Maximize2,
+  Minimize2,
+  Moon,
+  Pause,
+  Play,
+  RotateCcw,
+  ScrollText,
+  Search,
+  Sparkles,
+  Sun,
+  Type,
+  X,
+} from '../icons/IconfontIcons';
+import type {
+  AiChatMessage,
+  AiSettings,
+  Annotation,
+  BookMeta,
+  BookMetaUpdate,
+  Bookmark,
+  ChapterData,
+  HighlightColor,
+  HighlightStyle,
+  InlineFootnote,
+  ReaderDestination,
+  ReaderSettings,
+  ReadingMode,
+} from '../../types/book';
+import {
+  deleteAnnotation,
+  deleteBookmark,
+  formatNotesAsMarkdown,
+  getAiChat,
+  getAllChaptersForBook,
+  getAnnotationsForBook,
+  getBookmarksForBook,
+  saveAiChat,
+  saveAnnotation,
+  saveBookmark,
+} from '../../lib/storage/db';
+import { isTauriApp, saveNativePngDataUrl, saveNativeTextFile } from '../../lib/native/tauriBridge';
+import {
+  extractSelectionFromReader,
+  getReaderTextRange,
+  snapOffsetsToSentence,
+  type SelectionExtraction,
+} from '../../lib/text/annotatedText';
+import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
+import { BlockRenderer, ReaderImage } from './BlockRenderer';
+import { beginPaperTurn, finishPaperTurn, paperContentBounds } from './paperTurn';
+import { PdfPageSpread, type PdfScanPage } from './PdfPageSpread';
+import { pdfPageForPosition, pdfPositionForPage } from './pdfPageLocations';
+import { SelectionToolbar } from './SelectionToolbar';
+import { ThoughtDrawer } from './ThoughtDrawer';
+import { WordLookupDrawer } from './WordLookupDrawer';
+import {
+  AppearancePanel,
+  NotesDrawer,
+  SearchDrawer,
+  ShortcutsDrawer,
+  TocDrawer,
+} from './ReaderDrawers';
+import { AiCompanionDrawer } from './AiCompanionDrawer';
+import { BookMindMapDrawer } from './BookMindMapDrawer';
+
+const PdfOriginalView = lazy(() => import('./PdfOriginalView'));
+
+export interface ReaderViewHandle {
+  isLeavingReader: () => boolean;
+  goBack: () => void;
+}
+
+interface ReaderViewProps {
+  ref?: React.Ref<ReaderViewHandle>;
+  book: BookMeta;
+  destination: ReaderDestination | null;
+  settings: ReaderSettings;
+  aiSettings: AiSettings;
+  onOpenAiSettings: () => void;
+  audioChapterIndex: number | null;
+  audioActiveBlockIndex: number | null;
+  audioSentenceText: string | null;
+  isAudioPlayingForThisBook: boolean;
+  isAudioPausedForThisBook?: boolean;
+  hasMiniPlayer?: boolean;
+  onBack: () => void;
+  onStartListening: (chapterIndex: number, blockIndex: number) => void;
+  onToggleAudioPlay?: () => void;
+  onJumpAudioBlock?: (chapterIndex: number, blockIndex: number) => void;
+  onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
+  onReadingActivity: (seconds: number) => void;
+  onUpdateSettings: (patch: Partial<ReaderSettings>) => void;
+  onOpenAgentDrawer?: (opts?: {
+    prompt?: string;
+    quote?: string;
+    bookId?: string;
+    autoSend?: boolean;
+  }) => void;
+  onToast: (message: string) => void;
+}
+
+function getScrollRatio(element: HTMLElement) {
+  const scrollRange = Math.max(1, element.scrollHeight - element.clientHeight);
+  return Math.min(1, Math.max(0, element.scrollTop / scrollRange));
+}
+
+type ActivePanel =
+  | 'none'
+  | 'toc'
+  | 'notes'
+  | 'appearance'
+  | 'search'
+  | 'ai'
+  | 'mindmap'
+  | 'shortcuts';
+
+type ReaderJump = { blockIndex: number; textOffset?: number };
+
+function isAtScrollStart(container: HTMLDivElement | null): boolean {
+  return !!container && container.scrollTop <= 2;
+}
+
+function isAtScrollEnd(container: HTMLDivElement | null): boolean {
+  return !!container && container.scrollHeight - container.clientHeight - container.scrollTop <= 2;
+}
+
+export function ReaderView({
+  ref,
+  book,
+  destination,
+  settings,
+  aiSettings,
+  onOpenAiSettings,
+  audioChapterIndex,
+  audioActiveBlockIndex,
+  audioSentenceText,
+  isAudioPlayingForThisBook,
+  isAudioPausedForThisBook = false,
+  hasMiniPlayer = false,
+  onBack,
+  onStartListening,
+  onToggleAudioPlay,
+  onJumpAudioBlock,
+  onUpdateBook,
+  onReadingActivity,
+  onUpdateSettings,
+  onOpenAgentDrawer,
+  onToast,
+}: ReaderViewProps) {
+  const leavingScreen = useMotionClosing();
+  const { chapterIndex: initialChapterIndex, blockIndex: initialBlockIndex, textOffset: initialTextOffset } = destination ?? {};
+  const lastDestination = useRef(destination);
+  const [allChapters, setAllChapters] = useState<ChapterData[]>([]);
+  const [pdfOriginalOpen, setPdfOriginalOpen] = useState(() =>
+    book.format === 'pdf' && book.progress.pdfLayout !== 'reflow' &&
+    destination?.searchQuery === undefined && initialTextOffset === undefined,
+  );
+  const resumeOriginalOnOpen = useRef(pdfOriginalOpen);
+  const initialPdfProgress = useRef(book.progress);
+  const [pdfPageRequest, setPdfPageRequest] = useState<((pageCount: number) => number) | null>(null);
+  const [pdfPageInfo, setPdfPageInfo] = useState<{ page: number; count: number } | null>(null);
+  const pdfToggleRef = useRef<HTMLButtonElement>(null);
+  const lastOriginalPage = useRef<{ page: number; chapterIndex: number; blockIndex: number } | null>(null);
+  const [bookLoadStatus, setBookLoadStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const loading = bookLoadStatus !== 'ready';
+  const [chapterIndex, setChapterIndex] = useState(() =>
+    Math.min(
+      Math.max(0, initialChapterIndex ?? book.progress.chapterIndex),
+      Math.max(0, book.totalChapters - 1)
+    )
+  );
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
+  const [activePanel, setActivePanel] = useState<ActivePanel>('none');
+
+  const [selectionState, setSelectionState] = useState<SelectionExtraction | null>(null);
+  const [editingAnnotation, setEditingAnnotation] = useState<{
+    annotation: Annotation;
+    rect: DOMRect;
+  } | null>(null);
+  const [thoughtDrawerAnnoId, setThoughtDrawerAnnoId] = useState<string | null>(null);
+  const [thoughtDraft, setThoughtDraft] = useState<Annotation | null>(null);
+  const markingSelection = useRef(false);
+  const [lookupWord, setLookupWord] = useState<string | null>(null);
+  const [activeFootnote, setActiveFootnote] = useState<{
+    note: InlineFootnote;
+    rect: DOMRect;
+  } | null>(null);
+  const [previewImage, setPreviewImage] = useState<{ src: string; caption?: string } | null>(null);
+  const openImagePreview = useCallback((src: string, caption?: string) => {
+    setPreviewImage({ src, caption });
+  }, []);
+  const [preferredStyle, setPreferredStyle] = useState<HighlightStyle>('wavy');
+  const [preferredColor, setPreferredColor] = useState<HighlightColor>('blue');
+  const [searchQuery, setSearchQuery] = useState(() => destination?.searchQuery ?? '');
+  const [flashingBlock, setFlashingBlock] = useState<number | null>(null);
+  const [pendingAiQuote, setPendingAiQuote] = useState<{
+    text: string;
+    blockIndex: number;
+    autoTrigger?: boolean;
+  } | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Immersive HUD: starts hidden in paginated/dual modes for pure paper calm (tap center or press H to reveal!)
+  const [showHud, setShowHud] = useState(() => pdfOriginalOpen || settings.readingMode === 'scroll');
+  const [scrubPreviewChapter, setScrubPreviewChapter] = useState<number | null>(null);
+  const mobileChapterScrubbing = useRef(false);
+  const [undoJumpTarget, setUndoJumpTarget] = useState<{
+    chapterIndex: number;
+    chapterTitle: string;
+  } | null>(null);
+
+  // Live minimalist clock on book footer
+  const [clockTime, setClockTime] = useState(Date.now);
+  const clockText = formatDate(clockTime, { hour: "2-digit", minute: "2-digit" });
+
+  // Pull-down to Bookmark gesture indicator
+  const [pullDownPx, setPullDownPx] = useState(0);
+
+  const [pageTurn, setPageTurn] = useState<{
+    dir: 'next' | 'prev';
+    seq: number;
+    chapterIndex: number;
+    targetPage?: number;
+  } | null>(null);
+  const pageTurnSequence = useRef(0);
+
+  // Auto-Read (自动阅读)
+  const [autoScrollActive, setAutoScrollActive] = useState(false);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState(2);
+
+  // Paginated (paged/dual) state
+  const [pageIndex, setPageIndex] = useState(() =>
+    initialChapterIndex === undefined && initialBlockIndex === undefined ? book.progress.pageIndex ?? 0 : 0
+  );
+  const [totalPages, setTotalPages] = useState(1);
+  const [viewportMetrics, setViewportMetrics] = useState({ width: 900, height: 640 });
+  const [isViewportResizing, setIsViewportResizing] = useState(false);
+  const resizeTimerRef = useRef<number | null>(null);
+  const pageRatioRef = useRef(0);
+  const prevTotalPagesRef = useRef(1);
+  const pendingOpenLastPageRef = useRef(false);
+  const pendingJumpRef = useRef<ReaderJump | null>(
+    initialBlockIndex === undefined ? null : { blockIndex: initialBlockIndex, textOffset: initialTextOffset }
+  );
+  const pendingPositionRef = useRef<{
+    scrollRatio: number;
+    pageIndex?: number;
+  } | null>(
+    initialChapterIndex === undefined && initialBlockIndex === undefined
+      ? { scrollRatio: book.progress.scrollRatio ?? 0, pageIndex: book.progress.pageIndex }
+      : null
+  );
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const readerContentRef = useRef<HTMLDivElement>(null);
+  const pagedViewportRef = useRef<HTMLDivElement>(null);
+  const paperTurnHostRef = useRef<HTMLDivElement>(null);
+  const pagedTrackRef = useRef<HTMLDivElement>(null);
+  const touchStartRef = useRef<{
+    x: number;
+    y: number;
+    atScrollStart: boolean;
+    atScrollEnd: boolean;
+  } | null>(null);
+  const swipeClickUntil = useRef(0);
+  const pendingScrollSaveRef = useRef<{ timer: number; save: () => void } | null>(null);
+  const scrollWheelRef = useRef({ lastAt: 0, direction: 0, delta: 0, turned: false });
+  const pagedWheelRef = useRef({ lastAt: 0, delta: 0, turnedDirection: 0 });
+  const pullWheelAccumRef = useRef<number>(0);
+  const pullResetTimerRef = useRef<number | null>(null);
+  const bookRef = useRef(book);
+  bookRef.current = book;
+
+  const isDark = settings.theme === 'dark';
+  const inTauri = isTauriApp();
+  const isPaginatedMode = settings.readingMode === 'dual' || settings.readingMode === 'paged';
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClockTime(Date.now());
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const finishScrollSave = useCallback((save = false) => {
+    const pending = pendingScrollSaveRef.current;
+    if (!pending) return;
+    pendingScrollSaveRef.current = null;
+    window.clearTimeout(pending.timer);
+    if (save) pending.save();
+  }, []);
+
+  const returnToBookshelf = useCallback(() => {
+    finishScrollSave(true);
+    onBack();
+  }, [finishScrollSave, onBack]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') finishScrollSave(true);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      finishScrollSave(true);
+    };
+  }, [finishScrollSave]);
+
+  const markBookFinished = useCallback(() => {
+    const currentBook = bookRef.current;
+    if (currentBook.finished && currentBook.progress.percent === 100) return;
+    finishScrollSave();
+    onUpdateBook(currentBook.id, {
+      finished: true,
+      lastReadAt: Date.now(),
+      progress: { percent: 100 },
+    });
+  }, [finishScrollSave, onUpdateBook]);
+
+  useEffect(() => {
+    let active = true;
+    setBookLoadStatus('loading');
+    void Promise.all([
+      getAllChaptersForBook(book.id),
+      getAnnotationsForBook(book.id),
+      getBookmarksForBook(book.id),
+      getAiChat(book.id),
+    ]).then(([chs, annos, bms, chat]) => {
+      if (!active) return;
+      if (!chs.length) {
+        setBookLoadStatus('error');
+        return;
+      }
+      setAllChapters(chs);
+      setChapterIndex(index => Math.min(index, chs.length - 1));
+      setAnnotations(annos);
+      setBookmarks(bms);
+      setAiMessages(chat);
+      setBookLoadStatus('ready');
+    }).catch(error => {
+      if (!active) return;
+      console.error('Could not load the book for reading', error);
+      setBookLoadStatus('error');
+    });
+    return () => {
+      active = false;
+    };
+  }, [book.id, loadAttempt]);
+
+  const currentChapter: ChapterData | undefined = allChapters[chapterIndex];
+  const isImageBookFormat = IMAGE_BOOK_FORMATS.has(book.format);
+  const canReflowPdf = useMemo(() => book.format === 'pdf' && allChapters.some(chapter =>
+    chapter.blocks.some((block, index) => 'text' in block &&
+      (index > 0 || block.type !== 'heading' || block.text !== chapter.title)) ||
+    chapter.blocks.every(block => block.type !== 'image'),
+  ), [book.format, allChapters]);
+  const showScanPdfHeader = book.format === 'pdf' && !loading && !canReflowPdf;
+  const showTopHeader = showScanPdfHeader || showHud || bookLoadStatus === 'error';
+  const pdfScanPages = useMemo(() => {
+    if (!isPaginatedMode || !isImageBookFormat || !currentChapter) return null;
+    const pages: PdfScanPage[] = [];
+    for (const [blockIndex, block] of currentChapter.blocks.entries()) {
+      if (blockIndex === 0 && block.type === 'heading' && block.text === currentChapter.title) continue;
+      if (block.type !== 'image') return null;
+      pages.push({ blockIndex, image: block });
+    }
+    return pages.length > 0 ? pages : null;
+  }, [isPaginatedMode, isImageBookFormat, currentChapter]);
+
+  const chapterAnnotationsByBlock = useMemo(() => {
+    const map = new Map<number, Annotation[]>();
+    for (const a of annotations) {
+      if (a.chapterIndex !== chapterIndex) continue;
+      const list = map.get(a.blockIndex) ?? [];
+      list.push(a);
+      map.set(a.blockIndex, list);
+    }
+    return map;
+  }, [annotations, chapterIndex]);
+
+  const thoughtDrawerAnno = useMemo(
+    () => thoughtDraft ?? annotations.find((a) => a.id === thoughtDrawerAnnoId) ?? null,
+    [annotations, thoughtDrawerAnnoId, thoughtDraft]
+  );
+
+  const computeOverallPercent = useCallback(
+    (chIdx: number, ratioInChapter: number): number => {
+      if (book.toc.length === 0) return 0;
+      const total = Math.max(1, book.totalChars);
+      let before = 0;
+      for (let i = 0; i < chIdx && i < book.toc.length; i++) {
+        before += book.toc[i].charCount;
+      }
+      const curChars = book.toc[chIdx]?.charCount ?? 0;
+      return Math.min(100, Math.max(0, ((before + curChars * ratioInChapter) / total) * 100));
+    },
+    [book.toc, book.totalChars]
+  );
+
+  const persistProgress = useCallback(
+    (chIdx: number, ratioInChapter: number, blockIndex = 0, savedPageIndex?: number) => {
+      const percent = computeOverallPercent(chIdx, ratioInChapter);
+      onUpdateBook(bookRef.current.id, {
+        lastReadAt: Date.now(),
+        ...(percent >= 99 ? { finished: true } : {}),
+        progress: {
+          chapterIndex: chIdx,
+          blockIndex,
+          scrollRatio: ratioInChapter,
+          pageIndex: savedPageIndex ?? null,
+          percent,
+        },
+      });
+    },
+    [computeOverallPercent, onUpdateBook]
+  );
+
+  // Track active reading seconds
+  useEffect(() => {
+    if (loading) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || isAudioPlayingForThisBook) return;
+      onReadingActivity(15);
+      onUpdateBook(bookRef.current.id, {
+        readingSecondsDelta: 15,
+        lastReadAt: Date.now(),
+      });
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [loading, onUpdateBook, onReadingActivity, isAudioPlayingForThisBook]);
+
+  const isTwoColumnSpread = settings.readingMode === 'dual' && viewportMetrics.width >= 760;
+  const pageColumnGap = isTwoColumnSpread
+    ? Math.round(Math.max(36, Math.min(64, viewportMetrics.width * 0.05)))
+    : 32;
+  const pageStepPx = viewportMetrics.width + pageColumnGap;
+  const pagesPerSpread = isTwoColumnSpread ? 2 : 1;
+  const animatePageTrack = settings.pageFlipStyle === 'slide' && !isViewportResizing && (
+    book.format !== 'pdf' ||
+    (pageTurn?.chapterIndex === chapterIndex && pageTurn.targetPage === pageIndex)
+  );
+  const scanPageTurn = !isViewportResizing && pageTurn?.chapterIndex === chapterIndex &&
+    (pageTurn.targetPage === undefined || pageTurn.targetPage === pageIndex) ? pageTurn : null;
+
+  const triggerPageTurn = useCallback(
+    (dir: 'next' | 'prev', targetPage?: number, targetChapter = chapterIndex, clientY?: number) => {
+      const host = paperTurnHostRef.current;
+      const viewport = pagedViewportRef.current;
+      if (host && viewport && (settings.pageFlipStyle ?? 'curl') === 'curl' && !isViewportResizing &&
+        !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        beginPaperTurn(host, viewport, dir, isTwoColumnSpread, clientY,
+          document.documentElement.hasAttribute('data-ios'));
+      }
+      setPageTurn({ dir, seq: ++pageTurnSequence.current, chapterIndex: targetChapter, targetPage });
+    },
+    [chapterIndex, settings.pageFlipStyle, isViewportResizing, isTwoColumnSpread]
+  );
+
+  useLayoutEffect(() => {
+    const host = paperTurnHostRef.current;
+    return () => host?.replaceChildren();
+  }, [viewportMetrics, settings, isPaginatedMode]);
+
+  useLayoutEffect(() => {
+    const viewport = pagedViewportRef.current;
+    if (!viewport || !isTwoColumnSpread) return;
+    const alignSpine = () => {
+      const extent = paperContentBounds(viewport);
+      viewport.style.setProperty('--plip-spine-top', extent ? `${extent.top}px` : '100%');
+      viewport.style.setProperty('--plip-spine-height', extent ? `${extent.bottom - extent.top}px` : '0px');
+    };
+    alignSpine();
+    viewport.addEventListener('load', alignSpine, true);
+    viewport.addEventListener('transitionend', alignSpine);
+    document.fonts.addEventListener('loadingdone', alignSpine);
+    const scans = viewport.querySelector('.plip-pdf-pages');
+    const observer = scans ? new MutationObserver(alignSpine) : null;
+    if (scans) observer?.observe(scans, { subtree: true, attributes: true, attributeFilter: ['data-pdf-active-spread'] });
+    return () => {
+      viewport.removeEventListener('load', alignSpine, true);
+      viewport.removeEventListener('transitionend', alignSpine);
+      document.fonts.removeEventListener('loadingdone', alignSpine);
+      observer?.disconnect();
+    };
+  }, [isTwoColumnSpread, viewportMetrics, currentChapter, pageIndex, settings, pdfScanPages]);
+
+  useLayoutEffect(() => {
+    const host = paperTurnHostRef.current;
+    const viewport = pagedViewportRef.current;
+    if (!host?.firstElementChild || !viewport) return;
+    if (!scanPageTurn) {
+      host.replaceChildren();
+      return;
+    }
+    // The PDF renderer displays the incoming spread only after its images have decoded.
+    const expected = pdfScanPages ? `${currentChapter?.id}:${pagesPerSpread}:${Math.min(pageIndex, Math.ceil(pdfScanPages.length / pagesPerSpread) - 1)}` : null;
+    const play = () => {
+      if (expected && viewport.querySelector<HTMLElement>('[data-pdf-active-spread]')?.dataset.pdfSpread !== expected) return;
+      finishPaperTurn(host, viewport);
+      observer?.disconnect();
+    };
+    const observer = expected ? new MutationObserver(play) : null;
+    observer?.observe(viewport, { subtree: true, attributes: true, attributeFilter: ['data-pdf-active-spread'] });
+    const frame = requestAnimationFrame(play);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [scanPageTurn, currentChapter, pageIndex, pagesPerSpread, pdfScanPages]);
+
+  const pageForBlock = useCallback((blockIndex: number, step: number, textOffset?: number) => {
+    if (pdfScanPages) {
+      return Math.floor(Math.max(0, blockIndex - pdfScanPages[0].blockIndex) / pagesPerSpread);
+    }
+    const track = pagedTrackRef.current;
+    if (track && textOffset !== undefined) {
+      const rect = getReaderTextRange(track, blockIndex, textOffset, textOffset + 1)?.getClientRects()[0];
+      if (rect) return Math.floor((rect.left - track.getBoundingClientRect().left) / step);
+    }
+    const block = track?.querySelector<HTMLElement>(`[data-block-idx="${blockIndex}"]`);
+    return block ? Math.floor(block.offsetLeft / step) : undefined;
+  }, [pdfScanPages, pagesPerSpread]);
+
+  const scrollToJump = useCallback(({ blockIndex, textOffset }: ReaderJump) => {
+    const root = readerContentRef.current;
+    const block = root?.querySelector<HTMLElement>(`[data-block-idx="${blockIndex}"]`);
+    if (!block) return false;
+    const viewport = scrollContainerRef.current;
+    const rect = textOffset === undefined ? undefined
+      : getReaderTextRange(root, blockIndex, textOffset, textOffset + 1)?.getClientRects()[0];
+    if (!viewport) return false;
+    const target = rect ?? block.getBoundingClientRect();
+    const inset = Math.max(0, (viewport.clientHeight - target.height) / 2);
+    viewport.scrollTop += target.top - viewport.getBoundingClientRect().top - inset;
+    return true;
+  }, []);
+
+  const goToChapter = useCallback(
+    (
+      nextIndex: number,
+      options?: { openLastPage?: boolean; jumpBlock?: number; jumpTextOffset?: number; recordUndo?: boolean }
+    ) => {
+      if (loading) return;
+      const clamped = Math.max(0, Math.min(allChapters.length - 1, nextIndex));
+      if (options?.recordUndo && clamped !== chapterIndex && currentChapter) {
+        setUndoJumpTarget({ chapterIndex, chapterTitle: currentChapter.title });
+      }
+      setSelectionState(null);
+      setEditingAnnotation(null);
+      setActiveFootnote(null);
+      setPageTurn(null);
+      pendingPositionRef.current = null;
+      pendingOpenLastPageRef.current = Boolean(options?.openLastPage);
+      const jump = options?.jumpBlock === undefined
+        ? null : { blockIndex: options.jumpBlock, textOffset: options.jumpTextOffset };
+      pendingJumpRef.current = jump;
+
+      if (clamped === chapterIndex) {
+        if (jump) {
+          const page = isPaginatedMode ? pageForBlock(jump.blockIndex, pageStepPx, jump.textOffset) : undefined;
+          if (page !== undefined || (!isPaginatedMode && scrollToJump(jump))) {
+            if (page !== undefined) {
+              const targetPage = Math.max(0, Math.min(totalPages - 1, page));
+              pageRatioRef.current = totalPages <= 1 ? 0 : targetPage / (totalPages - 1);
+              setPageIndex(targetPage);
+            }
+            setFlashingBlock(jump.blockIndex);
+            setTimeout(() => setFlashingBlock(null), 1900);
+          }
+          pendingJumpRef.current = null;
+        }
+        return;
+      }
+
+      finishScrollSave();
+      touchStartRef.current = null;
+      scrollWheelRef.current.delta = 0;
+      setChapterIndex(clamped);
+      setPageIndex(0);
+      pageRatioRef.current = 0;
+      prevTotalPagesRef.current = 1;
+      const scrollRatio = !isPaginatedMode && options?.openLastPage ? 1 : 0;
+      persistProgress(clamped, scrollRatio, options?.jumpBlock ?? 0, isPaginatedMode ? 0 : undefined);
+    },
+    [
+      allChapters.length,
+      chapterIndex,
+      currentChapter,
+      finishScrollSave,
+      isPaginatedMode,
+      loading,
+      pageForBlock,
+      pageStepPx,
+      persistProgress,
+      scrollToJump,
+      totalPages,
+    ]
+  );
+
+  const getInitialPdfPage = (pageCount: number) => {
+    if (resumeOriginalOnOpen.current) {
+      if (initialChapterIndex !== undefined || initialBlockIndex !== undefined) {
+        return pdfPageForPosition(allChapters, pageCount, chapterIndex, initialBlockIndex ?? 0);
+      }
+      const { pdfSourcePage, blockIndex } = initialPdfProgress.current;
+      if (pdfSourcePage !== undefined && Number.isInteger(pdfSourcePage) && pdfSourcePage > 0) {
+        return pdfSourcePage;
+      }
+      return pdfPageForPosition(allChapters, pageCount, chapterIndex, blockIndex);
+    }
+    let lastPage = lastOriginalPage.current;
+    const savedPage = bookRef.current.progress.pdfSourcePage;
+    if (!lastPage && savedPage !== undefined && savedPage > 0 && savedPage <= pageCount) {
+      const savedPosition = pdfPositionForPage(allChapters, pageCount, savedPage);
+      if (savedPosition) lastPage = { ...savedPosition, page: savedPage };
+    }
+    const currentViewport = scrollContainerRef.current?.getBoundingClientRect();
+    const getBlockRect = (index: number) => readerContentRef.current
+      ?.querySelector(`[data-block-idx="${index}"]`)?.getBoundingClientRect();
+    if (lastPage?.chapterIndex === chapterIndex) {
+      const rect = getBlockRect(lastPage.blockIndex);
+      const stillVisible = isPaginatedMode
+        ? pageForBlock(lastPage.blockIndex, pageStepPx) === pageIndex
+        : rect && currentViewport && rect.bottom > currentViewport.top + 52 && rect.top < currentViewport.bottom;
+      if (stillVisible) return lastPage.page;
+    }
+
+    let blockIndex = bookRef.current.progress.blockIndex;
+    if (currentChapter && isPaginatedMode) {
+      for (const index of currentChapter.blocks.keys()) {
+        const textPage = pageForBlock(index, pageStepPx);
+        if (textPage !== undefined && textPage <= pageIndex) blockIndex = index;
+        if (textPage === pageIndex) break;
+      }
+    } else if (currentViewport) {
+      const blocks = readerContentRef.current?.querySelectorAll('[data-block-idx]');
+      const firstVisible = Array.from(blocks ?? []).find(block => block.getBoundingClientRect().bottom > currentViewport.top + 52);
+      if (firstVisible) blockIndex = Number(firstVisible.getAttribute('data-block-idx'));
+    }
+    return pdfPageForPosition(allChapters, pageCount, chapterIndex, blockIndex);
+  };
+
+  const turnPdfPage = useCallback((step: number) => {
+    if (!pdfPageInfo) return;
+    setPdfPageRequest((previous: ((pageCount: number) => number) | null) => {
+      const { count, page } = pdfPageInfo;
+      const next = Math.min(count, Math.max(1, (previous?.(count) ?? page) + step));
+      return () => next;
+    });
+  }, [pdfPageInfo]);
+
+  const jumpToReaderPosition = useCallback<typeof goToChapter>((index, options) => {
+    if (!pdfOriginalOpen) {
+      goToChapter(index, options);
+      return;
+    }
+    if (options?.recordUndo && currentChapter && index !== chapterIndex) {
+      setUndoJumpTarget({ chapterIndex, chapterTitle: currentChapter.title });
+    }
+    setPdfPageRequest(() => (pageCount: number) => pdfPageForPosition(allChapters, pageCount, index, options?.jumpBlock ?? 0));
+  }, [allChapters, chapterIndex, currentChapter, goToChapter, pdfOriginalOpen]);
+
+  const handleOriginalPageChange = (page: number, pageCount: number, initial: boolean) => {
+    setPdfPageInfo({ page, count: pageCount });
+    const target = pdfPositionForPage(allChapters, pageCount, page);
+    const alignEbook = !initial || resumeOriginalOnOpen.current;
+    resumeOriginalOnOpen.current = false;
+    if (target) {
+      lastOriginalPage.current = { ...target, page };
+      if (alignEbook) goToChapter(target.chapterIndex, { jumpBlock: target.blockIndex });
+    }
+    onUpdateBook(book.id, { lastReadAt: Date.now(), progress: { pdfSourcePage: page } });
+  };
+
+  const closePdfOriginal = () => {
+    setPdfOriginalOpen(false);
+    setScrubPreviewChapter(null);
+    setShowHud(true);
+    onUpdateBook(book.id, { lastReadAt: Date.now(), progress: { pdfLayout: 'reflow' } });
+    window.requestAnimationFrame(() => pdfToggleRef.current?.focus());
+  };
+
+  const openPdfOriginal = () => {
+    finishScrollSave(true);
+    setAutoScrollActive(false);
+    setActivePanel('none');
+    setSelectionState(null);
+    setEditingAnnotation(null);
+    setActiveFootnote(null);
+    resumeOriginalOnOpen.current = false;
+    setPdfPageRequest(null);
+    setPdfPageInfo(null);
+    setScrubPreviewChapter(null);
+    setShowHud(true);
+    window.getSelection()?.removeAllRanges();
+    setPdfOriginalOpen(true);
+    onUpdateBook(book.id, { lastReadAt: Date.now(), progress: { pdfLayout: 'original' } });
+  };
+
+  const startAtReadingPosition = useCallback(() => {
+    const original = pdfOriginalOpen ? lastOriginalPage.current : null;
+    onStartListening(original?.chapterIndex ?? chapterIndex, original?.blockIndex ?? 0);
+  }, [chapterIndex, onStartListening, pdfOriginalOpen]);
+
+  useImperativeHandle(ref, () => ({
+    isLeavingReader: () => !activeFootnote && activePanel === 'none',
+    goBack: () => {
+      if (activeFootnote) setActiveFootnote(null);
+      else if (activePanel !== 'none') setActivePanel('none');
+      else returnToBookshelf();
+    },
+  }));
+
+  useLayoutEffect(() => {
+    // Position the new chapter after it renders so the scroll event saves its progress.
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    container.scrollTop = pendingOpenLastPageRef.current ? container.scrollHeight : 0;
+    pendingOpenLastPageRef.current = false;
+  }, [chapterIndex]);
+
+  useEffect(() => {
+    if (!destination || lastDestination.current === destination || loading || !allChapters.length) return;
+    lastDestination.current = destination;
+    const nextChapter = destination.chapterIndex ?? book.progress.chapterIndex;
+    const nextBlock = destination.blockIndex ?? 0;
+    if (pdfOriginalOpen && destination.searchQuery === undefined && destination.textOffset === undefined) {
+      setPdfPageRequest(() => (pageCount: number) => pdfPageForPosition(allChapters, pageCount, nextChapter, nextBlock));
+    } else {
+      setPdfOriginalOpen(false);
+    }
+    if (destination.searchQuery !== undefined) setSearchQuery(destination.searchQuery);
+    goToChapter(nextChapter, {
+      jumpBlock: nextBlock,
+      jumpTextOffset: destination.textOffset,
+      recordUndo: true,
+    });
+  }, [destination, loading, allChapters, book.progress.chapterIndex, goToChapter, pdfOriginalOpen]);
+
+  // Auto-hide Undo Jump pill
+  useEffect(() => {
+    if (!undoJumpTarget) return;
+    const id = window.setTimeout(() => setUndoJumpTarget(null), 10000);
+    return () => window.clearTimeout(id);
+  }, [undoJumpTarget]);
+
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    const restore = pendingPositionRef.current;
+    if (loading || isPaginatedMode || !currentChapter || !container || !restore) return;
+    pendingPositionRef.current = null;
+    container.scrollTop = (container.scrollHeight - container.clientHeight) * restore.scrollRatio;
+  }, [loading, isPaginatedMode, currentChapter]);
+
+  // Auto-Scroll (uses floating-point sub-pixel carry accumulator so speeds 1 & 2 glide smoothly even on 120Hz ProMotion!)
+  useEffect(() => {
+    if (!autoScrollActive || autoScrollPaused || isPaginatedMode) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+    let subPixelCarry = 0;
+    const speedTable = [28, 46, 68, 96, 132];
+    const pixelsPerSec = speedTable[Math.max(0, Math.min(4, autoScrollSpeed - 1))] ?? 46;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      const el = scrollContainerRef.current;
+      if (el) {
+        subPixelCarry += pixelsPerSec * dt;
+        const step = Math.floor(subPixelCarry);
+        if (step >= 1) {
+          subPixelCarry -= step;
+          el.scrollTop += step;
+        }
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
+          if (chapterIndex < allChapters.length - 1) goToChapter(chapterIndex + 1);
+          else {
+            setAutoScrollActive(false);
+            onToast(translate("已自动阅读至全书末尾"));
+            return;
+          }
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    autoScrollActive,
+    autoScrollPaused,
+    autoScrollSpeed,
+    isPaginatedMode,
+    chapterIndex,
+    allChapters.length,
+    goToChapter,
+    onToast,
+  ]);
+
+  const recalculatePages = useCallback(() => {
+    if (!isPaginatedMode) return;
+    const vp = pagedViewportRef.current;
+    const track = pagedTrackRef.current;
+    if (!vp || (!track && !pdfScanPages)) return;
+
+    const w = vp.clientWidth;
+    const h = vp.clientHeight;
+    if (w <= 0 || h <= 0) return;
+
+    const twoCol = settings.readingMode === 'dual' && w >= 760;
+    const gap = twoCol ? Math.round(Math.max(36, Math.min(64, w * 0.05))) : 32;
+    const step = w + gap;
+    const pages = pdfScanPages
+      ? Math.ceil(pdfScanPages.length / (twoCol ? 2 : 1))
+      : Math.max(1, Math.ceil((Math.max(w, track?.scrollWidth ?? w) - 2) / step));
+    const prevTotal = prevTotalPagesRef.current;
+    prevTotalPagesRef.current = pages;
+    setTotalPages(pages);
+
+    // Exact resume in paginated/dual mode!
+    if (pendingPositionRef.current) {
+      const restore = pendingPositionRef.current;
+      pendingPositionRef.current = null;
+      const restoredPage =
+        restore.pageIndex !== undefined
+          ? Math.min(pages - 1, Math.max(0, restore.pageIndex))
+          : Math.round((pages - 1) * restore.scrollRatio);
+      pageRatioRef.current = pages <= 1 ? 0 : restoredPage / (pages - 1);
+      setPageIndex(restoredPage);
+      return;
+    }
+
+    if (pendingOpenLastPageRef.current) {
+      pendingOpenLastPageRef.current = false;
+      pageRatioRef.current = 1;
+      setPageIndex(pages - 1);
+      return;
+    }
+
+    if (pendingJumpRef.current) {
+      const { blockIndex, textOffset } = pendingJumpRef.current;
+      pendingJumpRef.current = null;
+      const page = pageForBlock(blockIndex, step, textOffset);
+      if (page !== undefined) {
+        const targetPage = Math.max(0, Math.min(pages - 1, page));
+        pageRatioRef.current = pages <= 1 ? 0 : targetPage / (pages - 1);
+        setPageIndex(targetPage);
+        setFlashingBlock(blockIndex);
+        setTimeout(() => setFlashingBlock(null), 1900);
+        return;
+      }
+    }
+
+    // Preserve proportional reading position when window resizes or font size changes
+    if (pages !== prevTotal && prevTotal > 1) {
+      const proportionalPage = Math.max(
+        0,
+        Math.min(pages - 1, Math.round(pageRatioRef.current * (pages - 1)))
+      );
+      setPageIndex(proportionalPage);
+      return;
+    }
+
+    setPageIndex((prev) => Math.min(prev, pages - 1));
+  }, [isPaginatedMode, settings.readingMode, pdfScanPages, pageForBlock]);
+
+  useLayoutEffect(() => {
+    if (!isPaginatedMode) return;
+    const vp = pagedViewportRef.current;
+    if (!vp) return;
+    setIsViewportResizing(false);
+    let width = vp.clientWidth;
+    let height = vp.clientHeight;
+    setViewportMetrics((previous) =>
+      previous.width === width && previous.height === height ? previous : { width, height }
+    );
+    const ro = new ResizeObserver(() => {
+      const nextWidth = vp.clientWidth;
+      const nextHeight = vp.clientHeight;
+      if (nextWidth === width && nextHeight === height) return;
+      width = nextWidth;
+      height = nextHeight;
+      setIsViewportResizing(true);
+      if (resizeTimerRef.current) window.clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = window.setTimeout(() => setIsViewportResizing(false), 160);
+      setViewportMetrics({ width, height });
+    });
+    ro.observe(vp);
+    return () => {
+      ro.disconnect();
+      if (resizeTimerRef.current) {
+        window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+    };
+  }, [isPaginatedMode, loading, settings.pageWidth]);
+
+  useLayoutEffect(() => {
+    if (!isPaginatedMode) return;
+    const viewport = pagedViewportRef.current;
+    if (viewport?.clientWidth === viewportMetrics.width && viewport.clientHeight === viewportMetrics.height) {
+      recalculatePages();
+    }
+  }, [
+    isPaginatedMode,
+    settings.readingMode,
+    settings.pageWidth,
+    settings.fontSize,
+    settings.lineHeight,
+    settings.letterSpacing,
+    settings.fontFamily,
+    settings.paragraphSpacing,
+    settings.textIndent,
+    settings.zhConvert,
+    chapterIndex,
+    currentChapter,
+    viewportMetrics,
+    recalculatePages,
+  ]);
+
+  useLayoutEffect(() => {
+    const jump = pendingJumpRef.current;
+    if (!loading && !isPaginatedMode && currentChapter && jump && scrollToJump(jump)) {
+      pendingJumpRef.current = null;
+      setFlashingBlock(jump.blockIndex);
+      const timer = window.setTimeout(() => setFlashingBlock(null), 1900);
+      return () => window.clearTimeout(timer);
+    }
+  }, [loading, chapterIndex, currentChapter, isPaginatedMode, scrollToJump]);
+
+  useEffect(() => {
+    if (!isPaginatedMode || loading || pendingPositionRef.current || pageIndex >= totalPages) return;
+    const ratio = totalPages <= 1 ? 0 : pageIndex / (totalPages - 1);
+    pageRatioRef.current = ratio;
+    persistProgress(chapterIndex, totalPages <= 1 ? 1 : ratio, 0, pageIndex);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageIndex, totalPages, isPaginatedMode]);
+
+  // Follow inline audio highlight smoothly when reading the same chapter
+  useEffect(() => {
+    if (
+      pdfOriginalOpen ||
+      !isAudioPlayingForThisBook ||
+      audioChapterIndex !== chapterIndex ||
+      audioActiveBlockIndex === null ||
+      pdfScanPages
+    ) {
+      return;
+    }
+    const el =
+      readerContentRef.current?.querySelector<HTMLElement>('[data-tts-highlight="true"]') ??
+      readerContentRef.current?.querySelector<HTMLElement>(
+        `[data-block-idx="${audioActiveBlockIndex}"]`
+      );
+    if (!el) return;
+    if (!isPaginatedMode) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else {
+      const page = Math.max(0, Math.min(totalPages - 1, Math.floor(el.offsetLeft / pageStepPx)));
+      if (page !== pageIndex) setPageIndex(page);
+    }
+  }, [
+    audioChapterIndex,
+    audioActiveBlockIndex,
+    audioSentenceText,
+    chapterIndex,
+    isAudioPlayingForThisBook,
+    isPaginatedMode,
+    pageStepPx,
+    pdfOriginalOpen,
+    pdfScanPages,
+    totalPages,
+    pageIndex,
+  ]);
+
+  const nextPageOrChapter = useCallback((clientY?: number) => {
+    if (loading) return;
+    setActiveFootnote(null);
+    if (isPaginatedMode) {
+      if (pageIndex < totalPages - 1) {
+        triggerPageTurn('next', pageIndex + 1, chapterIndex, clientY);
+        setPageIndex((p) => p + 1);
+      } else if (chapterIndex < allChapters.length - 1) {
+        goToChapter(chapterIndex + 1);
+        triggerPageTurn('next', undefined, chapterIndex + 1, clientY);
+      } else {
+        markBookFinished();
+      }
+    } else if (scrollContainerRef.current) {
+      const el = scrollContainerRef.current;
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+      if (atBottom && chapterIndex < allChapters.length - 1) goToChapter(chapterIndex + 1);
+      else el.scrollBy({ top: el.clientHeight * 0.85, behavior: 'smooth' });
+    }
+  }, [
+    allChapters.length,
+    chapterIndex,
+    goToChapter,
+    markBookFinished,
+    isPaginatedMode,
+    loading,
+    pageIndex,
+    totalPages,
+    triggerPageTurn,
+  ]);
+
+  const prevPageOrChapter = useCallback((clientY?: number) => {
+    if (loading) return;
+    setActiveFootnote(null);
+    if (isPaginatedMode) {
+      if (pageIndex > 0) {
+        triggerPageTurn('prev', pageIndex - 1, chapterIndex, clientY);
+        setPageIndex((p) => p - 1);
+      } else if (chapterIndex > 0) {
+        goToChapter(chapterIndex - 1, { openLastPage: true });
+        triggerPageTurn('prev', undefined, chapterIndex - 1, clientY);
+      } else {
+        onToast(translate("已经是第一页了"));
+      }
+    } else if (scrollContainerRef.current) {
+      const el = scrollContainerRef.current;
+      if (el.scrollTop <= 16 && chapterIndex > 0) goToChapter(chapterIndex - 1);
+      else el.scrollBy({ top: -el.clientHeight * 0.85, behavior: 'smooth' });
+    }
+  }, [chapterIndex, goToChapter, isPaginatedMode, loading, onToast, pageIndex, triggerPageTurn]);
+
+  // Smooth mouse wheel & Mac trackpad page-turning + Pull-down bookmark gesture!
+  const handleToggleBookmark = useCallback(async () => {
+    if (!currentChapter) return;
+    const firstPara = currentChapter.blocks.find((b) => b.type === 'paragraph');
+    const excerpt =
+      firstPara && 'text' in firstPara ? firstPara.text.slice(0, 90) : currentChapter.title;
+    const existing = bookmarks.find((b) => b.chapterIndex === chapterIndex);
+    if (existing) {
+      await deleteBookmark(existing.id);
+      setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
+      onToast(translate("已撕下本章书签"));
+    } else {
+      const bm: Bookmark = {
+        id: uid('bm'),
+        bookId: book.id,
+        chapterIndex,
+        chapterTitle: currentChapter.title,
+        blockIndex: 0,
+        excerpt,
+        createdAt: Date.now(),
+      };
+      await saveBookmark(bm);
+      setBookmarks((prev) => [bm, ...prev]);
+      onToast(translate("已夹入红色丝带书签"));
+    }
+  }, [book.id, bookmarks, chapterIndex, currentChapter, onToast]);
+
+  const handlePaginatedWheel = (e: React.WheelEvent) => {
+    if (!isPaginatedMode || activePanel !== 'none' || e.ctrlKey) return;
+    const primary = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (primary === 0) return;
+    const direction = Math.sign(primary);
+    const now = performance.now();
+    const gesture = pagedWheelRef.current;
+    if (now - gesture.lastAt > 150) {
+      gesture.delta = 0;
+      gesture.turnedDirection = 0;
+    }
+    gesture.lastAt = now;
+    // An inertial tail belongs to the same turn. A deliberate swipe back
+    // can cross the threshold in the opposite direction without waiting.
+    if (direction === gesture.turnedDirection) {
+      gesture.delta = 0;
+      return;
+    }
+    if (Math.sign(gesture.delta) !== direction) gesture.delta = 0;
+    const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewportMetrics.height : 1;
+    gesture.delta += primary * units;
+    if (Math.abs(gesture.delta) < 32) return;
+    gesture.turnedDirection = direction;
+    gesture.delta = 0;
+    if (direction > 0) nextPageOrChapter();
+    else prevPageOrChapter();
+  };
+
+  const handleScrollWheel = useEffectEvent((e: WheelEvent) => {
+    const container = scrollContainerRef.current;
+    if (!container || activePanel !== 'none' || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+
+    const direction = e.deltaY > 0 ? 1 : -1;
+    const now = performance.now();
+    const gesture = scrollWheelRef.current;
+    if (now - gesture.lastAt > 150 || gesture.direction !== direction) {
+      gesture.delta = 0;
+      gesture.turned = false;
+    }
+    gesture.lastAt = now;
+    gesture.direction = direction;
+
+    // Keep the tail of the same trackpad gesture from scrolling into the new chapter.
+    if (gesture.turned) {
+      e.preventDefault();
+      return;
+    }
+
+    const targetChapter = chapterIndex + direction;
+    const atBoundary = direction > 0 ? isAtScrollEnd(container) : isAtScrollStart(container);
+    if (atBoundary && targetChapter >= 0 && targetChapter < allChapters.length) {
+      const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
+      gesture.delta += Math.abs(e.deltaY) * units;
+      if (gesture.delta >= 48) {
+        e.preventDefault();
+        gesture.turned = true;
+        goToChapter(targetChapter, { openLastPage: direction < 0 });
+      }
+      return;
+    }
+
+    gesture.delta = 0;
+    if (chapterIndex === 0 && container.scrollTop <= 0 && e.deltaY < -8) {
+      pullWheelAccumRef.current = Math.min(95, pullWheelAccumRef.current + Math.abs(e.deltaY) * 0.45);
+      setPullDownPx(pullWheelAccumRef.current);
+      if (pullResetTimerRef.current) window.clearTimeout(pullResetTimerRef.current);
+      pullResetTimerRef.current = window.setTimeout(() => {
+        if (pullWheelAccumRef.current >= 76) {
+          handleToggleBookmark();
+        }
+        pullWheelAccumRef.current = 0;
+        setPullDownPx(0);
+      }, 220);
+    }
+  });
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (loading || isPaginatedMode || !container) return;
+    const onWheel = (event: WheelEvent) => handleScrollWheel(event);
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => container.removeEventListener('wheel', onWheel);
+  }, [loading, isPaginatedMode]);
+
+  const updateReaderSettings = useCallback((patch: Partial<ReaderSettings>) => {
+    if (patch.readingMode && patch.readingMode !== settings.readingMode && currentChapter) {
+      const container = scrollContainerRef.current;
+      pendingPositionRef.current = {
+        scrollRatio: container ? getScrollRatio(container) : pageRatioRef.current,
+      };
+      finishScrollSave(true);
+    }
+    onUpdateSettings(patch);
+  }, [currentChapter, finishScrollSave, onUpdateSettings, settings.readingMode]);
+
+  const cycleReadingMode = useCallback(() => {
+    const order: ReadingMode[] = ['paged', 'dual', 'scroll'];
+    const next = order[(order.indexOf(settings.readingMode) + 1) % order.length];
+    updateReaderSettings({ readingMode: next });
+    setAutoScrollActive(false);
+    setShowHud(next === 'scroll');
+    const label =
+      next === 'scroll' ? translate("上下滚动模式") : next === 'paged' ? translate("单页沉浸翻页") : translate("桌面双栏书页");
+    onToast(translate("已切换至 {label}", { label }));
+  }, [onToast, settings.readingMode, updateReaderSettings]);
+
+  const toggleAutoScroll = useCallback(() => {
+    if (isPaginatedMode) {
+      updateReaderSettings({ readingMode: 'scroll' });
+      setAutoScrollActive(true);
+      setAutoScrollPaused(false);
+      onToast(translate("已切换至滚动模式并开启自动阅读"));
+    } else {
+      setAutoScrollActive((v) => !v);
+      setAutoScrollPaused(false);
+    }
+  }, [isPaginatedMode, onToast, updateReaderSettings]);
+
+  const handleReaderMouseUp = useCallback(() => {
+    requestAnimationFrame(() => {
+      const extracted = extractSelectionFromReader(readerContentRef.current);
+      if (extracted) {
+        setEditingAnnotation(null);
+        setActiveFootnote(null);
+        setSelectionState(extracted);
+      } else {
+        setSelectionState(null);
+      }
+    });
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (leavingScreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-app-drawer]')) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setActivePanel('search');
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (activeFootnote) setActiveFootnote(null);
+        else if (activePanel !== 'none') setActivePanel('none');
+        else if (autoScrollActive) setAutoScrollActive(false);
+        else if (selectionState || editingAnnotation) {
+          setSelectionState(null);
+          setEditingAnnotation(null);
+          window.getSelection()?.removeAllRanges();
+        } else returnToBookshelf();
+        return;
+      }
+
+      if (activePanel !== 'none' || isTyping || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+
+      switch (e.key) {
+        case 'ArrowRight':
+        case 'j':
+        case 'J':
+        case 'PageDown':
+          e.preventDefault();
+          if (pdfOriginalOpen) turnPdfPage(1);
+          else nextPageOrChapter();
+          break;
+        case 'ArrowLeft':
+        case 'k':
+        case 'K':
+        case 'PageUp':
+          e.preventDefault();
+          if (pdfOriginalOpen) turnPdfPage(-1);
+          else prevPageOrChapter();
+          break;
+        case ' ':
+          e.preventDefault();
+          if (pdfOriginalOpen) turnPdfPage(e.shiftKey ? -1 : 1);
+          else if (autoScrollActive) setAutoScrollPaused((p) => !p);
+          else if (e.shiftKey) prevPageOrChapter();
+          else nextPageOrChapter();
+          break;
+        case '[':
+          if (chapterIndex > 0) jumpToReaderPosition(chapterIndex - 1);
+          break;
+        case ']':
+          if (chapterIndex < allChapters.length - 1) jumpToReaderPosition(chapterIndex + 1);
+          break;
+        case 'h':
+        case 'H':
+          setShowHud((v) => !v);
+          break;
+        case 'g':
+        case 'G':
+          if (!pdfOriginalOpen) toggleAutoScroll();
+          break;
+        case 't':
+        case 'T':
+          setActivePanel((p) => (p === 'toc' ? 'none' : 'toc'));
+          break;
+        case 'n':
+        case 'N':
+          setActivePanel((p) => (p === 'notes' ? 'none' : 'notes'));
+          break;
+        case 'a':
+        case 'A':
+          setActivePanel((p) => (p === 'appearance' ? 'none' : 'appearance'));
+          break;
+        case 'd':
+        case 'D':
+          onUpdateSettings({ theme: isDark ? 'light' : 'dark' });
+          break;
+        case 'm':
+        case 'M':
+          if (!pdfOriginalOpen) cycleReadingMode();
+          break;
+        case 'r':
+        case 'R':
+          if (!pdfOriginalOpen || canReflowPdf) startAtReadingPosition();
+          break;
+        case 'i':
+        case 'I':
+          if (onOpenAgentDrawer) {
+            onOpenAgentDrawer({ bookId: book.id });
+          } else {
+            setActivePanel((p) => (p === 'ai' ? 'none' : 'ai'));
+          }
+          break;
+        case 'o':
+        case 'O':
+          setActivePanel((p) => (p === 'mindmap' ? 'none' : 'mindmap'));
+          break;
+        case 'b':
+        case 'B':
+          handleToggleBookmark();
+          break;
+        case 'f':
+        case 'F':
+          toggleFullscreen();
+          break;
+        case '?':
+          setActivePanel((p) => (p === 'shortcuts' ? 'none' : 'shortcuts'));
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeFootnote,
+    activePanel,
+    allChapters.length,
+    autoScrollActive,
+    chapterIndex,
+    canReflowPdf,
+    cycleReadingMode,
+    editingAnnotation,
+    jumpToReaderPosition,
+    handleToggleBookmark,
+    isDark,
+    leavingScreen,
+    nextPageOrChapter,
+    returnToBookshelf,
+    startAtReadingPosition,
+    onUpdateSettings,
+    prevPageOrChapter,
+    pdfOriginalOpen,
+    selectionState,
+    toggleAutoScroll,
+    toggleFullscreen,
+    turnPdfPage,
+  ]);
+
+  const findSelectedMark = () => {
+    if (!selectionState) return undefined;
+    return chapterAnnotationsByBlock.get(selectionState.blockIndex)?.find((item) =>
+      item.startOffset === selectionState.startOffset && item.endOffset === selectionState.endOffset
+    );
+  };
+
+  const createMarkFromSelection = (style: HighlightStyle, color: HighlightColor): Annotation | null => {
+    if (!selectionState || !currentChapter) return null;
+    const now = Date.now();
+    return {
+      id: uid('anno'),
+      bookId: book.id,
+      chapterIndex,
+      chapterTitle: currentChapter.title,
+      blockIndex: selectionState.blockIndex,
+      startOffset: selectionState.startOffset,
+      endOffset: selectionState.endOffset,
+      quote: selectionState.quote,
+      style,
+      color,
+      thoughts: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  };
+
+  const clearReaderSelection = () => {
+    setSelectionState(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const handleApplyMark = async (style: HighlightStyle, color: HighlightColor) => {
+    if (markingSelection.current) return;
+    const existing = editingAnnotation?.annotation ?? findSelectedMark();
+    const updated = existing
+      ? { ...existing, style, color, updatedAt: Date.now() }
+      : createMarkFromSelection(style, color);
+    if (!updated) return;
+    markingSelection.current = true;
+    try {
+      await handleUpdateAnnotation(updated);
+      setPreferredStyle(style);
+      setPreferredColor(color);
+      if (editingAnnotation) {
+        setEditingAnnotation((current) =>
+          current?.annotation.id === updated.id ? { ...current, annotation: updated } : current
+        );
+      } else {
+        clearReaderSelection();
+        if (!existing) {
+          onToast(style === 'wavy' ? translate("已添加波浪线") : style === 'highlight' ? translate("已添加马克笔高亮") : translate("已添加划线"));
+        }
+      }
+    } catch {
+      onToast(translate("笔记保存失败，请重试。"));
+    } finally {
+      markingSelection.current = false;
+    }
+  };
+
+  const handleSnapToSentence = () => {
+    if (!selectionState || selectionState.spansBlocks) return;
+    const snapped = snapOffsetsToSentence(
+      selectionState.fullBlockText,
+      selectionState.startOffset,
+      selectionState.endOffset
+    );
+    const range = getReaderTextRange(
+      readerContentRef.current,
+      selectionState.blockIndex,
+      snapped.startOffset,
+      snapped.endOffset,
+    );
+    const selection = window.getSelection();
+    if (!range || !selection) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    setSelectionState({
+      ...selectionState,
+      ...snapped,
+      rect: range.getBoundingClientRect(),
+    });
+    onToast(translate("已智能吸附整句（{length} 字）", { length: snapped.quote.length }));
+  };
+
+  const handleOpenWriteThoughtFromToolbar = () => {
+    if (markingSelection.current) return;
+    const existing = editingAnnotation?.annotation ?? findSelectedMark();
+    if (existing) {
+      setThoughtDrawerAnnoId(existing.id);
+    } else {
+      const draft = createMarkFromSelection(preferredStyle, preferredColor);
+      if (!draft) return;
+      setThoughtDraft(draft);
+    }
+    setEditingAnnotation(null);
+    clearReaderSelection();
+  };
+
+  const handleUpdateAnnotation = async (updated: Annotation) => {
+    await saveAnnotation(updated);
+    setAnnotations((prev) =>
+      prev.some((item) => item.id === updated.id)
+        ? prev.map((item) => (item.id === updated.id ? updated : item))
+        : [...prev, updated]
+    );
+  };
+
+  const handleDeleteAnnotation = async (id: string) => {
+    await deleteAnnotation(id);
+    setAnnotations((prev) => prev.filter((a) => a.id !== id));
+    setEditingAnnotation(null);
+    onToast(translate("已删除划线与想法"));
+  };
+
+  const handleSaveAiAsThought = async (content: string, quote?: string, blockIdx?: number) => {
+    if (!currentChapter) return;
+    const targetBlockIdx =
+      blockIdx ?? currentChapter.blocks.findIndex((b) => 'text' in b && b.text.length > 10);
+    const targetBlock = currentChapter.blocks[Math.max(0, targetBlockIdx)];
+    const fallbackQuote =
+      quote ||
+      (targetBlock && 'text' in targetBlock ? targetBlock.text.slice(0, 60) : currentChapter.title);
+    const now = Date.now();
+    const fullText = targetBlock && 'text' in targetBlock ? targetBlock.text : fallbackQuote;
+    const start = Math.max(0, fullText.indexOf(fallbackQuote));
+    const created: Annotation = {
+      id: uid('anno'),
+      bookId: book.id,
+      chapterIndex,
+      chapterTitle: currentChapter.title,
+      blockIndex: Math.max(0, targetBlockIdx),
+      startOffset: start,
+      endOffset: Math.min(fullText.length, start + fallbackQuote.length),
+      quote: fallbackQuote,
+      style: 'wavy',
+      color: 'purple',
+      thoughts: [{ id: uid('th'), content, createdAt: now, updatedAt: now, isAi: true }],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await saveAnnotation(created);
+    setAnnotations((prev) => [...prev, created]);
+    onToast(translate("已将 AI 伴读内容存为本书想法"));
+  };
+
+  const handleExportBookMarkdown = async () => {
+    const md = formatNotesAsMarkdown(book, annotations, bookmarks);
+    const result = await saveNativeTextFile(translate("{title}-读书笔记.md", { title: book.title }), md, ['md']);
+    if (result === 'cancelled') return;
+    if (result === 'unavailable') downloadTextFile(translate("{title}-读书笔记.md", { title: book.title }), md, 'text/markdown;charset=utf-8');
+    onToast(translate("已导出 Markdown 读书笔记"));
+  };
+
+  const handleScrollContainerScroll = () => {
+    const container = scrollContainerRef.current;
+    if (isPaginatedMode || !container) return;
+    if (activeFootnote) setActiveFootnote(null);
+    const ratio = getScrollRatio(container);
+    finishScrollSave();
+    pendingScrollSaveRef.current = {
+      timer: window.setTimeout(() => finishScrollSave(true), 350),
+      save: () => persistProgress(chapterIndex, ratio),
+    };
+  };
+
+  // Page tap zones and paragraph selection during narration.
+  const handleReadingSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, a, img, .plip-mark')) return;
+
+    // Tapping a paragraph during playback moves narration to that paragraph.
+    if ((isAudioPlayingForThisBook || isAudioPausedForThisBook) && onJumpAudioBlock) {
+      if (target.closest('[data-tts-highlight="true"]')) return;
+      const blockEl = target.closest<HTMLElement>('[data-block-idx]');
+      if (blockEl) {
+        const bIdx = Number(blockEl.dataset.blockIdx);
+        if (!Number.isNaN(bIdx)) {
+          onJumpAudioBlock(chapterIndex, bIdx);
+          return;
+        }
+      }
+    }
+
+    if (!isPaginatedMode) {
+      // In scroll mode, clicking neutral blank margin gently toggles HUD on mobile
+      if (window.innerWidth < 768) setShowHud((v) => !v);
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+    if (settings.tapAnywhereNext) {
+      if (relX > 0.36 && relX < 0.64) setShowHud((v) => !v);
+      else nextPageOrChapter(e.clientY);
+      return;
+    }
+
+    if (relX < 0.28) prevPageOrChapter(e.clientY);
+    else if (relX > 0.72) nextPageOrChapter(e.clientY);
+    else setShowHud((v) => !v);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartRef.current = null;
+    swipeClickUntil.current = 0;
+    if (e.touches.length !== 1) return;
+    const container = scrollContainerRef.current;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      atScrollStart: isAtScrollStart(container),
+      atScrollEnd: isAtScrollEnd(container),
+    };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || e.touches.length > 0 || activePanel !== 'none') return;
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
+    const container = scrollContainerRef.current;
+
+    if (Math.abs(dy) > Math.abs(dx) * 1.6) {
+      if (!isPaginatedMode && activePanel === 'none' && Math.abs(dy) > 56) {
+        const goingBack = dy > 0;
+        const targetChapter = chapterIndex + (goingBack ? -1 : 1);
+        const atBoundary = goingBack
+          ? start.atScrollStart && isAtScrollStart(container)
+          : start.atScrollEnd && isAtScrollEnd(container);
+        if (atBoundary && targetChapter >= 0 && targetChapter < allChapters.length) {
+          goToChapter(targetChapter, { openLastPage: goingBack });
+          return;
+        }
+      }
+
+      // In scroll mode, pull-to-bookmark is available at the beginning of the book.
+      if (dy > 80 && (isPaginatedMode || (chapterIndex === 0 && isAtScrollStart(container)))) {
+        handleToggleBookmark();
+        return;
+      }
+    }
+
+    if (isPaginatedMode && Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed) return;
+      swipeClickUntil.current = performance.now() + 300;
+      if (dx < 0) nextPageOrChapter(start.y);
+      else prevPageOrChapter(start.y);
+    }
+  };
+
+  const fontClass = `plip-font-${settings.fontFamily}`;
+
+  const hasCurrentChapterBookmark = bookmarks.some((b) => b.chapterIndex === chapterIndex);
+  const activeToolbarRect = selectionState?.rect ?? editingAnnotation?.rect ?? null;
+  const activeQuoteText = selectionState?.quote ?? editingAnnotation?.annotation.quote ?? '';
+  const activeBlockIndexForSelection =
+    selectionState?.blockIndex ?? editingAnnotation?.annotation.blockIndex ?? 0;
+
+  const getLiveSelectionRect = useCallback((): DOMRect | null => {
+    if (editingAnnotation) {
+      const marks = readerContentRef.current?.querySelectorAll<HTMLElement>(
+        `[data-annotation-id="${editingAnnotation.annotation.id}"]`
+      );
+      if (marks && marks.length > 0) {
+        let top = Infinity;
+        let left = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        marks.forEach((mark) => {
+          const r = mark.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) return;
+          top = Math.min(top, r.top);
+          left = Math.min(left, r.left);
+          right = Math.max(right, r.right);
+          bottom = Math.max(bottom, r.bottom);
+        });
+        if (Number.isFinite(top)) {
+          return new DOMRect(left, top, right - left, bottom - top);
+        }
+      }
+      return null;
+    }
+    if (selectionState) {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (readerContentRef.current?.contains(range.commonAncestorContainer)) {
+          const r = range.getBoundingClientRect();
+          if (r.width > 0 || r.height > 0) return r;
+        }
+      }
+      const blockEl = readerContentRef.current?.querySelector<HTMLElement>(
+        `[data-block-idx="${selectionState.blockIndex}"]`
+      );
+      if (blockEl) return blockEl.getBoundingClientRect();
+    }
+    return null;
+  }, [editingAnnotation, selectionState]);
+
+  // Detect when user is reading a DIFFERENT chapter than the currently playing AI audiobook!
+  const audioLocationDiverged =
+    isAudioPlayingForThisBook &&
+    audioChapterIndex !== null &&
+    audioChapterIndex !== chapterIndex;
+
+  const renderedBlocks = useMemo(() => (
+    currentChapter?.blocks.map((block, bIdx) => block.type === 'image' ? (
+      <ReaderImage
+        key={`${chapterIndex}-${bIdx}`}
+        block={block}
+        blockIndex={bIdx}
+        isFlashing={flashingBlock === bIdx}
+        onClickImage={openImagePreview}
+      />
+    ) : (
+      <BlockRenderer
+        key={`${chapterIndex}-${bIdx}`}
+        block={block}
+        blockIndex={bIdx}
+        annotations={chapterAnnotationsByBlock.get(bIdx) ?? []}
+        settings={settings}
+        isTtsActive={
+          (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
+          audioChapterIndex === chapterIndex &&
+          audioActiveBlockIndex === bIdx
+        }
+        ttsActiveSentenceText={
+          (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
+          audioChapterIndex === chapterIndex &&
+          audioActiveBlockIndex === bIdx
+            ? audioSentenceText
+            : null
+        }
+        isFlashing={flashingBlock === bIdx}
+        searchHighlight={searchQuery}
+        onClickTtsHighlight={onToggleAudioPlay}
+        onClickAnnotation={(anno, rect) => {
+          setSelectionState(null);
+          setActiveFootnote(null);
+          setEditingAnnotation({ annotation: anno, rect });
+        }}
+        onOpenThought={(anno) => {
+          setSelectionState(null);
+          setEditingAnnotation(null);
+          setThoughtDrawerAnnoId(anno.id);
+        }}
+        onClickFootnote={(note, rect) => {
+          setSelectionState(null);
+          setEditingAnnotation(null);
+          setActiveFootnote({ note, rect });
+        }}
+      />
+    ))
+  ), [
+    currentChapter, chapterIndex, chapterAnnotationsByBlock, settings, flashingBlock, searchQuery,
+    isAudioPlayingForThisBook, isAudioPausedForThisBook, audioChapterIndex, audioActiveBlockIndex,
+    audioSentenceText, openImagePreview, onToggleAudioPlay,
+  ]);
+
+  const modeIcon =
+    settings.readingMode === 'dual'
+      ? Columns2
+      : settings.readingMode === 'paged'
+      ? BookOpen
+      : ScrollText;
+
+  const dockButtons = [
+    {
+      id: 'toc',
+      label: translate("目录与书签 (T)"),
+      icon: List,
+      active: activePanel === 'toc',
+      onClick: () => setActivePanel((p) => (p === 'toc' ? 'none' : 'toc')),
+    },
+    {
+      id: 'notes',
+      label: translate("笔记与想法 ({length}) (N)", { length: annotations.length }),
+      icon: Highlighter,
+      badge: annotations.length > 0 ? annotations.length : undefined,
+      active: activePanel === 'notes',
+      onClick: () => setActivePanel((p) => (p === 'notes' ? 'none' : 'notes')),
+    },
+    {
+      id: 'appearance',
+      label: translate("排版、亮度、翻页与繁简 (A)"),
+      icon: Type,
+      active: activePanel === 'appearance',
+      onClick: () => setActivePanel((p) => (p === 'appearance' ? 'none' : 'appearance')),
+    },
+    {
+      id: 'theme',
+      label: isDark ? translate("切换日间模式 (D)") : translate("切换深色模式 (D)"),
+      icon: isDark ? Sun : Moon,
+      active: false,
+      onClick: () =>
+        onUpdateSettings({ theme: isDark ? 'light' : 'dark' }),
+    },
+    {
+      id: 'mode',
+      label: translate("切换 单页 / 双栏 / 滚动 (M)"),
+      icon: modeIcon,
+      active: settings.readingMode !== 'scroll',
+      onClick: cycleReadingMode,
+    },
+    {
+      id: 'autoscroll',
+      label: autoScrollActive ? translate("停止自动翻页 (G)") : translate("开启自动翻页 (G)"),
+      icon: autoScrollActive ? Pause : AutoPageTurn,
+      active: autoScrollActive,
+      onClick: toggleAutoScroll,
+    },
+    {
+      id: 'tts',
+      label: translate("AI 听书（原位边看边听）(R)"),
+      icon: Headphones,
+      active: isAudioPlayingForThisBook,
+      onClick: startAtReadingPosition,
+    },
+    {
+      id: 'ai',
+      label: translate("AI 问书抽屉 (I / ⌘J)"),
+      icon: Sparkles,
+      active: activePanel === 'ai',
+      onClick: () => {
+        if (onOpenAgentDrawer) {
+          onOpenAgentDrawer({ bookId: book.id });
+        } else {
+          setActivePanel((p) => (p === 'ai' ? 'none' : 'ai'));
+        }
+      },
+    },
+    {
+      id: 'mindmap',
+      label: translate("全书大纲与思维导图 (O)"),
+      icon: GitBranch,
+      active: activePanel === 'mindmap',
+      onClick: () => setActivePanel((p) => (p === 'mindmap' ? 'none' : 'mindmap')),
+    },
+    {
+      id: 'search',
+      label: translate("全书搜索 (⌘F)"),
+      icon: Search,
+      active: activePanel === 'search',
+      onClick: () => setActivePanel((p) => (p === 'search' ? 'none' : 'search')),
+    },
+    {
+      id: 'bookmark',
+      label: hasCurrentChapterBookmark ? translate("撕下本章书签 (B)") : translate("夹入本章书签 (B)"),
+      icon: BookmarkIcon,
+      active: hasCurrentChapterBookmark,
+      onClick: handleToggleBookmark,
+    },
+    {
+      id: 'fullscreen',
+      label: isFullscreen ? translate("退出全屏 (F)") : translate("沉浸全屏 (F)"),
+      icon: isFullscreen ? Minimize2 : Maximize2,
+      active: isFullscreen,
+      onClick: toggleFullscreen,
+    },
+    {
+      id: 'shortcuts',
+      label: translate("快捷键说明 (?)"),
+      icon: Keyboard,
+      active: activePanel === 'shortcuts',
+      onClick: () => setActivePanel((p) => (p === 'shortcuts' ? 'none' : 'shortcuts')),
+    },
+  ].filter(button => !pdfOriginalOpen || (
+    button.id !== 'mode' && button.id !== 'autoscroll' && (button.id !== 'tts' || canReflowPdf)
+  ));
+
+  const navIndex = pdfOriginalOpen ? (pdfPageInfo?.page ?? 1) - 1 : chapterIndex;
+  const navCount = pdfOriginalOpen ? pdfPageInfo?.count ?? 0 : allChapters.length;
+  const navPreview = scrubPreviewChapter ?? navIndex;
+  const pdfPageLabel = translate("第 {page} / {total} 页", { page: navPreview + 1, total: navCount });
+  const setNavIndex = (next: number, recordUndo = false) => {
+    if (pdfOriginalOpen) setPdfPageRequest(() => () => next + 1);
+    else goToChapter(next, { recordUndo });
+  };
+  const stepNav = (step: number) => {
+    if (pdfOriginalOpen) turnPdfPage(step);
+    else setNavIndex(navIndex + step);
+  };
+
+  const brightnessOpacity = Math.max(0, Math.min(0.65, 1 - (settings.brightness ?? 1)));
+  const pdfLoading = (
+    <div className="grid min-h-0 flex-1 place-items-center" role="status">
+      {translate("正在打开 PDF 原文件…")}
+    </div>
+  );
+
+  return (
+    <div
+      className="plip-paper-surface relative flex h-full flex-col overflow-hidden bg-[var(--plip-paper)] text-[var(--plip-ink)] transition-colors duration-200"
+      onClick={() => {
+        if (editingAnnotation) setEditingAnnotation(null);
+        if (activeFootnote) setActiveFootnote(null);
+      }}
+    >
+      {/* Software Brightness Dimming & Warm Eye-Care Filter */}
+      {brightnessOpacity > 0.01 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[55] bg-black transition-opacity duration-200"
+          style={{ opacity: brightnessOpacity }}
+        />
+      )}
+      {settings.warmFilter && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[54]"
+          style={{ backgroundColor: 'rgba(255, 168, 56, 0.14)', mixBlendMode: 'multiply' }}
+        />
+      )}
+
+      {/* Pull-Down Bookmark Ribbon Feedback */}
+      {pullDownPx > 8 && (
+        <div
+          style={{ transform: `translateY(${Math.min(54, pullDownPx - 20)}px)` }}
+          className="pointer-events-none fixed top-[env(safe-area-inset-top,0px)] left-1/2 z-40 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-[var(--plip-popover-bg)] px-3.5 py-1.5 text-xs text-white shadow-lg transition-transform"
+        >
+          <BookmarkIcon
+            className={`h-3.5 w-3.5 ${pullDownPx >= 76 ? 'text-red-400 fill-red-400' : 'text-white/70'}`}
+          />
+          <span>
+            {pullDownPx >= 76
+              ? hasCurrentChapterBookmark
+                ? translate("松开撕下本章书签")
+                : translate("松开夹入书签")
+              : translate("继续下拉添加书签")}
+          </span>
+        </div>
+      )}
+
+      {/* Subtle macOS Drag Strip even when HUD is hidden (so window is always draggable!) */}
+      {!showTopHeader && inTauri && (
+        <div
+          data-tauri-drag-region
+          onDoubleClick={() => setShowHud(true)}
+          className="absolute top-0 left-0 right-0 z-20 h-7 cursor-default"
+        />
+      )}
+
+      {/* Immersive Auto-Hide Top Header (iOS Liquid-Glass Blur + Safe-Area Seamless) */}
+      <header
+        data-tauri-drag-region
+        inert={!showTopHeader}
+        aria-hidden={showTopHeader ? undefined : true}
+        className={`plip-reader-chrome absolute top-0 left-0 right-0 z-30 border-b border-[var(--plip-border)]/75 bg-[var(--plip-paper)]/86 backdrop-blur-2xl backdrop-saturate-150 plip-safe-top plip-safe-x ${
+          showTopHeader ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
+        }`}
+      >
+        <div
+          data-tauri-drag-region
+          className={`flex h-12 w-full items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-6 ${
+            inTauri ? 'pointer-fine:pl-20' : ''
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+            <button
+              onClick={returnToBookshelf}
+              title={translate("返回书架 (Esc)")}
+              aria-label={translate("返回书架")}
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 sm:px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
+            >
+              <ChevronLeft aria-hidden="true" className="size-[18px]" />
+              <span className="hidden sm:inline">{translate("书架")}</span>
+            </button>
+            <div className="h-3.5 w-px bg-[var(--plip-border)] hidden sm:block shrink-0" />
+            <span className="text-[12.5px] sm:text-[13px] font-semibold text-[var(--plip-ink)] truncate">
+              {book.title}
+            </span>
+          </div>
+
+          <div
+            data-tauri-drag-region
+            className="hidden md:block truncate max-w-md text-xs text-[var(--plip-ink-muted)]"
+          >
+            {currentChapter?.title}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-[var(--plip-ink-muted)] shrink-0">
+            {book.format === 'pdf' && bookLoadStatus !== 'loading' && (
+              <button
+                ref={pdfToggleRef}
+                type="button"
+                aria-label={translate(pdfOriginalOpen
+                  ? canReflowPdf ? "切换到电子书" : "切换到阅读版"
+                  : "切换到 PDF 原文件")}
+                onClick={pdfOriginalOpen ? closePdfOriginal : openPdfOriginal}
+                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1.5 text-[11px] font-semibold sm:text-xs ${pdfOriginalOpen
+                  ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'}`}
+              >
+                {translate(pdfOriginalOpen ? canReflowPdf ? "电子书" : "阅读版" : "PDF 原文件")}
+              </button>
+            )}
+            <button
+              onClick={() => setActivePanel((p) => (p === 'appearance' ? 'none' : 'appearance'))}
+              title={translate("字号、字体与背景色 (A)")}
+              aria-label={translate("调节字号与背景色")}
+              className={`flex items-center gap-1 rounded-full px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
+                activePanel === 'appearance'
+                  ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'
+              }`}
+            >
+              <Type className="size-4" />
+              <span>Aa</span>
+            </button>
+
+            {(!pdfOriginalOpen || canReflowPdf) && (
+              <button
+                onClick={startAtReadingPosition}
+                disabled={loading}
+                title={translate("原位边看边听")}
+                className={`flex items-center gap-1 rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
+                  isAudioPlayingForThisBook
+                    ? 'bg-[var(--plip-accent)] text-white shadow-xs'
+                    : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white'
+                }`}
+              >
+                <Headphones className="size-4" />
+                <span className="hidden sm:inline">
+                  {isAudioPlayingForThisBook ? translate("听书中") : translate("边看边听")}
+                </span>
+                <span className="sm:hidden">{isAudioPlayingForThisBook ? translate("听中") : translate("听书")}</span>
+              </button>
+            )}
+
+            {book.readingSeconds >= 60 && (
+              <span className="hidden lg:inline text-[11px]">
+                {translate("已读 {duration}", { duration: formatDuration(book.readingSeconds) })}
+              </span>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {pdfOriginalOpen && (bookLoadStatus === 'loading' ? pdfLoading : (
+        <Suspense fallback={pdfLoading}>
+          <PdfOriginalView
+            book={book}
+            getInitialPage={getInitialPdfPage}
+            requestedPage={pdfPageRequest}
+            onPageChange={handleOriginalPageChange}
+            onTurnPage={turnPdfPage}
+            onToggleHud={() => setShowHud(value => !value)}
+            onClearPage={() => setPdfPageInfo(null)}
+            hasMiniPlayer={hasMiniPlayer}
+          />
+        </Suspense>
+      ))}
+
+      <div className={pdfOriginalOpen ? 'invisible absolute inset-0 flex flex-col' : 'contents'} inert={pdfOriginalOpen}>
+      {/* Main Reading Stage */}
+      {bookLoadStatus === 'error' ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-sm">
+          <p role="alert" className="text-[var(--plip-ink-soft)]">{translate("无法加载书籍正文。")}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setBookLoadStatus('loading');
+              setLoadAttempt(attempt => attempt + 1);
+            }}
+            className="cursor-pointer rounded-xl bg-[var(--plip-accent-soft)] px-4 py-2 font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)]"
+          >
+            {translate("重试")}
+          </button>
+        </div>
+      ) : loading ? (
+        <div role="status" className="flex flex-1 items-center justify-center text-sm text-[var(--plip-ink-muted)]">
+          {translate("正在加载章节内容...")}
+        </div>
+      ) : !isPaginatedMode ? (
+        /* ==================== FULL-VIEWPORT ADAPTIVE SCROLL READING MODE ==================== */
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScrollContainerScroll}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={() => { touchStartRef.current = null; }}
+          className={`plip-page-gutter plip-gutter flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)] ${
+            hasMiniPlayer
+              ? 'pb-4 sm:pb-6'
+              : 'pb-[calc(env(safe-area-inset-bottom,0px)+88px)] sm:pb-14'
+          }`}
+        >
+          <article
+            ref={readerContentRef}
+            data-page-width={settings.pageWidth}
+            onMouseUp={handleReaderMouseUp}
+            onTouchEnd={handleReaderMouseUp}
+            onClick={handleReadingSurfaceClick}
+            style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
+            className={`plip-content plip-reading-width ${fontClass} relative mx-auto w-full py-4 sm:py-6 ${
+              hasMiniPlayer ? 'min-h-full' : 'min-h-[calc(100dvh-110px)]'
+            }`}
+          >
+            {/* Refined Silk Swallowtail Bookmark Ribbon (anchored cleanly at top-right with zero overlap) */}
+            {hasCurrentChapterBookmark && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleBookmark();
+                }}
+                aria-label={translate("撕下本章书签")}
+                className="group absolute top-0 right-0 z-20 flex flex-col items-end cursor-pointer transition-transform duration-200 hover:translate-y-0.5 focus:outline-none"
+              >
+                <svg
+                  width="20"
+                  height="34"
+                  viewBox="0 0 20 34"
+                  fill="none"
+                  aria-hidden="true"
+                  className="drop-shadow-[0_3px_6px_rgba(189,39,33,0.32)]"
+                >
+                  <defs>
+                    <linearGradient
+                      id="plip-silk-ribbon-scroll"
+                      x1="0"
+                      y1="0"
+                      x2="20"
+                      y2="34"
+                      gradientUnits="userSpaceOnUse"
+                    >
+                      <stop offset="0%" stopColor="#F0564C" />
+                      <stop offset="58%" stopColor="#DC3A31" />
+                      <stop offset="100%" stopColor="#BA2620" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M0 0 H20 V33 L10 25.5 L0 33 Z" fill="url(#plip-silk-ribbon-scroll)" />
+                  <path
+                    d="M2.5 0 V30.2 M17.5 0 V30.2"
+                    stroke="rgba(255,255,255,0.26)"
+                    strokeWidth="0.9"
+                  />
+                  <path d="M10 0 V24.5" stroke="rgba(255,255,255,0.14)" strokeWidth="1.2" />
+                </svg>
+                <span className="pointer-events-none absolute top-full right-0 mt-1.5 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--plip-popover-text)] opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
+                  {translate("点击撕下书签")}
+                </span>
+              </button>
+            )}
+
+            <div
+              className={`mb-5 flex items-center justify-between gap-2 text-[11px] text-[var(--plip-ink-muted)] font-sans ${
+                hasCurrentChapterBookmark ? 'pr-8' : ''
+              }`}
+            >
+              <span className="truncate">{currentChapter?.title}</span>
+              <span className="shrink-0">
+                {translate("第 {chapter} / {total} 章 · {percent}%", { chapter: chapterIndex + 1, total: allChapters.length, percent: Math.round(book.progress.percent) })}
+              </span>
+            </div>
+
+            {renderedBlocks}
+
+            {chapterIndex === allChapters.length - 1 && !book.finished && (
+              <button
+                onClick={markBookFinished}
+                className="mx-auto mt-8 flex items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 py-2 font-sans text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-600 cursor-pointer sm:px-5 sm:py-2.5 sm:text-sm"
+              >
+                <Award className="h-4 w-4" />
+                <span>{translate("读完全书")}</span>
+              </button>
+            )}
+          </article>
+        </div>
+      ) : (
+        /* ==================== FULL-VIEWPORT ADAPTIVE PAGED / DUAL-COLUMN PAPER MODE ==================== */
+        <div
+          className={`relative flex flex-1 flex-col overflow-hidden ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
+          onWheel={handlePaginatedWheel}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={() => { touchStartRef.current = null; }}
+          onClickCapture={(event) => {
+            if (!event.detail || performance.now() >= swipeClickUntil.current) return;
+            swipeClickUntil.current = 0;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <div
+            onClick={handleReadingSurfaceClick}
+            className={`plip-page-gutter plip-gutter plip-paged-gutter relative flex h-full w-full flex-col overflow-hidden pb-3 sm:pb-5 ${
+              showScanPdfHeader
+                ? 'pt-[calc(3rem+env(safe-area-inset-top,0px))]'
+                : inTauri
+                  ? 'pt-[max(env(safe-area-inset-top,0px),16px)] pointer-fine:pt-9 sm:pt-8'
+                  : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-6'
+            }`}
+          >
+            <div
+              data-page-width={settings.pageWidth}
+              className="plip-reading-width relative mx-auto flex h-full w-full flex-col overflow-hidden"
+            >
+              {/* Refined Silk Swallowtail Bookmark Ribbon */}
+              {hasCurrentChapterBookmark && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleToggleBookmark();
+                  }}
+                  aria-label={translate("撕下本章书签")}
+                  className="group absolute top-0 right-0 z-20 flex flex-col items-end cursor-pointer transition-transform duration-200 hover:translate-y-0.5 focus:outline-none"
+                >
+                  <svg
+                    width="20"
+                    height="32"
+                    viewBox="0 0 20 34"
+                    fill="none"
+                    aria-hidden="true"
+                    className="drop-shadow-[0_3px_6px_rgba(189,39,33,0.32)]"
+                  >
+                    <defs>
+                      <linearGradient
+                        id="plip-silk-ribbon-paged"
+                        x1="0"
+                        y1="0"
+                        x2="20"
+                        y2="34"
+                        gradientUnits="userSpaceOnUse"
+                      >
+                        <stop offset="0%" stopColor="#F0564C" />
+                        <stop offset="58%" stopColor="#DC3A31" />
+                        <stop offset="100%" stopColor="#BA2620" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M0 0 H20 V33 L10 25.5 L0 33 Z" fill="url(#plip-silk-ribbon-paged)" />
+                    <path
+                      d="M2.5 0 V30.2 M17.5 0 V30.2"
+                      stroke="rgba(255,255,255,0.26)"
+                      strokeWidth="0.9"
+                    />
+                    <path d="M10 0 V24.5" stroke="rgba(255,255,255,0.14)" strokeWidth="1.2" />
+                  </svg>
+                  <span className="pointer-events-none absolute top-full right-0 mt-1.5 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--plip-popover-text)] opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
+                    {translate("点击撕下书签")}
+                  </span>
+                </button>
+              )}
+
+              {/* Subtle Paper Running Header (safe truncation at all widths) */}
+              <div
+                className={`mb-2 sm:mb-3 flex items-center justify-between gap-4 text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
+                  hasCurrentChapterBookmark ? 'pr-8' : ''
+                }`}
+              >
+                <span className="min-w-0 flex-1 truncate">{currentChapter?.title}</span>
+                <span className="hidden sm:inline max-w-[44%] truncate opacity-75">
+                  {book.title}
+                </span>
+              </div>
+
+              {/* Paginated Content Viewport */}
+              <div
+                ref={pagedViewportRef}
+                onLoadCapture={pdfScanPages ? undefined : (event) => {
+                  if (event.target instanceof HTMLImageElement && event.target.hasAttribute('data-sized-reader-image')) return;
+                  requestAnimationFrame(recalculatePages);
+                }}
+                style={{ '--plip-page-h': `${viewportMetrics.height}px` } as React.CSSProperties}
+                className="plip-dual-viewport flex-1 w-full min-h-0"
+              >
+                {pdfScanPages && currentChapter ? (
+                  <div ref={readerContentRef} className="plip-content h-full">
+                    <PdfPageSpread
+                      chapterId={currentChapter.id}
+                      pages={pdfScanPages}
+                      pageIndex={pageIndex}
+                      pagesPerSpread={pagesPerSpread}
+                      gap={pageColumnGap}
+                      turn={scanPageTurn}
+                      flipStyle={settings.pageFlipStyle ?? 'curl'}
+                      flashingBlock={flashingBlock}
+                      onPreview={openImagePreview}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    ref={(node) => {
+                      pagedTrackRef.current = node;
+                      readerContentRef.current = node;
+                    }}
+                    onMouseUp={handleReaderMouseUp}
+                    onTouchEnd={handleReaderMouseUp}
+                    style={{
+                      fontSize: `${settings.fontSize}px`,
+                      lineHeight: settings.lineHeight,
+                      columnCount: isTwoColumnSpread ? 2 : 1,
+                      columnGap: `${pageColumnGap}px`,
+                      columnWidth: isTwoColumnSpread
+                        ? `${Math.max(200, (viewportMetrics.width - pageColumnGap) / 2)}px`
+                        : `${viewportMetrics.width}px`,
+                      transform: `translateX(-${pageIndex * pageStepPx}px)`,
+                    }}
+                    className={`plip-dual-track plip-content ${fontClass} ${
+                      animatePageTrack ? '' : 'plip-no-page-transition'
+                    }`}
+                  >
+                    {renderedBlocks}
+                  </div>
+                )}
+                {isTwoColumnSpread && <div className="plip-book-spine" aria-hidden="true" />}
+                <div ref={paperTurnHostRef} className="plip-paper-turn-host" aria-hidden="true" inert />
+              </div>
+
+              {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Chapter Remaining · Progress %) */}
+              <div className={`mt-2 sm:mt-3 flex shrink-0 items-center justify-between gap-2 pt-2 text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
+                hasMiniPlayer ? '' : 'pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))]'
+              }`}>
+                <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                  <span className="font-mono shrink-0">{clockText}</span>
+                  <span className="opacity-45 shrink-0">·</span>
+                  <span className="shrink-0">
+                    {translate("第 {page}/{total} 页", { page: pageIndex + 1, total: totalPages })}
+                  </span>
+                  {currentChapter && (
+                    <>
+                      <span className="hidden md:inline opacity-45 shrink-0">·</span>
+                      <span className="hidden md:inline truncate">
+                        {translate("本章余约 {minutes} 分钟", { minutes: Math.max(
+                          1,
+                          Math.round(
+                            (currentChapter.charCount *
+                              Math.max(0.1, 1 - pageIndex / Math.max(1, totalPages))) /
+                              360
+                          )
+                        ) })}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowHud((v) => !v);
+                  }}
+                  className="hidden sm:inline shrink-0 text-[10.5px] opacity-60 hover:opacity-100 hover:text-[var(--plip-accent)] cursor-pointer"
+                >
+                  {showHud ? translate("隐藏菜单 (H)") : translate("点击页面中央呼出菜单")}
+                </button>
+
+                <span className="shrink-0 font-medium">{book.progress.percent.toFixed(1)}%</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Subtle Hover Edge Page Arrows on Desktop */}
+          <button
+            onClick={() => prevPageOrChapter()}
+            title={translate("上一页 (←)")}
+            className="hidden lg:flex absolute left-2.5 lg:left-3 top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <button
+            onClick={() => nextPageOrChapter()}
+            title={translate("下一页 (→)")}
+            className="hidden lg:flex absolute right-14 lg:right-15 top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+
+      {/* Auto-Hide Floating Bottom Chapter Progress Scrubber Pill (hidden while MiniPlayerBar is floating to avoid duplicate bars!) */}
+      {allChapters.length > 1 && !hasMiniPlayer && (
+        <div
+          inert={!showHud}
+          className={`plip-reader-chrome pointer-events-none hidden md:flex absolute bottom-4 inset-x-0 z-30 items-center justify-center px-6 ${
+            showHud ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'
+          }`}
+        >
+          <div
+            className={`${
+              showHud ? 'pointer-events-auto' : 'pointer-events-none'
+            } flex w-full max-w-xl items-center gap-3 rounded-full bg-[var(--plip-surface)]/92 px-5 py-2.5 text-[11px] text-[var(--plip-ink-muted)] shadow-[0_10px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl`}
+          >
+            <button
+              onClick={() => goToChapter(chapterIndex - 1)}
+              disabled={chapterIndex <= 0}
+              className="shrink-0 hover:text-[var(--plip-ink)] disabled:opacity-35 cursor-pointer"
+            >
+              {translate("上一章")}
+            </button>
+            <div className="relative flex-1 flex items-center">
+              {scrubPreviewChapter !== null && (
+                <div className="absolute -top-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--plip-popover-bg)] px-3 py-1 text-[11px] text-[var(--plip-popover-text)] shadow-lg">
+                  {book.toc[scrubPreviewChapter]?.title ?? translate("第 {value1} 章", { value1: scrubPreviewChapter + 1 })}（
+                  {scrubPreviewChapter + 1}/{allChapters.length}）
+                </div>
+              )}
+              <input
+                type="range"
+                min={0}
+                max={allChapters.length - 1}
+                value={scrubPreviewChapter ?? chapterIndex}
+                onChange={(e) => setScrubPreviewChapter(Number(e.target.value))}
+                onMouseUp={() => {
+                  if (scrubPreviewChapter !== null) {
+                    goToChapter(scrubPreviewChapter, { recordUndo: true });
+                    setScrubPreviewChapter(null);
+                  }
+                }}
+                onTouchEnd={() => {
+                  if (scrubPreviewChapter !== null) {
+                    goToChapter(scrubPreviewChapter, { recordUndo: true });
+                    setScrubPreviewChapter(null);
+                  }
+                }}
+                className="w-full accent-[var(--plip-accent)] cursor-pointer h-1"
+              />
+            </div>
+            <button
+              onClick={() => goToChapter(chapterIndex + 1)}
+              disabled={chapterIndex >= allChapters.length - 1}
+              className="shrink-0 hover:text-[var(--plip-ink)] disabled:opacity-35 cursor-pointer"
+            >
+              {translate("下一章")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Hint Pill: only shown if MiniPlayerBar is not already visible (prevents double overlays!) */}
+      {(isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
+        !hasMiniPlayer &&
+        audioChapterIndex === chapterIndex &&
+        !undoJumpTarget && (
+          <div
+            className={`absolute left-1/2 z-30 -translate-x-1/2 max-w-[calc(100%-24px)] transition-all duration-200 ${
+              showHud ? 'bottom-16' : 'bottom-12'
+            }`}
+          >
+            <button
+              onClick={() => onToggleAudioPlay?.()}
+              className="truncate max-w-full rounded-full bg-[#5c6169]/82 px-4 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-md hover:bg-[#494e56] transition cursor-pointer"
+            >
+              {isAudioPlayingForThisBook
+                ? translate("点击高亮文字暂停朗读")
+                : translate("已暂停 · 点击高亮文字继续朗读")}
+            </button>
+          </div>
+        )}
+
+      {/* Auto-Read Floating Controller Pill */}
+      {autoScrollActive && (
+        <div
+          className={`absolute right-3 md:right-18 z-30 flex max-w-[calc(100%-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-all duration-200 ${
+            hasMiniPlayer ? 'bottom-4' : 'bottom-16'
+          }`}
+        >
+          <span className="font-semibold text-[var(--plip-accent)] shrink-0">{translate("自动阅读")}</span>
+          <button
+            onClick={() => setAutoScrollPaused((p) => !p)}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--plip-accent)] text-white cursor-pointer"
+          >
+            {autoScrollPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+          </button>
+          <div className="flex items-center gap-0.5 sm:gap-1">
+            {[1, 2, 3, 4, 5].map((sp) => (
+              <button
+                key={sp}
+                onClick={() => setAutoScrollSpeed(sp)}
+                className={`h-6 w-6 rounded-full text-[11px] font-semibold cursor-pointer ${
+                  autoScrollSpeed === sp
+                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                    : 'text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)]'
+                }`}
+              >
+                {sp}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setAutoScrollActive(false)}
+            className="rounded-full p-1 text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      </div>
+
+      {/* Thoughtful Pill: Audio & Reading Position Diverged */}
+      {audioLocationDiverged && audioChapterIndex !== null && (
+        <div
+          className={`absolute left-3 sm:left-6 z-30 transition-all duration-200 ${
+            hasMiniPlayer ? 'bottom-4' : 'bottom-16'
+          }`}
+        >
+          <button
+            onClick={() =>
+              jumpToReaderPosition(audioChapterIndex, {
+                jumpBlock: audioActiveBlockIndex ?? 0,
+                recordUndo: true,
+              })
+            }
+            className="flex items-center gap-2 rounded-full bg-[var(--plip-accent)] px-3.5 sm:px-4 py-2 text-xs font-semibold text-white shadow-xl hover:bg-[var(--plip-accent-hover)] transition cursor-pointer"
+          >
+            <Headphones className="h-3.5 w-3.5 animate-pulse" />
+            <span>{translate("定位到当前朗读位置")}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Undo Jump Pill (返回跳转前位置) */}
+      {undoJumpTarget && (
+        <div
+          className={`absolute left-1/2 z-30 -translate-x-1/2 max-w-[calc(100%-24px)] transition-all duration-200 ${
+            hasMiniPlayer ? 'bottom-4' : 'bottom-16'
+          }`}
+        >
+          <div className="flex items-center gap-2 rounded-full bg-[var(--plip-popover-bg)] px-3.5 sm:px-4 py-2 text-xs text-[var(--plip-popover-text)] shadow-xl">
+            <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[#52aeff]" />
+            <button
+              onClick={() => {
+                jumpToReaderPosition(undoJumpTarget.chapterIndex);
+                setUndoJumpTarget(null);
+              }}
+              className="truncate font-medium hover:underline cursor-pointer"
+            >
+              {translate("返回：")}{undoJumpTarget.chapterTitle}
+            </button>
+            <button
+              onClick={() => setUndoJumpTarget(null)}
+              className="ml-1 shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop reader toolbar */}
+      <nav
+        aria-label={translate("阅读工具栏")}
+        className={`hidden md:flex absolute right-3 lg:right-4 top-1/2 z-30 -translate-y-1/2 flex-col items-center plip-dock transition-opacity duration-200 ${
+          showHud || activePanel !== 'none' ? 'opacity-100' : 'opacity-25 hover:opacity-100'
+        }`}
+      >
+        {dockButtons.map((btn) => {
+          const Icon = btn.icon;
+          return (
+            <button
+              key={btn.id}
+              onClick={btn.onClick}
+              aria-label={btn.label}
+              className={`plip-dock-btn group relative flex items-center justify-center rounded-full shadow-[var(--plip-shadow)] transition hover:scale-105 cursor-pointer ${
+                btn.active
+                  ? 'bg-[var(--plip-accent)] text-white'
+                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'
+              }`}
+            >
+              <Icon className="size-[18px]" />
+              {btn.badge !== undefined && !btn.active && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--plip-accent)] px-1 text-[9px] font-bold text-white">
+                  {btn.badge > 99 ? '99+' : btn.badge}
+                </span>
+              )}
+              <span className="pointer-events-none absolute right-11 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--plip-popover-text)] opacity-0 translate-x-1 shadow-lg transition-all duration-150 group-hover:opacity-100 group-hover:translate-x-0">
+                {btn.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Compact / iOS Floating Liquid-Glass Bottom Reading HUD (<768px, auto-hides when MiniPlayerBar is open) */}
+      {!hasMiniPlayer && (
+        <div
+          className={`plip-reader-chrome ${pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'} pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-center px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
+            showHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'
+          }`}
+        >
+          <nav
+            aria-label={translate("移动端阅读工具栏")}
+            inert={!showHud}
+            className={`${
+              showHud ? 'pointer-events-auto' : 'pointer-events-none'
+            } w-full max-w-[430px] overflow-hidden rounded-[24px] bg-[var(--plip-surface)]/86 shadow-[0_12px_34px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150`}
+          >
+            {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
+              <div className="relative grid grid-cols-[minmax(3.25rem,1fr)_minmax(0,3.6fr)_minmax(3.25rem,1fr)] items-center gap-x-3 px-3.5 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-[var(--plip-border)]/70">
+                <button
+                  type="button"
+                  onClick={() => stepNav(-1)}
+                  disabled={navIndex <= 0}
+                  className="flex min-h-9 items-center justify-center gap-1 rounded-xl leading-tight enabled:cursor-pointer enabled:hover:text-[var(--plip-accent)] disabled:opacity-40"
+                >
+                  <ChevronLeft aria-hidden="true" className="size-3 shrink-0" />
+                  <span>{translate(pdfOriginalOpen ? "上一页" : "上一章")}</span>
+                </button>
+                <div className="relative flex min-w-0 flex-col items-center">
+                  {pdfOriginalOpen && <span className="text-[10px] leading-tight tabular-nums">{pdfPageLabel}</span>}
+                  <input
+                    type="range"
+                    aria-label={pdfOriginalOpen ? pdfPageLabel : translate("章节")}
+                    aria-valuetext={pdfOriginalOpen ? pdfPageLabel : undefined}
+                    min={0}
+                    max={navCount - 1}
+                    disabled={navCount <= 1}
+                    value={navPreview}
+                    style={{ '--plip-chapter-fraction': `${100 * navPreview / Math.max(1, navCount - 1)}%` } as React.CSSProperties}
+                    onPointerDown={() => { mobileChapterScrubbing.current = true; }}
+                    onChange={(event) => {
+                      const next = event.currentTarget.valueAsNumber;
+                      if (mobileChapterScrubbing.current) setScrubPreviewChapter(next);
+                      else if (next !== navIndex) setNavIndex(next, true);
+                    }}
+                    onPointerUp={(event) => {
+                      mobileChapterScrubbing.current = false;
+                      const next = event.currentTarget.valueAsNumber;
+                      setScrubPreviewChapter(null);
+                      if (next !== navIndex) setNavIndex(next, true);
+                    }}
+                    onPointerCancel={() => {
+                      mobileChapterScrubbing.current = false;
+                      setScrubPreviewChapter(null);
+                    }}
+                    className="plip-mobile-chapter-range min-w-0"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => stepNav(1)}
+                  disabled={navIndex >= navCount - 1}
+                  className="flex min-h-9 items-center justify-center gap-1 rounded-xl leading-tight enabled:cursor-pointer enabled:hover:text-[var(--plip-accent)] disabled:opacity-40"
+                >
+                  <span>{translate(pdfOriginalOpen ? "下一页" : "下一章")}</span>
+                  <ChevronRight aria-hidden="true" className="size-3 shrink-0" />
+                </button>
+              </div>
+            )}
+            <div className="grid grid-cols-5 p-1.5 md:hidden text-[10px] font-medium text-[var(--plip-ink-soft)]">
+              <button
+                onClick={() => setActivePanel('toc')}
+                className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
+              >
+                <List className="size-5" />
+                <span>{translate("目录")}</span>
+              </button>
+              <button
+                onClick={() => setActivePanel('notes')}
+                className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
+              >
+                <Highlighter className="size-5" />
+                <span>{translate("笔记")}</span>
+              </button>
+              <button
+                onClick={() => setActivePanel('appearance')}
+                className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
+              >
+                <Type className="size-5" />
+                <span>{translate("排版")}</span>
+              </button>
+              <button
+                onClick={startAtReadingPosition}
+                disabled={pdfOriginalOpen && !canReflowPdf}
+                className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] enabled:active:scale-95 disabled:opacity-40 transition"
+              >
+                <Headphones className="size-5" />
+                <span>{translate("听书")}</span>
+              </button>
+              <button
+                onClick={() => {
+                  if (onOpenAgentDrawer) onOpenAgentDrawer({ bookId: book.id });
+                  else setActivePanel('ai');
+                }}
+                className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
+              >
+                <Sparkles className="size-5" />
+                <span>{translate("AI 问书")}</span>
+              </button>
+            </div>
+          </nav>
+        </div>
+      )}
+
+      {/* Inline footnote popover, constrained to the viewport */}
+      <PopoverPresence>{activeFootnote && (() => {
+        const popW = Math.min(320, window.innerWidth - 24);
+        return (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: `${popW}px`,
+              left: `${Math.max(12, Math.min(window.innerWidth - popW - 12, activeFootnote.rect.left - 80))}px`,
+              top: `${
+                activeFootnote.rect.bottom + 140 > window.innerHeight
+                  ? Math.max(12, activeFootnote.rect.top - 130)
+                  : activeFootnote.rect.bottom + 8
+              }px`,
+            }}
+            className="fixed z-50 rounded-2xl bg-[var(--plip-surface)] p-4 shadow-2xl text-xs"
+          >
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="font-bold text-[var(--plip-accent)]">
+                {translate("注释 ·")} {activeFootnote.note.label}
+              </span>
+              <button
+                onClick={() => setActiveFootnote(null)}
+                className="rounded-full p-0.5 text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="leading-relaxed text-[var(--plip-ink-soft)]">{activeFootnote.note.content}</p>
+          </div>
+        );
+      })()}</PopoverPresence>
+
+      <MotionPresence>{!leavingScreen && previewImage && (
+        <Drawer label={translate("插图预览")} width="sm:max-w-[min(76vw,880px)]" onClose={() => setPreviewImage(null)}>
+          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--plip-border)] px-4 py-3">
+            <h2 className="min-w-0 flex-1 truncate text-sm font-bold" title={previewImage.caption}>
+              {previewImage.caption || translate("插图预览")}
+            </h2>
+            <button
+              onClick={() => {
+                saveNativePngDataUrl(translate("{title}-插图.png", { title: book.title }), previewImage.src).then((ok) => {
+                  if (!ok) {
+                    const a = document.createElement('a');
+                    a.href = previewImage.src;
+                    a.download = translate("{title}-插图.png", { title: book.title });
+                    a.click();
+                  }
+                  onToast(translate("已保存插图"));
+                }).catch(() => onToast(translate("插图保存失败")));
+              }}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--plip-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+            >
+              <Download className="size-3.5" />
+              {translate("保存原图")}
+            </button>
+            <DrawerCloseButton onClose={() => setPreviewImage(null)} />
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain bg-[var(--plip-surface-muted)] p-3 sm:p-5">
+            <img src={previewImage.src} alt={previewImage.caption || translate("书中插图")} className="mx-auto h-auto max-w-full rounded-lg" />
+          </div>
+        </Drawer>
+      )}</MotionPresence>
+
+      {/* Selection Toolbar with Smart Snap-to-Sentence & Live Scroll Following */}
+      {activeToolbarRect && activeQuoteText && (
+        <SelectionToolbar
+          rect={activeToolbarRect}
+          getLiveRect={getLiveSelectionRect}
+          activeStyle={editingAnnotation?.annotation.style ?? preferredStyle}
+          activeColor={editingAnnotation?.annotation.color ?? preferredColor}
+          isEditingExisting={Boolean(editingAnnotation)}
+          canSnapSentence={Boolean(selectionState && !selectionState.spansBlocks)}
+          onSnapToSentence={handleSnapToSentence}
+          onCopy={async () => {
+            try {
+              await navigator.clipboard.writeText(activeQuoteText);
+              onToast(translate("已复制选中文字"));
+            } catch {
+              onToast(translate("复制失败"));
+            }
+            setSelectionState(null);
+            setEditingAnnotation(null);
+            window.getSelection()?.removeAllRanges();
+          }}
+          onApplyMark={handleApplyMark}
+          onWriteThought={handleOpenWriteThoughtFromToolbar}
+          onLookupWord={() => {
+            setLookupWord(activeQuoteText.slice(0, 32));
+            setSelectionState(null);
+            setEditingAnnotation(null);
+            window.getSelection()?.removeAllRanges();
+          }}
+          onAskAi={() => {
+            const quoteText = activeQuoteText;
+            setSelectionState(null);
+            setEditingAnnotation(null);
+            window.getSelection()?.removeAllRanges();
+            if (onOpenAgentDrawer) {
+              onOpenAgentDrawer({
+                bookId: book.id,
+                quote: quoteText,
+                prompt: translate("请结合全书上下文与原著相关段落，为我深度解读并赏析这段原文。"),
+                autoSend: true,
+              });
+            } else {
+              setPendingAiQuote({
+                text: quoteText,
+                blockIndex: activeBlockIndexForSelection,
+                autoTrigger: true,
+              });
+              setActivePanel('ai');
+            }
+          }}
+          onSpeakHere={() => {
+            onStartListening(chapterIndex, activeBlockIndexForSelection);
+            setSelectionState(null);
+            setEditingAnnotation(null);
+            window.getSelection()?.removeAllRanges();
+            onToast(translate("已原位开启 AI 神经语音朗读"));
+          }}
+          onDelete={
+            editingAnnotation
+              ? () => void handleDeleteAnnotation(editingAnnotation.annotation.id)
+                .catch(() => onToast(translate("笔记删除失败，请重试。")))
+              : undefined
+          }
+        />
+      )}
+
+      {/* Reader Drawers */}
+      <MotionPresence>{!leavingScreen && activePanel !== 'none' && <>
+      {activePanel === 'toc' && (
+        <TocDrawer
+          book={book}
+          currentChapterIndex={chapterIndex}
+          bookmarks={bookmarks}
+          onClose={() => setActivePanel('none')}
+          onSelectChapter={(idx) => jumpToReaderPosition(idx, { recordUndo: true })}
+          onJumpBookmark={(bm) =>
+            jumpToReaderPosition(bm.chapterIndex, { jumpBlock: bm.blockIndex, recordUndo: true })
+          }
+          onDeleteBookmark={async (id) => {
+            await deleteBookmark(id);
+            setBookmarks((prev) => prev.filter((b) => b.id !== id));
+          }}
+        />
+      )}
+
+      {activePanel === 'notes' && (
+        <NotesDrawer
+          book={book}
+          annotations={annotations}
+          onClose={() => setActivePanel('none')}
+          onJumpToAnnotation={(anno) =>
+            jumpToReaderPosition(anno.chapterIndex, {
+              jumpBlock: anno.blockIndex, jumpTextOffset: anno.startOffset, recordUndo: true,
+            })
+          }
+          onOpenThoughtDrawer={(anno) => {
+            setActivePanel('none');
+            setThoughtDrawerAnnoId(anno.id);
+          }}
+          onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)
+            .catch(() => onToast(translate("笔记删除失败，请重试。")))}
+          onExportMarkdown={handleExportBookMarkdown}
+          onCopyMarkdown={async () => {
+            const md = formatNotesAsMarkdown(book, annotations, bookmarks);
+            try {
+              await navigator.clipboard.writeText(md);
+              onToast(translate("已复制全部 Markdown 笔记"));
+              return true;
+            } catch {
+              onToast(translate("复制失败"));
+              return false;
+            }
+          }}
+        />
+      )}
+
+      {activePanel === 'appearance' && (
+        <AppearancePanel
+          settings={settings}
+          fixedLayout={pdfOriginalOpen}
+          toggleKey="a"
+          onChange={updateReaderSettings}
+          onClose={() => setActivePanel('none')}
+        />
+      )}
+
+      {activePanel === 'search' && (
+        <SearchDrawer
+          allChapters={allChapters}
+          initialQuery={searchQuery}
+          onQueryChange={setSearchQuery}
+          onJump={(chIdx, bIdx, textOffset) => jumpToReaderPosition(chIdx, { jumpBlock: bIdx, jumpTextOffset: textOffset, recordUndo: true })}
+          onClose={() => setActivePanel('none')}
+        />
+      )}
+
+      {activePanel === 'ai' && currentChapter && (
+        <AiCompanionDrawer
+          book={book}
+          currentChapter={currentChapter}
+          messages={aiMessages}
+          aiSettings={aiSettings}
+          onOpenAiSettings={onOpenAiSettings}
+          pendingQuote={pendingAiQuote}
+          onClearPendingQuote={() => setPendingAiQuote(null)}
+          onUpdateMessages={(next) => {
+            setAiMessages(next);
+            saveAiChat(book.id, next);
+          }}
+          onJumpToReference={(chIdx, bIdx) =>
+            jumpToReaderPosition(chIdx, { jumpBlock: bIdx, recordUndo: true })
+          }
+          onSaveAsThought={handleSaveAiAsThought}
+          onClose={() => setActivePanel('none')}
+        />
+      )}
+
+      {activePanel === 'mindmap' && allChapters.length > 0 && (
+        <BookMindMapDrawer
+          book={book}
+          toggleKey="o"
+          chapters={allChapters}
+          currentChapterIndex={chapterIndex}
+          onJumpChapter={(idx) => jumpToReaderPosition(idx, { recordUndo: true })}
+          onClose={() => setActivePanel('none')}
+          onToast={onToast}
+        />
+      )}
+
+      {activePanel === 'shortcuts' && <ShortcutsDrawer onClose={() => setActivePanel('none')} />}
+      </>}</MotionPresence>
+
+      <MotionPresence>{!leavingScreen && lookupWord ? (
+        <WordLookupDrawer
+          word={lookupWord}
+          allChapters={allChapters}
+          onJump={(chIdx, bIdx) => jumpToReaderPosition(chIdx, { jumpBlock: bIdx, recordUndo: true })}
+          onAskAi={(w) => {
+            if (onOpenAgentDrawer) {
+              onOpenAgentDrawer({
+                bookId: book.id,
+                quote: w,
+                prompt: translate("请结合《{title}》原著语境深度释义「{w}」并列出全书相关出处。", { title: book.title, w }),
+                autoSend: true,
+              });
+            } else {
+              setPendingAiQuote({
+                text: w,
+                blockIndex: activeBlockIndexForSelection,
+                autoTrigger: true,
+              });
+              setActivePanel('ai');
+            }
+          }}
+          onClose={() => setLookupWord(null)}
+        />
+      ) : null}</MotionPresence>
+
+      <MotionPresence>{!leavingScreen && thoughtDrawerAnno && (
+        <ThoughtDrawer
+          key={thoughtDrawerAnno.id}
+          annotation={thoughtDrawerAnno}
+          isDraft={Boolean(thoughtDraft)}
+          onClose={() => {
+            setThoughtDrawerAnnoId(null);
+            setThoughtDraft(null);
+          }}
+          onUpdateAnnotation={async (updated) => {
+            await handleUpdateAnnotation(updated);
+            if (thoughtDraft?.id === updated.id) {
+              setThoughtDrawerAnnoId(updated.id);
+              setThoughtDraft(null);
+            }
+          }}
+          onDeleteAnnotation={handleDeleteAnnotation}
+          onAskAiAboutQuote={(quote, bIdx) => {
+            if (onOpenAgentDrawer) {
+              onOpenAgentDrawer({
+                bookId: book.id,
+                quote,
+                prompt: translate("请结合上下文与全书 RAG 依据，深度解读这句话的含义与启发。"),
+                autoSend: true,
+              });
+            } else {
+              setPendingAiQuote({ text: quote, blockIndex: bIdx, autoTrigger: true });
+              setActivePanel('ai');
+            }
+          }}
+        />
+      )}</MotionPresence>
+    </div>
+  );
+}
