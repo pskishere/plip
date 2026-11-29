@@ -68,7 +68,6 @@ import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
 import { BlockRenderer, ReaderImage } from './BlockRenderer';
 import { beginMobilePaperDrag, beginPaperTurn, finishPaperTurn, paperContentBounds } from './paperTurn';
 import { PdfPageSpread, type PdfScanPage } from './PdfPageSpread';
-import { ReaderPlaybackMenu, type ReaderPlaybackControls } from '../audiobook/ReaderPlaybackMenu';
 import { useBookTranslation } from '../../hooks/useBookTranslation';
 import { ReaderTranslationPanel } from './ReaderTranslationPanel';
 import { pdfPageForPosition, pdfPositionForPage } from './pdfPageLocations';
@@ -105,7 +104,7 @@ interface ReaderViewProps {
   isAudioPlayingForThisBook: boolean;
   isAudioPausedForThisBook?: boolean;
   hasMiniPlayer?: boolean;
-  mobilePlayback?: ReaderPlaybackControls;
+  mobilePlayer?: React.ReactElement | null;
   onBack: () => void;
   onStartListening: (chapterIndex: number, blockIndex: number) => void;
   onToggleAudioPlay?: () => void;
@@ -131,7 +130,6 @@ type ActivePanel =
   | 'toc'
   | 'notes'
   | 'appearance'
-  | 'playback'
   | 'translation'
   | 'search'
   | 'ai'
@@ -161,7 +159,7 @@ export function ReaderView({
   isAudioPlayingForThisBook,
   isAudioPausedForThisBook = false,
   hasMiniPlayer = false,
-  mobilePlayback,
+  mobilePlayer,
   onBack,
   onStartListening,
   onToggleAudioPlay,
@@ -198,11 +196,6 @@ export function ReaderView({
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
-  const closePlaybackMenu = useCallback(() => setActivePanel(panel => panel === 'playback' ? 'none' : panel), []);
-  const hasMobilePlayback = Boolean(mobilePlayback);
-  useEffect(() => {
-    if (!hasMobilePlayback) closePlaybackMenu();
-  }, [hasMobilePlayback, closePlaybackMenu]);
 
   const [selectionState, setSelectionState] = useState<SelectionExtraction | null>(null);
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -748,6 +741,9 @@ export function ReaderView({
     const original = pdfOriginalOpen ? lastOriginalPage.current : null;
     onStartListening(original?.chapterIndex ?? chapterIndex, original?.blockIndex ?? 0);
   }, [chapterIndex, onStartListening, pdfOriginalOpen]);
+  const handleListenButton = isAudioPlayingForThisBook || isAudioPausedForThisBook
+    ? onToggleAudioPlay ?? startAtReadingPosition
+    : startAtReadingPosition;
 
   useImperativeHandle(ref, () => ({
     isLeavingReader: () => !activeFootnote && activePanel === 'none',
@@ -1927,7 +1923,7 @@ export function ReaderView({
   const navIndex = pdfOriginalOpen ? (pdfPageInfo?.page ?? 1) - 1 : chapterIndex;
   const navCount = pdfOriginalOpen ? pdfPageInfo?.count ?? 0 : allChapters.length;
   const bottomPopoverPosition = hasMiniPlayer
-    ? (!pdfOriginalOpen && allChapters.length > 1 ? 'bottom-4 md:bottom-14' : 'bottom-4')
+    ? (!pdfOriginalOpen && allChapters.length > 1 ? 'bottom-16 md:bottom-14' : 'bottom-16 md:bottom-4')
     : 'bottom-16';
   const navPreview = scrubPreviewChapter ?? navIndex;
   const pdfPageLabel = translate("第 {page} / {total} 页", { page: navPreview + 1, total: navCount });
@@ -1955,7 +1951,7 @@ export function ReaderView({
         if (activeFootnote) setActiveFootnote(null);
       }}
     >
-      <div className={hasMiniPlayer ? 'relative flex min-h-0 flex-1 flex-col' : 'contents'}>
+      <div className={hasMiniPlayer ? 'contents md:relative md:flex md:min-h-0 md:flex-1 md:flex-col' : 'contents'}>
       {/* Software Brightness Dimming & Warm Eye-Care Filter */}
       {brightnessOpacity > 0.01 && (
         <div
@@ -2083,10 +2079,10 @@ export function ReaderView({
             )}
             {(!pdfOriginalOpen || canReflowPdf) && (
               <button
-                onClick={startAtReadingPosition}
+                onClick={handleListenButton}
                 disabled={loading}
                 title={translate("原位边看边听")}
-                className={`${hasMobilePlayback ? 'hidden md:flex' : 'flex'} items-center gap-1 rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
+                className={`flex items-center gap-1 rounded-full px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
                   isAudioPlayingForThisBook
                     ? 'bg-[var(--plip-accent)] text-white shadow-xs'
                     : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white'
@@ -2152,10 +2148,8 @@ export function ReaderView({
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={cancelTouch}
-          className={`plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)] ${
-            hasMiniPlayer
-              ? 'pb-4 sm:pb-6'
-              : 'pb-[calc(env(safe-area-inset-bottom,0px)+88px)] sm:pb-14'
+          className={`plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pb-[calc(env(safe-area-inset-bottom,0px)+88px)] pt-[calc(env(safe-area-inset-top,0px)+52px)] sm:pb-14 ${
+            hasMiniPlayer ? 'md:pb-6' : ''
           }`}
         >
           <article
@@ -2165,8 +2159,8 @@ export function ReaderView({
             onTouchEnd={handleReaderMouseUp}
             onClick={handleReadingSurfaceClick}
             style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
-            className={`plip-content plip-reading-width ${fontClass} relative mx-auto w-full py-4 sm:py-6 ${
-              hasMiniPlayer ? 'min-h-full' : 'min-h-[calc(100dvh-110px)]'
+            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-110px)] w-full py-4 sm:py-6 ${
+              hasMiniPlayer ? 'md:min-h-full' : ''
             }`}
           >
             {/* Refined Silk Swallowtail Bookmark Ribbon (anchored cleanly at top-right with zero overlap) */}
@@ -2383,8 +2377,8 @@ export function ReaderView({
               </div>
 
               {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Chapter Remaining · Progress %) */}
-              <div className={`mt-2 sm:mt-3 flex shrink-0 items-center justify-between gap-2 pt-2 text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
-                hasMiniPlayer ? '' : 'pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))]'
+              <div className={`mt-2 sm:mt-3 flex shrink-0 items-center justify-between gap-2 pt-2 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
+                hasMiniPlayer ? 'md:pb-0' : ''
               }`}>
                 <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                   <span className="font-mono shrink-0">{clockText}</span>
@@ -2621,17 +2615,18 @@ export function ReaderView({
       </nav>
       </div>
 
-      {/* Reserve space for the reading tools above the player while listening. */}
+      {/* The mobile reader controls overlay the page so toggling them cannot repaginate it. */}
         <div
-          className={`plip-reader-chrome ${pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'} pointer-events-none z-30 flex justify-center px-3.5 ${
-            hasMiniPlayer ? 'relative shrink-0 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] md:pb-2' : 'absolute inset-x-0 bottom-0 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))]'
-          } ${showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'}`}
+          inert={!showHud}
+          className={`plip-reader-chrome pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col items-center px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
+            pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'
+          } ${showHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'}`}
         >
+          <MotionPresence>{mobilePlayer}</MotionPresence>
           <nav
             aria-label={translate("移动端阅读工具栏")}
-            inert={!showBottomHud}
             className={`${
-              showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
+              showHud ? 'pointer-events-auto' : 'pointer-events-none'
             } relative w-full max-w-[430px] rounded-[24px] bg-[var(--plip-surface)]/86 shadow-[0_12px_34px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150`}
           >
             {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
@@ -2708,21 +2703,14 @@ export function ReaderView({
                 <Type className="size-5" />
                 <span>{translate("排版")}</span>
               </button>
-              {mobilePlayback ? (
-                <ReaderPlaybackMenu
-                  controls={mobilePlayback}
-                  open={activePanel === 'playback'}
-                  onToggle={() => setActivePanel(panel => panel === 'playback' ? 'none' : 'playback')}
-                  onClose={closePlaybackMenu}
-                />
-              ) : <button
-                onClick={startAtReadingPosition}
+              <button
+                onClick={handleListenButton}
                 disabled={pdfOriginalOpen && !canReflowPdf}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] enabled:active:scale-95 disabled:opacity-40 transition"
               >
                 <Headphones className="size-5" />
                 <span>{translate("听书")}</span>
-              </button>}
+              </button>
               <button
                 onClick={() => {
                   if (onOpenAgentDrawer) onOpenAgentDrawer({ bookId: book.id });
@@ -2868,7 +2856,7 @@ export function ReaderView({
       )}
 
       {/* Reader Drawers */}
-      <MotionPresence>{!leavingScreen && activePanel !== 'none' && activePanel !== 'playback' && <>
+      <MotionPresence>{!leavingScreen && activePanel !== 'none' && <>
       {activePanel === 'toc' && (
         <TocDrawer
           book={book}

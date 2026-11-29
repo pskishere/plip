@@ -206,7 +206,7 @@ export default function PdfOriginalView({
 
   return (
     <section
-      className={`relative flex min-h-0 flex-1 flex-col pt-[calc(3.5rem+env(safe-area-inset-top,0px))] ${hasMiniPlayer ? 'pb-2' : 'pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))]'}`}
+      className={`relative flex min-h-0 flex-1 flex-col pb-[calc(7rem+env(safe-area-inset-bottom,0px))] pt-[calc(3.5rem+env(safe-area-inset-top,0px))] ${hasMiniPlayer ? 'md:pb-2' : 'md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))]'}`}
       aria-label={translate("PDF 原文件")}
     >
       <div

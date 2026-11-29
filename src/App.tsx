@@ -988,6 +988,28 @@ export function App() {
     [locale, ttsSettings.edgeVoice],
   );
 
+  const readerPlayer = (mobile: boolean) => showMiniPlayer && audiobook.book ? (
+    <MiniPlayerBar
+      book={audiobook.book}
+      chapterTitle={audiobook.currentChapter?.title ?? ''}
+      currentSentence={audiobook.currentSentence}
+      voiceName={activeVoiceName}
+      sleepTimer={audiobook.sleepTimer}
+      sleepRemainingSec={audiobook.sleepRemainingSec}
+      status={audiobook.status}
+      rate={audiobook.rate}
+      inReader
+      inReaderToolbar={mobile}
+      desktopOnly={!mobile}
+      onExpand={goToNarration}
+      onTogglePlay={audiobook.togglePlay}
+      onSkipSeconds={audiobook.skipSeconds}
+      onCycleRate={handleCycleMiniRate}
+      onCycleSleep={handleCycleMiniSleep}
+      onStop={audiobook.stop}
+    />
+  ) : null;
+
   return (
     <div
       className="relative flex h-full w-screen flex-col overflow-hidden bg-[var(--plip-surface)] sm:bg-[var(--plip-bg)] text-[var(--plip-ink)] select-none"
@@ -1066,13 +1088,7 @@ export function App() {
                   audiobook.book?.id === activeBookForReader.id && audiobook.status === 'paused'
                 }
                 hasMiniPlayer={showMiniPlayer && Boolean(audiobook.book)}
-                mobilePlayback={showMiniPlayer ? {
-                  status: audiobook.status,
-                  onLocate: goToNarration,
-                  onTogglePlay: audiobook.togglePlay,
-                  onSkipSeconds: audiobook.skipSeconds,
-                  onStop: audiobook.stop,
-                } : undefined}
+                mobilePlayer={readerPlayer(true)}
                 onBack={returnToBookshelf}
                 onStartListening={(chIdx, blockIdx) => {
                   audiobook.openBookForListening(activeBookForReader, {
@@ -1089,28 +1105,7 @@ export function App() {
               />
             </DeferredView>
           </div>
-          <MotionPresence>{showMiniPlayer && audiobook.book && (
-            <MiniPlayerBar
-              book={audiobook.book}
-              chapterTitle={audiobook.currentChapter?.title ?? ''}
-              currentSentence={audiobook.currentSentence}
-              sentenceIndex={audiobook.sentenceIndex}
-              totalSentences={audiobook.sentences.length}
-              voiceName={activeVoiceName}
-              sleepTimer={audiobook.sleepTimer}
-              sleepRemainingSec={audiobook.sleepRemainingSec}
-              status={audiobook.status}
-              rate={audiobook.rate}
-              inReader
-              desktopOnly
-              onExpand={goToNarration}
-              onTogglePlay={audiobook.togglePlay}
-              onSkipSeconds={audiobook.skipSeconds}
-              onCycleRate={handleCycleMiniRate}
-              onCycleSleep={handleCycleMiniSleep}
-              onStop={audiobook.stop}
-            />
-          )}</MotionPresence>
+          <MotionPresence>{readerPlayer(false)}</MotionPresence>
         </div>
       )}</ScreenPresence>
         <div

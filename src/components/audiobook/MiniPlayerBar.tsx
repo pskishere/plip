@@ -30,6 +30,7 @@ interface MiniPlayerBarProps {
   status: AudioPlaybackStatus;
   rate: number;
   inReader?: boolean;
+  inReaderToolbar?: boolean;
   desktopOnly?: boolean;
   onExpand: () => void;
   onTogglePlay: () => void;
@@ -49,6 +50,7 @@ export function MiniPlayerBar({
   status,
   rate,
   inReader = false,
+  inReaderToolbar = false,
   desktopOnly = false,
   onExpand,
   onTogglePlay,
@@ -69,10 +71,14 @@ export function MiniPlayerBar({
     <div
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-mini-player pointer-events-none z-30 ${desktopOnly ? 'hidden md:flex' : 'flex'} justify-center px-3.5 sm:px-6 ${
-        inReader
-          ? 'relative shrink-0 bg-[var(--plip-paper)] pt-2 pb-[max(14px,env(safe-area-inset-bottom,0px))] sm:pb-[max(16px,env(safe-area-inset-bottom,0px))]'
-          : 'relative'
+      className={`plip-mini-player pointer-events-none relative z-30 ${desktopOnly ? 'hidden md:flex' : 'flex'} justify-center ${
+        inReaderToolbar
+          ? 'mb-2 w-full max-w-[430px] md:hidden'
+          : 'px-3.5 sm:px-6'
+      } ${
+        inReader && !inReaderToolbar
+          ? 'shrink-0 bg-[var(--plip-paper)] pt-2 pb-[max(14px,env(safe-area-inset-bottom,0px))] sm:pb-[max(16px,env(safe-area-inset-bottom,0px))]'
+          : ''
       }`}
     >
       <div data-motion-state={closing ? 'closing' : 'open'} className="plip-motion-popover pointer-events-auto relative w-full max-w-[760px] overflow-hidden rounded-3xl bg-[var(--plip-surface)]/86 shadow-[0_14px_38px_rgba(15,23,42,0.13),0_2px_8px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150">
