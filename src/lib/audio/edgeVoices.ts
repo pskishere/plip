@@ -1,4 +1,20 @@
 import type { EdgeVoiceProfile } from '../../types/book';
+import type { TranslationLanguage } from '../ai/bookTranslation';
+
+const translationVoices: Record<TranslationLanguage, string> = {
+  'zh-CN': 'zh-CN-XiaoxiaoNeural',
+  'zh-TW': 'zh-TW-HsiaoChenNeural',
+  en: 'en-US-AvaMultilingualNeural',
+  ja: 'ja-JP-NanamiNeural',
+  ko: 'ko-KR-SunHiNeural',
+  fr: 'fr-FR-DeniseNeural',
+  es: 'es-ES-ElviraNeural',
+  de: 'de-DE-KatjaNeural',
+};
+
+export function narrationVoice(voice: string, language?: TranslationLanguage | null): string {
+  return language ? translationVoices[language] : getEdgeVoiceById(voice).id;
+}
 
 /**
  * Verified Microsoft Azure Neural TTS Studio Voices (broadcast-grade Chinese & bilingual prosody).

@@ -9,6 +9,7 @@ private typealias ChapterReply = @convention(c) (UnsafeMutableRawPointer?, Unsaf
 
 @_silgen_name("plip_ios_audiobook_chapter")
 private func readAudiobookChapter(_ book: UnsafePointer<CChar>, _ index: UInt32,
+                                  _ language: UnsafePointer<CChar>,
                                   _ context: UnsafeMutableRawPointer, _ reply: ChapterReply)
 
 private typealias AudioReply = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int) -> Void
@@ -77,15 +78,17 @@ private final class AudioRead {
     }
 }
 
-private func loadChapter(book: String, index: Int) async -> Chapter? {
+private func loadChapter(book: String, index: Int, language: String?) async -> Chapter? {
     guard let number = UInt32(exactly: index) else { return nil }
     return await withCheckedContinuation { continuation in
         book.withCString { id in
-            readAudiobookChapter(id, number, Unmanaged.passRetained(ChapterRead(continuation)).toOpaque()) { context, json in
-                guard let context else { return }
-                let request = Unmanaged<ChapterRead>.fromOpaque(context).takeRetainedValue()
-                let chapter = json.flatMap { try? JSONDecoder().decode(Chapter.self, from: Data(String(cString: $0).utf8)) }
-                request.continuation.resume(returning: chapter)
+            (language ?? "").withCString { target in
+                readAudiobookChapter(id, number, target, Unmanaged.passRetained(ChapterRead(continuation)).toOpaque()) { context, json in
+                    guard let context else { return }
+                    let request = Unmanaged<ChapterRead>.fromOpaque(context).takeRetainedValue()
+                    let chapter = json.flatMap { try? JSONDecoder().decode(Chapter.self, from: Data(String(cString: $0).utf8)) }
+                    request.continuation.resume(returning: chapter)
+                }
             }
         }
     }
@@ -93,6 +96,7 @@ private func loadChapter(book: String, index: Int) async -> Chapter? {
 
 private struct AudioSource: Decodable {
     let voice: String
+    let translationLanguage: String?
 
     func audio(for text: String) async throws -> Data {
         let request = try JSONSerialization.data(withJSONObject: ["voice": voice, "text": text])
@@ -113,7 +117,7 @@ private struct AudioSource: Decodable {
 }
 
 private enum PlaybackError: Error {
-    case chapter, audio
+    case chapter, audio, translation(Int)
 }
 
 private struct Book: Decodable {
@@ -345,8 +349,12 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
                 position = current
                 position.index = start
             } else {
-                guard let loaded = await loadChapter(book: book.id, index: index) else { throw PlaybackError.chapter }
+                guard let loaded = await loadChapter(book: book.id, index: index, language: source.translationLanguage) else {
+                    if source.translationLanguage != nil { throw PlaybackError.translation(index) }
+                    throw PlaybackError.chapter
+                }
                 position = Narration(chapter: loaded, sentences: loaded.sentences(pdf: book.pdf), index: start)
+                if source.translationLanguage != nil && position.sentences.isEmpty { throw PlaybackError.translation(index) }
             }
             if position.sentences.indices.contains(start) {
                 try Task.checkCancellation()
@@ -512,6 +520,12 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
     private func errorCode(_ error: Error) -> String {
         if let failure = error as? PlaybackError {
             if case .chapter = failure { return "chapter" }
+            if case .translation(let chapter) = failure {
+                chapterIndex = chapter
+                sentenceIndex = 0
+                narration = nil
+                return "translation"
+            }
         }
         return "audio"
     }

@@ -42,9 +42,10 @@ export function useBookTranslation(
 
   const currentKey = current ? `${language}:${current.index}` : '';
   const cachedChapter = cache[currentKey];
-  const paragraphs = visible && cachedChapter?.signature === sourceSignature ? cachedChapter.paragraphs : undefined;
+  const readyParagraphs = cachedChapter?.signature === sourceSignature ? cachedChapter.paragraphs : undefined;
+  const paragraphs = visible ? readyParagraphs : undefined;
   useEffect(() => {
-    if (!ready || !visible || !current || cachedChapter?.signature === sourceSignature) return;
+    if (!ready || !current || cachedChapter?.signature === sourceSignature) return;
     let active = true;
     void getChapterTranslation(bookId, current.index, language).then(saved => {
       if (active && saved?.signature === sourceSignature) {
@@ -52,7 +53,7 @@ export function useBookTranslation(
       }
     }).catch(() => {});
     return () => { active = false; };
-  }, [bookId, ready, visible, current, currentKey, language, cachedChapter, sourceSignature]);
+  }, [bookId, ready, current, currentKey, language, cachedChapter, sourceSignature]);
 
   const updatePreferences = (next: BookTranslationPreferences) => {
     setPreferences(next);
@@ -113,7 +114,8 @@ export function useBookTranslation(
   };
 
   return {
-    ready, language, visible, paragraphs, progress, status, start, stop, changeLanguage,
+    ready, language, visible, paragraphs, hasChapterTranslation: Boolean(readyParagraphs && Object.keys(readyParagraphs).length),
+    progress, status, start, stop, changeLanguage,
     setVisible: (next: boolean) => updatePreferences({ language, visible: next }),
   };
 }

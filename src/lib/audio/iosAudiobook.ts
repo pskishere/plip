@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { BookMeta, TtsSettings } from '../../types/book';
-import { getEdgeVoiceById } from './edgeVoices';
+import { narrationVoice } from './edgeVoices';
+import type { TranslationLanguage } from '../ai/bookTranslation';
 import { isIosDevice } from '../iosKeyboard';
 import { isTauriApp } from '../native/tauriBridge';
 
@@ -21,7 +22,7 @@ export interface IosAudiobookSnapshot {
   listeningSeconds: number;
   sleepRemainingSeconds: number;
   timerMode: number;
-  error?: 'chapter' | 'audio';
+  error?: 'chapter' | 'audio' | 'translation';
   notice?: 'finished' | 'sleep' | 'chapter' | 'stopped';
 }
 
@@ -33,7 +34,8 @@ export function nextIosAudiobookSession() {
 }
 
 export function startIosAudiobook(session: number, book: BookMeta, cfg: TtsSettings,
-  position: { chapterIndex: number; sentenceIndex: number }, timerMode: number, seconds?: number) {
+  position: { chapterIndex: number; sentenceIndex: number }, timerMode: number, seconds?: number,
+  translationLanguage?: TranslationLanguage | null) {
   return invoke<void>('ios_audiobook_command', {
     request: {
       kind: 'start', session, ...position, timerMode, seconds, rate: cfg.rate,
@@ -42,7 +44,7 @@ export function startIosAudiobook(session: number, book: BookMeta, cfg: TtsSetti
         totalChapters: book.totalChapters, pdf: book.format === 'pdf', privateBook: Boolean(book.isPrivate),
         coverDataUrl: book.isPrivate ? undefined : book.coverDataUrl,
       },
-      source: { voice: getEdgeVoiceById(cfg.edgeVoice).id },
+      source: { voice: narrationVoice(cfg.edgeVoice, translationLanguage), translationLanguage },
     },
   });
 }

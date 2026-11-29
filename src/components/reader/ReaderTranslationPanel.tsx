@@ -3,8 +3,13 @@ import { translationLanguages, type TranslationLanguage } from '../../lib/ai/boo
 import type { useBookTranslation } from '../../hooks/useBookTranslation';
 import { Drawer, DrawerHeader } from '../common/Drawer';
 
-export function ReaderTranslationPanel({ translation, onClose, onOpenAiSettings }: {
+export function ReaderTranslationPanel({
+  translation, narrationLanguage, canListenToTranslation, onListen, onClose, onOpenAiSettings,
+}: {
   translation: ReturnType<typeof useBookTranslation>;
+  narrationLanguage?: TranslationLanguage | null;
+  canListenToTranslation: boolean;
+  onListen?: (language: TranslationLanguage | null) => void;
   onClose: () => void;
   onOpenAiSettings: () => void;
 }) {
@@ -32,6 +37,22 @@ export function ReaderTranslationPanel({ translation, onClose, onOpenAiSettings 
             onChange={event => translation.setVisible(event.target.checked)}
             className="size-5 accent-[var(--plip-accent)]" />
         </label>
+        {onListen && (
+          <div className="flex min-h-10 items-center justify-between gap-3 text-sm">
+            <span>{translate("朗读内容")}</span>
+            <div role="group" aria-label={translate("朗读内容")} className="flex gap-1">
+              <button type="button" onClick={() => onListen(null)} aria-pressed={narrationLanguage === null}
+                className="min-h-9 rounded-lg px-2.5 text-sm aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)]">
+                {translate("听原文")}
+              </button>
+              <button type="button" onClick={() => onListen(language)}
+                aria-pressed={narrationLanguage === language} disabled={!canListenToTranslation}
+                className="min-h-9 rounded-lg px-2.5 text-sm aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)] disabled:opacity-45">
+                {translate("听译文")}
+              </button>
+            </div>
+          </div>
+        )}
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {translate("原文会发送到当前 AI 接口，译文保存在本机。")}
         </p>

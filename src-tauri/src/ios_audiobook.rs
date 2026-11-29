@@ -34,16 +34,34 @@ unsafe extern "C" fn plip_ios_audiobook_event(json: *const c_char) {
 unsafe extern "C" fn plip_ios_audiobook_chapter(
     book_id: *const c_char,
     index: u32,
+    language: *const c_char,
     context: *mut c_void,
     complete: extern "C" fn(*mut c_void, *const c_char),
 ) {
     let book_id = CStr::from_ptr(book_id).to_string_lossy().into_owned();
+    let language = CStr::from_ptr(language).to_string_lossy().into_owned();
     let context = context as usize;
     tauri::async_runtime::spawn_blocking(move || {
         let chapter = APP.get().and_then(|app| {
-            crate::db::db_get_chapter(app.state(), book_id, index as usize)
-                .ok()?
-                .and_then(|json| CString::new(json).ok())
+            let chapter =
+                crate::db::db_get_chapter(app.state(), book_id.clone(), index as usize).ok()??;
+            let result = if language.is_empty() {
+                chapter
+            } else {
+                if !matches!(
+                    language.as_str(),
+                    "zh-CN" | "zh-TW" | "en" | "ja" | "ko" | "fr" | "es" | "de"
+                ) {
+                    return None;
+                }
+                let key = format!(
+                    "book_translation_v1:{}:{book_id}:{language}:{index}",
+                    book_id.chars().count()
+                );
+                let cached = crate::db::db_get_kv(app.state(), key).ok()??;
+                translated_chapter(&chapter, &cached)?
+            };
+            CString::new(result).ok()
         });
         complete(
             context as *mut c_void,
@@ -52,6 +70,59 @@ unsafe extern "C" fn plip_ios_audiobook_chapter(
                 .map_or(std::ptr::null(), |json| json.as_ptr()),
         );
     });
+}
+
+#[derive(serde::Serialize)]
+struct SourceParagraph<'a> {
+    index: usize,
+    text: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct Translation {
+    signature: String,
+    paragraphs: std::collections::HashMap<usize, String>,
+}
+
+fn translated_chapter(chapter: &str, cache: &str) -> Option<String> {
+    let mut chapter: serde_json::Value = serde_json::from_str(chapter).ok()?;
+    let mut translation: Translation = serde_json::from_str(cache).ok()?;
+    let blocks = chapter.get_mut("blocks")?.as_array_mut()?;
+    let source: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let text = block.get("text")?.as_str()?;
+            (block.get("type")?.as_str()? != "code"
+                && !text.trim_matches(is_javascript_whitespace).is_empty())
+            .then_some(SourceParagraph { index, text })
+        })
+        .collect();
+    let serialized = serde_json::to_string(&source).ok()?;
+    // Match chapterSignature in bookTranslation.ts, including JS UTF-16 length.
+    let (length, hash) = serialized
+        .encode_utf16()
+        .fold((0, 2_166_136_261u32), |(len, hash), unit| {
+            (len + 1, (hash ^ u32::from(unit)).wrapping_mul(16_777_619))
+        });
+    if translation.signature != format!("{length}:{hash}") || translation.paragraphs.is_empty() {
+        return None;
+    }
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let Some(fields) = block.as_object_mut() else {
+            continue;
+        };
+        if let Some(paragraph) = translation.paragraphs.remove(&index) {
+            fields.insert("text".to_owned(), serde_json::Value::String(paragraph));
+        } else {
+            fields.remove("text");
+        }
+    }
+    serde_json::to_string(&chapter).ok()
+}
+
+fn is_javascript_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
 }
 
 #[derive(serde::Deserialize)]

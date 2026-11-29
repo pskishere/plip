@@ -72,6 +72,7 @@ import { useBookTranslation } from '../../hooks/useBookTranslation';
 import { ReaderTranslationPanel } from './ReaderTranslationPanel';
 import { pdfPageForPosition, pdfPositionForPage } from './pdfPageLocations';
 import { SelectionToolbar } from './SelectionToolbar';
+import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { ThoughtDrawer } from './ThoughtDrawer';
 import { WordLookupDrawer } from './WordLookupDrawer';
 import {
@@ -101,12 +102,14 @@ interface ReaderViewProps {
   audioChapterIndex: number | null;
   audioActiveBlockIndex: number | null;
   audioSentenceText: string | null;
+  audioTranslationLanguage?: TranslationLanguage | null;
   isAudioPlayingForThisBook: boolean;
   isAudioPausedForThisBook?: boolean;
   hasMiniPlayer?: boolean;
   mobilePlayer?: React.ReactElement | null;
   onBack: () => void;
-  onStartListening: (chapterIndex: number, blockIndex: number) => void;
+  onStartListening: (chapterIndex: number, blockIndex: number, language?: TranslationLanguage | null) => void;
+  onSwitchListeningLanguage?: (language: TranslationLanguage | null) => void;
   onToggleAudioPlay?: () => void;
   onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
   onReadingActivity: (seconds: number) => void;
@@ -156,12 +159,14 @@ export function ReaderView({
   audioChapterIndex,
   audioActiveBlockIndex,
   audioSentenceText,
+  audioTranslationLanguage,
   isAudioPlayingForThisBook,
   isAudioPausedForThisBook = false,
   hasMiniPlayer = false,
   mobilePlayer,
   onBack,
   onStartListening,
+  onSwitchListeningLanguage,
   onToggleAudioPlay,
   onUpdateBook,
   onReadingActivity,
@@ -741,6 +746,11 @@ export function ReaderView({
     const original = pdfOriginalOpen ? lastOriginalPage.current : null;
     onStartListening(original?.chapterIndex ?? chapterIndex, original?.blockIndex ?? 0);
   }, [chapterIndex, onStartListening, pdfOriginalOpen]);
+  const chooseNarrationLanguage = (language: TranslationLanguage | null) => {
+    if (audioChapterIndex !== null && onSwitchListeningLanguage) onSwitchListeningLanguage(language);
+    else onStartListening(chapterIndex, 0, language);
+    setActivePanel('none');
+  };
   const handleListenButton = isAudioPlayingForThisBook || isAudioPausedForThisBook
     ? onToggleAudioPlay ?? startAtReadingPosition
     : startAtReadingPosition;
@@ -1760,12 +1770,12 @@ export function ReaderView({
         annotations={chapterAnnotationsByBlock.get(bIdx) ?? []}
         settings={settings}
         isTtsActive={
-          (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
+          !audioTranslationLanguage && (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
           audioChapterIndex === chapterIndex &&
           audioActiveBlockIndex === bIdx
         }
         ttsActiveSentenceText={
-          (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
+          !audioTranslationLanguage && (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
           audioChapterIndex === chapterIndex &&
           audioActiveBlockIndex === bIdx
             ? audioSentenceText
@@ -1799,7 +1809,10 @@ export function ReaderView({
           className="plip-paragraph-translation"
           style={{ marginBottom: `${settings.paragraphSpacing}em` }}
         >
-          {inlineParagraphs[bIdx]}
+          {audioTranslationLanguage === translation.language && audioChapterIndex === chapterIndex &&
+            audioActiveBlockIndex === bIdx && (isAudioPlayingForThisBook || isAudioPausedForThisBook)
+            ? <mark data-tts-highlight="true" className="plip-tts-inline-highlight">{inlineParagraphs[bIdx]}</mark>
+            : inlineParagraphs[bIdx]}
         </p>
       )}
       </React.Fragment>
@@ -1807,7 +1820,7 @@ export function ReaderView({
   ), [
     currentChapter, chapterIndex, chapterAnnotationsByBlock, settings, flashingBlock, searchQuery,
     isAudioPlayingForThisBook, isAudioPausedForThisBook, audioChapterIndex, audioActiveBlockIndex,
-    audioSentenceText, openImagePreview, translation.language, inlineParagraphs,
+    audioSentenceText, audioTranslationLanguage, openImagePreview, translation.language, inlineParagraphs,
   ]);
 
   const modeIcon =
@@ -2919,6 +2932,9 @@ export function ReaderView({
       {activePanel === 'translation' && (
         <ReaderTranslationPanel
           translation={translation}
+          narrationLanguage={audioChapterIndex === null ? undefined : audioTranslationLanguage ?? null}
+          canListenToTranslation={translation.hasChapterTranslation || (audioChapterIndex !== null && audioChapterIndex !== chapterIndex)}
+          onListen={chooseNarrationLanguage}
           onClose={() => setActivePanel('none')}
           onOpenAiSettings={() => { setActivePanel('none'); onOpenAiSettings(); }}
         />

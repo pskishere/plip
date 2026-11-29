@@ -76,6 +76,7 @@ import {
   parseBookFile,
 } from './lib/parsers';
 import { getEdgeVoiceById } from './lib/audio/edgeVoices';
+import { translationLanguages } from './lib/ai/bookTranslation';
 import { downloadTextFile } from './lib/utils';
 import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
 import { maxAudiobookRate } from './lib/audio/iosAudiobook';
@@ -984,8 +985,9 @@ export function App() {
   };
 
   const activeVoiceName = useMemo(
-    () => localizeLabel(getEdgeVoiceById(ttsSettings.edgeVoice).name),
-    [locale, ttsSettings.edgeVoice],
+    () => audiobook.translationLanguage ? translationLanguages[audiobook.translationLanguage]
+      : localizeLabel(getEdgeVoiceById(ttsSettings.edgeVoice).name),
+    [audiobook.translationLanguage, locale, ttsSettings.edgeVoice],
   );
 
   const readerPlayer = (mobile: boolean) => showMiniPlayer && audiobook.book ? (
@@ -1080,6 +1082,7 @@ export function App() {
                 }
                 audioActiveBlockIndex={audiobook.currentSentence?.blockIndex ?? null}
                 audioSentenceText={audiobook.currentSentence?.text ?? null}
+                audioTranslationLanguage={audiobook.book?.id === activeBookForReader.id ? audiobook.translationLanguage : null}
                 isAudioPlayingForThisBook={
                   audiobook.book?.id === activeBookForReader.id &&
                   (audiobook.status === 'playing' || audiobook.status === 'loading')
@@ -1090,13 +1093,16 @@ export function App() {
                 hasMiniPlayer={showMiniPlayer && Boolean(audiobook.book)}
                 mobilePlayer={readerPlayer(true)}
                 onBack={returnToBookshelf}
-                onStartListening={(chIdx, blockIdx) => {
+                onStartListening={(chIdx, blockIdx, translationLanguage) => {
                   audiobook.openBookForListening(activeBookForReader, {
                     chapterIndex: chIdx,
                     blockIndex: blockIdx,
+                    translationLanguage: translationLanguage === undefined && audiobook.book?.id === activeBookForReader.id
+                      ? audiobook.translationLanguage : translationLanguage,
                     autoPlay: true,
                   });
                 }}
+                onSwitchListeningLanguage={audiobook.switchNarrationLanguage}
                 onToggleAudioPlay={audiobook.togglePlay}
                 onUpdateBook={handleUpdateBook}
                 onUpdateSettings={handleUpdateSettings}

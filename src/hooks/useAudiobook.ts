@@ -8,13 +8,14 @@ import type {
   EdgeTtsStatus,
   TtsSettings,
 } from '../types/book';
-import { getBookChapter } from '../lib/storage/db';
+import { getBookChapter, getChapterTranslation } from '../lib/storage/db';
+import { chapterSignature, chapterSource, type TranslationLanguage } from '../lib/ai/bookTranslation';
 import {
   getEdgeTtsStatus,
   synthesizeEdgeAudio,
 } from '../lib/native/tauriBridge';
 import { ambientEngine } from '../lib/audio/ambientNoise';
-import { getEdgeVoiceById } from '../lib/audio/edgeVoices';
+import { narrationVoice } from '../lib/audio/edgeVoices';
 import { PlaybackClock } from '../lib/audio/playbackClock';
 import {
   controlIosAudiobook, listenToIosAudiobook, maxAudiobookRate, nextIosAudiobookSession,
@@ -36,6 +37,7 @@ interface NarrationChapter {
   bookId: string;
   chapter: ChapterData;
   sentences: SyncedSentence[];
+  language: TranslationLanguage | null;
 }
 
 interface NarrationTarget {
@@ -46,12 +48,12 @@ interface NarrationTarget {
 
 const EMPTY_SENTENCES: SyncedSentence[] = [];
 
-export function buildChapterSentences(chapter: ChapterData | undefined): SyncedSentence[] {
+export function buildChapterSentences(chapter: ChapterData | undefined, paragraphs?: Record<number, string>): SyncedSentence[] {
   if (!chapter) return [];
   const out: SyncedSentence[] = [];
   chapter.blocks.forEach((block, blockIndex) => {
     if (!('text' in block)) return;
-    const clean = block.text.trim();
+    const clean = (paragraphs ? paragraphs[blockIndex] ?? '' : block.text).trim();
     if (!clean) return;
     if (block.type === 'heading') {
       out.push({ index: out.length, blockIndex, text: clean, isHeading: true });
@@ -73,6 +75,24 @@ export function buildChapterSentences(chapter: ChapterData | undefined): SyncedS
     }
   });
   return out;
+}
+
+class MissingNarrationTranslation extends Error {}
+
+async function loadNarration(book: BookMeta, index: number, language: TranslationLanguage | null): Promise<NarrationChapter> {
+  const chapter = await getBookChapter(book.id, index);
+  if (!chapter) throw new Error('Missing audiobook chapter');
+  const scansOnly = book.format === 'pdf' && chapter.blocks[0]?.type === 'heading' &&
+    chapter.blocks[0].text === chapter.title && chapter.blocks.length > 1 &&
+    chapter.blocks.slice(1).every(block => block.type === 'image');
+  const cached = language && await getChapterTranslation(book.id, index, language);
+  if (language && (!cached || cached.signature !== chapterSignature(chapterSource(chapter)))) {
+    throw new MissingNarrationTranslation();
+  }
+  const paragraphs = cached ? cached.paragraphs : undefined;
+  const sentences = scansOnly ? [] : buildChapterSentences(chapter, paragraphs);
+  if (language && !sentences.length) throw new MissingNarrationTranslation();
+  return { bookId: book.id, chapter, sentences, language };
 }
 
 function estimateSentenceDurationSec(text: string, rate: number): number {
@@ -105,6 +125,7 @@ export function useAudiobook({
   const [chapterIndex, setChapterIndex] = useState(0);
   const [sentenceIndex, setSentenceIndex] = useState(0);
   const [status, setStatusState] = useState<AudioPlaybackStatus>('idle');
+  const [translationLanguage, setTranslationLanguage] = useState<TranslationLanguage | null>(null);
   const [edgeStatus, setEdgeStatus] = useState<EdgeTtsStatus>({
     ready: false,
     message: "正在检测微软神经语音引擎...",
@@ -119,6 +140,8 @@ export function useAudiobook({
   listeningActivityRef.current = onListeningActivity;
   const bookRef = useRef<BookMeta | null>(null);
   const loadedRef = useRef<NarrationChapter | null>(null);
+  const translationLanguageRef = useRef<TranslationLanguage | null>(null);
+  const languageRequest = useRef(0);
   const targetRef = useRef<NarrationTarget>({ chapterIndex: 0, sentenceIndex: 0 });
   const sleepTimerRef = useRef<SleepTimerOption>(0);
   const runTokenRef = useRef<number>(0);
@@ -176,6 +199,8 @@ export function useAudiobook({
         nativeSession.current = null;
         bookRef.current = null;
         loadedRef.current = null;
+        translationLanguageRef.current = null;
+        setTranslationLanguage(null);
         targetRef.current = { chapterIndex: 0, sentenceIndex: 0 };
         setBook(null);
         setLoaded(null);
@@ -186,14 +211,23 @@ export function useAudiobook({
       }
       if (snapshot.status === 'paused' || snapshot.status === 'idle') ambientEngine.stop();
       if (snapshot.error) {
-        onToast(snapshot.error === 'chapter'
-          ? translate("无法加载书籍正文。")
-          : translate("微软神经语音播放失败，已暂停"));
+        onToast(snapshot.error === 'translation' ? translate("本章译文尚未准备好")
+          : snapshot.error === 'chapter' ? translate("无法加载书籍正文。")
+            : translate("微软神经语音播放失败，已暂停"));
       }
       if (snapshot.notice === 'finished') onToast(translate("全书已听完"));
       if (snapshot.notice === 'sleep') onToast(translate("睡前定时已到，已柔声停止听书"));
       if (snapshot.notice === 'chapter') onToast(translate("本章听书已播完，已按定时自动停止"));
-      if (snapshot.blockIndex === undefined) return;
+      if (snapshot.blockIndex === undefined) {
+        if (snapshot.error === 'translation') {
+          targetRef.current = { chapterIndex: snapshot.chapterIndex, sentenceIndex: 0 };
+          setChapterIndex(snapshot.chapterIndex);
+          setSentenceIndex(0);
+          loadedRef.current = null;
+          setLoaded(null);
+        }
+        return;
+      }
       const { chapterIndex, sentenceIndex, blockIndex } = snapshot;
       const previousTarget = targetRef.current;
       setChapterIndex(chapterIndex);
@@ -204,9 +238,8 @@ export function useAudiobook({
       }
       if (loadedRef.current?.chapter.index === chapterIndex) return;
       if (previousTarget.chapterIndex === chapterIndex && previous?.blockIndex !== undefined) return;
-      void getBookChapter(currentBook.id, chapterIndex).then(chapter => {
-        if (!chapter || nativeSession.current !== snapshot.session || targetRef.current.chapterIndex !== chapterIndex) return;
-        const next = { bookId: currentBook.id, chapter, sentences: buildChapterSentences(chapter) };
+      void loadNarration(currentBook, chapterIndex, translationLanguageRef.current).then(next => {
+        if (nativeSession.current !== snapshot.session || targetRef.current.chapterIndex !== chapterIndex) return;
         loadedRef.current = next;
         setLoaded(next);
       }).catch(error => console.error('Could not sync the current narrated chapter', error));
@@ -326,6 +359,7 @@ export function useAudiobook({
       }
       if (switchingBook) clock.clearReadingRemainder();
       const token = runTokenRef.current;
+      const language = translationLanguageRef.current;
       const interrupted = { error: translate("播放请求已中断。") };
 
       bookRef.current = targetBook;
@@ -335,26 +369,20 @@ export function useAudiobook({
       setChapterIndex(chIdx);
 
       let narration = loadedRef.current;
-      if (narration?.bookId !== targetBook.id || narration.chapter.index !== chIdx) {
+      if (narration?.bookId !== targetBook.id || narration.chapter.index !== chIdx || narration.language !== language) {
         loadedRef.current = null;
         setLoaded(null);
         setSentenceIndex(0);
         setStatus('loading');
         try {
-          const chapter = await getBookChapter(targetBook.id, chIdx);
+          narration = await loadNarration(targetBook, chIdx, language);
           if (runTokenRef.current !== token) return interrupted;
-          if (!chapter) throw new Error('Missing audiobook chapter');
-          const scansOnly = targetBook.format === 'pdf' && chapter.blocks[0]?.type === 'heading' &&
-            chapter.blocks[0].text === chapter.title && chapter.blocks.length > 1 &&
-            chapter.blocks.slice(1).every(block => block.type === 'image');
-          narration = { bookId: targetBook.id, chapter, sentences: scansOnly ? [] : buildChapterSentences(chapter) };
         } catch (error) {
           if (runTokenRef.current !== token) return interrupted;
-          console.error('Could not load the audiobook chapter', error);
           ambientEngine.stop();
           syncListeningClock(true);
           setStatus('paused');
-          const message = translate("无法加载书籍正文。");
+          const message = error instanceof MissingNarrationTranslation ? translate("本章译文尚未准备好") : translate("无法加载书籍正文。");
           onToast(message);
           return { error: message };
         }
@@ -408,6 +436,7 @@ export function useAudiobook({
       onUpdateBookProgress(targetBook, chIdx, item.blockIndex);
 
       const cfg = settingsRef.current;
+      const voiceId = narrationVoice(cfg.edgeVoice, language);
       if (cfg.ambientType !== 'none') {
         ambientEngine.start(cfg.ambientType, cfg.ambientVolume);
       }
@@ -428,7 +457,7 @@ export function useAudiobook({
         setStatus('loading');
         const session = nextIosAudiobookSession();
         nativeSession.current = session;
-        nativeVoice.current = cfg.edgeVoice;
+        nativeVoice.current = voiceId;
         nativeSnapshots.current.set(session, { revision: 0, listeningSeconds: 0 });
         if (nativeSnapshots.current.size > 8) {
           const oldest = nativeSnapshots.current.keys().next().value;
@@ -436,7 +465,7 @@ export function useAudiobook({
         }
         try {
           await startIosAudiobook(session, targetBook, cfg, { chapterIndex: chIdx, sentenceIndex: item.index },
-            sleepTimerRef.current, nativeRemaining.current);
+            sleepTimerRef.current, nativeRemaining.current, language);
           return nativeSession.current === session ? { status: 'playing' } : interrupted;
         } catch (err) {
           if (nativeSession.current !== session) return interrupted;
@@ -449,7 +478,6 @@ export function useAudiobook({
 
       setStatus('loading');
       try {
-        const voiceId = getEdgeVoiceById(cfg.edgeVoice).id;
         const audioUrl = await fetchEdgeUrl(item.text, voiceId, cfg.rate);
         if (runTokenRef.current !== token) return interrupted;
 
@@ -539,7 +567,7 @@ export function useAudiobook({
   const openBookForListening = useCallback(
     async (
       targetBook: BookMeta,
-      options?: { chapterIndex?: number; blockIndex?: number; autoPlay?: boolean }
+      options?: { chapterIndex?: number; blockIndex?: number; autoPlay?: boolean; translationLanguage?: TranslationLanguage | null }
     ): Promise<AudioCommandResult> => {
       if (targetBook.totalChapters <= 0) {
         const error = translate("该书没有可朗读的正文内容");
@@ -555,12 +583,43 @@ export function useAudiobook({
       );
       const blockIndex = options?.blockIndex ??
         (options?.chapterIndex === undefined ? targetBook.progress.blockIndex : undefined);
+      languageRequest.current++;
+      translationLanguageRef.current = options?.translationLanguage ?? null;
+      setTranslationLanguage(translationLanguageRef.current);
       return speakSentenceAt(targetBook, {
         chapterIndex, sentenceIndex: 0, blockIndex,
       }, options?.autoPlay);
     },
     [onToast, speakSentenceAt]
   );
+
+  const switchNarrationLanguage = useCallback(async (language: TranslationLanguage | null) => {
+    const currentBook = bookRef.current;
+    const request = ++languageRequest.current;
+    if (!currentBook || language === translationLanguageRef.current) return;
+    const isCurrent = () => request === languageRequest.current && bookRef.current?.id === currentBook.id;
+    const chapterIndex = targetRef.current.chapterIndex;
+    if (language) {
+      try {
+        await loadNarration(currentBook, chapterIndex, language);
+        if (isCurrent() && targetRef.current.chapterIndex !== chapterIndex) {
+          await loadNarration(currentBook, targetRef.current.chapterIndex, language);
+        }
+      } catch {
+        if (isCurrent()) onToast(translate("本章译文尚未准备好"));
+        return;
+      }
+    }
+    if (!isCurrent()) return;
+    const { chapterIndex: nextChapter, sentenceIndex } = targetRef.current;
+    const block = loadedRef.current?.chapter.index === nextChapter && typeof sentenceIndex === 'number'
+      ? loadedRef.current.sentences[sentenceIndex]?.blockIndex
+      : undefined;
+    await openBookForListening(currentBook, {
+      chapterIndex: nextChapter, blockIndex: block, translationLanguage: language,
+      autoPlay: statusRef.current === 'playing' || statusRef.current === 'loading',
+    });
+  }, [onToast, openBookForListening]);
 
   const pause = useCallback(() => {
     sendNative('pause');
@@ -577,7 +636,7 @@ export function useAudiobook({
     if (!bookRef.current) {
       return { error: translate("请先选择要朗读的书籍。") };
     }
-    if (nativeVoice.current === settingsRef.current.edgeVoice && sendNative('play')) {
+    if (nativeVoice.current === narrationVoice(settingsRef.current.edgeVoice, translationLanguageRef.current) && sendNative('play')) {
       return { status: 'playing' };
     }
     return speakSentenceAt(bookRef.current, targetRef.current);
@@ -592,6 +651,7 @@ export function useAudiobook({
   }, [pause, play]);
 
   const stop = useCallback(() => {
+    languageRequest.current++;
     closeNative();
     stopAllAudioHardware();
     ambientEngine.stop();
@@ -600,6 +660,8 @@ export function useAudiobook({
     setStatus('idle');
     bookRef.current = null;
     loadedRef.current = null;
+    translationLanguageRef.current = null;
+    setTranslationLanguage(null);
     targetRef.current = { chapterIndex: 0, sentenceIndex: 0 };
     setBook(null);
     setLoaded(null);
@@ -786,6 +848,7 @@ export function useAudiobook({
     sentences,
     sentenceIndex,
     currentSentence,
+    translationLanguage,
     rate,
     elapsedChapterSec,
     totalChapterSec,
@@ -794,6 +857,7 @@ export function useAudiobook({
     sleepTimer,
     sleepRemainingSec,
     openBookForListening,
+    switchNarrationLanguage,
     play,
     pause,
     togglePlay,
