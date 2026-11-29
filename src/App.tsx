@@ -13,9 +13,9 @@ import {
   Bot,
   CheckCircle2,
   Highlighter,
+  LoaderCircle,
   Moon,
   Search,
-  Sparkles,
   Sun,
   Upload,
   User,
@@ -35,6 +35,7 @@ import {
   deleteAnnotation,
   deleteBook,
   formatNotesAsMarkdown,
+  getAiChat,
   getAiSettings,
   getAllAnnotations,
   getAllBooks,
@@ -77,6 +78,7 @@ import {
 } from './lib/parsers';
 import { getEdgeVoiceById } from './lib/audio/edgeVoices';
 import { translationLanguages } from './lib/ai/bookTranslation';
+import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
 import { downloadTextFile } from './lib/utils';
 import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
 import { maxAudiobookRate } from './lib/audio/iosAudiobook';
@@ -91,19 +93,24 @@ import { ZlibSearchView } from './components/bookshelf/ZlibSearchView';
 import { MiniPlayerBar } from './components/audiobook/MiniPlayerBar';
 import type { ActivePageContext, AgentLaunchPayload } from './components/agent/PlipAgentDrawer';
 import { DEFAULT_NOTES_FILTERS, NotesCenterView } from './components/notes/NotesCenterView';
-import { AgentSettingsFields } from './components/profile/AgentSettingsFields';
 import { ProfileStatsView } from './components/profile/ProfileStatsView';
 import { useAppleAccount } from './hooks/useAppleAccount';
 import { useIosBackGesture } from './hooks/useIosBackGesture';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { BookMindMapDrawer } from './components/reader/BookMindMapDrawer';
-import type { ReaderViewHandle } from './components/reader/ReaderView';
+import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
 
-const ReaderView = lazy(() => import('./components/reader/ReaderView').then(module => ({ default: module.ReaderView })));
+const loadReaderView = () => import('./components/reader/ReaderView');
 const PlipAgentDrawer = lazy(() => import('./components/agent/PlipAgentDrawer').then(module => ({ default: module.PlipAgentDrawer })));
 
 type AppTab = 'shelf' | 'search' | 'agent' | 'notes' | 'profile';
+type AiSettingsPanel = 'chat' | 'knowledge';
 type ImportFailure = { name: string; reason: string };
+type ActiveReader = ReaderDestination & {
+  bookId: string;
+  View: Awaited<ReturnType<typeof loadReaderView>>['ReaderView'];
+  initialData: ReaderInitialData;
+};
 
 const ZLIB_LOGIN_HASH = '#/search/login';
 
@@ -124,6 +131,11 @@ function readProfileSection(): 'stats' | 'settings' {
   return window.location.hash.slice(2).startsWith('profile/') ? 'settings' : 'stats';
 }
 
+function readAiSettingsPanel(): AiSettingsPanel | undefined {
+  const panel = window.location.hash.split('/')[3];
+  if (window.location.hash.startsWith('#/profile/settings/') && (panel === 'chat' || panel === 'knowledge')) return panel;
+}
+
 export function App() {
   useEffect(observeIosKeyboard, []);
   const locale = useLocale();
@@ -133,6 +145,7 @@ export function App() {
   }, [locale]);
   const [activeTab, setActiveTabState] = useState<AppTab>(readAppTab);
   const [profileSection, setProfileSection] = useState(readProfileSection);
+  const [aiSettingsPanel, setAiSettingsPanel] = useState(readAiSettingsPanel);
   const [zlibLoginOpen, setZlibLoginOpen] = useState(() => ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
   const [zlibLoginInDrawer] = useState(() => {
     const handheld = /Android/i.test(navigator.userAgent) || isIosDevice();
@@ -165,13 +178,20 @@ export function App() {
   const readingStatsKey = appleAccount.status.readingStatsKey;
   const dailyStats = readingStats?.key === readingStatsKey ? readingStats.days : [];
 
-  const [activeReader, setActiveReader] = useState<(ReaderDestination & { bookId: string }) | null>(null);
+  const [activeReader, setActiveReader] = useState<ActiveReader | null>(null);
+  const [openingBook, setOpeningBook] = useState(false);
+  const readerOpenAttempt = useRef<{ bookId: string } | null>(null);
   const readerViewRef = useRef<ReaderViewHandle>(null);
-  const openBook = useCallback((book: BookMeta, destination?: ReaderDestination) => {
-    if (book.isPrivate && !canReadPrivate) return false;
-    setActiveReader({ bookId: book.id, ...destination });
-    return true;
-  }, [canReadPrivate]);
+  const cancelOpenBook = useCallback((ids?: readonly string[]) => {
+    const attempt = readerOpenAttempt.current;
+    if (!attempt || (ids && !ids.includes(attempt.bookId))) return;
+    readerOpenAttempt.current = null;
+    setOpeningBook(false);
+  }, []);
+  useLayoutEffect(() => {
+    const attempt = readerOpenAttempt.current;
+    if (attempt && !accessibleBooks.some(book => book.id === attempt.bookId)) cancelOpenBook();
+  }, [accessibleBooks, cancelOpenBook]);
   useEffect(() => {
     const redirectUnavailableRoute = () => {
       if (!ZLIBRARY_ENABLED && isZLibraryRoute(window.location.hash)) {
@@ -179,16 +199,21 @@ export function App() {
       }
     };
     const handleNavigation = () => {
+      cancelOpenBook();
       redirectUnavailableRoute();
       setActiveTabState(readAppTab());
       setProfileSection(readProfileSection());
+      setAiSettingsPanel(readAiSettingsPanel());
       setZlibLoginOpen(ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
       setActiveReader(null);
     };
     redirectUnavailableRoute();
     window.addEventListener('hashchange', handleNavigation);
-    return () => window.removeEventListener('hashchange', handleNavigation);
-  }, []);
+    return () => {
+      readerOpenAttempt.current = null;
+      window.removeEventListener('hashchange', handleNavigation);
+    };
+  }, [cancelOpenBook]);
 
   function openZlibLogin() {
     if (readAppTab() !== 'search' || window.location.hash === ZLIB_LOGIN_HASH) return;
@@ -206,17 +231,19 @@ export function App() {
     setZlibLoginOpen(false);
   }
 
-  function setActiveTab(tab: AppTab, section?: 'stats' | 'settings') {
+  function setActiveTab(tab: AppTab, section?: 'stats' | 'settings', panel?: AiSettingsPanel) {
     if (!ZLIBRARY_ENABLED && tab === 'search') return;
+    cancelOpenBook();
     if (tab === 'search' && window.location.hash === ZLIB_LOGIN_HASH) {
       closeZlibLogin();
       return;
     }
     if (tab === 'profile') {
       const next = section ?? (activeTab === 'profile' ? profileSection : 'stats');
-      const hash = next === 'settings' ? '#/profile/settings' : '#/profile';
+      const hash = next === 'settings' ? '#/profile/settings' + (panel ? '/' + panel : '') : '#/profile';
       if (window.location.hash !== hash) window.history.pushState(null, '', hash);
       setProfileSection(next);
+      setAiSettingsPanel(panel);
     } else if (readAppTab() !== tab) {
       window.history.pushState(null, '', `#/${tab}`);
     }
@@ -237,17 +264,59 @@ export function App() {
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [agentPageHost, setAgentPageHost] = useState<HTMLDivElement | null>(null);
   const [agentWasOpened, setAgentWasOpened] = useState(false);
   const [agentLaunchPayload, setAgentLaunchPayload] = useState<AgentLaunchPayload | null>(null);
   const agentLaunchSeqRef = useRef(0);
   const [toast, setToast] = useState<string | { label: string; bookTitle: string; chapterCount: string } | null>(null);
+  const longToast = typeof toast === 'string' && (toast.length > 40 || toast.includes('\n'));
 
   const showToast = useCallback((message: NonNullable<typeof toast>) => {
     setToast(message);
   }, []);
+
+  const openBook = useCallback(async (book: BookMeta, destination?: ReaderDestination) => {
+    if (book.isPrivate && !canReadPrivate) {
+      showToast(translate("未能解锁私密书架，请重试。"));
+      return false;
+    }
+    cancelOpenBook();
+    if (activeReader?.bookId === book.id) {
+      setActiveReader({ bookId: book.id, View: activeReader.View, initialData: activeReader.initialData, ...destination });
+      return true;
+    }
+
+    const attempt = { bookId: book.id };
+    readerOpenAttempt.current = attempt;
+    setOpeningBook(true);
+    try {
+      const [{ View, pdfOriginal }, chapters, annotations, bookmarks, chat] = await Promise.all([
+        loadReaderView().then(async ({ ReaderView: View, prepareOriginalPdf }) => ({
+          View, pdfOriginal: await prepareOriginalPdf(book, destination),
+        })),
+        getAllChaptersForBook(book.id),
+        getAnnotationsForBook(book.id),
+        getBookmarksForBook(book.id),
+        getAiChat(book.id),
+      ]);
+      if (readerOpenAttempt.current !== attempt) return false;
+      if (!chapters.length) {
+        showToast(translate("无法加载书籍正文。"));
+        return false;
+      }
+      setActiveReader({ bookId: book.id, View, initialData: { chapters, annotations, bookmarks, chat, pdfOriginal }, ...destination });
+      return true;
+    } catch (error) {
+      if (readerOpenAttempt.current === attempt) {
+        console.error('Could not load the book for reading', error);
+        showToast(translate("无法加载书籍正文。"));
+      }
+      return false;
+    } finally {
+      if (readerOpenAttempt.current === attempt) cancelOpenBook();
+    }
+  }, [activeReader, canReadPrivate, cancelOpenBook, showToast]);
 
   const openAgentDrawer = useCallback(
     (opts?: { prompt?: string; quote?: string; bookId?: string; autoSend?: boolean }) => {
@@ -311,18 +380,22 @@ export function App() {
   const [settings, handleUpdateSettings] = usePersistedSettings(
     DEFAULT_READER_SETTINGS, getReaderSettings, saveReaderSettings, reportSettingsError,
   );
-  const [aiSettings, handleUpdateAiSettings] = usePersistedSettings(
+  const [savedAiSettings, handleUpdateAiSettings] = usePersistedSettings(
     DEFAULT_AI_SETTINGS, getAiSettings, saveAiSettings, reportSettingsError,
   );
+  const aiSettings = useMemo(() => savedAiSettings.embeddingEnabled
+    ? { ...savedAiSettings, embeddingEnabled: false }
+    : savedAiSettings, [savedAiSettings]);
   const [ttsSettings, handleUpdateTtsSettings] = usePersistedSettings(
     DEFAULT_TTS_SETTINGS, getTtsSettings, saveTtsSettings, reportSettingsError,
   );
 
   useEffect(() => {
     if (!toast) return;
-    const id = window.setTimeout(() => setToast(null), 2800);
+    const duration = longToast ? Math.min(10_000, 4_200 + Math.max(0, toast.length - 40) * 50) : 2_800;
+    const id = window.setTimeout(() => setToast(null), duration);
     return () => window.clearTimeout(id);
-  }, [toast]);
+  }, [longToast, toast]);
 
   const paperStage = useRef<HTMLDivElement>(null);
   const readerOpen = Boolean(activeReader);
@@ -375,9 +448,10 @@ export function App() {
   }, []);
 
   const returnToBookshelf = useCallback(() => {
+    cancelOpenBook();
     setActiveReader(null);
     void refreshAnnotations().catch(error => console.error('Could not reload annotations', error));
-  }, [refreshAnnotations]);
+  }, [cancelOpenBook, refreshAnnotations]);
 
   const profileSubpage = activeTab === 'profile' && profileSection === 'settings' && Boolean(readingStatsKey);
   const backRoute = activeReader ? `reader:${activeReader.bookId}`
@@ -403,6 +477,7 @@ export function App() {
     await Promise.all([bookLoad, refreshAnnotations()]);
     setLibraryStatus('ready');
   }, [refreshAnnotations]);
+  const cloudSync = useCloudLibrarySync(appleAccount.status.googleSupported, refreshLibrary);
 
   const loadLibrary = useCallback(() => {
     setLibraryStatus('loading');
@@ -482,13 +557,13 @@ export function App() {
     onToast: showToast,
   });
   const macUpdate = useMacUpdate(() =>
-    !activeReader && !importBusy.current && !importReport && !appleAccount.pending &&
+    !activeReader && !openingBook && !importBusy.current && !importReport && !appleAccount.pending &&
     activeTab !== 'agent' && !agentDrawerOpen && !isDraggingFile &&
     audiobook.status !== 'playing' && audiobook.status !== 'loading'
   );
 
   const canSyncInForeground = Boolean(
-    appleAccount.status.icloudEnabled && !activeReader && !importing &&
+    appleAccount.status.icloudEnabled && !activeReader && !openingBook && !importing &&
     audiobook.status !== 'playing' && audiobook.status !== 'loading'
   );
   const runAppleAccountAction = appleAccount.run;
@@ -514,6 +589,7 @@ export function App() {
     setPrivateAuthPending(false);
     setPrivateShelfOpen(false);
     if (!nativeIosBack || (!privateUnlocked && !attempting)) return;
+    cancelOpenBook(books.filter(book => book.isPrivate).map(book => book.id));
     setPrivateUnlocked(false);
     setPrivateLockRevision((revision) => revision + 1);
     setNotesFilters(DEFAULT_NOTES_FILTERS);
@@ -566,8 +642,8 @@ export function App() {
   }
 
   async function startAgentListening(book: BookMeta, chapterIndex?: number) {
-    if (!openBook(book, { chapterIndex: chapterIndex ?? book.progress.chapterIndex })) {
-      return { error: translate("未能解锁私密书架，请重试。") };
+    if (!(await openBook(book, { chapterIndex: chapterIndex ?? book.progress.chapterIndex }))) {
+      return { error: translate("无法加载书籍正文。") };
     }
     return audiobook.openBookForListening(book, { chapterIndex, autoPlay: true });
   }
@@ -771,18 +847,11 @@ export function App() {
           fontSize: Math.max(12, Math.min(36, current.fontSize + step)),
         }));
         showToast(translate("字号：{fontSize}px", { fontSize }));
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
-        e.preventDefault();
-        if (activeReader) {
-          setAgentDrawerOpen((v) => !v);
-        } else {
-          setActiveTab(activeTab === 'agent' ? 'shelf' : 'agent');
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeReader, activeTab, handleTriggerImport, handleUpdateSettings, showToast]);
+  }, [handleTriggerImport, handleUpdateSettings, showToast]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -804,6 +873,7 @@ export function App() {
 
   const handleDeleteBooks = useCallback(
     async (ids: string[]) => {
+      cancelOpenBook(ids);
       for (const id of ids) {
         if (audiobook.book?.id === id) audiobook.stop();
         await deleteBook(id);
@@ -812,7 +882,7 @@ export function App() {
       await refreshLibrary();
       showToast(translate("已从书架移除 {length} 本书", { length: ids.length }));
     },
-    [activeReader, audiobook, refreshLibrary, showToast]
+    [activeReader, audiobook, cancelOpenBook, refreshLibrary, showToast]
   );
 
   const handleImportCloudBook = useCallback(async (file: File) => {
@@ -848,6 +918,7 @@ export function App() {
   const activeBookForReader = activeReader
     ? accessibleBooks.find((b) => b.id === activeReader.bookId) ?? null
     : null;
+  const ReaderView = activeReader?.View;
   const workspaceBehindReader = Boolean(activeBookForReader);
   const embeddedAgentOpen = activeTab === 'agent' && Boolean(agentPageHost);
   const keepEmbeddedAgent = workspaceBehindReader && embeddedAgentOpen && !agentDrawerOpen;
@@ -860,6 +931,12 @@ export function App() {
     if (activeBookForReader) setAgentDrawerOpen(false);
     else setActiveTab('shelf');
   };
+
+  function openAiSettings(panel: AiSettingsPanel = 'chat') {
+    if (activeBookForReader) returnToBookshelf();
+    setAgentDrawerOpen(false);
+    setActiveTab('profile', 'settings', panel);
+  }
 
   const renderAgentFallback = (failed: boolean) => {
     if (!agentOpen) return null;
@@ -883,7 +960,7 @@ export function App() {
     badge?: number;
   }> = [
     { id: 'shelf', label: translate("书架"), icon: BookOpen, badge: books.length || undefined },
-    ...(ZLIBRARY_ENABLED ? [{ id: 'search' as const, label: 'ZLibrary', icon: Search }] : []),
+    ...(ZLIBRARY_ENABLED ? [{ id: 'search' as const, label: 'zlib', icon: Search }] : []),
     { id: 'agent', label: translate("AI"), icon: Bot },
     { id: 'notes', label: translate("笔记"), icon: Highlighter, badge: accessibleAnnotations.length || undefined },
     { id: 'profile', label: translate("我的"), icon: User },
@@ -911,7 +988,7 @@ export function App() {
       };
     }
     const firstPublicBook = books.find((book) => !book.isPrivate) ?? null;
-    if (ZLIBRARY_ENABLED && activeTab === 'search') return { area: 'shelf', label: translate("ZLibrary 搜书"), book: null };
+    if (ZLIBRARY_ENABLED && activeTab === 'search') return { area: 'shelf', label: translate("z-library 搜书"), book: null };
     if (activeTab === 'notes') {
       return {
         area: 'notes',
@@ -1061,7 +1138,15 @@ export function App() {
         </div>
       )}
 
-      <ScreenPresence key={privateLockRevision}>{activeBookForReader && (
+      {openingBook && (
+        <div className="pointer-events-none fixed inset-x-4 top-[calc(max(16px,env(safe-area-inset-top,0px))+16px)] z-[80] flex justify-center sm:top-14">
+          <p role="status" className="flex items-center gap-2 rounded-2xl bg-[var(--plip-popover-bg)] px-4 py-2 text-xs font-medium text-[var(--plip-popover-text)] shadow-xl">
+            <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
+            {translate("读取中…")}
+          </p>
+        </div>
+      )}
+      <ScreenPresence key={privateLockRevision}>{activeBookForReader && activeReader && ReaderView && (
         <div
           key="reader"
           data-ios-back-screen={nativeIosBack ? '' : undefined}
@@ -1077,10 +1162,11 @@ export function App() {
                 ref={readerViewRef}
                 book={activeBookForReader}
                 destination={activeReader}
+                initialData={activeReader.initialData}
                 settings={settings}
                 onReadingActivity={recordReadingTime}
                 aiSettings={aiSettings}
-                onOpenAiSettings={() => setAgentSettingsOpen(true)}
+                onOpenAiSettings={() => openAiSettings()}
                 audioChapterIndex={
                   audiobook.book?.id === activeBookForReader.id ? audiobook.chapterIndex : null
                 }
@@ -1125,20 +1211,20 @@ export function App() {
           className={`plip-safe-top plip-safe-x flex flex-1 overflow-hidden bg-[var(--plip-surface)] ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : ''}`}
         >
           {/* 3-Tier Adaptive Navigation Rail: Bottom Bar (<640px) -> Compact Icon Rail (640-1023px) -> Slim macOS Sidebar (>=1024px) */}
-          <aside className="hidden sm:flex sm:w-[76px] lg:w-[192px] shrink-0 flex-col border-r border-[var(--plip-border)] bg-[var(--plip-surface-muted)]/72 backdrop-blur-xl transition-[width] duration-200">
+          <aside className="plip-workspace-rail hidden shrink-0 flex-col sm:flex sm:w-[70px] lg:w-[178px]">
             <div data-tauri-drag-region className={inTauri ? 'h-10 shrink-0' : 'h-3.5 shrink-0'} />
 
             <div
               data-tauri-drag-region
-              className="flex items-center justify-center lg:justify-start gap-2 px-2 lg:px-4 pb-4"
+              className="flex items-center justify-center gap-2 px-2 pb-5 lg:justify-start lg:px-4"
             >
               <PlipLogo size={26} className="shrink-0 drop-shadow-xs" />
-              <span className="hidden lg:inline text-[14.5px] font-bold tracking-tight truncate">
+              <span className="hidden truncate text-[14.5px] font-bold tracking-tight lg:inline">
                 Plip
               </span>
             </div>
 
-            <nav className="flex-1 space-y-0.5 px-2 lg:px-2.5">
+            <nav className="flex-1 space-y-1 px-2 lg:px-2.5">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -1148,36 +1234,22 @@ export function App() {
                     onClick={() => setActiveTab(item.id)}
                     aria-label={item.label}
                     aria-current={active ? 'page' : undefined}
-                    className={`relative flex w-full flex-col lg:flex-row items-center justify-center lg:justify-between rounded-xl px-1.5 py-2 lg:px-3 lg:py-2 text-[10px] lg:text-[13px] font-medium whitespace-nowrap transition cursor-pointer ${
-                      active
-                        ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)]'
-                        : 'text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface)]/55 hover:text-[var(--plip-ink)]'
-                    }`}
+                    className="plip-rail-item relative flex w-full items-center justify-center rounded-lg px-1.5 py-1.5 text-[10px] font-medium lg:justify-between lg:px-3 lg:text-[13px]"
                   >
                     <span className="flex flex-col lg:flex-row items-center gap-0.5 lg:gap-2.5">
                       <Icon className="size-[18px]" />
                       <span>{item.label}</span>
                     </span>
-                    {item.id === 'agent' ? (
-                      <kbd className="hidden lg:inline rounded-md bg-[var(--plip-surface-muted)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--plip-ink-muted)]">
-                        ⌘J
-                      </kbd>
-                    ) : item.badge !== undefined ? (
-                      <span
-                        className={`hidden lg:inline text-[11px] font-medium tabular-nums ${
-                          active ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    ) : null}
+                    {item.badge !== undefined && (
+                      <span className="hidden text-[11px] tabular-nums text-[var(--plip-ink-muted)] lg:inline">{item.badge}</span>
+                    )}
                   </button>
                 );
               })}
             </nav>
 
             {/* Minimal Single-Action Footer: Appearance Toggle Only */}
-            <div className="border-t border-[var(--plip-border)]/75 p-2 lg:px-2.5 lg:py-2">
+            <div className="p-2 lg:px-2.5 lg:py-3">
               <button
                 onClick={() =>
                   handleUpdateSettings({ appAppearance: isDark ? 'light' : 'dark' })
@@ -1229,11 +1301,11 @@ export function App() {
                   onImportPastedArticle={handleImportPastedArticle}
                   onOpenBook={openBook}
                   onOpenMindMap={handleOpenMindMapFromShelf}
-                  onListenBook={(book) => {
-                    if (!openBook(book, {
+                  onListenBook={async (book) => {
+                    if (!(await openBook(book, {
                       chapterIndex: book.progress.chapterIndex,
                       blockIndex: book.progress.blockIndex,
-                    })) return;
+                    }))) return;
                     audiobook.openBookForListening(book, { autoPlay: true });
                   }}
                   onDeleteBooks={handleDeleteBooks}
@@ -1295,7 +1367,9 @@ export function App() {
                 <ProfileStatsView
                   macUpdate={macUpdate}
                   appleAccount={appleAccount}
+                  cloudSync={cloudSync}
                   section={profileSection}
+                  requestedAiPanel={aiSettingsPanel}
                   onSectionChange={(section) => setActiveTab('profile', section)}
                   books={accessibleBooks}
                   annotations={accessibleAnnotations}
@@ -1308,7 +1382,6 @@ export function App() {
                   onPreviewEdgeVoice={audiobook.previewEdgeVoice}
                   importSupport={importSupport}
                   onImportCloudBook={handleImportCloudBook}
-                  onPickCloudFiles={handleTriggerImport}
                 />
               )}
             </main>
@@ -1349,9 +1422,9 @@ export function App() {
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
-                    className={`pointer-events-auto relative grid w-full max-w-[404px] ${ZLIBRARY_ENABLED ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-0.5 rounded-[26px] bg-[var(--plip-surface)]/80 p-1.5 shadow-[0_10px_30px_rgba(15,23,42,0.11),0_2px_6px_rgba(15,23,42,0.05),inset_0_1px_0_rgba(255,255,255,0.48)] backdrop-blur-2xl backdrop-saturate-150`}
+                    className={`plip-mobile-navigation pointer-events-auto relative grid w-full max-w-[390px] ${ZLIBRARY_ENABLED ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-0.5 rounded-[26px] p-1 backdrop-blur-2xl backdrop-saturate-150`}
                   >
-                    <span aria-hidden="true" className="pointer-events-none absolute inset-1.5">
+                    <span aria-hidden="true" className="pointer-events-none absolute inset-1">
                       <span className="plip-tab-highlight" />
                     </span>
                     {navItems.map((item) => {
@@ -1362,13 +1435,13 @@ export function App() {
                           key={item.id}
                           onClick={() => setActiveTab(item.id)}
                           aria-current={active ? 'page' : undefined}
-                          className={`relative flex min-h-11 flex-col items-center justify-center gap-1 rounded-[20px] py-1.5 text-[10px] leading-none transition-colors cursor-pointer ${
+                          className={`relative flex min-h-11 flex-col items-center justify-center gap-1 rounded-xl py-1 text-[10px] leading-none transition-colors cursor-pointer ${
                             active
                               ? 'text-[var(--plip-accent)] font-semibold'
                               : 'text-[var(--plip-ink-soft)] font-medium hover:text-[var(--plip-ink)]'
                           }`}
                         >
-                          <Icon className="size-5" />
+                          <Icon className="size-[18px]" aria-hidden="true" />
                           <span>{item.label}</span>
                         </button>
                       );
@@ -1407,11 +1480,11 @@ export function App() {
           activeEdgeVoice={ttsSettings.edgeVoice}
           onClose={() => setCommandPaletteOpen(false)}
           onOpenBook={openBook}
-          onListenBook={(book) => {
-            if (!openBook(book, {
+          onListenBook={async (book) => {
+            if (!(await openBook(book, {
               chapterIndex: book.progress.chapterIndex,
               blockIndex: book.progress.blockIndex,
-            })) return;
+            }))) return;
             audiobook.openBookForListening(book, { autoPlay: true });
           }}
           onTriggerImport={handleTriggerImport}
@@ -1448,7 +1521,7 @@ export function App() {
             dailyStats={readingStatsKey ? dailyStats : null}
             readerSettings={settings}
             aiSettings={aiSettings}
-            onOpenAiSettings={() => setAgentSettingsOpen(true)}
+            onOpenAiSettings={openAiSettings}
             onUpdateReaderSettings={handleUpdateSettings}
             onOpenBook={(book, chapterIndex, blockIndex, textOffset) =>
               openBook(book, { chapterIndex, blockIndex, textOffset })
@@ -1463,15 +1536,6 @@ export function App() {
           />
         </DeferredView>
       )}
-
-      <MotionPresence>{agentSettingsOpen && (
-        <Drawer label={translate("AI 设置")} onClose={() => setAgentSettingsOpen(false)} width="sm:max-w-[440px]">
-          <DrawerHeader title={translate("AI 设置")} icon={<Sparkles className="size-4 text-[var(--plip-accent)]" />} onClose={() => setAgentSettingsOpen(false)} />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
-            <AgentSettingsFields settings={aiSettings} onChange={handleUpdateAiSettings} />
-          </div>
-        </Drawer>
-      )}</MotionPresence>
 
       <MotionPresence>{importReport && (
         <Drawer label={translate('导入结果')} descriptionId="book-import-summary" onClose={() => setImportReport(null)}>
@@ -1495,10 +1559,11 @@ export function App() {
       <PopoverPresence>{toast ? (
         <div
           aria-hidden="true"
-          className={`pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+10px)] z-[80] sm:top-14 ${typeof toast === 'string' ? 'left-1/2 -translate-x-1/2' : 'inset-x-3 flex justify-center'}`}
+          className="pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+10px)] right-[calc(12px+env(safe-area-inset-right,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[80] flex justify-center sm:top-14"
         >
           {typeof toast === 'string' ? (
-            <div className="rounded-full bg-[var(--plip-popover-bg)] px-4 py-2 text-xs font-medium text-[var(--plip-popover-text)] shadow-xl">
+            <div dir="auto" tabIndex={-1}
+              className={`w-fit max-w-[min(100%,32rem)] max-h-[min(60dvh,24rem)] overflow-y-auto overscroll-contain rounded-2xl bg-[var(--plip-popover-bg)] px-4 py-2 text-start text-[13px] leading-5 font-medium whitespace-pre-wrap text-[var(--plip-popover-text)] shadow-xl [overflow-wrap:anywhere] ${longToast ? 'pointer-events-auto select-text' : ''}`}>
               {toast}
             </div>
           ) : (

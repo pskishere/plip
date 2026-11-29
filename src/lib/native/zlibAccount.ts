@@ -11,7 +11,7 @@ const messages: Partial<Record<string, Message>> = {
   invalid_site: '请选择列表中的书库站点。',
   session_store: '无法访问系统凭据库，请检查应用权限后重试。',
   saved_login_unavailable: '已保存的密码不可用，请重新输入密码。',
-  login_rejected: '登录失败，请检查 ZLibrary 邮箱和密码。',
+  login_rejected: '登录失败，请检查 z-library 邮箱和密码。',
   login_required: '登录已过期，请重新登录后下载。',
   quota: '今天的下载额度已用完，请在额度恢复后再试。',
   rate_limited: '书库请求过于频繁，请稍后再试。',

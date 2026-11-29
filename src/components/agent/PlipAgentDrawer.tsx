@@ -1,6 +1,6 @@
 import { PopoverPresence } from '../common/MotionPresence';
 import { isIosDevice } from '../../lib/iosKeyboard';
-import { missingChatField } from '../../lib/ai/modelSettings';
+import { chatModelName, missingChatField } from '../../lib/ai/modelSettings';
 import { formatDate, useLocale, translate } from '../../lib/i18n';
 import { createPortal } from 'react-dom';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,18 +15,15 @@ import {
   ChevronRight,
   CircleAlert,
   Database,
-  ExternalLink,
   FileText,
   Headphones,
   History,
   Layers,
-  Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Send,
   Sparkles,
@@ -55,12 +52,7 @@ import {
   type AgentConversationRecord,
 } from '../../lib/ai/agentConversations';
 import {
-  buildVectorEmbeddingsForLibrary,
   getRagIndexStats,
-  hybridRagSearch,
-  indexAllBooksForRag,
-  indexBookForRag,
-  isEmbeddingConfigured,
   resolveCitationSource,
 } from '../../lib/ai/ragService';
 import {
@@ -105,9 +97,9 @@ interface PlipAgentDrawerProps {
   dailyStats: DailyReadingStats[] | null;
   readerSettings: ReaderSettings;
   aiSettings: AiSettings;
-  onOpenAiSettings: () => void;
+  onOpenAiSettings: (panel?: 'chat' | 'knowledge') => void;
   onUpdateReaderSettings: (patch: Partial<ReaderSettings>) => void;
-  onOpenBook: (book: BookMeta, chapterIndex?: number, blockIndex?: number, textOffset?: number) => void;
+  onOpenBook: (book: BookMeta, chapterIndex?: number, blockIndex?: number, textOffset?: number) => Promise<boolean>;
   onStartListening: (book: BookMeta, chapterIndex?: number) => Promise<AudioCommandResult>;
   onToggleAudioPlay: () => Promise<AudioCommandResult>;
   onSetAudioRate: (rate: number) => void;
@@ -191,7 +183,6 @@ export function PlipAgentDrawer({
   const visibleBooks = useMemo(() => books.filter((b) => !b.isPrivate), [books]);
   const bookMap = useMemo(() => new Map(books.map((b) => [b.id, b])), [books]);
   const chatReady = !missingChatField(aiSettings);
-  const vectorReady = isEmbeddingConfigured(aiSettings);
 
   // Viewport & floating window geometry (matching UniApp-personal window-geometry.ts)
   const [viewport, setViewport] = useState(() => ({
@@ -250,7 +241,8 @@ export function PlipAgentDrawer({
   const [attachedQuote, setAttachedQuote] = useState<string | null>(null);
 
   // Sub-views & panel toggles inside the drawer
-  const [panelView, setPanelView] = useState<'chat' | 'history' | 'rag'>('chat');
+  const [panelView, setPanelView] = useState<'chat' | 'history'>('chat');
+  const wideHistory = embedded && viewport.width >= 1024 && panelView === 'history';
   const [contextOpen, setContextOpen] = useState(false);
   const [composeExpanded, setComposeExpanded] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
@@ -264,14 +256,7 @@ export function PlipAgentDrawer({
   const [followLatest, setFollowLatest] = useState(true);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
 
-  // RAG knowledge base state
   const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
-  const [indexing, setIndexing] = useState(false);
-  const [embeddingBusy, setEmbeddingBusy] = useState(false);
-  const [embedProgress, setEmbedProgress] = useState<{ done: number; total: number } | null>(null);
-  const [ragQuery, setRagQuery] = useState('');
-  const [ragResults, setRagResults] = useState<RagSearchResult[]>([]);
-  const [ragSearching, setRagSearching] = useState(false);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const scrollWrapRef = useRef<HTMLDivElement>(null);
@@ -355,7 +340,7 @@ export function PlipAgentDrawer({
   }, [followLatest]);
 
   useEffect(() => {
-    if (!open || panelView !== 'chat') return;
+    if (!open || (panelView !== 'chat' && !wideHistory)) return;
 
     const previous = lastChatMessageRef.current;
     lastChatMessageRef.current = { conversationId, messageId: newestMessageId };
@@ -366,7 +351,7 @@ export function PlipAgentDrawer({
     }
 
     if (followLatest) scrollToBottom(false);
-  }, [conversationId, newestMessageId, messages.length, activeTab.liveSteps.length, open, panelView, followLatest, scrollToBottom]);
+  }, [conversationId, newestMessageId, messages.length, activeTab.liveSteps.length, open, panelView, wideHistory, followLatest, scrollToBottom]);
 
   const updateTab = useCallback((key: string, updater: (t: OpenTab) => OpenTab) => {
     setTabs((prev) => prev.map((t) => (t.key === key ? updater(t) : t)));
@@ -624,11 +609,12 @@ export function PlipAgentDrawer({
     const existingTab = tabs.find((t) => t.conversationId === convId);
     if (existingTab) {
       handleActivateTab(existingTab.key);
+      if (wideHistory) setPanelView('history');
       return;
     }
     if (!activeTab.conversationId && !activeTab.draft.trim() && !activeTab.running) {
       updateTab(activeTab.key, (t) => ({ ...t, conversationId: convId, unread: false }));
-      setPanelView('chat');
+      if (!wideHistory) setPanelView('chat');
       return;
     }
     if (tabs.length >= TAB_LIMIT) {
@@ -638,7 +624,7 @@ export function PlipAgentDrawer({
     const newTab = { ...createEmptyTab(), conversationId: convId };
     setTabs((prev) => [...prev, newTab]);
     setActiveTabKey(newTab.key);
-    setPanelView('chat');
+    if (!wideHistory) setPanelView('chat');
   };
 
   const handleDeleteConversation = (convId: string) => {
@@ -727,7 +713,7 @@ export function PlipAgentDrawer({
     setCommandIndex(0);
     if (cmd.prompt === '__OPEN_RAG__') {
       updateTab(activeTab.key, (t) => ({ ...t, draft: '' }));
-      setPanelView('rag');
+      onOpenAiSettings('knowledge');
       return;
     }
     const existing = slashQuery === null ? activeTab.draft.trim() : '';
@@ -1032,80 +1018,127 @@ export function PlipAgentDrawer({
     }
   };
 
-  const handleRebuildAllIndex = async () => {
-    setIndexing(true);
-    try {
-      const stats = await indexAllBooksForRag(false);
-      setRagStats(stats);
-      showFeedback(translate("已重建 {totalChunks} 个语义切片", { totalChunks: stats.totalChunks }));
-    } catch (err) {
-      setErrorBanner(translate("重建索引失败：{message}", { message: (err as Error).message }));
-    } finally {
-      setIndexing(false);
-    }
-  };
-
-  const handleReindexOneBook = async (bookId: string, title: string) => {
-    setIndexing(true);
-    try {
-      const chunks = await indexBookForRag(bookId);
-      setRagStats(await getRagIndexStats());
-      showFeedback(translate("《{title}》已重建 {chunks} 个切片", { title, chunks }));
-    } catch (err) {
-      setErrorBanner(translate("索引失败：{message}", { message: (err as Error).message }));
-    } finally {
-      setIndexing(false);
-    }
-  };
-
-  const handleBuildVectors = async (bookId?: string) => {
-    if (!vectorReady) {
-      onOpenAiSettings();
-      return;
-    }
-    setEmbeddingBusy(true);
-    setEmbedProgress({ done: 0, total: ragStats?.totalChunks ?? 1 });
-    try {
-      const res = await buildVectorEmbeddingsForLibrary({
-        aiSettings,
-        bookId,
-        onProgress: (done, total) => setEmbedProgress({ done, total }),
-      });
-      setRagStats(res.stats);
-      showFeedback(translate("向量化完成：新增 {embeddedCount} 个向量", { embeddedCount: res.embeddedCount }));
-    } catch (err) {
-      setErrorBanner(translate("向量化失败：{message}", { message: (err as Error).message }));
-    } finally {
-      setEmbeddingBusy(false);
-      setEmbedProgress(null);
-    }
-  };
-
-  const handleRunRagPlayground = async () => {
-    const q = ragQuery.trim();
-    if (!q) return;
-    setRagSearching(true);
-    try {
-      const filterIds =
-        visibleBooks.filter(b => scopeBookId === 'all' || b.id === scopeBookId).map(b => b.id);
-      const hits = await hybridRagSearch(q, {
-        bookIds: filterIds,
-        topK: 8,
-        aiSettings,
-      });
-      setRagResults(hits);
-    } catch (err) {
-      setErrorBanner(translate("RAG 检索出错：{message}", { message: (err as Error).message }));
-    } finally {
-      setRagSearching(false);
-    }
-  };
-
   const scopeBook = scopeBookId !== 'all' ? bookMap.get(scopeBookId) : null;
-  const vectorPct =
-    ragStats && ragStats.totalChunks > 0
-      ? Math.round((ragStats.totalVectors / ragStats.totalChunks) * 100)
-      : 0;
+
+  const historyPanel = open && panelView === 'history' && (
+    <section
+      aria-label={translate("历史对话列表")}
+      className={`plip-motion-page flex min-h-0 flex-1 flex-col gap-2 overflow-hidden ${wideHistory ? "plip-agent-history-rail" : ""}`}
+    >
+      <div className="flex items-center justify-between text-xs">
+        {wideHistory ? (
+          <h3 className="font-semibold">{translate("历史对话")}</h3>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setPanelView('chat')}
+            className="flex items-center gap-1 font-medium text-[var(--plip-accent)] hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>{translate("返回对话")}</span>
+          </button>
+        )}
+        <span className="text-[11px] text-[var(--plip-ink-muted)]">
+          {translate("共 {count} 个对话", { count: conversations.length })}
+        </span>
+      </div>
+
+      <div className="relative shrink-0">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--plip-ink-muted)]" />
+        <input
+          value={historyQuery}
+          onChange={(e) => setHistoryQuery(e.target.value)}
+          placeholder={translate("搜索对话标题…")}
+          aria-label={translate("搜索历史对话")}
+          className="h-8.5 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8.5 pr-3 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
+        />
+      </div>
+
+      <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
+        {historyGroups.length === 0 ? (
+          <div className="py-16 text-center text-xs text-[var(--plip-ink-muted)]">
+            {historyQuery ? translate("没有匹配的历史对话") : translate("还没有历史对话记录")}
+          </div>
+        ) : (
+          historyGroups.map((group) => (
+            <div key={group.title}>
+              <h3 className="mb-1.5 px-2 text-[11px] font-medium text-[var(--plip-ink-muted)]">
+                {group.title}
+              </h3>
+              <ul className="space-y-1">
+                {group.items.map((item) => {
+                  const isCurrent = item.id === activeTab.conversationId;
+                  return (
+                    <li
+                      key={item.id}
+                      className={`flex items-center rounded-lg transition ${
+                        isCurrent
+                          ? 'bg-[var(--plip-accent-soft)]'
+                          : 'hover:bg-[var(--plip-surface-hover)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenHistoryConversation(item.id)}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left cursor-pointer"
+                      >
+                        <MessageSquare
+                          className={`h-4 w-4 shrink-0 ${
+                            isCurrent ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]'
+                          }`}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <strong
+                            className={`block truncate text-[12.5px] font-medium ${
+                              isCurrent ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink)]'
+                            }`}
+                          >
+                            {item.title || translate("新对话")}
+                          </strong>
+                          <small className="text-[10.5px] text-[var(--plip-ink-muted)]">
+                            {formatHistoryTime(item.updatedAt)} · {translate("{count} 条消息", { count: item.messages.length })}
+                          </small>
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--plip-ink-muted)]" />
+                      </button>
+
+                      {confirmDeleteId === item.id ? (
+                        <div className="flex items-center gap-1 pr-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteConversation(item.id)}
+                            className="rounded bg-red-500 px-2 py-0.5 text-white cursor-pointer"
+                          >
+                            {translate("删除")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded px-1.5 py-0.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface)] cursor-pointer"
+                          >
+                            {translate("取消")}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          aria-label={translate("删除对话 {title}", { title: item.title })}
+                          className="mr-1.5 rounded p-1.5 text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
 
   const panel = open && (
     <section
@@ -1144,7 +1177,7 @@ export function PlipAgentDrawer({
       <header
         data-tauri-drag-region={embedded ? '' : undefined}
         onPointerDown={embedded ? undefined : startDrag}
-        className={`flex shrink-0 items-center gap-2 border-[var(--plip-border)] select-none ${embedded ? 'page-desktop:border-b' : 'border-b'} ${
+        className={`flex shrink-0 items-center gap-2 select-none ${
           embedded
             ? 'plip-page-gutter pt-2.5 pb-2.5 @[520px]/page:pt-3.5 @[520px]/page:pb-3'
             : compactWindow
@@ -1188,7 +1221,8 @@ export function PlipAgentDrawer({
             type="button"
             onClick={handleNewTab}
             aria-label={translate("新对话")}
-            className="flex h-8 items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)]/70 px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white cursor-pointer"
+            data-tone="soft"
+            className="plip-compact-action flex items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white cursor-pointer"
           >
             <Plus className="size-4" />
             <span>{translate("新对话")}</span>
@@ -1225,7 +1259,7 @@ export function PlipAgentDrawer({
         <div
           role="tablist"
           aria-label={translate("已打开的 AI 对话")}
-          className="flex shrink-0 items-stretch gap-1 overflow-x-auto border-b border-[var(--plip-border)] bg-[var(--plip-surface-muted)]/75 px-3 pt-1.5 select-none"
+          className="flex shrink-0 items-stretch gap-1 overflow-x-auto bg-[color-mix(in_srgb,var(--plip-ink)_1.5%,var(--plip-surface))] px-3 pt-1.5 select-none"
         >
           {tabs.map((tab, idx) => {
             const conv = tab.conversationId
@@ -1293,13 +1327,13 @@ export function PlipAgentDrawer({
 
       {/* ==================== 3. Main Body ==================== */}
       <div
-        className={`plip-agent-body flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden pt-3 pb-3.5 ${
+        className={`plip-agent-body flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-2.5 pb-3 ${
           embedded ? 'plip-page-gutter w-full' : 'px-4 sm:px-5'
         }`}
       >
         {/* Live Context Bar (UniApp-personal .agent-context) */}
         {!shortWindow && (
-          <div className="flex shrink-0 items-center gap-2 rounded-xl bg-[var(--plip-surface-muted)]/75 px-2.5 py-1.5 text-[11.5px] select-none">
+          <div className="flex shrink-0 items-center gap-2 px-2.5 py-1 text-[11.5px] select-none">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[var(--plip-ink-soft)]">
               <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--plip-accent)]" />
               <span className="truncate" title={pageContext.label}>
@@ -1309,23 +1343,18 @@ export function PlipAgentDrawer({
 
             <button
               type="button"
-              onClick={onOpenAiSettings}
-              aria-haspopup="dialog"
+              onClick={() => onOpenAiSettings()}
               title={translate("AI 设置")}
               className="max-w-[150px] shrink-0 cursor-pointer truncate rounded-md px-1.5 py-1 text-[11px] text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
             >
-              {chatReady ? aiSettings.model : translate("配置对话模型")}
+              {chatReady ? chatModelName(aiSettings) : translate("配置对话模型")}
             </button>
 
             <button
               type="button"
-              onClick={() => setPanelView((v) => (v === 'rag' ? 'chat' : 'rag'))}
+              onClick={() => onOpenAiSettings('knowledge')}
               aria-label={translate("切换 RAG 知识库")}
-              className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-                panelView === 'rag'
-                  ? 'bg-[var(--plip-accent)] text-white'
-                  : 'text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]'
-              }`}
+              className="flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent-soft)] cursor-pointer"
             >
               <Database className="h-3 w-3" />
               <span>{translate("知识库")}</span>
@@ -1364,814 +1393,529 @@ export function PlipAgentDrawer({
         )}
 
         {/* ==================== PANEL A: GROUPED HISTORY VIEW ==================== */}
-        {panelView === 'history' ? (
-          <section
-            aria-label={translate("历史对话列表")}
-            className="plip-motion-page flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden"
-          >
-            <div className="flex items-center justify-between text-xs">
-              <button
-                type="button"
-                onClick={() => setPanelView('chat')}
-                className="flex items-center gap-1 font-medium text-[var(--plip-accent)] hover:underline cursor-pointer"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                <span>{translate("返回对话")}</span>
-              </button>
-              <span className="text-[11px] text-[var(--plip-ink-muted)]">
-                {translate("共 {count} 个对话", { count: conversations.length })}
-              </span>
-            </div>
-
-            <div className="relative shrink-0">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--plip-ink-muted)]" />
-              <input
-                value={historyQuery}
-                onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder={translate("搜索对话标题…")}
-                aria-label={translate("搜索历史对话")}
-                className="h-8.5 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8.5 pr-3 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
-              />
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
-              {historyGroups.length === 0 ? (
-                <div className="py-16 text-center text-xs text-[var(--plip-ink-muted)]">
-                  {historyQuery ? translate("没有匹配的历史对话") : translate("还没有历史对话记录")}
-                </div>
-              ) : (
-                historyGroups.map((group) => (
-                  <div key={group.title}>
-                    <h3 className="mb-1.5 px-2 text-[11px] font-medium text-[var(--plip-ink-muted)]">
-                      {group.title}
-                    </h3>
-                    <ul className="space-y-1">
-                      {group.items.map((item) => {
-                        const isCurrent = item.id === activeTab.conversationId;
-                        return (
-                          <li
-                            key={item.id}
-                            className={`flex items-center rounded-lg transition ${
-                              isCurrent
-                                ? 'bg-[var(--plip-accent-soft)]'
-                                : 'hover:bg-[var(--plip-surface-hover)]'
-                            }`}
+        <div className={`flex min-h-0 flex-1 ${wideHistory ? 'gap-4' : ''}`}>
+          {historyPanel}
+          {(panelView !== 'history' || wideHistory) && (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <>
+                  <div className="relative flex min-h-0 flex-1 flex-col">
+                    <div
+                      ref={scrollWrapRef}
+                      onScroll={() => {
+                        const el = scrollWrapRef.current;
+                        if (!el) return;
+                        const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 60;
+                        setFollowLatest(nearBottom);
+                        if (nearBottom) setHasUnreadBelow(false);
+                      }}
+                      aria-label={translate("AI 对话记录")}
+                      className="plip-motion-page flex-1 overflow-y-auto overscroll-y-contain px-0.5 py-2"
+                    >
+                      {messages.length === 0 && !activeTab.running ? (
+                        /* Calm UniApp-personal Welcome Screen */
+                        <section
+                          className={
+                            embedded
+                              ? 'w-full pt-4 pb-4'
+                              : 'mx-auto max-w-[420px] pt-5 sm:pt-8 pb-4 px-1'
+                          }
+                        >
+                          <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
+                          <Bot className="size-6" aria-hidden="true" />
+                        </div>
+                          <h3 className="mb-3 text-[18px] font-semibold tracking-tight text-[var(--plip-ink)]">
+                            {pageContext.area === 'reader' && pageContext.book
+                              ? translate("围绕《{value1}》想探讨什么？", { value1: formatShortBookTitle(pageContext.book.title, 14) })
+                              : translate("今天想处理什么阅读任务？")}
+                          </h3>
+                          <div
+                            className={
+                              embedded ? 'grid grid-cols-1 gap-2.5 @[520px]/page:grid-cols-2 @[1180px]/page:grid-cols-4' : 'space-y-2'
+                            }
                           >
-                            <button
-                              type="button"
-                              onClick={() => handleOpenHistoryConversation(item.id)}
-                              className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left cursor-pointer"
-                            >
-                              <MessageSquare
-                                className={`h-4 w-4 shrink-0 ${
-                                  isCurrent ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]'
-                                }`}
-                              />
-                              <span className="min-w-0 flex-1">
-                                <strong
-                                  className={`block truncate text-[12.5px] font-medium ${
-                                    isCurrent ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink)]'
-                                  }`}
+                            {welcomeSuggestions.map((sug) => {
+                              const Icon = sug.icon;
+                              return (
+                                <button
+                                  key={sug.text}
+                                  type="button"
+                                  onClick={() => {
+                                    setFollowLatest(true);
+                                    void executeTurnForTab(activeTab.key, sug.prompt);
+                                  }}
+                                  className="group flex w-full items-center gap-2.5 rounded-xl bg-[var(--plip-paper)] px-3 py-2.5 text-left text-[12.5px] text-[var(--plip-ink)] transition hover:bg-[var(--plip-accent-soft)]/35 cursor-pointer"
                                 >
-                                  {item.title || translate("新对话")}
-                                </strong>
-                                <small className="text-[10.5px] text-[var(--plip-ink-muted)]">
-                                  {formatHistoryTime(item.updatedAt)} · {translate("{count} 条消息", { count: item.messages.length })}
-                                </small>
+                                  <Icon className="h-4 w-4 shrink-0 text-[var(--plip-ink-muted)] group-hover:text-[var(--plip-accent)]" />
+                                  <span className="flex-1 min-w-0 leading-snug">{sug.text}</span>
+                                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--plip-ink-muted)] group-hover:text-[var(--plip-accent)]" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="mt-3.5 text-[11.5px] leading-relaxed text-[var(--plip-ink-muted)]">
+                            {translate("已连接本地书库索引（{count} 切片）。输入 / 呼出快捷指令。", { count: ragStats?.totalChunks ?? 0 })}
+                          </p>
+                        </section>
+                      ) : (
+                        <div className={`space-y-5 pb-4 ${embedded ? 'mx-auto w-full max-w-[66rem]' : ''}`}>
+                          {messages.map((msg) => (
+                            <AgentConversationMessage
+                              key={msg.id}
+                              message={msg}
+                              bookMap={bookMap}
+                              busy={activeTab.running}
+                              isError={msg.id.startsWith('ag_err')}
+                              onCopy={async (val) => {
+                                try {
+                                  await navigator.clipboard.writeText(val);
+                                  showFeedback(translate("内容已复制"));
+                                } catch {
+                                  showFeedback(translate("复制失败"));
+                                }
+                              }}
+                              onBeginEdit={handleBeginEditMessage}
+                              onRetryMessage={handleRetryAssistant}
+                              onOpenCitation={handleOpenCitation}
+                              onSaveCitationAsNote={handleSaveCitationAsNote}
+                            />
+                          ))}
+
+                          {/* Live Execution Progress */}
+                          {activeTab.running && (
+                            <div className="flex items-start gap-2.5">
+                              <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
+                                <Bot className="h-4 w-4" />
                               </span>
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--plip-ink-muted)]" />
-                            </button>
-
-                            {confirmDeleteId === item.id ? (
-                              <div className="flex items-center gap-1 pr-2 text-[11px]">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteConversation(item.id)}
-                                  className="rounded bg-red-500 px-2 py-0.5 text-white cursor-pointer"
+                              <div className="min-w-0 flex-1 space-y-2">
+                                {activeTab.liveSteps.length > 0 && (
+                                  <AgentExecutionTimeline
+                                    messageId="live-run"
+                                    steps={activeTab.liveSteps}
+                                    active
+                                  />
+                                )}
+                                <div
+                                  role="status"
+                                  className="flex items-center gap-2 text-xs text-[var(--plip-ink-muted)]"
                                 >
-                                  {translate("删除")}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="rounded px-1.5 py-0.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface)] cursor-pointer"
-                                >
-                                  {translate("取消")}
-                                </button>
+                                  <span>{translate("正在规划与调用阅读工具")}</span>
+                                  <span className="inline-flex gap-1">
+                                    <span className="h-1 w-1 rounded-full bg-[var(--plip-accent)] animate-pulse" />
+                                    <span className="h-1 w-1 rounded-full bg-[var(--plip-accent)] animate-pulse [animation-delay:200ms]" />
+                                    <span className="h-1 w-1 rounded-full bg-[var(--plip-accent)] animate-pulse [animation-delay:400ms]" />
+                                  </span>
+                                </div>
                               </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(item.id)}
-                                aria-label={translate("删除对话 {title}", { title: item.title })}
-                                className="mr-1.5 rounded p-1.5 text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {!followLatest && messages.length > 0 && (
+                        <div className="pointer-events-none sticky bottom-2 z-10 flex h-0 items-end justify-center">
+                          <button
+                            type="button"
+                            onMouseDown={(event) => {
+                              if (document.activeElement === composerRef.current) event.preventDefault();
+                            }}
+                            onClick={() => scrollToBottom(true)}
+                            className="pointer-events-auto flex min-h-9 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--plip-ink)] shadow-md hover:text-[var(--plip-accent)] sm:min-h-0"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                            <span>{hasUnreadBelow ? translate("查看新消息") : translate("回到底部")}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                ))
-              )}
-            </div>
-          </section>
-        ) : panelView === 'rag' ? (
-          /* ==================== PANEL B: INLINE LANGCHAIN RAG KNOWLEDGE BASE ==================== */
-          <section
-            aria-label={translate("RAG 知识库与召回测试")}
-            className="plip-motion-page flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5 text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => setPanelView('chat')}
-                className="flex items-center gap-1 font-medium text-[var(--plip-accent)] hover:underline cursor-pointer"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                <span>{translate("返回对话")}</span>
-              </button>
-              <span className="text-[11px] text-[var(--plip-ink-muted)]">
-                {translate("书库知识索引")}
-              </span>
-            </div>
 
-            {/* 4 Metrics */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="rounded-xl bg-[var(--plip-surface-muted)]/70 p-2.5">
-                <div className="text-[10.5px] text-[var(--plip-ink-muted)]">{translate("已建索引")}</div>
-                <div className="mt-0.5 text-base font-bold">
-                  {translate("{indexed}/{total} 本", { indexed: ragStats?.indexedBooks ?? 0, total: ragStats?.totalBooks ?? visibleBooks.length })}
-                </div>
-              </div>
-              <div className="rounded-xl bg-[var(--plip-surface-muted)]/70 p-2.5">
-                <div className="text-[10.5px] text-[var(--plip-ink-muted)]">{translate("语义切片")}</div>
-                <div className="mt-0.5 text-base font-bold text-[var(--plip-accent)]">
-                  {ragStats?.totalChunks ?? 0}
-                </div>
-              </div>
-              <div className="rounded-xl bg-[var(--plip-surface-muted)]/70 p-2.5">
-                <div className="text-[10.5px] text-[var(--plip-ink-muted)]">{translate("向量覆盖")}</div>
-                <div className="mt-0.5 text-base font-bold text-emerald-500">{vectorPct}%</div>
-              </div>
-              <div className="rounded-xl bg-[var(--plip-surface-muted)]/70 p-2.5">
-                <div className="text-[10.5px] text-[var(--plip-ink-muted)]">{translate("召回模式")}</div>
-                <div className="mt-1 truncate text-[11.5px] font-semibold">
-                  {vectorReady && (ragStats?.totalVectors ?? 0) > 0 ? translate("语义混合") : translate("本地精准")}
-                </div>
-              </div>
-            </div>
-
-            {/* Actions */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleRebuildAllIndex}
-                disabled={indexing}
-                className="flex items-center gap-1 rounded-lg bg-[var(--plip-paper)] px-3 py-1.5 font-medium hover:text-[var(--plip-accent)] disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${indexing ? 'animate-spin' : ''}`} />
-                <span>{indexing ? translate("重建中…") : translate("重建全库切片")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleBuildVectors()}
-                disabled={embeddingBusy}
-                className="flex items-center gap-1 rounded-lg bg-[var(--plip-accent)] px-3 py-1.5 font-medium text-white hover:bg-[var(--plip-accent-hover)] disabled:opacity-50 cursor-pointer"
-              >
-                {embeddingBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Database className="size-4" />
-                )}
-                <span>
-                  {embeddingBusy && embedProgress
-                    ? translate("向量化 {done}/{total}", { done: embedProgress.done, total: embedProgress.total })
-                    : vectorReady
-                    ? translate("生成/补全向量")
-                    : translate("配置向量 Embedding")}
-                </span>
-              </button>
-            </div>
-
-            {/* Live Retriever Playground */}
-            <div className="rounded-xl bg-[var(--plip-paper)] p-3 space-y-2.5">
-              <div className="font-semibold text-[var(--plip-ink)]">
-                {translate("知识库即时召回测试")}
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  value={ragQuery}
-                  onChange={(e) => setRagQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleRunRagPlayground();
-                  }}
-                  aria-label={translate("RAG 知识库检索输入框")}
-                  placeholder={translate("输入书中的概念、关键词（如：阴阳失调、养生）…")}
-                  className="flex-1 rounded-lg bg-[var(--plip-surface)] px-3 py-1.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
-                />
-                <button
-                  type="button"
-                  onClick={handleRunRagPlayground}
-                  disabled={ragSearching || !ragQuery.trim()}
-                  className="shrink-0 rounded-lg bg-[var(--plip-accent)] px-3.5 py-1.5 font-semibold text-white hover:bg-[var(--plip-accent-hover)] disabled:opacity-45 cursor-pointer"
-                >
-                  {ragSearching ? translate("检索中…") : translate("召回")}
-                </button>
-              </div>
-
-              {ragResults.length > 0 && (
-                <div className="space-y-2 pt-1">
-                  {ragResults.map((hit, i) => {
-                    const targetBook = bookMap.get(hit.bookId);
-                    return (
-                      <div
-                        key={hit.chunkId}
-                        className="rounded-lg bg-[var(--plip-surface)] p-2.5 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="truncate font-semibold text-[var(--plip-accent)]">
-                            #{i + 1} 《{hit.bookTitle}》· {hit.chapterTitle}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="rounded bg-[var(--plip-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--plip-accent)]">
-                              {Math.round(hit.score * 100)}%
-                            </span>
-                            {targetBook && !targetBook.isPrivate && (
+                  {/* ==================== Power Composer (UniApp-personal .agent-compose) ==================== */}
+                  <form
+                    onSubmit={handleSubmit}
+                    data-keyboard-composer={embedded ? 'embedded' : compactWindow ? 'compact' : 'floating'}
+                    className={`relative shrink-0 space-y-1.5 ${
+                      embedded
+                        ? 'pb-[calc(var(--plip-bottom-chrome-height,0px)+12px)] sm:pb-[calc(var(--plip-bottom-chrome-height,0px)+4px)]'
+                        : compactWindow
+                        ? 'plip-safe-bottom'
+                        : ''
+                    }`}
+                  >
+                    {/* Pending Follow-Up Queue */}
+                    {activeTab.pendingQueue.length > 0 && (
+                      <div className="rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-[11.5px]">
+                        <div className="mb-1 text-[10.5px] text-[var(--plip-ink-muted)]">
+                          {translate("待处理消息 ·")} {activeTab.pendingQueue.length}
+                        </div>
+                        <ul className="space-y-1">
+                          {activeTab.pendingQueue.map((item, idx) => (
+                            <li key={item.id} className="flex items-center gap-2">
+                              <span className="shrink-0 font-medium text-[var(--plip-accent)]">
+                                {item.mode === 'steer' ? translate("引导") : translate("排队 {value1}", { value1: idx + 1 })}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate text-[var(--plip-ink-soft)]">
+                                {item.content}
+                              </span>
                               <button
                                 type="button"
                                 onClick={() =>
-                                  handleOpenCitation(hit)
+                                  updateTab(activeTab.key, (t) => ({
+                                    ...t,
+                                    pendingQueue: t.pendingQueue.filter((q) => q.id !== item.id),
+                                  }))
                                 }
-                                className="flex items-center gap-0.5 text-[var(--plip-accent)] hover:underline cursor-pointer"
+                                className="rounded p-0.5 text-[var(--plip-ink-muted)] hover:text-red-500 cursor-pointer"
                               >
-                                <ExternalLink className="h-3 w-3" />
-                                <span>{translate("直达原文")}</span>
+                                <X className="h-3 w-3" />
                               </button>
-                            )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Slash Command Floating Menu (/指令) */}
+                    <PopoverPresence>{showCommands && (
+                      <div
+                        role="listbox"
+                        aria-label={translate("快捷指令")}
+                        className="absolute bottom-[calc(100%+6px)] left-0 right-0 z-20 max-h-[200px] overflow-y-auto rounded-xl bg-[var(--plip-surface)] p-1.5 shadow-xl"
+                      >
+                        <div className="flex items-center justify-between px-2 py-1 text-[10.5px] text-[var(--plip-ink-muted)]">
+                          <span>{translate("快捷指令")}</span>
+                          <span className="hidden sm:inline">{translate("↑↓ 选择 · Enter 填入")}</span>
+                        </div>
+                        {filteredCommands.length === 0 ? (
+                          <p className="px-2 py-2 text-[11px] text-[var(--plip-ink-muted)]">
+                            {translate("没有匹配的指令，按 Esc 返回输入。")}
+                          </p>
+                        ) : (
+                          filteredCommands.map((cmd, idx) => {
+                            const Icon = cmd.icon;
+                            const active = idx === commandIndex;
+                            return (
+                              <button
+                                key={cmd.key}
+                                type="button"
+                                role="option"
+                                aria-selected={active}
+                                onPointerEnter={() => setCommandIndex(idx)}
+                                onClick={() => insertCommand(idx)}
+                                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                                  active
+                                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-medium'
+                                    : 'text-[var(--plip-ink)] hover:bg-[var(--plip-surface-hover)]'
+                                }`}
+                              >
+                                <Icon className="h-3.5 w-3.5 shrink-0" />
+                                <span className="flex-1 truncate">{cmd.label}</span>
+                                <kbd className="font-mono text-[10px] opacity-70">/{cmd.key}</kbd>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}</PopoverPresence>
+
+                    {/* Main Compose Box */}
+                    <div className="plip-chat-input rounded-xl bg-[var(--plip-paper)] px-2.5 py-2">
+                      {/* Context Scope Reference Chips */}
+                      {!shortWindow && (
+                        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setContextOpen((v) => !v)}
+                            aria-expanded={contextOpen}
+                            className="flex max-w-full items-center gap-1 rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] cursor-pointer"
+                          >
+                            <BookOpen className="h-3 w-3 shrink-0" />
+                            <span className="truncate max-w-[190px]">
+                              {scopeBook ? `《${scopeBook.title}》` : translate("全部书库 ({length}本)", { length: visibleBooks.length })}
+                            </span>
+                            <ChevronRight
+                              className={`h-3 w-3 shrink-0 transition-transform ${
+                                contextOpen ? 'rotate-90' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {attachedQuote && (
+                            <span className="inline-flex max-w-[220px] items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">
+                              <span className="truncate">{translate("引用：“{quote}”", { quote: attachedQuote })}</span>
+                              <button
+                                type="button"
+                                onClick={() => setAttachedQuote(null)}
+                                className="shrink-0 hover:text-red-500 cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Expandable Scope Picker */}
+                      <PopoverPresence>{contextOpen && (
+                        <div className="mb-2 rounded-lg bg-[var(--plip-surface-muted)] p-2 text-[11px] space-y-1.5">
+                          <div className="text-[var(--plip-ink-muted)]">{translate("选择本轮检索范围：")}</div>
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScopeBookId('all');
+                                setContextOpen(false);
+                              }}
+                              className={`rounded-md px-2 py-0.5 cursor-pointer ${
+                                scopeBookId === 'all'
+                                  ? 'bg-[var(--plip-accent)] text-white font-medium'
+                                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
+                              }`}
+                            >
+                              {translate("全部书库")}
+                            </button>
+                            {visibleBooks.map((b) => (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => {
+                                  setScopeBookId(b.id);
+                                  setContextOpen(false);
+                                }}
+                                className={`max-w-[180px] truncate rounded-md px-2 py-0.5 cursor-pointer ${
+                                  scopeBookId === b.id
+                                    ? 'bg-[var(--plip-accent)] text-white font-medium'
+                                    : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
+                                }`}
+                              >
+                                《{b.title}》
+                              </button>
+                            ))}
                           </div>
                         </div>
-                        <p className="line-clamp-3 text-[11.5px] leading-relaxed text-[var(--plip-ink-soft)]">
-                          {hit.snippet}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      )}</PopoverPresence>
 
-            {/* Book Index Rows */}
-            {ragStats && ragStats.books.length > 0 && (
-              <div className="rounded-xl bg-[var(--plip-paper)] p-3 space-y-2">
-                <div className="font-semibold text-[var(--plip-ink)]">{translate("书籍索引明细")}</div>
-                <div className="divide-y divide-[var(--plip-border)]">
-                  {ragStats.books.map((b) => (
-                    <div
-                      key={b.bookId}
-                      className="flex items-center justify-between gap-2 py-2 text-[11.5px]"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium">《{b.bookTitle}》</div>
-                        <div className="text-[10.5px] text-[var(--plip-ink-muted)]">
-                          {translate("{chunks} 切片 · {vectors} 向量", { chunks: b.chunkCount, vectors: b.vectorCount })}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleReindexOneBook(b.bookId, b.bookTitle)}
-                        disabled={indexing}
-                        className="shrink-0 rounded-md px-2 py-0.5 text-[11px] hover:text-[var(--plip-accent)] cursor-pointer"
-                      >
-                        {translate("重建")}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-        ) : (
-          /* ==================== PANEL C: CONVERSATION & POWER COMPOSER ==================== */
-          <>
-            <div className="relative flex min-h-0 flex-1 flex-col">
-              <div
-                ref={scrollWrapRef}
-                onScroll={() => {
-                  const el = scrollWrapRef.current;
-                  if (!el) return;
-                  const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= 60;
-                  setFollowLatest(nearBottom);
-                  if (nearBottom) setHasUnreadBelow(false);
-                }}
-                aria-label={translate("AI 对话记录")}
-                className="plip-motion-page flex-1 overflow-y-auto overscroll-y-contain px-0.5 py-2"
-              >
-                {messages.length === 0 && !activeTab.running ? (
-                  /* Calm UniApp-personal Welcome Screen */
-                  <section
-                    className={
-                      embedded
-                        ? 'w-full pt-4 pb-4'
-                        : 'mx-auto max-w-[420px] pt-5 sm:pt-8 pb-4 px-1'
-                    }
-                  >
-                    <div className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
-                      <Bot className="h-6 w-6" />
-                    </div>
-                    <h3 className="mb-4 text-[18px] font-semibold tracking-tight text-[var(--plip-ink)]">
-                      {pageContext.area === 'reader' && pageContext.book
-                        ? translate("围绕《{value1}》想探讨什么？", { value1: formatShortBookTitle(pageContext.book.title, 14) })
-                        : translate("今天想处理什么阅读任务？")}
-                    </h3>
-                    <div
-                      className={
-                        embedded ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : 'space-y-2'
-                      }
-                    >
-                      {welcomeSuggestions.map((sug) => {
-                        const Icon = sug.icon;
-                        return (
+                      {/* Editing Original Message Banner */}
+                      {activeTab.editingMessageId && (
+                        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-[var(--plip-accent-soft)]/70 px-2.5 py-1 text-[11.5px] text-[var(--plip-accent)]">
+                          <span className="flex items-center gap-1 min-w-0 truncate">
+                            <Pencil className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{translate("正在编辑原问题，发送后替换这轮对话")}</span>
+                          </span>
                           <button
-                            key={sug.text}
+                            type="button"
+                            onClick={handleCancelEdit}
+                            className="flex shrink-0 items-center gap-0.5 hover:underline cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                            <span>{translate("取消")}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Textarea */}
+                      <textarea
+                        ref={composerRef}
+                        onMouseDown={(event) => {
+                          if (!inTauri || !isIosDevice() || event.button !== 0 || document.activeElement === event.currentTarget) return;
+                          // Claim the initial focus with WebKit's no-scroll option. Later taps can place the caret normally.
+                          event.preventDefault();
+                          event.currentTarget.focus({ preventScroll: true });
+                        }}
+                        value={activeTab.draft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          updateTab(activeTab.key, (t) => ({ ...t, draft: val }));
+                          setCommandIndex(0);
+                          setDismissedSlash(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing) return;
+                          if (showCommands && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                            e.preventDefault();
+                            const count = filteredCommands.length;
+                            if (count > 0) {
+                              setCommandIndex((i) =>
+                                e.key === 'ArrowDown' ? (i + 1) % count : (i - 1 + count) % count
+                              );
+                            }
+                            return;
+                          }
+                          if (showCommands && e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            insertCommand(commandIndex);
+                            return;
+                          }
+                          if (composeExpanded) {
+                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSubmit();
+                            }
+                            return;
+                          }
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSubmit();
+                          }
+                        }}
+                        rows={composeExpanded ? 5 : 2}
+                        aria-label={translate("向 AI输入任务")}
+                        placeholder={
+                          activeTab.editingMessageId
+                            ? translate("修改原问题后发送，将替换这一轮对话…")
+                            : translate("输入你的阅读任务，或用 / 选择快捷指令…")
+                        }
+                        className="w-full resize-none bg-transparent text-[13px] leading-[1.6] text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)]"
+                      />
+
+                      {/* Composer Tools & Submit Row */}
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <button
                             type="button"
                             onClick={() => {
-                              setFollowLatest(true);
-                              void executeTurnForTab(activeTab.key, sug.prompt);
+                              if (showCommands) {
+                                setCommandsOpen(false);
+                                setDismissedSlash(activeTab.draft);
+                              } else {
+                                setCommandsOpen(true);
+                                setDismissedSlash(null);
+                              }
+                              setCommandIndex(0);
+                              composerRef.current?.focus({ preventScroll: true });
                             }}
-                            className="group flex w-full items-center gap-2.5 rounded-xl bg-[var(--plip-paper)] px-3 py-2.5 text-left text-[12.5px] text-[var(--plip-ink)] transition hover:bg-[var(--plip-accent-soft)]/35 cursor-pointer"
+                            aria-label={translate("快捷指令")}
+                            aria-expanded={showCommands}
+                            className="flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
                           >
-                            <Icon className="h-4 w-4 shrink-0 text-[var(--plip-ink-muted)] group-hover:text-[var(--plip-accent)]" />
-                            <span className="flex-1 min-w-0 leading-snug">{sug.text}</span>
-                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--plip-ink-muted)] group-hover:text-[var(--plip-accent)]" />
+                            <SquareTerminal className="size-4" />
+                            <span className="hidden sm:inline">{translate("指令")}</span>
                           </button>
-                        );
-                      })}
-                    </div>
-                    <p className="mt-3.5 text-[11.5px] leading-relaxed text-[var(--plip-ink-muted)]">
-                      {translate("已连接本地书库索引（{count} 切片）。输入 / 呼出快捷指令。", { count: ragStats?.totalChunks ?? 0 })}
-                    </p>
-                  </section>
-                ) : (
-                  <div className="space-y-5 pb-4">
-                    {messages.map((msg) => (
-                      <AgentConversationMessage
-                        key={msg.id}
-                        message={msg}
-                        bookMap={bookMap}
-                        busy={activeTab.running}
-                        isError={msg.id.startsWith('ag_err')}
-                        onCopy={async (val) => {
-                          try {
-                            await navigator.clipboard.writeText(val);
-                            showFeedback(translate("内容已复制"));
-                          } catch {
-                            showFeedback(translate("复制失败"));
-                          }
-                        }}
-                        onBeginEdit={handleBeginEditMessage}
-                        onRetryMessage={handleRetryAssistant}
-                        onOpenCitation={handleOpenCitation}
-                        onSaveCitationAsNote={handleSaveCitationAsNote}
-                      />
-                    ))}
 
-                    {/* Live Execution Progress */}
-                    {activeTab.running && (
-                      <div className="flex items-start gap-2.5">
-                        <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
-                          <Bot className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0 flex-1 space-y-2">
-                          {activeTab.liveSteps.length > 0 && (
-                            <AgentExecutionTimeline
-                              messageId="live-run"
-                              steps={activeTab.liveSteps}
-                              active
-                            />
-                          )}
-                          <div
-                            role="status"
-                            className="flex items-center gap-2 text-xs text-[var(--plip-ink-muted)]"
+                          <button
+                            type="button"
+                            onClick={() => onOpenAiSettings('knowledge')}
+                            aria-label={translate("打开 RAG 知识库")}
+                            className="flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
                           >
-                            <span>{translate("正在规划与调用阅读工具")}</span>
-                            <span className="inline-flex gap-1">
-                              <span className="h-1 w-1 rounded-full bg-[var(--plip-accent)] animate-pulse" />
-                              <span className="h-1 w-1 rounded-full bg-[var(--plip-accent)] animate-pulse [animation-delay:200ms]" />
-                              <span className="h-1 w-1 rounded-full bg-[var(--plip-accent)] animate-pulse [animation-delay:400ms]" />
+                            <Database className="size-4" />
+                            <span className="hidden sm:inline">{translate("知识库")}</span>
+                          </button>
+
+                          {!compactWindow && (
+                            <button
+                              type="button"
+                              onClick={() => setComposeExpanded((v) => !v)}
+                              aria-label={composeExpanded ? translate("收起输入框") : translate("展开输入框")}
+                              title={composeExpanded ? translate("收起输入框") : translate("展开输入框")}
+                              className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
+                            >
+                              {composeExpanded ? (
+                                <Minimize2 className="size-4" />
+                              ) : (
+                                <Maximize2 className="size-4" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="ml-auto flex items-center gap-1.5">
+                          {/* Steer vs Queue Segmented Radio (UniApp-personal .agent-send-mode) */}
+                          {!activeTab.editingMessageId && (
+                            <div
+                              role="radiogroup"
+                              aria-label={translate("执行中的消息模式")}
+                              className="flex rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-[11px]"
+                            >
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={sendMode === 'steer'}
+                                onClick={() => setSendMode('steer')}
+                                title={translate("执行中立即补充引导当前任务")}
+                                className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
+                                  sendMode === 'steer'
+                                    ? 'bg-[var(--plip-surface)] font-semibold text-[var(--plip-accent)] shadow-2xs'
+                                    : 'text-[var(--plip-ink-muted)]'
+                                }`}
+                              >
+                                {translate("引导")}
+                              </button>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={sendMode === 'queue'}
+                                onClick={() => setSendMode('queue')}
+                                title={translate("当前任务完成后按顺序排队执行")}
+                                className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
+                                  sendMode === 'queue'
+                                    ? 'bg-[var(--plip-surface)] font-semibold text-[var(--plip-accent)] shadow-2xs'
+                                    : 'text-[var(--plip-ink-muted)]'
+                                }`}
+                              >
+                                {translate("排队")}
+                              </button>
+                            </div>
+                          )}
+
+                          {activeTab.running && (
+                            <button
+                              type="button"
+                              onClick={() => abortControllersRef.current.get(activeTab.key)?.abort()}
+                              aria-label={translate("停止回复")}
+                              className="flex h-8 items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
+                            >
+                              <Square className="h-3 w-3 fill-current" />
+                              <span>{translate("停止")}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="submit"
+                            disabled={!activeTab.draft.trim()}
+                            aria-label={translate("发送消息")}
+                            className="plip-compact-action flex items-center gap-1 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-40 cursor-pointer"
+                          >
+                            <Send className="size-4" />
+                            <span>
+                              {activeTab.editingMessageId
+                                ? translate("重新发送")
+                                : activeTab.running
+                                ? sendMode === 'queue'
+                                  ? translate("加入队列")
+                                  : translate("发送引导")
+                                : translate("发送")}
                             </span>
-                          </div>
+                          </button>
                         </div>
                       </div>
-                    )}
-                  </div>
-                )}
-                {!followLatest && messages.length > 0 && (
-                  <div className="pointer-events-none sticky bottom-2 z-10 flex h-0 items-end justify-center">
-                    <button
-                      type="button"
-                      onMouseDown={(event) => {
-                        if (document.activeElement === composerRef.current) event.preventDefault();
-                      }}
-                      onClick={() => scrollToBottom(true)}
-                      className="pointer-events-auto flex min-h-9 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--plip-ink)] shadow-md hover:text-[var(--plip-accent)] sm:min-h-0"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                      <span>{hasUnreadBelow ? translate("查看新消息") : translate("回到底部")}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ==================== Power Composer (UniApp-personal .agent-compose) ==================== */}
-            <form
-              onSubmit={handleSubmit}
-              data-keyboard-composer={embedded ? 'embedded' : compactWindow ? 'compact' : 'floating'}
-              className={`relative shrink-0 space-y-1.5 ${
-                embedded
-                  ? 'pb-[calc(var(--plip-bottom-chrome-height,0px)+12px)] sm:pb-[calc(var(--plip-bottom-chrome-height,0px)+4px)]'
-                  : compactWindow
-                  ? 'plip-safe-bottom'
-                  : ''
-              }`}
-            >
-              {/* Pending Follow-Up Queue */}
-              {activeTab.pendingQueue.length > 0 && (
-                <div className="rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-[11.5px]">
-                  <div className="mb-1 text-[10.5px] text-[var(--plip-ink-muted)]">
-                    {translate("待处理消息 ·")} {activeTab.pendingQueue.length}
-                  </div>
-                  <ul className="space-y-1">
-                    {activeTab.pendingQueue.map((item, idx) => (
-                      <li key={item.id} className="flex items-center gap-2">
-                        <span className="shrink-0 font-medium text-[var(--plip-accent)]">
-                          {item.mode === 'steer' ? translate("引导") : translate("排队 {value1}", { value1: idx + 1 })}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-[var(--plip-ink-soft)]">
-                          {item.content}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateTab(activeTab.key, (t) => ({
-                              ...t,
-                              pendingQueue: t.pendingQueue.filter((q) => q.id !== item.id),
-                            }))
-                          }
-                          className="rounded p-0.5 text-[var(--plip-ink-muted)] hover:text-red-500 cursor-pointer"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Slash Command Floating Menu (/指令) */}
-              <PopoverPresence>{showCommands && (
-                <div
-                  role="listbox"
-                  aria-label={translate("快捷指令")}
-                  className="absolute bottom-[calc(100%+6px)] left-0 right-0 z-20 max-h-[200px] overflow-y-auto rounded-xl bg-[var(--plip-surface)] p-1.5 shadow-xl"
-                >
-                  <div className="flex items-center justify-between px-2 py-1 text-[10.5px] text-[var(--plip-ink-muted)]">
-                    <span>{translate("快捷指令")}</span>
-                    <span className="hidden sm:inline">{translate("↑↓ 选择 · Enter 填入")}</span>
-                  </div>
-                  {filteredCommands.length === 0 ? (
-                    <p className="px-2 py-2 text-[11px] text-[var(--plip-ink-muted)]">
-                      {translate("没有匹配的指令，按 Esc 返回输入。")}
-                    </p>
-                  ) : (
-                    filteredCommands.map((cmd, idx) => {
-                      const Icon = cmd.icon;
-                      const active = idx === commandIndex;
-                      return (
-                        <button
-                          key={cmd.key}
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          onPointerEnter={() => setCommandIndex(idx)}
-                          onClick={() => insertCommand(idx)}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
-                            active
-                              ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-medium'
-                              : 'text-[var(--plip-ink)] hover:bg-[var(--plip-surface-hover)]'
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5 shrink-0" />
-                          <span className="flex-1 truncate">{cmd.label}</span>
-                          <kbd className="font-mono text-[10px] opacity-70">/{cmd.key}</kbd>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}</PopoverPresence>
-
-              {/* Main Compose Box */}
-              <div className="plip-chat-input rounded-xl bg-[var(--plip-paper)] px-3 py-2.5">
-                {/* Context Scope Reference Chips */}
-                {!shortWindow && (
-                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setContextOpen((v) => !v)}
-                      aria-expanded={contextOpen}
-                      className="flex max-w-full items-center gap-1 rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] cursor-pointer"
-                    >
-                      <BookOpen className="h-3 w-3 shrink-0" />
-                      <span className="truncate max-w-[190px]">
-                        {scopeBook ? `《${scopeBook.title}》` : translate("全部书库 ({length}本)", { length: visibleBooks.length })}
-                      </span>
-                      <ChevronRight
-                        className={`h-3 w-3 shrink-0 transition-transform ${
-                          contextOpen ? 'rotate-90' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {attachedQuote && (
-                      <span className="inline-flex max-w-[220px] items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">
-                        <span className="truncate">{translate("引用：“{quote}”", { quote: attachedQuote })}</span>
-                        <button
-                          type="button"
-                          onClick={() => setAttachedQuote(null)}
-                          className="shrink-0 hover:text-red-500 cursor-pointer"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {/* Expandable Scope Picker */}
-                <PopoverPresence>{contextOpen && (
-                  <div className="mb-2 rounded-lg bg-[var(--plip-surface-muted)] p-2 text-[11px] space-y-1.5">
-                    <div className="text-[var(--plip-ink-muted)]">{translate("选择本轮检索范围：")}</div>
-                    <div className="flex flex-wrap gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setScopeBookId('all');
-                          setContextOpen(false);
-                        }}
-                        className={`rounded-md px-2 py-0.5 cursor-pointer ${
-                          scopeBookId === 'all'
-                            ? 'bg-[var(--plip-accent)] text-white font-medium'
-                            : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
-                        }`}
-                      >
-                        {translate("全部书库")}
-                      </button>
-                      {visibleBooks.map((b) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onClick={() => {
-                            setScopeBookId(b.id);
-                            setContextOpen(false);
-                          }}
-                          className={`max-w-[180px] truncate rounded-md px-2 py-0.5 cursor-pointer ${
-                            scopeBookId === b.id
-                              ? 'bg-[var(--plip-accent)] text-white font-medium'
-                              : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
-                          }`}
-                        >
-                          《{b.title}》
-                        </button>
-                      ))}
                     </div>
-                  </div>
-                )}</PopoverPresence>
 
-                {/* Editing Original Message Banner */}
-                {activeTab.editingMessageId && (
-                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-[var(--plip-accent-soft)]/70 px-2.5 py-1 text-[11.5px] text-[var(--plip-accent)]">
-                    <span className="flex items-center gap-1 min-w-0 truncate">
-                      <Pencil className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{translate("正在编辑原问题，发送后替换这轮对话")}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCancelEdit}
-                      className="flex shrink-0 items-center gap-0.5 hover:underline cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                      <span>{translate("取消")}</span>
-                    </button>
-                  </div>
-                )}
-
-                {/* Textarea */}
-                <textarea
-                  ref={composerRef}
-                  onMouseDown={(event) => {
-                    if (!inTauri || !isIosDevice() || event.button !== 0 || document.activeElement === event.currentTarget) return;
-                    // Claim the initial focus with WebKit's no-scroll option. Later taps can place the caret normally.
-                    event.preventDefault();
-                    event.currentTarget.focus({ preventScroll: true });
-                  }}
-                  value={activeTab.draft}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    updateTab(activeTab.key, (t) => ({ ...t, draft: val }));
-                    setCommandIndex(0);
-                    setDismissedSlash(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
-                    if (showCommands && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-                      e.preventDefault();
-                      const count = filteredCommands.length;
-                      if (count > 0) {
-                        setCommandIndex((i) =>
-                          e.key === 'ArrowDown' ? (i + 1) % count : (i - 1 + count) % count
-                        );
-                      }
-                      return;
-                    }
-                    if (showCommands && e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      insertCommand(commandIndex);
-                      return;
-                    }
-                    if (composeExpanded) {
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSubmit();
-                      }
-                      return;
-                    }
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSubmit();
-                    }
-                  }}
-                  rows={composeExpanded ? 5 : 2}
-                  aria-label={translate("向 AI输入任务")}
-                  placeholder={
-                    activeTab.editingMessageId
-                      ? translate("修改原问题后发送，将替换这一轮对话…")
-                      : translate("输入你的阅读任务，或用 / 选择快捷指令…")
-                  }
-                  className="w-full resize-none bg-transparent text-[13px] leading-[1.6] text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)]"
-                />
-
-                {/* Composer Tools & Submit Row */}
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (showCommands) {
-                          setCommandsOpen(false);
-                          setDismissedSlash(activeTab.draft);
-                        } else {
-                          setCommandsOpen(true);
-                          setDismissedSlash(null);
-                        }
-                        setCommandIndex(0);
-                        composerRef.current?.focus({ preventScroll: true });
-                      }}
-                      aria-label={translate("快捷指令")}
-                      aria-expanded={showCommands}
-                      className="flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
-                    >
-                      <SquareTerminal className="size-4" />
-                      <span className="hidden sm:inline">{translate("指令")}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setPanelView('rag')}
-                      aria-label={translate("打开 RAG 知识库")}
-                      className="flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
-                    >
-                      <Database className="size-4" />
-                      <span className="hidden sm:inline">{translate("知识库")}</span>
-                    </button>
-
-                    {!compactWindow && (
-                      <button
-                        type="button"
-                        onClick={() => setComposeExpanded((v) => !v)}
-                        aria-label={composeExpanded ? translate("收起输入框") : translate("展开输入框")}
-                        title={composeExpanded ? translate("收起输入框") : translate("展开输入框")}
-                        className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
-                      >
-                        {composeExpanded ? (
-                          <Minimize2 className="size-4" />
-                        ) : (
-                          <Maximize2 className="size-4" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="ml-auto flex items-center gap-1.5">
-                    {/* Steer vs Queue Segmented Radio (UniApp-personal .agent-send-mode) */}
-                    {!activeTab.editingMessageId && (
-                      <div
-                        role="radiogroup"
-                        aria-label={translate("执行中的消息模式")}
-                        className="flex rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-[11px]"
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={sendMode === 'steer'}
-                          onClick={() => setSendMode('steer')}
-                          title={translate("执行中立即补充引导当前任务")}
-                          className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
-                            sendMode === 'steer'
-                              ? 'bg-[var(--plip-surface)] font-semibold text-[var(--plip-accent)] shadow-2xs'
-                              : 'text-[var(--plip-ink-muted)]'
-                          }`}
-                        >
-                          {translate("引导")}
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={sendMode === 'queue'}
-                          onClick={() => setSendMode('queue')}
-                          title={translate("当前任务完成后按顺序排队执行")}
-                          className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
-                            sendMode === 'queue'
-                              ? 'bg-[var(--plip-surface)] font-semibold text-[var(--plip-accent)] shadow-2xs'
-                              : 'text-[var(--plip-ink-muted)]'
-                          }`}
-                        >
-                          {translate("排队")}
-                        </button>
+                    {/* Bottom Keyboard Hint & Live Feedback Footer */}
+                    {!shortWindow && (
+                      <div className="plip-chat-composer-hint flex items-center justify-between gap-2 px-0.5 text-[10.5px] text-[var(--plip-ink-muted)] select-none">
+                        <span className="flex items-center gap-1 truncate">
+                          {feedback ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-500 shrink-0" />
+                              <span className="text-emerald-600 dark:text-emerald-400">{feedback}</span>
+                            </>
+                          ) : (
+                            <span>
+                              {sendMode === 'queue'
+                                ? translate("空闲时直接开始，执行中按顺序排队")
+                                : translate("空闲时直接开始，执行中可随时补充引导")}
+                            </span>
+                          )}
+                        </span>
+                        <span className="hidden sm:inline shrink-0">
+                          {composeExpanded ? translate("⌘ / Ctrl + Enter 发送") : translate("Enter 发送 · Shift + Enter 换行")}
+                        </span>
                       </div>
                     )}
-
-                    {activeTab.running && (
-                      <button
-                        type="button"
-                        onClick={() => abortControllersRef.current.get(activeTab.key)?.abort()}
-                        aria-label={translate("停止回复")}
-                        className="flex h-8 items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
-                      >
-                        <Square className="h-3 w-3 fill-current" />
-                        <span>{translate("停止")}</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={!activeTab.draft.trim()}
-                      aria-label={translate("发送消息")}
-                      className="flex h-8 items-center gap-1.5 rounded-lg bg-[var(--plip-accent)] px-3 text-xs font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-40 cursor-pointer"
-                    >
-                      <Send className="size-4" />
-                      <span>
-                        {activeTab.editingMessageId
-                          ? translate("重新发送")
-                          : activeTab.running
-                          ? sendMode === 'queue'
-                            ? translate("加入队列")
-                            : translate("发送引导")
-                          : translate("发送")}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Keyboard Hint & Live Feedback Footer */}
-              {!shortWindow && (
-                <div className="plip-chat-composer-hint flex items-center justify-between gap-2 px-0.5 text-[10.5px] text-[var(--plip-ink-muted)] select-none">
-                  <span className="flex items-center gap-1 truncate">
-                    {feedback ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-500 shrink-0" />
-                        <span className="text-emerald-600 dark:text-emerald-400">{feedback}</span>
-                      </>
-                    ) : (
-                      <span>
-                        {sendMode === 'queue'
-                          ? translate("空闲时直接开始，执行中按顺序排队")
-                          : translate("空闲时直接开始，执行中可随时补充引导")}
-                      </span>
-                    )}
-                  </span>
-                  <span className="hidden sm:inline shrink-0">
-                    {composeExpanded ? translate("⌘ / Ctrl + Enter 发送") : translate("Enter 发送 · Shift + Enter 换行")}
-                  </span>
-                </div>
-              )}
-            </form>
-          </>
-        )}
+                  </form>
+                </>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* ==================== 8-Edge / Corner Window Resize Handles (Desktop Floating Only) ==================== */}

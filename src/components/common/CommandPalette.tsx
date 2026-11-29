@@ -143,7 +143,7 @@ export function CommandPalette({
                   className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
                 >
                   <Search className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
-                  <span>{translate("ZLibrary 搜书")}</span>
+                  <span>{translate("z-library 搜书")}</span>
                 </button>
               )}
               <button

@@ -1,4 +1,4 @@
-use crate::apple_account::hosted_apple::{http_client, LOGIN_TIMEOUT};
+use crate::apple_account::hosted::{http_client, LOGIN_TIMEOUT};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use reqwest::Url;
 use serde::Deserialize;
@@ -116,8 +116,11 @@ async fn wait_for_code(
 }
 
 #[derive(Deserialize)]
-struct Token {
-    access_token: String,
+pub(crate) struct Token {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<u64>,
+    pub scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -125,9 +128,13 @@ struct User {
     sub: String,
 }
 
-pub(super) async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
-    let client_id = client_id().ok_or(FAILED)?;
-    let client_secret = client_secret().ok_or(FAILED)?;
+pub(crate) async fn authorize(
+    app: &AppHandle,
+    client_id: &str,
+    client_secret: &str,
+    scope: &str,
+    offline: bool,
+) -> Result<Token, &'static str> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|_| FAILED)?;
@@ -142,11 +149,16 @@ pub(super) async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
         ("client_id", client_id),
         ("redirect_uri", &redirect),
         ("response_type", "code"),
-        ("scope", "openid profile"),
+        ("scope", scope),
         ("state", &state),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
+    if offline {
+        authorization
+            .query_pairs_mut()
+            .extend_pairs([("access_type", "offline"), ("prompt", "consent")]);
+    }
     app.opener()
         .open_url(authorization.as_str(), None::<&str>)
         .map_err(|_| FAILED)?;
@@ -164,8 +176,7 @@ pub(super) async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
         ("grant_type", "authorization_code"),
     ];
     let http = http_client().map_err(|_| FAILED)?;
-    let token = http
-        .post("https://oauth2.googleapis.com/token")
+    http.post("https://oauth2.googleapis.com/token")
         .form(&form)
         .send()
         .await
@@ -173,7 +184,19 @@ pub(super) async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
         .map_err(|_| FAILED)?
         .json::<Token>()
         .await
-        .map_err(|_| FAILED)?;
+        .map_err(|_| FAILED)
+}
+
+pub(super) async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
+    let token = authorize(
+        app,
+        client_id().ok_or(FAILED)?,
+        client_secret().ok_or(FAILED)?,
+        "openid profile",
+        false,
+    )
+    .await?;
+    let http = http_client().map_err(|_| FAILED)?;
     let user = http
         .get("https://openidconnect.googleapis.com/v1/userinfo")
         .bearer_auth(token.access_token)

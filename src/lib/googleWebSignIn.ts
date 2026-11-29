@@ -61,14 +61,14 @@ export function webGoogleStatus() {
   };
 }
 
-export async function signInWebGoogle() {
+export async function requestWebGoogleAccess(scope: string) {
   const google = oauth();
   const client_id = clientId();
   if (!google || !client_id) throw 'googleSignInFailed';
-  const token = await new Promise<string>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     google.initTokenClient({
       client_id,
-      scope: 'openid profile',
+      scope,
       callback: ({ access_token, error }) => {
         if (access_token && !error) resolve(access_token);
         else reject(error === 'access_denied' ? 'cancelled' : 'googleSignInFailed');
@@ -76,6 +76,10 @@ export async function signInWebGoogle() {
       error_callback: ({ type }) => reject(type === 'popup_closed' ? 'cancelled' : 'googleSignInFailed'),
     }).requestAccessToken();
   });
+}
+
+export async function signInWebGoogle() {
+  const token = await requestWebGoogleAccess('openid profile');
   const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
     headers: { Authorization: 'Bearer ' + token },
     redirect: 'error',

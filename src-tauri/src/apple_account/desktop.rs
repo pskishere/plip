@@ -1,9 +1,9 @@
-use super::{hosted_apple, local, AppleAccountStatus};
+use super::{hosted, local, AppleAccountStatus};
 use crate::db::DbState;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-mod google;
+pub(crate) mod google;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,8 +33,8 @@ pub(super) async fn execute(
     app: &AppHandle,
 ) -> Result<AppleAccountStatus, String> {
     let _guard = local::LOCK.lock().await;
-    let apple = hosted_apple::origin();
-    let google = google::configured();
+    let apple = hosted::origin();
+    let google = hosted::origin().is_some() || google::configured();
     let credential = local::credential("desktop-account")?;
     let account = match action.as_str() {
         "status" | "verify" => local::read(&credential)?
@@ -43,11 +43,25 @@ pub(super) async fn execute(
             .map_err(|_| "appleKeychain")?,
         "signIn" => Some(Account {
             provider: Provider::Apple,
-            subject: hosted_apple::sign_in(apple.clone().ok_or("appleUnsupported")?, app).await?,
+            subject: hosted::sign_in(
+                hosted::Provider::Apple,
+                apple.clone().ok_or("appleUnsupported")?,
+                app,
+            )
+            .await?,
         }),
         "signInGoogle" => Some(Account {
             provider: Provider::Google,
-            subject: google::sign_in(app).await?,
+            subject: if google::configured() {
+                google::sign_in(app).await?
+            } else {
+                hosted::sign_in(
+                    hosted::Provider::Google,
+                    hosted::origin().ok_or("googleSignInFailed")?,
+                    app,
+                )
+                .await?
+            },
         }),
         "signOut" => {
             local::clear(&credential)?;
@@ -86,5 +100,5 @@ pub(super) fn has_session() -> bool {
 
 #[cfg(all(target_os = "macos", feature = "app-store"))]
 pub(super) fn google_configured() -> bool {
-    google::configured()
+    hosted::origin().is_some() || google::configured()
 }

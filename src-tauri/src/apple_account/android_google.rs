@@ -1,4 +1,4 @@
-use super::{hosted_apple, local, AppleAccountStatus};
+use super::{hosted, local, AppleAccountStatus};
 use crate::db::DbState;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
@@ -9,7 +9,7 @@ use tauri_plugin_plip_google::GoogleSignIn;
 
 const CLIENT_ID: &str = match option_env!("PLIP_GOOGLE_ANDROID_SERVER_CLIENT_ID") {
     Some(value) => value,
-    None => "603228474633-49r9cms206ed0phk18hoi294r81si9qn.apps.googleusercontent.com",
+    None => "",
 };
 const FAILED: &str = "googleSignInFailed";
 
@@ -139,7 +139,7 @@ pub(super) async fn execute(
     let _guard = local::LOCK.lock().await;
     let google = local::credential("android-google")?;
     let apple = local::credential("android-apple")?;
-    let apple_origin = hosted_apple::origin();
+    let apple_origin = hosted::origin();
     let account = match action {
         "status" | "verify" => match local::read(&apple)? {
             Some(subject) => Some(("apple", subject)),
@@ -147,9 +147,26 @@ pub(super) async fn execute(
         },
         "signIn" => Some((
             "apple",
-            hosted_apple::sign_in(apple_origin.clone().ok_or("appleUnsupported")?, app).await?,
+            hosted::sign_in(
+                hosted::Provider::Apple,
+                apple_origin.clone().ok_or("appleUnsupported")?,
+                app,
+            )
+            .await?,
         )),
-        "signInGoogle" => Some(("google", sign_in(app).await?)),
+        "signInGoogle" => Some((
+            "google",
+            if CLIENT_ID.ends_with(".apps.googleusercontent.com") {
+                sign_in(app).await?
+            } else {
+                hosted::sign_in(
+                    hosted::Provider::Google,
+                    hosted::origin().ok_or(FAILED)?,
+                    app,
+                )
+                .await?
+            },
+        )),
         "signOut" => {
             let had_google = local::read(&google)?.is_some();
             local::clear(&google)?;
@@ -167,7 +184,8 @@ pub(super) async fn execute(
     };
     let mut status = AppleAccountStatus {
         supported: apple_origin.is_some(),
-        google_supported: CLIENT_ID.ends_with(".apps.googleusercontent.com"),
+        google_supported: hosted::origin().is_some()
+            || CLIENT_ID.ends_with(".apps.googleusercontent.com"),
         ..Default::default()
     };
     if let Some((provider, subject)) = account {
@@ -177,8 +195,14 @@ pub(super) async fn execute(
         status.provider = Some(provider);
         status.reading_stats_key = Some(local::stats_key(provider, &subject, db)?);
         match action {
-            "signIn" => apple.set_password(&subject).map_err(|_| "appleKeychain")?,
-            "signInGoogle" => google.set_password(&subject).map_err(|_| "appleKeychain")?,
+            "signIn" => {
+                apple.set_password(&subject).map_err(|_| "appleKeychain")?;
+                local::clear(&google)?;
+            }
+            "signInGoogle" => {
+                google.set_password(&subject).map_err(|_| "appleKeychain")?;
+                local::clear(&apple)?;
+            }
             _ => {}
         }
     }

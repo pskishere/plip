@@ -1,30 +1,7 @@
-import type { AiSettings, EmbeddingProviderPreset, ModelEndpoint } from '../../types/book';
-
-export function setEmbeddingEnabled(settings: AiSettings, enabled: boolean): AiSettings {
-  if (!enabled) return { ...settings, embeddingEnabled: false };
-
-  const { embeddingPreset } = settings;
-  if (embeddingPreset && embeddingPreset !== 'none') {
-    return { ...settings, embeddingEnabled: true };
-  }
-
-  // Older versions moved the most recently used endpoint out of the active fields when turning search off.
-  const saved = settings.savedEmbeddingProviders ?? {};
-  const lastPreset = (Object.keys(saved) as Exclude<EmbeddingProviderPreset, 'none'>[]).at(-1);
-  const lastEndpoint = lastPreset && saved[lastPreset];
-  if (!settings.embeddingBaseUrl && lastPreset && lastEndpoint) {
-    return {
-      ...settings,
-      embeddingEnabled: true,
-      embeddingPreset: lastPreset,
-      embeddingBaseUrl: lastEndpoint.baseUrl,
-      embeddingModel: lastEndpoint.model,
-      embeddingApiKey: lastEndpoint.apiKey,
-    };
-  }
-
-  return { ...settings, embeddingEnabled: true, embeddingPreset: 'custom' };
-}
+import type { AiSettings } from '../../types/book';
+import { apiChatProvider, chatEndpoint, officialChatBase } from './chatProviders';
+import { miniMaxModels } from './miniMaxConnection';
+import { cliModelAccounts, cliModelProvider } from './cliModelConnection';
 
 export function serviceOrigin(address?: string) {
   if (!address || !/^https?:\/\//i.test(address.trim())) return null;
@@ -36,9 +13,23 @@ export function serviceOrigin(address?: string) {
   }
 }
 
-export function missingChatField(settings: ModelEndpoint): 'baseUrl' | 'model' | null {
-  if (!serviceOrigin(settings.baseUrl)) return 'baseUrl';
-  if (!settings.model.trim()) return 'model';
+export function chatModelName(settings: AiSettings): string {
+  const cliProvider = cliModelProvider(settings.chatProvider);
+  if (cliProvider) return settings[cliModelAccounts[cliProvider].field]?.trim() || 'auto';
+  if (settings.chatProvider === 'gemini') return settings.geminiModel?.trim() ?? '';
+  if (settings.chatProvider === 'claude-account') return settings.claudeModel?.trim() ?? '';
+  if (settings.chatProvider === 'minimax-account') return settings.miniMaxModel?.trim() || miniMaxModels[0];
+  return settings.chatProvider === 'chatgpt' ? settings.chatGptModel?.trim() ?? '' : chatEndpoint(settings).model.trim();
+}
+
+export function missingChatField(settings: AiSettings): 'baseUrl' | 'model' | 'apiKey' | null {
+  if (cliModelProvider(settings.chatProvider)) return null;
+  if (settings.chatProvider === 'chatgpt' || settings.chatProvider === 'gemini' || settings.chatProvider === 'minimax-account' || settings.chatProvider === 'claude-account') return chatModelName(settings) ? null : 'model';
+  const provider = apiChatProvider(settings.chatProvider);
+  const endpoint = chatEndpoint(settings);
+  if (!serviceOrigin(endpoint.baseUrl) || (provider && !officialChatBase(provider, endpoint.baseUrl))) return 'baseUrl';
+  if (provider && !endpoint.apiKey.trim()) return 'apiKey';
+  if (!endpoint.model.trim()) return 'model';
   return null;
 }
 

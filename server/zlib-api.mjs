@@ -3,8 +3,10 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { existsSync, readFileSync } from 'node:fs';
 
-import sites from '../shared/zlib-sites.json' with { type: 'json' };
+const packagedSites = new URL('./zlib-sites.json', import.meta.url);
+const sites = JSON.parse(readFileSync(existsSync(packagedSites) ? packagedSites : new URL('../shared/zlib-sites.json', import.meta.url), 'utf8'));
 const maxBytes = 256 * 1024 * 1024;
 const jsonHeaders = { source: 'android', accept: 'application/json' };
 
@@ -46,7 +48,7 @@ async function eapi(mirror, path, options, login = false) {
   throw new ApiError('file_unavailable', 404);
 }
 
-async function sendFile(res, ref, session, mirror) {
+async function sendFile(res, ref, session, mirror, hosted) {
   const cookies = `remix_userid=${session.id}; remix_userkey=${session.key}`;
   const data = await eapi(mirror, `/eapi/book/${ref.id}/${ref.hash}/file`, { headers: {
     ...jsonHeaders, 'remix-userid': session.id, 'remix-userkey': session.key, cookie: cookies,
@@ -57,6 +59,10 @@ async function sendFile(res, ref, session, mirror) {
   const signal = AbortSignal.timeout(240000);
   for (let hop = 0; hop < 6; hop++) {
     if (url.protocol !== 'https:' || url.username || url.password) throw new ApiError('file_unavailable');
+    if (hosted && (url.port || !(sites.includes(url.hostname) ||
+        ['cdn-zlib.sk', 'zlibcdn.com'].some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain))))) {
+      throw new ApiError('file_unavailable');
+    }
     const headers = { referer: mirror + '/' };
     if (url.origin === mirror) headers.cookie = cookies;
     const file = await fetch(url, { headers, redirect: 'manual', signal });
@@ -114,8 +120,8 @@ async function sendCover(req, res) {
   res.end(Buffer.concat(chunks));
 }
 
-export async function zlibApi(req, res, next) {
-  const action = req.url?.match(/^\/api\/zlib\/(search|cover|account|login|logout|download)$/)?.[1];
+export async function zlibApi(req, res, next, { basePath = '' } = {}) {
+  const action = req.url?.slice(basePath.length).match(/^\/api\/zlib\/(search|cover|account|login|logout|download)$/)?.[1];
   if (!action) return next();
   res.setHeader('cache-control', 'no-store');
   try {
@@ -145,7 +151,7 @@ export async function zlibApi(req, res, next) {
     const token = /^[a-f0-9]{64}$/.test(candidate ?? '') ? candidate : undefined;
     const saved = await readSession(token);
     const session = saved && (saved.host ?? sites[0]) === host ? saved : null;
-    const flags = '; Path=/; HttpOnly; SameSite=Strict' + (origin.protocol === 'https:' ? '; Secure' : '');
+    const flags = `; Path=${basePath}/; HttpOnly; SameSite=Strict` + (origin.protocol === 'https:' ? '; Secure' : '');
     if (action === 'account') return json(res, session?.email ?? null);
     if (action === 'logout') {
       if (session) await forgetSession(token);
@@ -171,7 +177,7 @@ export async function zlibApi(req, res, next) {
     if (!/^\d{1,32}$/.test(body.id) || !/^[a-zA-Z0-9]{1,128}$/.test(body.hash) ||
         typeof body.id !== 'string' || typeof body.hash !== 'string') throw new ApiError('invalid_request', 400);
     try {
-      await sendFile(res, body, session, mirror);
+      await sendFile(res, body, session, mirror, Boolean(basePath));
     } catch (error) {
       if (error.message === 'login_required') await forgetSession(token);
       throw error;

@@ -24,3 +24,4 @@ Run `pnpm test` for the tests or `pnpm app:build` to package a local desktop bui
 ## Credits
 
 Online book search draws on [heartleo/zlib](https://github.com/heartleo/zlib).
+On-device translation uses [Bergamot Translator source](https://github.com/browsermt/bergamot-translator/tree/8cc5d0495479c9ec56eafafd6bcd7fb5b929ca98), available under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).

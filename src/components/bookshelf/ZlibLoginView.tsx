@@ -2,7 +2,7 @@ import { translate } from '../../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronLeft } from '../icons/IconfontIcons';
-import { Drawer, DrawerHeader } from '../common/Drawer';
+import { Drawer, DrawerCloseButton } from '../common/Drawer';
 import { useMotionClosing } from '../common/MotionPresence';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { defaultZlibSite } from '../../lib/native/zlibSites';
@@ -24,7 +24,7 @@ function readRememberedEmail(rememberedEmailKey: string) {
   }
 }
 
-const fieldClassName = 'mt-1.5 h-11 w-full rounded-xl bg-[var(--plip-surface-muted)] px-3 text-sm text-[var(--plip-ink)] transition focus:bg-[var(--plip-surface)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-fine:h-10';
+const fieldClassName = 'mt-1 block h-9 w-full rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-sm text-[var(--plip-ink)] transition focus:bg-[var(--plip-surface)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-fine:h-8';
 
 export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Props) {
   const closing = useMotionClosing();
@@ -85,12 +85,12 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
     }
   }
 
-  const title = translate("登录 ZLibrary");
+  const title = translate("登录 z-library");
   const formBody = (
     <div data-keyboard-scroll="" className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${
-      inDrawer ? 'p-4 sm:p-5' : 'plip-page-gutter pt-5 pb-[max(20px,env(safe-area-inset-bottom,0px))]'
+      inDrawer ? 'px-4 pt-1 pb-4' : 'plip-page-gutter pt-3 pb-[max(16px,env(safe-area-inset-bottom,0px))]'
     }`}>
-      <form className="mx-auto max-w-sm space-y-4" onSubmit={async (event) => {
+      <form className="w-full space-y-3" onSubmit={async (event) => {
         event.preventDefault();
         if (busy || loadingSavedLogin) return;
         const form = event.currentTarget;
@@ -123,27 +123,22 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
           setBusy(false);
         }
       }}>
-        <p className="text-sm leading-relaxed text-[var(--plip-ink-soft)]">
+        <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {translate("站点：{site}", { site })}
         </p>
-        {bookTitle && (
-          <p className="line-clamp-2 text-sm text-[var(--plip-ink-soft)] [overflow-wrap:anywhere]">
-            {translate("登录后继续下载《{title}》", { title: bookTitle })}
-          </p>
-        )}
-        <label className="block text-sm font-medium text-[var(--plip-ink-soft)]">
+        <label className="block text-xs font-medium text-[var(--plip-ink-soft)]">
           {translate("邮箱")}
           <input name="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" required disabled={busy} data-drawer-autofocus={inDrawer || undefined} className={fieldClassName} />
         </label>
-        <label className="block text-sm font-medium text-[var(--plip-ink-soft)]">
+        <label className="block text-xs font-medium text-[var(--plip-ink-soft)]">
           {translate("密码")}
           <input name="password" type="password" autoComplete="current-password" required={!useSavedPassword} disabled={busy}
             placeholder={useSavedPassword ? translate("使用已保存的密码") : undefined}
             className={fieldClassName} />
         </label>
-        <label className="flex min-h-8 items-center gap-2 text-sm text-[var(--plip-ink-soft)]">
+        <label className="flex min-h-7 items-center gap-2 text-xs text-[var(--plip-ink-soft)]">
           <input type="checkbox" checked={remember} disabled={busy || loadingSavedLogin}
-            className="size-4 accent-[var(--plip-accent)]"
+            className="size-3.5 accent-[var(--plip-accent)]"
             onChange={(event) => void updateRemember(event.currentTarget.checked)} />
           {native ? translate("在此设备上记住账号和密码") : translate("在此设备上记住邮箱")}
         </label>
@@ -151,13 +146,9 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
           <p className="text-xs text-[var(--plip-ink-muted)]">{translate("网页版可通过浏览器的密码管理器保存密码。")}</p>
         )}
         {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
-        <div className="flex flex-col gap-3">
-          <button type="submit" disabled={busy || loadingSavedLogin}
-            className="h-11 w-full cursor-pointer rounded-xl bg-[var(--plip-accent)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-60">
-            {busy ? translate("登录中…") : bookTitle ? translate("登录并下载") : translate("登录")}
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <a href="https://z-lib.sk/" target="_blank" rel="noopener noreferrer" aria-disabled={busy}
-            className="flex min-h-8 w-fit items-center text-sm font-medium text-[var(--plip-accent)] hover:underline"
+            className="flex min-h-8 w-fit items-center text-xs font-medium text-[var(--plip-accent)] hover:underline"
             onClick={async (event) => {
               if (busy) { event.preventDefault(); return; }
               if (native) {
@@ -171,6 +162,10 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
               }
               setRegistrationOpened(true);
             }}>{translate("前往官网注册")}</a>
+          <button type="submit" disabled={busy || loadingSavedLogin}
+            className="ms-auto min-h-9 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-3 text-xs pointer-fine:min-h-8 font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-60">
+            {busy ? translate("登录中…") : bookTitle ? translate("登录并下载") : translate("登录")}
+          </button>
         </div>
         {registrationOpened && (
           <p role="status" className="text-xs text-[var(--plip-ink-soft)]">
@@ -184,8 +179,11 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
   if (inDrawer) {
     const onClose = busy ? undefined : onBack;
     return (
-      <Drawer label={title} width="sm:max-w-sm" onClose={onClose}>
-        <DrawerHeader title={title} onClose={onClose} />
+      <Drawer label={title} width="sm:max-w-[20rem]" onClose={onClose}>
+        <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-2">
+          <h2 className="text-[15px] font-semibold">{title}</h2>
+          <DrawerCloseButton onClose={onClose} />
+        </div>
         {formBody}
       </Drawer>
     );

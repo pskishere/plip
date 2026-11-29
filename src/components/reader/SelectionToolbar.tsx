@@ -10,6 +10,7 @@ import {
   Volume2,
 } from '../icons/IconfontIcons';
 import type { HighlightColor, HighlightStyle } from '../../types/book';
+import { useMotionClosing } from '../common/MotionPresence';
 
 export const HIGHLIGHT_COLORS: Array<{ id: HighlightColor; label: string; hex: string }> = [
   { id: 'blue', label: '晴空蓝', hex: '#1b88ee' },
@@ -75,12 +76,14 @@ export function SelectionToolbar({
   onSnapToSentence,
   onDelete,
 }: SelectionToolbarProps) {
+  const closing = useMotionClosing();
   const toolbarRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<HTMLSpanElement>(null);
   const getLiveRectRef = useRef(getLiveRect);
   getLiveRectRef.current = getLiveRect;
 
   useLayoutEffect(() => {
+    if (closing) return;
     let rafId: number | null = null;
 
     const applyLivePosition = () => {
@@ -90,8 +93,8 @@ export function SelectionToolbar({
 
       const liveRect = getLiveRectRef.current?.() ?? rect;
       if (!liveRect || (liveRect.width === 0 && liveRect.height === 0)) {
-        el.style.opacity = '0';
-        el.style.pointerEvents = 'none';
+        el.removeAttribute('data-positioned');
+        el.inert = true;
         return;
       }
 
@@ -99,15 +102,15 @@ export function SelectionToolbar({
       const pos = computeToolbarPosition(liveRect, el.offsetWidth, el.offsetHeight, caret?.offsetWidth ?? 12);
 
       if (pos.offscreen) {
-        el.style.opacity = '0';
-        el.style.pointerEvents = 'none';
+        el.removeAttribute('data-positioned');
+        el.inert = true;
         return;
       }
 
       el.style.left = `${pos.clampedLeft}px`;
       el.style.top = `${pos.top}px`;
-      el.style.opacity = '1';
-      el.style.pointerEvents = 'auto';
+      el.inert = false;
+      el.setAttribute('data-positioned', '');
       el.dataset.placement = pos.placeBelow ? 'below' : 'above';
       if (caret) caret.style.left = `${pos.caretLeft}px`;
     };
@@ -131,15 +134,18 @@ export function SelectionToolbar({
       window.removeEventListener('resize', scheduleSync);
       document.removeEventListener('selectionchange', scheduleSync);
     };
-  }, [rect]);
+  }, [closing, rect]);
 
   return (
     <div
       ref={toolbarRef}
       data-selection-toolbar="true"
+      data-motion-state={closing ? 'closing' : 'open'}
+      inert={closing}
+      aria-hidden={closing || undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}
-      className="plip-selection-toolbar fixed z-50 rounded-2xl bg-[var(--plip-popover-bg)] px-2 py-2 text-[var(--plip-popover-text)] opacity-0 shadow-2xl backdrop-blur-md transition-opacity duration-100"
+      className="plip-motion-popover plip-selection-toolbar fixed z-50 rounded-2xl bg-[var(--plip-popover-bg)] px-2 py-2 text-[var(--plip-popover-text)] shadow-2xl backdrop-blur-md"
     >
       {/* Pointer caret toward selected text */}
       <span

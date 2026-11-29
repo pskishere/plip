@@ -42,6 +42,7 @@ jobs:
         if: matrix.platform == 'Web'
         env:
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID }}
+          VITE_PLIP_APPLE_AUTH_ORIGIN: ${{ vars.VITE_PLIP_APPLE_AUTH_ORIGIN || vars.PLIP_APPLE_AUTH_ORIGIN }}
         run: |
           pnpm test
           pnpm build

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,26 @@ async function start(t, options = {}) {
   });
   return (path, options) => fetch('http://127.0.0.1:' + server.address().port + path, options);
 }
+
+test('the website links to the reader and serves its assets under /app without exposing other files', async t => {
+  const readerDirectory = mkdtempSync(join(tmpdir(), 'plip-reader-test-'));
+  t.after(() => rmSync(readerDirectory, { recursive: true }));
+  mkdirSync(join(readerDirectory, 'assets'));
+  writeFileSync(join(readerDirectory, 'index.html'), '<title>Plip</title>');
+  writeFileSync(join(readerDirectory, 'assets', 'app-test.js'), 'export {};');
+  writeFileSync(join(readerDirectory, '.env'), 'test-only secret');
+  const request = await start(t, { readerDirectory });
+
+  assert.match(await (await request('/')).text(), /href="\/app\/">网页版/);
+  assert.equal((await request('/app', { redirect: 'manual' })).headers.get('location'), '/app/');
+  assert.equal(await (await request('/app/')).text(), '<title>Plip</title>');
+  const script = await request('/app/assets/app-test.js');
+  assert.match(script.headers.get('content-type'), /javascript/);
+  assert.match(script.headers.get('cache-control'), /immutable/);
+  assert.equal(await script.text(), 'export {};');
+  assert.equal((await request('/app/.env')).status, 404);
+  assert.equal((await request('/app/api/zlib/account')).status, 405);
+});
 
 test('only authenticated same-origin administrators can publish a desktop update', async t => {
   const request = await start(t);

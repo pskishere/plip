@@ -8,6 +8,8 @@ import { createAppleSignIn } from './apple-sign-in.mjs';
 import { createGoogleSignIn } from './google-sign-in.mjs';
 import { form, json, reply } from './plip-oauth.mjs';
 import { createReleaseStore, updateFor } from './plip-releases.mjs';
+import { serveWebReader } from './plip-web-reader.mjs';
+import { zlibApi } from './zlib-api.mjs';
 
 const css = readFileSync(new URL('./plip-admin.css', import.meta.url), 'utf8');
 const siteCss = readFileSync(new URL('./plip-site.css', import.meta.url), 'utf8');
@@ -27,7 +29,7 @@ const html = (title, body) => `<!doctype html><html lang="zh-CN"><meta charset="
 <link rel="icon" href="/plip-logo.png"><link rel="stylesheet" href="/style.css"><main>${body}</main></html>`;
 const htmlReply = (res, status, title, body) => reply(res, status, html(title, body), 'text/html; charset=utf-8');
 
-function landingPage(latest) {
+function landingPage(latest, hasReader) {
   const repository = 'https://github.com/pskishere/plip';
   const downloads = Object.entries(latest?.downloads ?? {}).map(([platform, href]) => {
     const pathname = new URL(href).pathname;
@@ -54,7 +56,7 @@ function landingPage(latest) {
   <header>
     <div class="shell masthead">
       <a class="wordmark" href="/" aria-label="Plip 首页"><img src="/plip-logo.png" width="36" height="36" alt=""></a>
-      <nav aria-label="主导航"><a href="${repository}">GitHub <span aria-hidden="true">↗</span></a></nav>
+      <nav aria-label="主导航">${hasReader ? '<a class="web-reader-link" href="/app/">网页版</a>' : ''}<a href="${repository}">GitHub <span aria-hidden="true">↗</span></a></nav>
     </div>
   </header>
   <main class="shell">
@@ -119,7 +121,7 @@ function accountStore(directory, secret) {
   };
 }
 
-export function createPlipControl({ origin, directory, adminPassword, identityKey, apple, google, webOrigins = [] }) {
+export function createPlipControl({ origin, directory, adminPassword, identityKey, apple, google, webOrigins = [], readerDirectory }) {
   if (new URL(origin).origin !== origin || !origin.startsWith('https://')
     || !adminPassword || adminPassword.length < 24 || !identityKey || identityKey.length < 32) {
     throw new Error('Configure the public HTTPS origin, admin password, and identity key');
@@ -174,6 +176,12 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     const url = new URL(req.url, 'http://localhost');
     const route = url.pathname;
     const read = req.method === 'GET' || req.method === 'HEAD';
+    if (readerDirectory && route.startsWith('/app/api/zlib/')) {
+      return zlibApi(req, res, () => reply(res, 404, 'Not found'), { basePath: '/app' });
+    }
+    if (readerDirectory && read && (route === '/app' || route.startsWith('/app/'))) {
+      return serveWebReader(req, res, readerDirectory, route);
+    }
     if (req.method === 'GET' && route === '/healthz') return json(res, 200, { status: 'ok' });
     if (read && route === '/style.css') return reply(res, 200, css, 'text/css; charset=utf-8');
     if (read && route === '/plip-site.css') return reply(res, 200, siteCss, 'text/css; charset=utf-8');
@@ -183,7 +191,7 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     if (read && route === '/plip-notes.webp') return reply(res, 200, notesPreview, 'image/webp');
     if (read && route === '/plip-logo.png') return reply(res, 200, logo, 'image/png');
     if (read && route === '/') {
-      return reply(res, 200, landingPage(releases.latest()), 'text/html; charset=utf-8');
+      return reply(res, 200, landingPage(releases.latest(), Boolean(readerDirectory && existsSync(join(readerDirectory, 'index.html')))), 'text/html; charset=utf-8');
     }
     if (req.method === 'GET' && route === '/api/releases/latest') {
       const latest = releases.latest();
@@ -253,6 +261,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     origin: env.PLIP_ORIGIN, directory: env.STATE_DIRECTORY, adminPassword: env.PLIP_ADMIN_PASSWORD,
     identityKey: env.PLIP_IDENTITY_KEY, apple, google,
     webOrigins: (env.PLIP_WEB_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean),
+    readerDirectory: env.PLIP_READER_DIR || '/var/www/plip-reader/current',
   });
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) =>
     handler(req, res).catch(() => reply(res, 500, 'Plip is temporarily unavailable.')));

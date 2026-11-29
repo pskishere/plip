@@ -1,7 +1,10 @@
-use super::{local, AppleAccountStatus};
+use super::{hosted, local, AppleAccountStatus};
 use crate::db::DbState;
 use std::ffi::{c_char, c_void, CStr};
-use tauri::async_runtime::{channel, Sender};
+use tauri::{
+    async_runtime::{channel, Sender},
+    AppHandle,
+};
 
 extern "C" {
     fn plip_ios_google_sign_in(
@@ -25,7 +28,11 @@ pub(super) fn has_session() -> bool {
         .is_ok_and(|value| value.is_some())
 }
 
-pub(super) async fn execute(action: &str, db: &DbState) -> Result<AppleAccountStatus, String> {
+pub(super) async fn execute(
+    action: &str,
+    db: &DbState,
+    app: &AppHandle,
+) -> Result<AppleAccountStatus, String> {
     let _guard = local::LOCK.lock().await;
     let credential = local::credential("ios-google")?;
     let subject = match action {
@@ -33,7 +40,15 @@ pub(super) async fn execute(action: &str, db: &DbState) -> Result<AppleAccountSt
         "signInGoogle" => {
             let (sender, mut receiver) = channel::<Result<String, String>>(1);
             unsafe { plip_ios_google_sign_in(Box::into_raw(Box::new(sender)).cast(), complete) };
-            Some(receiver.recv().await.ok_or("googleSignInFailed")??)
+            let subject = match receiver.recv().await.ok_or("googleSignInFailed")? {
+                Ok(subject) => subject,
+                Err(reason) if reason == "cancelled" => return Err(reason),
+                Err(reason) => {
+                    let origin = hosted::origin().ok_or(reason)?;
+                    hosted::sign_in(hosted::Provider::Google, origin, app).await?
+                }
+            };
+            Some(subject)
         }
         "signOut" => {
             local::clear(&credential)?;

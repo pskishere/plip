@@ -1,5 +1,5 @@
 import { useMotionClosing } from '../common/MotionPresence';
-import { missingChatField } from '../../lib/ai/modelSettings';
+import { chatModelName, missingChatField } from '../../lib/ai/modelSettings';
 import { translate } from '../../lib/i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -272,7 +272,7 @@ export function AiCompanionDrawer({
                 <h3 className="text-sm font-bold shrink-0">{translate("AI")}</h3>
                 <button type="button" onClick={onOpenAiSettings} aria-haspopup="dialog" title={translate("AI 设置")}
                   className="cursor-pointer truncate rounded-md px-2 py-0.5 text-[10px] font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]">
-                  {chatReady ? aiSettings.model : translate("配置对话模型")}
+                  {chatReady ? chatModelName(aiSettings) : translate("配置对话模型")}
                 </button>
               </div>
               <p className="text-[11px] text-[var(--plip-ink-muted)] truncate">

@@ -26,15 +26,16 @@ mod local;
 mod android_google;
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-mod desktop;
+pub(crate) mod desktop;
 
 #[cfg(any(
     target_os = "windows",
     target_os = "linux",
     target_os = "macos",
+    target_os = "ios",
     target_os = "android",
 ))]
-mod hosted_apple;
+mod hosted;
 
 #[cfg(target_os = "ios")]
 mod ios_google;
@@ -213,10 +214,10 @@ pub async fn apple_account_action(
     #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
     {
         if action == "signInGoogle" || (action != "signOut" && ios_google::has_session()) {
-            return ios_google::execute(&action, &db).await;
+            return ios_google::execute(&action, &db, &_app).await;
         }
         if action == "signOut" && ios_google::has_session() {
-            ios_google::execute(&action, &db).await?;
+            ios_google::execute(&action, &db, &_app).await?;
             let mut status = native::execute("status".into(), &db).await?;
             status.google_supported = true;
             return Ok(status);
@@ -227,7 +228,7 @@ pub async fn apple_account_action(
     }
 
     #[cfg(all(target_os = "ios", target_abi = "sim"))]
-    return ios_google::execute(&action, &db).await;
+    return ios_google::execute(&action, &db, &_app).await;
 
     #[cfg(target_os = "android")]
     return android_google::execute(&action, &db, &_app).await;

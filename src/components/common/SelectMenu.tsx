@@ -1,7 +1,15 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown } from '../icons/IconfontIcons';
+import { Check, ChevronDown, ChevronRight } from '../icons/IconfontIcons';
 import { PopoverPresence } from './MotionPresence';
+
+export interface SelectMenuOption<Value extends string> {
+  value: Value;
+  label: string;
+  lang?: string;
+  icon?: ReactNode;
+  className?: string;
+}
 
 interface SelectMenuProps<Value extends string> {
   id?: string;
@@ -9,16 +17,17 @@ interface SelectMenuProps<Value extends string> {
   prefix?: string;
   comfortable?: boolean;
   iconOnly?: boolean;
+  chevronDirection?: 'down' | 'right';
   anchorRef?: RefObject<HTMLElement | null>;
   value: Value;
-  options: readonly { value: Value; label: string; lang?: string }[];
+  options: readonly SelectMenuOption<Value>[];
   onChange: (value: Value) => void;
   disabled?: boolean;
   className?: string;
 }
 
 export function SelectMenu<Value extends string>({
-  id, label, prefix, comfortable = false, iconOnly = false, anchorRef, value, options, onChange, disabled = false, className = '',
+  id, label, prefix, comfortable = false, iconOnly = false, chevronDirection = 'down', anchorRef, value, options, onChange, disabled = false, className = '',
 }: SelectMenuProps<Value>) {
   const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -160,11 +169,14 @@ export function SelectMenu<Value extends string>({
         onClick={() => { if (expanded) setOpen(false); else openList(); }}
         onBlur={() => setOpen(false)}
         onKeyDown={handleKey}
-        className={`inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-50 ${iconOnly ? 'justify-center' : 'bg-[var(--plip-surface-muted)]'} enabled:hover:bg-[var(--plip-surface-hover)] aria-expanded:bg-[var(--plip-surface-hover)] ${className}`}
+        className={`plip-press-control inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-50 ${iconOnly ? 'justify-center' : 'bg-[var(--plip-surface-muted)]'} enabled:hover:bg-[var(--plip-surface-hover)] aria-expanded:bg-[var(--plip-surface-hover)] ${className}`}
       >
         {!iconOnly && prefix && <span className="shrink-0 text-[var(--plip-ink-muted)]">{prefix}</span>}
+        {!iconOnly && selected?.icon}
         {!iconOnly && <span lang={selected?.lang} className="min-w-0 flex-1 truncate">{selected?.label}</span>}
-        <ChevronDown className="size-3.5 shrink-0 motion-safe:transition-transform [[aria-expanded=true]>&]:rotate-180" aria-hidden="true" />
+        {chevronDirection === 'right'
+          ? <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+          : <ChevronDown className="size-3.5 shrink-0 motion-safe:transition-transform [[aria-expanded=true]>&]:rotate-180" aria-hidden="true" />}
       </button>
       {createPortal(
         <PopoverPresence>{expanded && position && (
@@ -183,10 +195,12 @@ export function SelectMenu<Value extends string>({
               role="option"
               lang={option.lang}
               aria-selected={index === selectedIndex}
+              data-active={index === activeIndex || undefined}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(index)}
-              className={`flex ${comfortable ? 'min-h-[34px]' : 'min-h-8'} cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--plip-surface-hover)] ${index === selectedIndex ? 'font-semibold text-[var(--plip-accent)]' : ''} ${index === activeIndex ? 'bg-[var(--plip-accent-soft)]' : ''}`}
+              className={`flex ${comfortable ? 'min-h-[34px]' : 'min-h-8'} cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-[var(--plip-surface-hover)] ${index === selectedIndex ? 'font-semibold text-[var(--plip-accent)]' : ''} ${index === activeIndex ? 'bg-[var(--plip-accent-soft)]' : ''} ${option.className ?? ''}`}
             >
+              {option.icon}
               <span className="min-w-0 flex-1 break-words">{option.label}</span>
               {index === selectedIndex && <Check className="size-3 shrink-0" aria-hidden="true" />}
             </li>

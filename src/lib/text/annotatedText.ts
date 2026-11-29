@@ -78,7 +78,7 @@ function walkReaderText(blockEl: HTMLElement): TreeWalker {
   });
 }
 
-function getTextOffsetInsideBlock(blockEl: HTMLElement, targetNode: Node, targetOffset: number): number {
+export function getTextOffsetInsideBlock(blockEl: HTMLElement, targetNode: Node, targetOffset: number): number {
   let offset = 0;
   const walker = walkReaderText(blockEl);
   let current = walker.nextNode();

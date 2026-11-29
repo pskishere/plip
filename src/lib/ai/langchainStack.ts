@@ -1,5 +1,10 @@
 import { magpieBaseUrl, chatFetch } from './magpie';
-import { embeddingKey, isLocalEmbeddingAddress, missingChatField, serviceOrigin } from './modelSettings';
+import { chatGptFetch, createGeminiFetch, GEMINI_SDK_BASE, retainToolHistory } from './chatgptConnection';
+import { apiChatProvider, chatEndpoint, providerFetch } from './chatProviders';
+import { miniMaxFetch, miniMaxSdkBase } from './miniMaxConnection';
+import { claudeFetch, claudeSdkBase } from './claudeConnection';
+import { createCliModelFetch, cliModelBase, cliModelProvider } from './cliModelConnection';
+import { chatModelName, embeddingKey, isLocalEmbeddingAddress, missingChatField, serviceOrigin } from './modelSettings';
 import { localizeLabel, translate } from '../i18n';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import { Document, type DocumentInterface } from '@langchain/core/documents';
@@ -40,7 +45,92 @@ export function createLangChainChatModel(
 ): ChatOpenAI {
   const missing = missingChatField(aiSettings);
   if (missing === 'baseUrl') throw new Error(translate("请先在 AI 设置中填写有效的 API Base URL"));
+  if (missing === 'apiKey') throw new Error(translate("请填写模型 API Key。"));
   if (missing === 'model') throw new Error(translate("请在 AI 设置中填写模型名称。"));
+  const cliProvider = cliModelProvider(aiSettings.chatProvider);
+  if (cliProvider) {
+    return new ChatOpenAI({
+      model: chatModelName(aiSettings),
+      apiKey: 'native-oauth',
+      streaming: Boolean(options?.streaming),
+      streamUsage: false,
+      maxRetries: 0,
+      configuration: { baseURL: cliModelBase, dangerouslyAllowBrowser: true, fetch: createCliModelFetch(cliProvider) },
+    });
+  }
+  if (aiSettings.chatProvider === 'minimax-account' || aiSettings.chatProvider === 'claude-account') {
+    const claude = aiSettings.chatProvider === 'claude-account';
+    return new ChatOpenAI({
+      model: chatModelName(aiSettings),
+      apiKey: 'native-oauth',
+      streaming: Boolean(options?.streaming),
+      streamUsage: false,
+      maxRetries: 0,
+      configuration: {
+        baseURL: claude ? claudeSdkBase : miniMaxSdkBase,
+        dangerouslyAllowBrowser: true,
+        fetch: claude ? claudeFetch : miniMaxFetch,
+      },
+    });
+  }
+  if (aiSettings.chatProvider === 'gemini') {
+    return new ChatOpenAI({
+      model: chatModelName(aiSettings),
+      apiKey: 'native-oauth',
+      streaming: true,
+      streamUsage: false,
+      maxRetries: 0,
+      configuration: {
+        baseURL: GEMINI_SDK_BASE,
+        dangerouslyAllowBrowser: true,
+        fetch: createGeminiFetch(),
+      },
+    });
+  }
+  if (aiSettings.chatProvider === 'chatgpt') {
+    return new ChatOpenAI({
+      model: chatModelName(aiSettings),
+      // The native transport attaches the active OAuth credential to this fixed destination.
+      apiKey: 'native-oauth',
+      useResponsesApi: true,
+      streaming: true,
+      maxRetries: 0,
+      zdrEnabled: true,
+      configuration: {
+        baseURL: 'https://api.openai.com/v1',
+        dangerouslyAllowBrowser: true,
+        fetch: chatGptFetch,
+      },
+    });
+  }
+  const provider = apiChatProvider(aiSettings.chatProvider);
+  if (provider) {
+    const endpoint = chatEndpoint(aiSettings, provider);
+    const baseURL = endpoint.baseUrl.trim().replace(/\/+$/, '');
+    const transport = providerFetch(provider, endpoint);
+    const useResponsesApi = provider === 'openai-api';
+    const fetchChat = useResponsesApi ? transport : retainToolHistory(
+      (request, body) => transport(request.url, {
+        method: request.method,
+        headers: request.headers,
+        signal: request.signal,
+        body: JSON.stringify(body),
+      }),
+      provider === 'gemini-api' ? 'gemini' : 'reasoning',
+    );
+    return new ChatOpenAI({
+      model: endpoint.model.trim(),
+      apiKey: endpoint.apiKey.trim(),
+      useResponsesApi,
+      zdrEnabled: useResponsesApi,
+      streaming: useResponsesApi || Boolean(options?.streaming),
+      streamUsage: false,
+      maxRetries: 0,
+      ...(provider === 'claude-api' ? { maxTokens: 4096 } : {}),
+      ...(provider === 'minimax-api' ? { modelKwargs: { reasoning_split: true } } : {}),
+      configuration: { baseURL, dangerouslyAllowBrowser: true, fetch: fetchChat },
+    });
+  }
   const loopback = magpieBaseUrl(aiSettings.baseUrl);
   const baseURL = loopback ?? aiSettings.baseUrl.trim().replace(/\/+$/, '');
   const apiKey = aiSettings.apiKey.trim();

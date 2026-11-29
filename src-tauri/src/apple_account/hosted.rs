@@ -33,39 +33,76 @@ pub(super) fn http_client() -> Result<Client, &'static str> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AppleAttempt {
+struct Attempt {
     authorization_url: String,
     poll_token: String,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
-enum AppleResult {
+enum ResultStatus {
     Pending,
     Complete { subject: String },
     Cancelled,
     Failed,
 }
 
-pub(super) async fn sign_in(origin: Url, app: &AppHandle) -> Result<String, &'static str> {
-    let http = http_client()?;
+pub(super) enum Provider {
+    #[cfg(not(target_os = "ios"))]
+    Apple,
+    Google,
+}
+
+impl Provider {
+    fn endpoints(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    ) {
+        match self {
+            #[cfg(not(target_os = "ios"))]
+            Self::Apple => (
+                "api/apple/start",
+                "api/apple/status",
+                "appleid.apple.com",
+                "/auth/authorize",
+                "appleSignInFailed",
+            ),
+            Self::Google => (
+                "api/google/start",
+                "api/google/status",
+                "accounts.google.com",
+                "/o/oauth2/v2/auth",
+                "googleSignInFailed",
+            ),
+        }
+    }
+}
+
+pub(super) async fn sign_in(
+    provider: Provider,
+    origin: Url,
+    app: &AppHandle,
+) -> Result<String, &'static str> {
+    let (start, status, host, path, failed) = provider.endpoints();
+    let http = http_client().map_err(|_| failed)?;
     let attempt = http
-        .post(
-            origin
-                .join("api/apple/start")
-                .map_err(|_| "appleSignInFailed")?,
-        )
+        .post(origin.join(start).map_err(|_| failed)?)
         .send()
         .await
         .and_then(|response| response.error_for_status())
-        .map_err(|_| "appleSignInFailed")?
-        .json::<AppleAttempt>()
+        .map_err(|_| failed)?
+        .json::<Attempt>()
         .await
-        .map_err(|_| "appleSignInFailed")?;
-    let authorization = Url::parse(&attempt.authorization_url).map_err(|_| "appleSignInFailed")?;
+        .map_err(|_| failed)?;
+    let authorization = Url::parse(&attempt.authorization_url).map_err(|_| failed)?;
     if authorization.scheme() != "https"
-        || authorization.host_str() != Some("appleid.apple.com")
-        || authorization.path() != "/auth/authorize"
+        || authorization.host_str() != Some(host)
+        || authorization.path() != path
         || !authorization.username().is_empty()
         || authorization.password().is_some()
         || authorization.port().is_some()
@@ -75,14 +112,12 @@ pub(super) async fn sign_in(origin: Url, app: &AppHandle) -> Result<String, &'st
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err("appleSignInFailed");
+        return Err(failed);
     }
     app.opener()
         .open_url(authorization.as_str(), None::<&str>)
-        .map_err(|_| "appleSignInFailed")?;
-    let poll = origin
-        .join("api/apple/status")
-        .map_err(|_| "appleSignInFailed")?;
+        .map_err(|_| failed)?;
+    let poll = origin.join(status).map_err(|_| failed)?;
     tokio::time::timeout(LOGIN_TIMEOUT, async {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -94,22 +129,22 @@ pub(super) async fn sign_in(origin: Url, app: &AppHandle) -> Result<String, &'st
             {
                 // A brief network interruption needn't discard a browser sign-in in progress.
                 Err(error) if error.is_timeout() || error.is_connect() => continue,
-                result => result.map_err(|_| "appleSignInFailed")?,
+                result => result.map_err(|_| failed)?,
             };
             match response
                 .error_for_status()
-                .map_err(|_| "appleSignInFailed")?
-                .json::<AppleResult>()
+                .map_err(|_| failed)?
+                .json::<ResultStatus>()
                 .await
-                .map_err(|_| "appleSignInFailed")?
+                .map_err(|_| failed)?
             {
-                AppleResult::Pending => {}
-                AppleResult::Complete { subject } => return Ok(subject),
-                AppleResult::Cancelled => return Err("cancelled"),
-                AppleResult::Failed => return Err("appleSignInFailed"),
+                ResultStatus::Pending => {}
+                ResultStatus::Complete { subject } => return Ok(subject),
+                ResultStatus::Cancelled => return Err("cancelled"),
+                ResultStatus::Failed => return Err(failed),
             }
         }
     })
     .await
-    .map_err(|_| "appleSignInFailed")?
+    .map_err(|_| failed)?
 }

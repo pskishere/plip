@@ -3,6 +3,7 @@ const PLIP_ORIGIN = 'https://plip.ycheung.cn';
 
 function appleOrigin() {
   const configured = import.meta.env.VITE_PLIP_APPLE_AUTH_ORIGIN;
+  if (import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(location.hostname)) return location.origin;
   if (!configured) return location.origin === PLIP_ORIGIN ? PLIP_ORIGIN : '';
   try {
     const url = new URL(configured);

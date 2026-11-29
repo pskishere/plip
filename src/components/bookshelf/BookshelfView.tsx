@@ -36,6 +36,7 @@ import { BookCover } from '../common/BookCover';
 import { SelectMenu } from '../common/SelectMenu';
 import { LibrarySearchBar } from './LibrarySearchBar';
 import { EmptyBookshelf } from './EmptyBookshelf';
+import { useListTransition } from '../../hooks/useListTransition';
 import {
   formatCharCount,
   formatDuration,
@@ -307,13 +308,15 @@ export function BookshelfView({
   };
 
   const heroBook = useMemo(() => {
-    if (showPrivateShelf || manageMode || searchQuery.trim().length > 0 || visiblePool.length === 0) {
+    if (showPrivateShelf || manageMode || activeTab !== 'all' || activeGroup !== null || searchQuery.trim() || visiblePool.length === 0) {
       return null;
     }
     return [...visiblePool].sort(
       (a, b) => (b.lastReadAt ?? b.addedAt) - (a.lastReadAt ?? a.addedAt)
     )[0];
-  }, [visiblePool, showPrivateShelf, manageMode, searchQuery]);
+  }, [visiblePool, showPrivateShelf, manageMode, activeTab, activeGroup, searchQuery]);
+  const resumeLabel = translate(heroBook?.lastReadAt || (heroBook?.progress.percent ?? 0) > 0 ? "继续阅读" : "最近导入");
+  const resultsMotionRef = useListTransition<HTMLDivElement>(JSON.stringify([activeTab, activeGroup, sortBy]));
 
   const handleSubmitPasteArticle = async () => {
     if (!pasteText.trim() || submittingPaste) return;
@@ -342,14 +345,15 @@ export function BookshelfView({
     >
       <header
         data-tauri-drag-region
-        className="plip-page-gutter relative z-10 shrink-0 bg-[var(--plip-surface)]/92 pt-2.5 @[520px]/shelf:pt-3.5 page-desktop:pb-2.5 @[820px]/shelf:pt-4 backdrop-blur-md"
+        className="plip-page-gutter relative z-10 shrink-0 pt-2.5 @[520px]/shelf:pt-4 page-desktop:pb-3 @[820px]/shelf:pt-5"
       >
         <div className="flex flex-col gap-0.5 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between page-desktop:gap-2.5">
           <h1 className="sr-only page-desktop:not-sr-only shrink-0 text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">
             {showPrivateShelf ? translate("私密书架") : translate("书架")}
           </h1>
-          <div className="flex w-full page-desktop:w-auto items-center gap-2">
+          <div className="flex w-full min-w-0 items-center gap-2 page-desktop:gap-3">
             <LibrarySearchBar
+              fluid
               inputProps={{
                 type: 'text',
                 enterKeyHint: 'done',
@@ -529,7 +533,7 @@ export function BookshelfView({
       <div
         ref={shelfScrollRef}
         onScroll={(event) => { shelfScrollTop.current = event.currentTarget.scrollTop; }}
-        className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-y-contain page-desktop:pt-1"
+        className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-y-contain pt-1"
       >
         <div>
           {importStatus && (
@@ -612,11 +616,10 @@ export function BookshelfView({
             </div>
           ) : (
             <>
-              {/* Ultra-Compact Single-Row Resume Strip (~58px tall, zero oversized banners or duplicated stats) */}
               {heroBook && (
                 <section
-                  aria-label={translate("继续阅读")}
-                  className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-2 @[520px]/shelf:px-3.5 @[520px]/shelf:py-2.5 transition hover:bg-[var(--plip-surface-hover)]"
+                  aria-label={resumeLabel}
+                  className="plip-shelf-resume mb-4 flex items-center justify-between gap-3 rounded-xl px-3 py-2 @[520px]/shelf:px-3.5 @[520px]/shelf:py-2.5"
                 >
                   <button
                     type="button"
@@ -626,18 +629,11 @@ export function BookshelfView({
                     <BookCover
                       book={heroBook}
                       size="sm"
-                      className="!w-7 !h-10 @[640px]/shelf:!w-8 @[640px]/shelf:!h-11 shrink-0 !rounded-[3px_5px_5px_3px]"
+                      className="!h-10 !w-7 shrink-0 !rounded-[3px_5px_5px_3px] @[640px]/shelf:!h-11 @[640px]/shelf:!w-8"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="truncate text-[12.5px] @[520px]/shelf:text-[13.5px] font-semibold text-[var(--plip-ink)] group-hover:text-[var(--plip-accent)] transition-colors">
-                          {heroBook.title}
-                        </span>
-                        <span className="hidden @[440px]/shelf:inline shrink-0 text-[11px] font-semibold tabular-nums text-[var(--plip-accent)]">
-                          {heroBook.finished || heroBook.progress.percent >= 99
-                            ? translate("已读完")
-                            : `${heroBook.progress.percent.toFixed(1)}%`}
-                        </span>
+                      <div className="truncate text-[12.5px] font-semibold text-[var(--plip-ink)] transition-colors group-hover:text-[var(--plip-accent)] @[520px]/shelf:text-[13.5px]">
+                        {heroBook.title}
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] @[640px]/shelf:text-[11px] text-[var(--plip-ink-muted)] min-w-0">
                         <span className="truncate">
@@ -646,9 +642,7 @@ export function BookshelfView({
                         <span className="hidden @[640px]/shelf:inline-block h-1 w-20 shrink-0 overflow-hidden rounded-full bg-[var(--plip-border-strong)]/70">
                           <span
                             className="block h-full rounded-full bg-[var(--plip-accent)]"
-                            style={{
-                              width: `${Math.min(100, Math.max(3, heroBook.progress.percent))}%`,
-                            }}
+                            style={{ width: `${Math.min(100, Math.max(0, heroBook.progress.percent))}%` }}
                           />
                         </span>
                         <span className="@[440px]/shelf:hidden shrink-0 font-medium tabular-nums text-[var(--plip-accent)]">
@@ -661,7 +655,13 @@ export function BookshelfView({
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="hidden @[440px]/shelf:inline me-1.5 whitespace-nowrap text-[11px] font-semibold tabular-nums text-[var(--plip-accent)]">
+                      {heroBook.finished || heroBook.progress.percent >= 99
+                        ? translate("已读完")
+                        : `${heroBook.progress.percent.toFixed(1)}%`}
+                    </span>
                     <button
+                      type="button"
                       onClick={() => onListenBook(heroBook)}
                       title={translate("AI 接着听")}
                       aria-label={translate("AI 接着听")}
@@ -671,8 +671,9 @@ export function BookshelfView({
                       <span className="hidden @[480px]/shelf:inline">{translate("听书")}</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => onOpenBook(heroBook)}
-                      className="flex h-7 @[640px]/shelf:h-7.5 items-center gap-1 rounded-full @[640px]/shelf:rounded-lg bg-[var(--plip-accent)] px-2.5 @[480px]/shelf:px-3 text-[11.5px] @[640px]/shelf:text-xs font-semibold text-white hover:bg-[var(--plip-accent-hover)] transition cursor-pointer"
+                      className="plip-compact-action flex items-center justify-center gap-1 rounded-full bg-[var(--plip-accent)] px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] @[480px]/shelf:px-3 @[640px]/shelf:rounded-lg @[640px]/shelf:text-xs"
                     >
                       <BookOpen className="h-3.5 w-3.5 hidden @[480px]/shelf:inline" />
                       <span>{heroBook.progress.percent > 0 ? translate("继续") : translate("阅读")}</span>
@@ -692,53 +693,20 @@ export function BookshelfView({
                     }
                   }}
                 >
-                  <div className="flex shrink-0 items-center gap-1 page-desktop:hidden">
-                    {(
-                      [
-                        { id: 'all', label: translate("全部") },
-                        { id: 'reading', label: translate("在读") },
-                        { id: 'finished', label: translate("已读完") },
-                      ] as Array<{ id: ShelfTab; label: string }>
-                    ).map((tab) => {
-                      const active = activeTab === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setActiveTab(tab.id)}
-                          className={`flex h-11 shrink-0 items-center justify-center rounded-md px-1 first:pl-0 text-[13px] leading-4 whitespace-nowrap transition cursor-pointer ${
-                            active ? 'font-semibold text-[var(--plip-ink)]' : 'font-medium text-[var(--plip-ink-soft)]'
-                          }`}
-                        >
-                          <span className="relative">
-                            {tab.label}
-                            {active && <span aria-hidden="true" className="absolute left-1/2 -bottom-1.5 h-0.5 w-3.5 -translate-x-1/2 rounded-full bg-[var(--plip-accent)]" />}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Refined macOS Segmented Tabs (>=640px) */}
-                  <div className="hidden page-desktop:inline-flex shrink-0 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5">
-                    {(
-                      [
-                        { id: 'all', label: translate("全部") },
-                        { id: 'reading', label: translate("在读") },
-                        { id: 'finished', label: translate("已读完") },
-                      ] as Array<{ id: ShelfTab; label: string }>
-                    ).map((tab) => (
+                  <div className="plip-shelf-status flex shrink-0 items-center gap-2 page-desktop:gap-3">
+                    {([
+                      { id: 'all', label: translate("全部") },
+                      { id: 'reading', label: translate("在读") },
+                      { id: 'finished', label: translate("已读完") },
+                    ] as const).map(({ id, label }) => (
                       <button
-                        key={tab.id}
-                        onClick={() => setActiveTab(tab.id)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition cursor-pointer ${
-                          activeTab === tab.id
-                            ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.08)]'
-                            : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-                        }`}
+                        key={id}
+                        type="button"
+                        aria-pressed={activeTab === id}
+                        onClick={() => setActiveTab(id)}
+                        className="plip-shelf-status-tab"
                       >
-                        {tab.label}
+                        {label}
                       </button>
                     ))}
                   </div>
@@ -784,7 +752,7 @@ export function BookshelfView({
                 </div>
 
                 {/* Right-side compact controls */}
-                <div className="ml-auto flex shrink-0 items-center gap-0 page-desktop:gap-3">
+                <div className="ml-auto flex shrink-0 items-center gap-1 page-desktop:gap-3">
                   {manageMode ? (
                     <div className="hidden page-desktop:flex items-center gap-1.5">
                       <button
@@ -840,13 +808,15 @@ export function BookshelfView({
                     type="button"
                     onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
                     aria-label={viewMode === 'grid' ? translate("切换列表视图") : translate("切换网格视图")}
-                    className="-mr-2 flex size-11 items-center justify-end rounded-lg pr-2 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] transition cursor-pointer page-desktop:hidden"
+                    className="group grid size-8 cursor-pointer place-items-center rounded-lg text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] pointer-coarse:size-11 page-desktop:hidden"
                   >
-                    {viewMode === 'grid' ? (
-                      <List viewBox="104 104 816 816" className="size-3.5" />
-                    ) : (
-                      <Grid2x2 viewBox="144 144 736 736" className="size-3.5" />
-                    )}
+                    <span className="grid size-7 place-items-center rounded-lg transition-colors group-hover:bg-[var(--plip-surface-muted)] group-active:bg-[var(--plip-surface-hover)]">
+                      {viewMode === 'grid' ? (
+                        <List viewBox="104 104 816 816" className="size-3.5" />
+                      ) : (
+                        <Grid2x2 viewBox="144 144 736 736" className="size-3.5" />
+                      )}
+                    </span>
                   </button>
 
                   {/* Desktop Grid/List Switch (>=640px) */}
@@ -895,17 +865,18 @@ export function BookshelfView({
                       className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[var(--plip-accent-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
                     >
                       <Search className="h-3.5 w-3.5" />
-                      <span>{translate("去「ZLibrary 搜书」查找「{query}」", { query: searchQuery.trim() })}</span>
+                      <span>{translate("去「z-library 搜书」查找「{query}」", { query: searchQuery.trim() })}</span>
                     </button>
                   )}
                 </div>
               ) : viewMode === 'grid' ? (
-                <div key="grid" className="plip-motion-page plip-shelf-grid pb-10">
+                <div key="grid" ref={resultsMotionRef} className="plip-motion-page plip-shelf-grid pb-10">
                   {filteredBooks.map((book) => {
                     const selected = selectedIds.has(book.id);
                     const pct = Math.round(book.progress.percent);
                     const isFinished = book.finished || pct >= 99;
                     const noteCount = annotationCounts[book.id] ?? 0;
+                    const author = formatBookAuthor(book.author);
 
                     return (
                       <div
@@ -950,20 +921,12 @@ export function BookshelfView({
                             </div>
                           )}
 
-                          {/* Unobtrusive Cover Progress: delicate hairline along bottom rim or crisp finished pill */}
-                          {!manageMode && isFinished ? (
+                          {!manageMode && isFinished && (
                             <div className="absolute bottom-2 left-2 z-[3] inline-flex items-center gap-0.5 rounded-md bg-emerald-600/85 px-1.5 py-0.5 text-[9.5px] font-semibold text-white backdrop-blur-xs">
                               <Check className="h-2.5 w-2.5" />
                               <span>{translate("已读完")}</span>
                             </div>
-                          ) : !manageMode && pct > 0 ? (
-                            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[3] h-[3px] overflow-hidden rounded-b-[6px] bg-black/20">
-                              <div
-                                className="h-full bg-[var(--plip-accent)]"
-                                style={{ width: `${Math.min(100, Math.max(4, pct))}%` }}
-                              />
-                            </div>
-                          ) : null}
+                          )}
 
                           {manageMode && (
                             <div
@@ -988,29 +951,29 @@ export function BookshelfView({
                               aria-controls={bookMenu?.bookId === book.id ? bookMenuId : undefined}
                               data-book-menu-trigger
                               title={translate("更多操作")}
-                              className="absolute top-2 right-2 z-[4] flex h-6.5 w-6.5 items-center justify-center rounded-full bg-black/42 text-white backdrop-blur-xs opacity-90 transition sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 hover:bg-black/68 cursor-pointer"
+                              className="group/book-menu absolute top-1 right-1 z-[4] grid size-7 cursor-pointer place-items-center rounded-full text-white opacity-90 transition sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:-top-1 pointer-coarse:-right-1 pointer-coarse:size-11"
                             >
-                              <MoreHorizontal className="h-3.5 w-3.5" />
+                              <span className="grid size-5 place-items-center rounded-full bg-black/42 backdrop-blur-xs transition-colors group-hover/book-menu:bg-black/68" aria-hidden="true">
+                                <MoreHorizontal className="size-3" />
+                              </span>
                             </button>
                           )}
                         </div>
 
                         <div className="mt-1.5 px-0.5 cursor-pointer">
-                          <h3 className="line-clamp-2 text-[11.5px] @[480px]/shelf:text-[12.5px] font-medium leading-[1.35] text-[var(--plip-ink)] group-hover:text-[var(--plip-accent)] transition-colors">
+                          <h3 className="line-clamp-2 text-[12px] @[480px]/shelf:text-[13px] font-semibold leading-[1.35] text-[var(--plip-ink)] group-hover:text-[var(--plip-accent)] transition-colors">
                             {book.title}
                           </h3>
-                          <p className="mt-0.5 truncate text-[10px] @[480px]/shelf:text-[10.5px] text-[var(--plip-ink-muted)]">
+                          <p className="mt-0.5 truncate text-[10px] text-[var(--plip-ink-muted)] @[480px]/shelf:text-[10.5px]">
                             {isFinished ? (
                               <span>{translate("已读完")}</span>
                             ) : pct > 0 ? (
-                              <span className="font-medium text-[var(--plip-accent)] tabular-nums">
-                                {pct}%
-                              </span>
+                              <span className="font-medium tabular-nums text-[var(--plip-accent)]">{pct}%</span>
                             ) : (
                               <span>{translate("未读")}</span>
                             )}
-                            <span>{` · ${formatBookAuthor(book.author)}`}</span>
-                            {noteCount > 0 ? <span>{translate(" · {noteCount} 笔记", { noteCount })}</span> : null}
+                            <span>{` · ${author}`}</span>
+                            {noteCount > 0 && <span>{translate(" · {noteCount} 笔记", { noteCount })}</span>}
                           </p>
                         </div>
                       </div>
@@ -1018,7 +981,7 @@ export function BookshelfView({
                   })}
                 </div>
               ) : (
-                <div key="list" className="plip-motion-page">
+                <div key="list" ref={resultsMotionRef} className="plip-motion-page">
                   {filteredBooks.map((book) => {
                     const selected = selectedIds.has(book.id);
                     const pct = Math.round(book.progress.percent);

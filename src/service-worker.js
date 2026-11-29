@@ -34,7 +34,9 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  const scope = new URL(self.registration.scope);
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)
+      || url.pathname.startsWith(scope.pathname + 'api/')) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(

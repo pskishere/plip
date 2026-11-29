@@ -2,83 +2,96 @@ import { translate, useLocale } from '../../lib/i18n';
 import { translationLanguages, type TranslationLanguage } from '../../lib/ai/bookTranslation';
 import type { useBookTranslation } from '../../hooks/useBookTranslation';
 import { Drawer, DrawerHeader } from '../common/Drawer';
+import { SelectMenu } from '../common/SelectMenu';
+import { FileText, Headphones, RefreshCw, Type } from '../icons/IconfontIcons';
+
+const languageOptions = (Object.keys(translationLanguages) as TranslationLanguage[]).map(value => ({
+  value, label: translationLanguages[value], lang: value,
+}));
+const settingRow = 'flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1';
+const settingLabel = 'plip-settings-module-title plip-settings-row-label min-w-0';
+const actionButton = 'plip-settings-action min-h-8 rounded-lg px-2.5 text-xs font-medium enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-10';
+const problems = {
+  same: '原文已是所选语言，请选择其他目标语言。',
+  unknown: '无法识别原文语言。',
+  unsupported: '本机翻译暂不支持这个语言组合。',
+  download: '语言包下载失败。请检查网络后重试。',
+  engine: '翻译中断。已翻译的段落会保留，可以重试。',
+} as const;
 
 export function ReaderTranslationPanel({
-  translation, narrationLanguage, canListenToTranslation, onListen, onClose, onOpenAiSettings,
+  translation, narrationLanguage, canListenToTranslation, onListen, onClose,
 }: {
   translation: ReturnType<typeof useBookTranslation>;
   narrationLanguage?: TranslationLanguage | null;
   canListenToTranslation: boolean;
   onListen?: (language: TranslationLanguage | null) => void;
   onClose: () => void;
-  onOpenAiSettings: () => void;
 }) {
   useLocale();
-  const { ready, language, visible, progress, status } = translation;
-  const running = status === 'running';
+  const { ready, language, visible, running, problem } = translation;
 
   return (
-    <Drawer label={translate("整本翻译")} width="sm:max-w-sm" onClose={onClose}>
-      <DrawerHeader title={translate("整本翻译")} onClose={onClose} />
-      <div className="min-h-0 space-y-4 overflow-y-auto p-4">
-        <label className="flex items-center justify-between gap-3 text-sm">
-          <span>{translate("目标语言")}</span>
-          <select value={language} disabled={!ready || running}
-            onChange={event => translation.changeLanguage(event.target.value as TranslationLanguage)}
-            className="min-h-10 rounded-lg bg-[var(--plip-surface-muted)] px-3 text-sm">
-            {Object.entries(translationLanguages).map(([key, label]) => (
-              <option key={key} value={key} lang={key}>{label}</option>
-            ))}
-          </select>
-        </label>
-        <label className="flex min-h-10 items-center justify-between gap-3 text-sm">
-          <span>{translate("显示段落译文")}</span>
-          <input type="checkbox" checked={visible} disabled={!ready}
-            onChange={event => translation.setVisible(event.target.checked)}
-            className="size-5 accent-[var(--plip-accent)]" />
-        </label>
-        {onListen && (
-          <div className="flex min-h-10 items-center justify-between gap-3 text-sm">
-            <span>{translate("朗读内容")}</span>
-            <div role="group" aria-label={translate("朗读内容")} className="flex gap-1">
-              <button type="button" onClick={() => onListen(null)} aria-pressed={narrationLanguage === null}
-                className="min-h-9 rounded-lg px-2.5 text-sm aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)]">
-                {translate("听原文")}
-              </button>
-              <button type="button" onClick={() => onListen(language)}
-                aria-pressed={narrationLanguage === language} disabled={!canListenToTranslation}
-                className="min-h-9 rounded-lg px-2.5 text-sm aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)] disabled:opacity-45">
-                {translate("听译文")}
-              </button>
+    <Drawer label={translate("阅读翻译")} width="sm:max-w-sm" compact onClose={onClose}>
+      <DrawerHeader title={translate("阅读翻译")} onClose={onClose} />
+      <div className="plip-settings-stage min-h-0 space-y-2.5 overflow-y-auto overscroll-contain p-3">
+        <div className="plip-settings-card py-1.5">
+          <div className={settingRow}>
+            <span className={settingLabel}>
+              <Type className="plip-settings-row-icon" aria-hidden="true" />{translate("目标语言")}
+            </span>
+            <SelectMenu<TranslationLanguage> label={translate("目标语言")} value={language}
+              options={languageOptions} disabled={!ready} onChange={translation.changeLanguage}
+              chevronDirection="right" className="plip-settings-language ml-auto w-28 justify-end" />
+          </div>
+          <label className={`${settingRow} cursor-pointer`}>
+            <span className={settingLabel}>
+              <FileText className="plip-settings-row-icon" aria-hidden="true" />{translate("边读边译")}
+            </span>
+            <input type="checkbox" role="switch" checked={visible} disabled={!ready}
+              onChange={event => translation.setVisible(event.target.checked)}
+              className="plip-setting-switch shrink-0 disabled:opacity-50" />
+          </label>
+          {onListen && (
+            <div className={settingRow}>
+              <span className={settingLabel}>
+                <Headphones className="plip-settings-row-icon" aria-hidden="true" />{translate("朗读内容")}
+              </span>
+              <div role="group" aria-label={translate("朗读内容")}
+                className="plip-chat-config plip-chat-connection-modes ml-auto">
+                <button type="button" onClick={() => onListen(null)} aria-pressed={narrationLanguage == null}>
+                  {translate("听原文")}
+                </button>
+                <button type="button" onClick={() => onListen(language)}
+                  aria-pressed={narrationLanguage === language} disabled={!canListenToTranslation}>
+                  {translate("听译文")}
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-        <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-          {translate("原文会发送到当前 AI 接口，译文保存在本机。")}
-        </p>
-        {progress.total > 0 && (
-          <div role="status" className="space-y-1.5 text-xs text-[var(--plip-ink-soft)]">
-            <progress max={progress.total} value={progress.completed} className="h-2 w-full accent-[var(--plip-accent)]"
-              aria-label={translate("翻译进度")} />
-            <p>{translate("已翻译 {completed}/{total} 章", progress)}</p>
-          </div>
-        )}
-        {status === 'error' && (
-          <p role="alert" className="text-sm text-[var(--plip-ink-soft)]">
-            {translate("翻译中断。请检查 AI 设置后继续，已完成的章节会保留。")}
+          )}
+        </div>
+
+        <div className="plip-settings-card space-y-2.5 py-3">
+          <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
+            {translate("阅读时在本机翻译可见段落。首次使用语言组合时需下载语言包。")}
           </p>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          {status !== 'complete' && (
-            <button type="button" disabled={!ready} onClick={running ? translation.stop : translation.start}
-              className="min-h-10 rounded-lg bg-[var(--plip-accent-soft)] px-3 text-sm font-medium text-[var(--plip-accent)] disabled:opacity-50">
-              {translate(running ? "暂停翻译" : progress.completed > 0 ? "继续翻译" : "翻译全书")}
+          {running && (
+            <p role="status" className="flex items-center gap-1.5 text-xs text-[var(--plip-accent)]">
+              <RefreshCw aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+              {translate("正在翻译当前段落…")}
+            </p>
+          )}
+          {visible && problem && (
+            <p role="alert" className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
+              {translate(problems[problem])}
+            </p>
+          )}
+          {visible && (problem === 'download' || problem === 'engine') && (
+            <button type="button" onClick={translation.retry}
+              className={`${actionButton} bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)]`}>
+              {translate("重试")}
             </button>
           )}
-          <button type="button" onClick={onOpenAiSettings}
-            className="min-h-10 rounded-lg px-3 text-sm text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]">
-            {translate("AI 设置")}
-          </button>
         </div>
       </div>
     </Drawer>

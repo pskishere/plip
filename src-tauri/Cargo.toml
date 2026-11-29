@@ -35,9 +35,12 @@ tauri-plugin-http = { version = "2", default-features = false }
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 tempfile = "3"
 getrandom = "0.3"
-tokio = { version = "1", features = ["time", "net", "io-util"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros", "process"] }
+ring = "0.17"
+uuid = "1"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
+portable-pty = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }

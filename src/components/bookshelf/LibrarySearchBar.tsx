@@ -8,15 +8,16 @@ interface LibrarySearchBarProps {
   onClear: () => void;
   actions: ReactNode;
   wide?: boolean;
+  fluid?: boolean;
 }
 
-export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, actions, wide = false }: LibrarySearchBarProps) {
+export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, actions, wide = false, fluid = false }: LibrarySearchBarProps) {
   const localRef = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? localRef;
   return (
-    <div className="flex min-w-0 flex-1 items-center rounded-full border border-transparent bg-[var(--plip-surface-muted)]/90 px-1 py-0.5 transition focus-within:border-[var(--plip-accent)]/45 focus-within:bg-[var(--plip-surface)] page-desktop:flex-none page-desktop:rounded-lg page-desktop:p-0.5">
+    <div className={`flex min-w-0 flex-1 items-center rounded-full border border-transparent bg-[var(--plip-surface-muted)]/90 px-1 py-0.5 transition focus-within:border-[var(--plip-accent)]/45 focus-within:bg-[var(--plip-surface)] page-desktop:rounded-lg page-desktop:p-0.5 ${fluid ? "" : "page-desktop:flex-none"}`}>
       <div className={`relative flex min-w-0 flex-1 items-center ${
-        wide ? 'page-desktop:w-72 @[920px]/page:pointer-fine:w-80' : 'page-desktop:w-44 @[920px]/page:pointer-fine:w-52'
+        fluid ? '' : wide ? 'page-desktop:w-72 @[920px]/page:pointer-fine:w-80' : 'page-desktop:w-44 @[920px]/page:pointer-fine:w-52'
       }`}>
         <Search className="pointer-events-none absolute left-2.5 size-4 text-[var(--plip-ink-muted)]" aria-hidden="true" />
         <input

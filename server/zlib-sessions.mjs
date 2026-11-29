@@ -7,7 +7,8 @@ export const sessionSeconds = 30 * 24 * 3600;
 const lifetime = sessionSeconds * 1000;
 
 function directory() {
-  return process.env.PLIP_ZLIB_SESSION_DIR || join(homedir(), '.local', 'share', 'plip', 'web-sessions');
+  return process.env.PLIP_ZLIB_SESSION_DIR ||
+    (process.env.STATE_DIRECTORY ? join(process.env.STATE_DIRECTORY, 'web-sessions') : join(homedir(), '.local', 'share', 'plip', 'web-sessions'));
 }
 
 function recordPath(token) {

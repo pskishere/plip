@@ -12,6 +12,8 @@ interface DrawerProps {
   onClose?: () => void;
   toggleKey?: string;
   width?: string;
+  placement?: 'responsive' | 'side';
+  compact?: boolean;
   children: ReactNode;
 }
 
@@ -29,8 +31,10 @@ function updateInertPanels(drawers: HTMLElement[]) {
   window.dispatchEvent(new Event(DRAWER_STATE_EVENT));
 }
 
-export function Drawer({ label, descriptionId, onClose, toggleKey, width = 'sm:max-w-md', children }: DrawerProps) {
+export function Drawer({ label, descriptionId, onClose, toggleKey, width, placement = 'responsive', compact = false, children }: DrawerProps) {
   const closing = useMotionClosing();
+  const side = placement === 'side';
+  const native = isTauriApp();
   const panelRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
@@ -112,7 +116,9 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width = 'sm:m
       data-motion-state={closing ? 'closing' : 'open'}
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-motion-overlay plip-drawer-overlay fixed inset-0 z-[70] flex items-end justify-end bg-black/22 backdrop-blur-[2px] sm:items-stretch sm:p-3 ${isTauriApp() ? 'sm:pt-9' : ''}`}
+      className={`plip-motion-overlay plip-drawer-overlay fixed inset-0 z-[70] flex justify-end bg-black/22 backdrop-blur-[2px] ${side
+        ? `items-stretch p-3 ${native ? 'pt-9' : ''}`
+        : `items-end sm:items-stretch sm:p-3 ${native ? 'sm:pt-9' : ''}`}`}
       onClick={(event) => {
         event.stopPropagation();
         if (event.target === event.currentTarget) onClose?.();
@@ -121,6 +127,7 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width = 'sm:m
       <aside
         ref={panelRef}
         data-app-drawer={closing ? undefined : ''}
+        data-drawer-placement={placement}
         data-ios-back-dismissible={!closing && onClose ? '' : undefined}
         role="dialog"
         aria-modal="true"
@@ -130,7 +137,9 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width = 'sm:m
         onKeyDown={(event) => {
           if (!event.metaKey && !event.ctrlKey) event.stopPropagation();
         }}
-        className={`plip-motion-panel plip-app-drawer flex max-h-[92dvh] w-full min-w-0 flex-col overflow-hidden rounded-t-2xl bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-[0_18px_50px_rgba(15,23,42,0.18)] outline-none sm:max-h-none sm:rounded-2xl ${width}`}
+        className={`plip-motion-panel plip-app-drawer flex w-full min-w-0 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-[0_18px_50px_rgba(15,23,42,0.18)] outline-none ${side
+          ? `rounded-2xl ${compact ? 'max-h-full self-start' : ''} ${width ?? 'max-w-md'}`
+          : `max-h-[92dvh] rounded-t-2xl sm:rounded-2xl ${compact ? 'sm:max-h-full sm:self-start' : 'sm:max-h-none'} ${width ?? 'sm:max-w-md'}`}`}
       >
         {children}
       </aside>
@@ -146,7 +155,7 @@ export function DrawerCloseButton({ onClose }: { onClose?: () => void }) {
       onClick={onClose}
       disabled={!onClose}
       aria-label={translate("关闭")}
-      className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:cursor-default disabled:opacity-50"
+      className="plip-press-control flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:cursor-default disabled:opacity-50"
     >
       <X className="size-[18px]" />
     </button>

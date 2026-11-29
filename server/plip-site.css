@@ -48,6 +48,8 @@ a:focus-visible, summary:focus-visible {
 
 .masthead nav a:hover, .release-notes summary:hover { color: var(--accent); }
 .masthead nav span { margin-inline-start: .12rem; }
+.masthead nav { gap: 1rem; }
+.masthead nav .web-reader-link { color: var(--accent); }
 
 .overview {
   display: grid;

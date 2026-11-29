@@ -22,3 +22,11 @@ The backend keeps only the current release. Keep the signing key in the release 
 The public `/api/auth/providers` endpoint reports which providers are configured. Each configured provider has `POST /api/{provider}/start` and `POST /api/{provider}/status`. Start returns the system browser URL and an opaque poll token. Send the token using the Authorization bearer header, then use the returned identity only when status is complete. Keep `PLIP_IDENTITY_KEY` stable across deployments so returning accounts retain their identifier.
 
 Windows, Linux, Android, and separately distributed macOS builds use the hosted Apple broker. Override its HTTPS origin with the `PLIP_APPLE_AUTH_ORIGIN` build environment variable when self-hosting. Apple store builds use native Apple login. For a web app on a separate origin, build with `VITE_PLIP_APPLE_AUTH_ORIGIN` and list its exact origin in the server's comma-separated `PLIP_WEB_ORIGINS` setting.
+
+## Web library sync
+
+Google Drive uses the existing Google Identity Services web client. Enable the Drive API for that client's project, include `https://www.googleapis.com/auth/drive.appdata` in its consent-screen configuration, and register the reader's origin for the web client. Use `VITE_GOOGLE_WEB_CLIENT_ID` when building for a different project.
+
+Register a Dropbox scoped-access app with **App Folder** access and enable `files.metadata.read`, `files.content.read`, and `files.content.write`. Allow public clients for PKCE and register the reader's exact callback URL, including the path and trailing slash, such as `https://plip.ycheung.cn/app/`. Set the public app key as `VITE_PLIP_DROPBOX_APP_KEY` when building the web reader.
+
+Cloud sync is started with **Sync now** after the provider is connected. The browser holds access tokens only in memory and sends sync data directly to the connected provider.

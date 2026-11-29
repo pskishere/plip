@@ -1,6 +1,12 @@
 import type { useAppleAccount } from '../../hooks/useAppleAccount';
-import { formatDate, translate, type Message } from '../../lib/i18n';
+import { formatDate, translate, useLocale, type Locale, type Message } from '../../lib/i18n';
 import { RefreshCw, UserRound } from '../icons/IconfontIcons';
+import { ProviderSignInButton } from '../icons/ProviderLogo';
+
+const appleButtonAssets = import.meta.glob<string>('../icons/provider-assets/apple-*.png', {
+  eager: true, import: 'default', query: '?url',
+});
+const appleButtonLocales: Record<Locale, string> = { 'zh-CN': 'zh_CN', 'zh-TW': 'zh_TW', en: 'en_US', ja: 'ja_JP' };
 
 const errors: Record<string, Message> = {
   appleKeychain: '暂时无法访问系统钥匙串。',
@@ -22,6 +28,7 @@ const loginProviders = [
 ] as const;
 
 export function AppleAccountSettings({ account }: { account: ReturnType<typeof useAppleAccount> }) {
+  const appleLocale = appleButtonLocales[useLocale()];
   const { status, pending, error, run } = account;
   const signedIn = Boolean(status.readingStatsKey);
   const availableProviders = loginProviders.filter((provider) => status[provider.available]);
@@ -44,7 +51,7 @@ export function AppleAccountSettings({ account }: { account: ReturnType<typeof u
   return (
     <div className="plip-settings-account">
       <div className="plip-settings-account-grid" data-has-sync={status.icloudSupported || undefined}>
-        <section aria-labelledby="profile-account-title" className="plip-settings-account-panel">
+        <section aria-labelledby="profile-account-title" className="plip-settings-account-panel @container/account">
           <div className="plip-settings-account-row">
             <UserRound aria-hidden="true" className="plip-settings-row-icon" />
             <div className="min-w-0">
@@ -61,16 +68,22 @@ export function AppleAccountSettings({ account }: { account: ReturnType<typeof u
                 {translate('退出登录')}
               </button>
             )}
+            {!signedIn && availableProviders.length > 0 && (
+              <div className="plip-settings-sign-in">
+                {availableProviders.map(({ id, action, label }) => id === 'apple' ? (
+                  <button key={id} type="button" className="plip-apple-sign-in" aria-label={translate(label)}
+                    disabled={pending !== null} onClick={() => void run(action)}>
+                    <img className="plip-brand-light" src={appleButtonAssets[`../icons/provider-assets/apple-${appleLocale}-black.png`]} alt="" width={140} height={30} />
+                    <img className="plip-brand-dark" src={appleButtonAssets[`../icons/provider-assets/apple-${appleLocale}-white.png`]} alt="" width={140} height={30} />
+                  </button>
+                ) : (
+                  <ProviderSignInButton key={id} brand="google" disabled={pending !== null} onClick={() => void run(action)}>
+                    {translate(label)}
+                  </ProviderSignInButton>
+                ))}
+              </div>
+            )}
           </div>
-          {!signedIn && availableProviders.length > 0 && (
-            <div className="plip-settings-sign-in">
-              {availableProviders.map(({ action, label }) => (
-                <button key={action} type="button" disabled={pending !== null} onClick={() => void run(action)}>
-                  <span>{translate(label)}</span>
-                </button>
-              ))}
-            </div>
-          )}
         </section>
         {status.icloudSupported && (
           <section aria-labelledby="profile-icloud-title" className="plip-settings-account-panel plip-settings-sync">

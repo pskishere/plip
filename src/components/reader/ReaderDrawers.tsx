@@ -19,8 +19,11 @@ import {
   Plus,
   ScrollText,
   Search,
+  Sun,
   Trash2,
+  Type,
   X,
+  type IconComponent,
 } from '../icons/IconfontIcons';
 import type {
   Annotation,
@@ -29,6 +32,7 @@ import type {
   ChapterData,
   FontFamily,
   HighlightColor,
+  PageFlipStyle,
   PageWidth,
   ReaderSettings,
   ReadingMode,
@@ -38,6 +42,7 @@ import { DEFAULT_READER_SETTINGS } from '../../types/book';
 import { PaperColorPicker } from './PaperColorPicker';
 import { HIGHLIGHT_COLORS } from './SelectionToolbar';
 import { isTauriApp } from '../../lib/native/tauriBridge';
+import { isIosDevice } from '../../lib/iosKeyboard';
 import { searchBookText } from '../../lib/text/librarySearch';
 import { formatCharCount } from '../../lib/utils';
 
@@ -467,11 +472,11 @@ interface AppearancePanelProps {
   toggleKey?: string;
 }
 
-const FONTS: Array<{ id: FontFamily; label: string; sampleClass: string }> = [
-  { id: 'sans', label: '系统黑体', sampleClass: 'plip-font-sans' },
-  { id: 'serif', label: '雅致宋体', sampleClass: 'plip-font-serif' },
-  { id: 'kai', label: '楷体韵味', sampleClass: 'plip-font-kai' },
-  { id: 'mono', label: '清晰等宽', sampleClass: 'plip-font-mono' },
+const FONTS: Array<{ value: FontFamily; label: string; sampleClass: string }> = [
+  { value: 'sans', label: '系统黑体', sampleClass: 'plip-font-sans' },
+  { value: 'serif', label: '雅致宋体', sampleClass: 'plip-font-serif' },
+  { value: 'kai', label: '楷体韵味', sampleClass: 'plip-font-kai' },
+  { value: 'mono', label: '清晰等宽', sampleClass: 'plip-font-mono' },
 ];
 
 const SPACING_CONTROLS = [
@@ -480,295 +485,183 @@ const SPACING_CONTROLS = [
   { key: 'paragraphSpacing', label: '段距', unit: 'em', min: 0.5, max: 2, step: 0.15 },
 ] as const;
 
-const SPACING_BUTTON_CLASS =
-  'flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--plip-ink-soft)] pointer-coarse:size-11 transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] enabled:active:bg-[var(--plip-accent-soft)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30';
+const APPEARANCE_HEADING = 'plip-settings-module-title plip-settings-row-label';
+const APPEARANCE_CARD = 'plip-settings-card min-w-0 space-y-2.5 py-3';
+const STEPPER_BUTTON = 'grid size-7 shrink-0 place-items-center rounded-md text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30 pointer-coarse:h-11 pointer-coarse:w-9';
+const APPEARANCE_SWITCH = 'flex min-h-7 cursor-pointer items-center justify-between gap-3 text-xs text-[var(--plip-ink-soft)] pointer-coarse:min-h-11';
+
+function AppearanceChoices<Value extends string>({ label, value, options, columns, onChange }: {
+  label: string;
+  value: Value;
+  options: readonly { value: Value; label: string; icon?: IconComponent; sampleClass?: string }[];
+  columns: string;
+  onChange: (value: Value) => void;
+}) {
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-1.5 text-xs font-medium text-[var(--plip-ink-soft)]">{label}</legend>
+      <div className={`grid gap-0.5 rounded-xl bg-[var(--plip-surface-muted)] p-1 ${columns}`}>
+        {options.map(({ value: option, label, icon: Icon, sampleClass = '' }) => (
+          <button key={option} type="button" aria-pressed={value === option} onClick={() => onChange(option)}
+            className={`flex min-h-7 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-center text-xs leading-tight text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] aria-pressed:bg-[var(--plip-surface)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)] aria-pressed:shadow-2xs pointer-coarse:min-h-10 ${sampleClass}`}>
+            {Icon && <Icon className="size-3.5 shrink-0" aria-hidden="true" />}
+            <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
 
 export function AppearancePanel({ settings, onChange, onClose, toggleKey, fixedLayout = false }: AppearancePanelProps) {
+  const sectionId = useId();
   const brightnessId = useId();
   const fontSizeId = useId();
   const brightness = settings.brightness ?? DEFAULT_READER_SETTINGS.brightness;
   const brightnessLabel = formatNumber(brightness, { style: 'percent' });
+  const desktopApp = isTauriApp() && !isIosDevice() && !/Android/i.test(navigator.userAgent);
   return (
-    <Drawer label={translate("排版、亮度与纸色")} width="sm:max-w-[400px]" onClose={onClose} toggleKey={toggleKey}>
+    <Drawer label={translate("排版、亮度与纸色")} placement={desktopApp ? 'side' : 'responsive'}
+      width={desktopApp ? 'max-w-[400px]' : 'sm:max-w-[400px]'} onClose={onClose} toggleKey={toggleKey}>
       <DrawerHeader title={translate("排版、亮度与纸色")} onClose={onClose} />
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-5">
-        <PaperColorPicker label={translate("纸色")} value={settings.theme} onChange={theme => onChange({ theme })} />
+      <div className="plip-settings-stage min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
+        <section aria-labelledby={sectionId + '-display'} className={APPEARANCE_CARD}>
+          <h3 id={sectionId + '-display'} className={APPEARANCE_HEADING}>
+            <Sun className="plip-settings-row-icon" aria-hidden="true" />{translate("阅读显示")}
+          </h3>
+          <PaperColorPicker label={translate("纸色")} value={settings.theme} onChange={theme => onChange({ theme })} />
 
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-3 text-xs">
-            <label htmlFor={brightnessId} className="font-medium text-[var(--plip-ink-soft)]">{translate("阅读亮度")}</label>
-            <output htmlFor={brightnessId} className="font-semibold tabular-nums">{brightnessLabel}</output>
+          <div className="rounded-xl bg-[var(--plip-surface-muted)]/55 px-3 py-1">
+            <div className="grid min-h-8 grid-cols-[auto_minmax(0,1fr)_3rem] items-center gap-2 text-xs pointer-coarse:min-h-11">
+              <label htmlFor={brightnessId} className="text-[var(--plip-ink-soft)]">{translate("阅读亮度")}</label>
+              <input id={brightnessId} type="range" min={0.35} max={1} step={0.05} value={brightness} aria-valuetext={brightnessLabel}
+                onChange={event => onChange({ brightness: Number(event.target.value) })}
+                className="w-full min-w-0 cursor-pointer accent-[var(--plip-accent)] pointer-coarse:h-10" />
+              <output htmlFor={brightnessId} className="text-end font-semibold tabular-nums">{brightnessLabel}</output>
+            </div>
+            <label className={APPEARANCE_SWITCH}>
+              {translate("暖光滤镜")}
+              <input type="checkbox" role="switch" checked={settings.warmFilter}
+                onChange={event => onChange({ warmFilter: event.target.checked })} className="plip-setting-switch shrink-0" />
+            </label>
           </div>
-          <input
-            id={brightnessId}
-            type="range" min={0.35} max={1} step={0.05}
-            value={brightness} aria-valuetext={brightnessLabel}
-            onChange={event => onChange({ brightness: Number(event.target.value) })}
-            className="block w-full cursor-pointer accent-[var(--plip-accent)] pointer-coarse:h-11"
-          />
-          <label className="flex min-h-7 pointer-coarse:min-h-11 cursor-pointer items-center justify-between gap-3 text-xs text-[var(--plip-ink-soft)]">
-            {translate("暖光滤镜")}
-            <input type="checkbox" role="switch" checked={settings.warmFilter}
-              onChange={event => onChange({ warmFilter: event.target.checked })}
-              className="plip-setting-switch" />
-          </label>
-        </div>
+        </section>
 
         {!fixedLayout && (
           <>
-        {/* 3 Reading Modes */}
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-[var(--plip-ink-muted)]">
-            {translate("翻页模式")}
-          </label>
-          <div className="grid grid-cols-3 gap-2">
-            {(
-              [
-                { id: 'scroll', label: translate("上下滚动"), icon: ScrollText },
-                { id: 'paged', label: translate("单页翻页"), icon: BookOpen },
-                { id: 'dual', label: translate("桌面双栏"), icon: Columns2 },
-              ] as Array<{ id: ReadingMode; label: string; icon: typeof ScrollText }>
-            ).map((m) => {
-              const Icon = m.icon;
-              return (
-                <button
-                  key={m.id}
-                  aria-pressed={settings.readingMode === m.id}
-                  onClick={() => onChange({ readingMode: m.id })}
-                  className={`flex items-center justify-center gap-1 rounded-xl py-2 text-xs font-medium transition cursor-pointer ${
-                    settings.readingMode === m.id
-                      ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                      : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+            <section aria-labelledby={sectionId + '-flow'} className={APPEARANCE_CARD}>
+              <h3 id={sectionId + '-flow'} className={APPEARANCE_HEADING}>
+                <BookOpen className="plip-settings-row-icon" aria-hidden="true" />{translate("翻页设置")}
+              </h3>
+              <AppearanceChoices<ReadingMode> label={translate("翻页模式")} value={settings.readingMode}
+                columns="grid-cols-3" onChange={readingMode => onChange({ readingMode })}
+                options={[
+                  { value: 'scroll', label: translate("上下滚动"), icon: ScrollText },
+                  { value: 'paged', label: translate("单页翻页"), icon: BookOpen },
+                  { value: 'dual', label: translate("桌面双栏"), icon: Columns2 },
+                ]} />
+              {settings.readingMode !== 'scroll' && (
+                <AppearanceChoices<PageFlipStyle> label={translate("翻页动效")} value={settings.pageFlipStyle ?? 'curl'}
+                  columns="grid-cols-2" onChange={pageFlipStyle => onChange({ pageFlipStyle })}
+                  options={[
+                    { value: 'curl', label: translate("仿真翻书") },
+                    { value: 'slide', label: translate("轻快左右平移") },
+                  ]} />
+              )}
+              <AppearanceChoices<PageWidth> label={translate("阅读页宽")} value={settings.pageWidth ?? 'auto'}
+                columns="grid-cols-4" onChange={pageWidth => onChange({ pageWidth })}
+                options={[
+                  { value: 'auto', label: translate("自适应") },
+                  { value: 'narrow', label: translate("精致") },
+                  { value: 'medium', label: translate("标准") },
+                  { value: 'wide', label: translate("铺满") },
+                ]} />
+              <label className={APPEARANCE_SWITCH}>
+                {translate("单手点击下一页")}
+                <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.tapAnywhereNext)}
+                  onChange={event => onChange({ tapAnywhereNext: event.target.checked })} />
+              </label>
+            </section>
 
-        {/* Page Flip Animation (when paginated) */}
-        {settings.readingMode !== 'scroll' && (
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--plip-ink-muted)]">
-              {translate("翻页动效")}
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                aria-pressed={(settings.pageFlipStyle ?? 'curl') === 'curl'}
-                onClick={() => onChange({ pageFlipStyle: 'curl' })}
-                className={`rounded-xl py-1.5 text-xs font-medium cursor-pointer ${
-                  (settings.pageFlipStyle ?? 'curl') === 'curl'
-                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                    : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
-                }`}
-              >
-                {translate("仿真翻书")}
-              </button>
-              <button
-                aria-pressed={settings.pageFlipStyle === 'slide'}
-                onClick={() => onChange({ pageFlipStyle: 'slide' })}
-                className={`rounded-xl py-1.5 text-xs font-medium cursor-pointer ${
-                  settings.pageFlipStyle === 'slide'
-                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                    : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
-                }`}
-              >
-                {translate("轻快左右平移")}
-              </button>
-            </div>
-          </div>
-        )}
+            <section aria-labelledby={sectionId + '-text'} className={`@container/appearance ${APPEARANCE_CARD}`}>
+              <h3 id={sectionId + '-text'} className={APPEARANCE_HEADING}>
+                <Type className="plip-settings-row-icon" aria-hidden="true" />{translate("文字排版")}
+              </h3>
+              <AppearanceChoices<FontFamily> label={translate("字体")} value={settings.fontFamily}
+                columns="grid-cols-2" onChange={fontFamily => onChange({ fontFamily })}
+                options={FONTS.map(font => ({ ...font, label: localizeLabel(font.label) }))} />
 
-        {/* Font Size Slider + Line/Letter/Paragraph Spacing */}
-        <div className="space-y-3">
-          <div>
-            <label htmlFor={fontSizeId} className="mb-1 flex items-center justify-between text-xs text-[var(--plip-ink-soft)]">
-              <span className="pointer-coarse:hidden">{translate("字号大小（⌘+ / ⌘-）")}</span>
-              <span className="hidden pointer-coarse:inline">{translate("字号")}</span>
-              <span className="font-semibold text-[var(--plip-ink)]">{settings.fontSize}px</span>
-            </label>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => onChange({ fontSize: Math.max(12, settings.fontSize - 1) })}
-                disabled={settings.fontSize <= 12}
-                aria-label={translate("减小字号")}
-                className="flex h-7 w-8 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md enabled:hover:bg-[var(--plip-surface-hover)] enabled:cursor-pointer disabled:opacity-30 text-xs font-semibold"
-              >
-                A-
-              </button>
-              <input
-                type="range"
-                id={fontSizeId}
-                min={12}
-                max={36}
-                step={1}
-                value={settings.fontSize}
-                aria-label={translate("调节字号大小")}
-                onChange={(e) => onChange({ fontSize: Number(e.target.value) })}
-                className="min-w-0 flex-1 accent-[var(--plip-accent)] cursor-pointer pointer-coarse:h-11"
-              />
-              <button
-                onClick={() => onChange({ fontSize: Math.min(36, settings.fontSize + 1) })}
-                disabled={settings.fontSize >= 36}
-                aria-label={translate("增大字号")}
-                className="flex h-7 w-8 pointer-coarse:size-11 shrink-0 items-center justify-center rounded-md enabled:hover:bg-[var(--plip-surface-hover)] enabled:cursor-pointer disabled:opacity-30 text-sm font-bold"
-              >
-                A+
-              </button>
-            </div>
-          </div>
-
-          <div role="group" aria-label={translate("排版间距")}>
-            {SPACING_CONTROLS.map(({ key, label, unit, min, max, step }) => {
-              const displayLabel = translate(label);
-              const value = settings[key] ?? DEFAULT_READER_SETTINGS[key];
-              const adjust = (amount: number) => {
-                const next = Number((value + amount).toFixed(2));
-                onChange({ [key]: Math.min(max, Math.max(min, next)) });
-              };
-
-              return (
-                <div key={key} className="flex min-h-8 items-center justify-between gap-2">
-                  <span className="min-w-0 text-xs font-medium leading-tight text-[var(--plip-ink)]">
-                    {displayLabel}
-                  </span>
-                  <div className="flex shrink-0 items-center">
-                    <button
-                      type="button"
-                      aria-label={translate("减小{label}", { label: displayLabel })}
-                      disabled={value <= min}
-                      onClick={() => adjust(-step)}
-                      className={SPACING_BUTTON_CLASS}
-                    >
-                      <Minus className="size-3" aria-hidden="true" />
-                    </button>
-                    <output aria-label={displayLabel} className="flex w-14 items-baseline justify-center gap-0.5 text-xs font-semibold tabular-nums text-[var(--plip-ink)]">
-                      {formatNumber(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      <span className="text-[10px] font-normal text-[var(--plip-ink-soft)]">{unit}</span>
-                    </output>
-                    <button
-                      type="button"
-                      aria-label={translate("增大{label}", { label: displayLabel })}
-                      disabled={value >= max}
-                      onClick={() => adjust(step)}
-                      className={SPACING_BUTTON_CLASS}
-                    >
-                      <Plus className="size-3" aria-hidden="true" />
-                    </button>
-                  </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <label htmlFor={fontSizeId} className="font-medium text-[var(--plip-ink-soft)]">{translate("字号")}</label>
+                  <output htmlFor={fontSizeId} className="font-semibold tabular-nums">{settings.fontSize}px</output>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+                <div className="flex items-center gap-2">
+                  <button type="button" aria-label={translate("减小字号")} disabled={settings.fontSize <= 12}
+                    onClick={() => onChange({ fontSize: Math.max(12, settings.fontSize - 1) })}
+                    className={`${STEPPER_BUTTON} text-xs font-medium`}>A−</button>
+                  <input id={fontSizeId} type="range" min={12} max={36} step={1} value={settings.fontSize}
+                    aria-label={translate("调节字号大小")}
+                    onChange={event => onChange({ fontSize: Number(event.target.value) })}
+                    className="min-w-0 flex-1 cursor-pointer accent-[var(--plip-accent)] pointer-coarse:h-10" />
+                  <button type="button" aria-label={translate("增大字号")} disabled={settings.fontSize >= 36}
+                    onClick={() => onChange({ fontSize: Math.min(36, settings.fontSize + 1) })}
+                    className={`${STEPPER_BUTTON} text-xs font-medium`}>A+</button>
+                </div>
+              </div>
 
-        {/* Font Family */}
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-[var(--plip-ink-muted)]">{translate("字体")}</label>
-          <div className="grid grid-cols-2 gap-2">
-            {FONTS.map((f) => (
-              <button
-                key={f.id}
-                aria-pressed={settings.fontFamily === f.id}
-                onClick={() => onChange({ fontFamily: f.id })}
-                className={`rounded-xl py-2 text-xs transition cursor-pointer ${f.sampleClass} ${
-                  settings.fontFamily === f.id
-                    ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
-                    : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
-                }`}
-              >
-                {localizeLabel(f.label)}
-              </button>
-            ))}
-          </div>
-        </div>
+              <div role="group" aria-label={translate("排版间距")} className="grid gap-1.5 @[330px]/appearance:grid-cols-3">
+                {SPACING_CONTROLS.map(({ key, label, unit, min, max, step }) => {
+                  const displayLabel = translate(label);
+                  const value = settings[key] ?? DEFAULT_READER_SETTINGS[key];
+                  const adjust = (delta: number) => {
+                    const next = Number((value + delta).toFixed(2));
+                    onChange({ [key]: Math.min(max, Math.max(min, next)) });
+                  };
+                  return (
+                    <div key={key} className="flex min-w-0 items-center justify-between rounded-xl bg-[var(--plip-surface-muted)]/55 px-2 py-1 @[330px]/appearance:flex-col @[330px]/appearance:gap-0.5 @[330px]/appearance:px-0">
+                      <span className="text-[11px] leading-tight text-[var(--plip-ink-soft)]">{displayLabel}</span>
+                      <div className="flex shrink-0 items-center justify-center">
+                        <button type="button" aria-label={translate("减小{label}", { label: displayLabel })}
+                          disabled={value <= min} onClick={() => adjust(-step)} className={STEPPER_BUTTON}>
+                          <Minus className="size-3" aria-hidden="true" />
+                        </button>
+                        <output aria-label={displayLabel} className="flex w-10 items-baseline justify-center gap-0.5 text-xs font-semibold tabular-nums">
+                          {formatNumber(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          <span className="text-[9px] font-normal text-[var(--plip-ink-muted)]">{unit}</span>
+                        </output>
+                        <button type="button" aria-label={translate("增大{label}", { label: displayLabel })}
+                          disabled={value >= max} onClick={() => adjust(step)} className={STEPPER_BUTTON}>
+                          <Plus className="size-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
 
-        {/* Simplified / Traditional real-time converter */}
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-[var(--plip-ink-muted)]">
-            {translate("繁简实时转换")}
-          </label>
-          <div className="grid grid-cols-3 gap-2">
-            {(
-              [
-                { id: 'original', label: translate("保持原文") },
-                { id: 'simplified', label: translate("转为简体") },
-                { id: 'traditional', label: translate("轉為繁體") },
-              ] as Array<{ id: ZhConvertMode; label: string }>
-            ).map((z) => (
-              <button
-                key={z.id}
-                aria-pressed={(settings.zhConvert ?? 'original') === z.id}
-                onClick={() => onChange({ zhConvert: z.id })}
-                className={`rounded-xl py-1.5 text-xs transition cursor-pointer ${
-                  (settings.zhConvert ?? 'original') === z.id
-                    ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
-                    : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
-                }`}
-              >
-                {z.label}
-              </button>
-            ))}
-          </div>
-        </div>
+              <AppearanceChoices<ZhConvertMode> label={translate("繁简实时转换")} value={settings.zhConvert ?? 'original'}
+                columns="grid-cols-3" onChange={zhConvert => onChange({ zhConvert })}
+                options={[
+                  { value: 'original', label: translate("保持原文") },
+                  { value: 'simplified', label: translate("转为简体") },
+                  { value: 'traditional', label: translate("轉為繁體") },
+                ]} />
 
-        {/* Page Width (applies cleanly to all reading modes!) */}
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-[var(--plip-ink-muted)]">
-            {translate("阅读页宽")}
-          </label>
-          <div className="grid grid-cols-4 gap-1.5">
-            {(
-              [
-                { id: 'auto', label: translate("自适应") },
-                { id: 'narrow', label: translate("精致") },
-                { id: 'medium', label: translate("标准") },
-                { id: 'wide', label: translate("铺满") },
-              ] as Array<{ id: PageWidth; label: string }>
-            ).map((w) => (
-              <button
-                key={w.id}
-                aria-pressed={(settings.pageWidth ?? 'auto') === w.id}
-                onClick={() => onChange({ pageWidth: w.id })}
-                className={`rounded-xl py-1.5 text-xs transition cursor-pointer ${
-                  (settings.pageWidth ?? 'auto') === w.id
-                    ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
-                    : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
-                }`}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Typography and interaction settings */}
-        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--plip-border)]">
-          {(
-            [
-              { key: 'textIndent', label: translate("首行缩进") },
-              { key: 'justify', label: translate("两端对齐") },
-              { key: 'showInlineThoughts', label: translate("行内想法气泡") },
-              { key: 'tapAnywhereNext', label: translate("单手点击下一页") },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.key}
-              aria-pressed={settings[opt.key]}
-              onClick={() => onChange({ [opt.key]: !settings[opt.key] })}
-              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                settings[opt.key]
-                  ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                  : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-muted)]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  { key: 'textIndent', label: translate("首行缩进") },
+                  { key: 'justify', label: translate("两端对齐") },
+                  { key: 'showInlineThoughts', label: translate("行内想法气泡") },
+                ] as const).map(({ key, label }) => (
+                  <button key={key} type="button" aria-pressed={settings[key]}
+                    onClick={() => onChange({ [key]: !settings[key] })}
+                    className="min-h-6 cursor-pointer rounded-full bg-[var(--plip-surface-muted)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-9">
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </section>
           </>
         )}
       </div>
@@ -914,7 +807,6 @@ export function ShortcutsDrawer({ onClose }: { onClose: () => void }) {
     ['H', translate("显示 / 隐藏沉浸阅读上下菜单栏")],
     ['B', translate("添加 / 移除本章书签")],
     ['⌘ / Ctrl + K', translate("全局快捷命令面板（跨书搜/换主播）")],
-    ['⌘ / Ctrl + J', translate("打开书库 AI")],
     ['⌘ / Ctrl + F', translate("全书正文搜索")],
     ['F', translate("进入 / 退出沉浸全屏")],
     ['Esc', translate("关闭面板或返回书架")],

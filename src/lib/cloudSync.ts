@@ -1,0 +1,211 @@
+import { requestWebGoogleAccess } from './googleWebSignIn';
+import type { CloudProvider } from './cloudProviders';
+import {
+  parseDeviceSnapshot, planLibrarySync, snapshotDevice, snapshotLimit, snapshotName, type DeviceSnapshot,
+} from './storage/cloudLibrary';
+import { applyWebSyncLibrary, readWebSyncLibrary } from './storage/db';
+
+export type CloudSession = { provider: CloudProvider; account: string; token: string };
+type CloudFile = { id: string; name: string; revision?: string };
+type Storage = {
+  list: () => Promise<CloudFile[]>;
+  download: (file: CloudFile) => Promise<Response>;
+  upload: (name: string, data: string, previous?: CloudFile) => Promise<unknown>;
+};
+
+const appKey = import.meta.env.VITE_PLIP_DROPBOX_APP_KEY as string | undefined;
+const dropboxFlowKey = 'plip-dropbox-connect';
+export const dropboxConfigured = Boolean(appKey);
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+
+export async function connectDropbox() {
+  if (!appKey) throw new Error('cloud_not_configured');
+  const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const redirect = location.origin + location.pathname;
+  sessionStorage.setItem(dropboxFlowKey, JSON.stringify({ state, verifier, redirect, expires: Date.now() + 300000 }));
+  const authorize = new URL('https://www.dropbox.com/oauth2/authorize');
+  authorize.search = new URLSearchParams({
+    client_id: appKey, response_type: 'code', redirect_uri: redirect, state,
+    code_challenge_method: 'S256', code_challenge: b64url(new Uint8Array(hash)),
+    scope: 'files.metadata.read files.content.read files.content.write', token_access_type: 'online',
+  }).toString();
+  location.assign(authorize);
+}
+
+export function hasDropboxCallback() {
+  const query = new URLSearchParams(location.search);
+  try { return Boolean(appKey && (query.has('code') || query.has('error')) && sessionStorage.getItem(dropboxFlowKey)); }
+  catch { return false; }
+}
+
+export async function completeDropbox(): Promise<CloudSession> {
+  const query = new URLSearchParams(location.search);
+  const attempt = JSON.parse(sessionStorage.getItem(dropboxFlowKey) ?? 'null');
+  sessionStorage.removeItem(dropboxFlowKey);
+  const clean = new URL(location.href);
+  for (const key of ['code', 'state', 'error', 'error_description']) clean.searchParams.delete(key);
+  history.replaceState(history.state, '', clean);
+  if (!appKey || !attempt || query.get('state') !== attempt.state || attempt.expires < Date.now()) {
+    throw new Error('cloud_authorization_failed');
+  }
+  if (query.get('error') === 'access_denied') throw 'cancelled';
+  const code = query.get('code');
+  if (!code) throw new Error('cloud_authorization_failed');
+  const response = await fetch('https://api.dropboxapi.com/oauth2/token', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    body: new URLSearchParams({ code, client_id: appKey, grant_type: 'authorization_code',
+      redirect_uri: attempt.redirect, code_verifier: attempt.verifier }),
+  });
+  if (!response.ok) throw new Error('cloud_authorization_failed');
+  const { access_token, account_id } = await response.json();
+  if (typeof access_token !== 'string' || typeof account_id !== 'string' || !account_id) {
+    throw new Error('cloud_authorization_failed');
+  }
+  return { provider: 'dropbox', token: access_token, account: account_id };
+}
+
+export async function connectDrive(): Promise<CloudSession> {
+  const token = await requestWebGoogleAccess('openid https://www.googleapis.com/auth/drive.appdata');
+  const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error('cloud_authorization_failed');
+  const user = await response.json() as { sub?: unknown };
+  if (typeof user.sub !== 'string' || !user.sub || user.sub.length > 255) throw new Error('cloud_authorization_failed');
+  return { provider: 'drive', token, account: user.sub };
+}
+
+function authenticated(token: string, url: URL | string, options: RequestInit = {}) {
+  const headers = new Headers(options.headers);
+  headers.set('Authorization', 'Bearer ' + token);
+  return fetch(url, { ...options, headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(120000) })
+    .then(response => {
+      if (response.status === 401) throw new Error('cloud_expired');
+      if (response.status === 409) throw new Error('cloud_conflict');
+      if (!response.ok) throw new Error('cloud_sync_failed');
+      return response;
+    });
+}
+
+function driveStorage(token: string): Storage {
+  const api = 'https://www.googleapis.com/drive/v3/files';
+  return {
+    async list() {
+      const files: CloudFile[] = [];
+      const url = new URL(api);
+      url.search = new URLSearchParams({
+        spaces: 'appDataFolder', fields: 'nextPageToken,files(id,name)',
+        q: "trashed = false and name contains 'plip-library-v1-'", pageSize: '100',
+      }).toString();
+      do {
+        const page = await (await authenticated(token, url)).json() as { files: CloudFile[]; nextPageToken?: string };
+        files.push(...page.files);
+        url.searchParams.set('pageToken', page.nextPageToken ?? '');
+      } while (url.searchParams.get('pageToken'));
+      return files;
+    },
+    download: file => authenticated(token, api + '/' + encodeURIComponent(file.id) + '?alt=media'),
+    upload(name, data, previous) {
+      const root = 'https://www.googleapis.com/upload/drive/v3/files';
+      if (previous) {
+        return authenticated(token, root + '/' + encodeURIComponent(previous.id) + '?uploadType=media', {
+          method: 'PATCH', body: data, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const boundary = 'plip-' + crypto.randomUUID();
+      const metadata = JSON.stringify({ name, parents: ['appDataFolder'] });
+      return authenticated(token, root + '?uploadType=multipart', {
+        method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+        body: '--' + boundary + '\r\nContent-Type: application/json\r\n\r\n' + metadata
+          + '\r\n--' + boundary + '\r\nContent-Type: application/json\r\n\r\n' + data + '\r\n--' + boundary + '--\r\n',
+      });
+    },
+  };
+}
+
+function dropboxStorage(token: string): Storage {
+  const api = 'https://api.dropboxapi.com/2/files/';
+  const contentApi = 'https://content.dropboxapi.com/2/files/';
+  type Page = { cursor: string; has_more: boolean; entries: { name: string; path_lower: string; rev: string; '.tag': string }[] };
+  async function page(action: string, parameters: object): Promise<Page> {
+    const response = await authenticated(token, api + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parameters),
+    });
+    return response.json() as Promise<Page>;
+  }
+  return {
+    async list() {
+      const files: CloudFile[] = [];
+      let result = await page('list_folder', { path: '' });
+      for (;;) {
+        files.push(...result.entries.filter(entry => entry['.tag'] === 'file').map(entry => ({
+          id: entry.path_lower, name: entry.name, revision: entry.rev,
+        })));
+        if (!result.has_more) return files;
+        result = await page('list_folder/continue', { cursor: result.cursor });
+      }
+    },
+    download: file => authenticated(token, contentApi + 'download', {
+      method: 'POST', headers: { 'Dropbox-API-Arg': JSON.stringify({ path: file.id }) },
+    }),
+    upload: (name, data, previous) => authenticated(token, contentApi + 'upload', {
+      method: 'POST', body: data,
+      headers: { 'Content-Type': 'application/octet-stream', 'Dropbox-API-Arg': JSON.stringify({
+        path: '/' + name, mode: previous ? { '.tag': 'update', update: previous.revision } : 'add', autorename: false,
+      }) },
+    }),
+  };
+}
+
+async function snapshotContent(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('invalid_cloud_library');
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let result = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return result + decoder.decode();
+      size += chunk.value.byteLength;
+      if (size > snapshotLimit) throw new Error('cloud_too_large');
+      result += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+export async function syncCloudLibrary(session: CloudSession) {
+  const storage = session.provider === 'drive' ? driveStorage(session.token) : dropboxStorage(session.token);
+  const sync = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = await readWebSyncLibrary(session.provider + ':' + session.account);
+      const files = await storage.list();
+      const remote: DeviceSnapshot[] = [];
+      const name = snapshotName(before.device);
+      let previous: CloudFile | undefined;
+      for (const file of files) {
+        const device = snapshotDevice(file.name);
+        if (!device) continue;
+        if (file.name === name) previous = file;
+        remote.push(parseDeviceSnapshot(await snapshotContent(await storage.download(file)), device));
+      }
+      const plan = await planLibrarySync(before.device, before.entries, before.baseline, remote, before.privateBooks);
+      if (plan.outgoing) {
+        const data = JSON.stringify(plan.outgoing);
+        if (new Blob([data]).size > snapshotLimit) throw new Error('cloud_too_large');
+        try { await storage.upload(name, data, previous); }
+        catch (error) {
+          if ((error as Error).message === 'cloud_conflict') continue;
+          throw error;
+        }
+      }
+      if (await applyWebSyncLibrary(before, plan.apply, plan.next, plan.sent)) return plan.apply.size > 0;
+    }
+    throw new Error('cloud_conflict');
+  };
+  return navigator.locks.request('plip-cloud-library', sync);
+}

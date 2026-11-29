@@ -17,7 +17,35 @@
       "identifier": "http:default",
       "allow": [
         { "url": "http://127.0.0.1:*/v1/models" },
-        { "url": "http://127.0.0.1:*/v1/chat/completions" }
+        { "url": "http://127.0.0.1:*/v1/chat/completions" },
+        { "url": "https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json" },
+        { "url": "https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/models/**" },
+        { "url": "https://api.openai.com/v1/models" },
+        { "url": "https://api.openai.com/v1/responses" },
+        { "url": "https://open.bigmodel.cn/api/paas/v4/models" },
+        { "url": "https://open.bigmodel.cn/api/paas/v4/chat/completions" },
+        { "url": "https://api.z.ai/api/paas/v4/models" },
+        { "url": "https://api.z.ai/api/paas/v4/chat/completions" },
+        { "url": "https://api.minimax.io/v1/models" },
+        { "url": "https://api.minimax.io/v1/chat/completions" },
+        { "url": "https://api.minimax.cn/v1/models" },
+        { "url": "https://api.minimax.cn/v1/chat/completions" },
+        { "url": "https://api.moonshot.cn/v1/models" },
+        { "url": "https://api.moonshot.cn/v1/chat/completions" },
+        { "url": "https://api.moonshot.ai/v1/models" },
+        { "url": "https://api.moonshot.ai/v1/chat/completions" },
+        { "url": "https://generativelanguage.googleapis.com/v1beta/openai/models" },
+        { "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" },
+        { "url": "https://api.anthropic.com/v1/models" },
+        { "url": "https://api.anthropic.com/v1/chat/completions" },
+        { "url": "https://api.deepseek.com/models" },
+        { "url": "https://api.deepseek.com/chat/completions" },
+        { "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/models" },
+        { "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" },
+        { "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models" },
+        { "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions" },
+        { "url": "https://api.mistral.ai/v1/models" },
+        { "url": "https://api.mistral.ai/openai/v1/chat/completions" }
       ]
     }
   ]

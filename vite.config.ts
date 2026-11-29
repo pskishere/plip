@@ -15,6 +15,10 @@ const offlineModules = [
   '/src/lib/parsers/txtParser.ts',
 ];
 
+const translationAssets = Object.fromEntries([
+  'translator-worker.js', 'bergamot-translator-worker.js', 'bergamot-translator-worker.wasm',
+].map(name => [`translation-engine/0.4.9/${name}`, new URL(`./node_modules/@browsermt/bergamot-translator/worker/${name}`, import.meta.url)]));
+
 export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss(), {
@@ -38,6 +42,22 @@ export default defineConfig({
           fileName: `book-decoders/archive/${name}`,
           source: readFileSync(new URL(`./node_modules/libarchive.js/dist/${name}`, import.meta.url)),
         });
+      }
+    },
+  }, {
+    name: 'local-translation-engine',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = (req.url?.split('?')[0] ?? '').slice(1);
+        if (!Object.hasOwn(translationAssets, path)) return next();
+        res.setHeader('Content-Type', path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8');
+        res.end(readFileSync(translationAssets[path]));
+      });
+    },
+    generateBundle() {
+      // The classic worker loads both its Emscripten script and wasm by their relative names.
+      for (const [fileName, source] of Object.entries(translationAssets)) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(source) });
       }
     },
   }, {
@@ -70,7 +90,14 @@ export default defineConfig({
 
       const assets = JSON.stringify([...files].sort().map(file => `./${file}`));
       const worker = readFileSync(new URL('./src/service-worker.js', import.meta.url), 'utf8');
-      const buildId = createHash('sha256').update(assets).update(worker).digest('hex').slice(0, 16);
+      const buildHash = createHash('sha256').update(assets).update(worker);
+      const publicDir = new URL('./public/', import.meta.url);
+      const publicFiles = readdirSync(publicDir, { withFileTypes: true })
+        .filter(file => file.isFile()).map(file => file.name).sort();
+      for (const name of publicFiles) {
+        buildHash.update(name).update(readFileSync(new URL(encodeURIComponent(name), publicDir)));
+      }
+      const buildId = buildHash.digest('hex').slice(0, 16);
       this.emitFile({
         type: 'asset',
         fileName: 'sw.js',
@@ -86,6 +113,20 @@ export default defineConfig({
     port: 5173,
     host: true,
     proxy: {
+      '^/api/apple/(start|status)$': {
+        target: 'https://plip.ycheung.cn',
+        changeOrigin: true,
+        bypass(req) {
+          const host = req.headers.host ?? '';
+          const localClient = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+          if (req.method !== 'POST' || !localClient || !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)
+              || (req.headers.origin && req.headers.origin !== `http://${host}`)) return false;
+          delete req.headers.cookie;
+          delete req.headers['proxy-authorization'];
+          delete req.headers.origin;
+          delete req.headers.referer;
+        },
+      },
       '^/api/magpie/v1/(models|chat/completions)$': {
         target: new URL(MAGPIE_CHAT_DEFAULTS.baseUrl).origin,
         changeOrigin: true,

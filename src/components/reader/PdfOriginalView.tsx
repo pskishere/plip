@@ -5,10 +5,12 @@ import { translate } from '../../lib/i18n';
 import { isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
 import { openPdfDocument } from '../../lib/parsers/pdfDocument';
 import { getOriginalPdf, saveOriginalPdf } from '../../lib/storage/db';
+import { LoaderCircle } from '../icons/IconfontIcons';
 import { createPdfPageRenderer } from './pdfPageRenderer';
 
 interface PdfOriginalViewProps {
   book: BookMeta;
+  initialSource?: { blob: Blob | undefined } | { error: true };
   getInitialPage: (pageCount: number) => number;
   requestedPage: ((pageCount: number) => number) | null;
   onPageChange: (page: number, pageCount: number, initial: boolean) => void;
@@ -19,15 +21,19 @@ interface PdfOriginalViewProps {
 }
 
 export default function PdfOriginalView({
-  book, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage, hasMiniPlayer,
+  book, initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage, hasMiniPlayer,
 }: PdfOriginalViewProps) {
   const initialPage = useRef(getInitialPage);
-  const [source, setSource] = useState<{ blob: Blob; attach?: boolean } | null>();
+  const sourceAtOpen = useRef(initialSource);
+  const [source, setSource] = useState<{ blob: Blob; attach?: boolean } | null | undefined>(() => {
+    if (!initialSource) return undefined;
+    return 'blob' in initialSource && initialSource.blob ? { blob: initialSource.blob } : null;
+  });
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [page, setPage] = useState(1);
   const [displayedPage, setDisplayedPage] = useState<number | null>(null);
   const displayedPageRef = useRef<number | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => initialSource && 'error' in initialSource ? translate("无法打开 PDF 原文件。") : '');
   const [picking, setPicking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -45,6 +51,7 @@ export default function PdfOriginalView({
   }, [pdf, size]);
 
   useEffect(() => {
+    if (sourceAtOpen.current) return;
     let active = true;
     getOriginalPdf(book.id).then(
       value => { if (active) setSource(value ? { blob: value } : null); },
@@ -221,7 +228,10 @@ export default function PdfOriginalView({
       >
         <div ref={surface} role="img" aria-label={visiblePageLabel} hidden={displayedPage === null} />
         {!error && (source === undefined || (source && displayedPage === null)) && (
-          <p role="status" className="text-sm text-[var(--plip-ink-soft)]">{translate("正在打开 PDF 原文件…")}</p>
+          <p role="status" className="flex items-center gap-2 text-sm text-[var(--plip-ink-soft)]">
+            <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
+            {translate("正在打开 PDF 原文件…")}
+          </p>
         )}
         {(source === null || error) && (
           <div className="absolute inset-x-3 bottom-2 flex flex-col items-center gap-2">

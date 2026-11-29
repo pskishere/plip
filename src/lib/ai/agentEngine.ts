@@ -40,7 +40,7 @@ export interface AgentRuntimeContext {
   readerSettings: ReaderSettings;
   aiSettings: AiSettings;
   scopeBookId: string | 'all';
-  onOpenBook: (book: BookMeta, chapterIndex?: number, blockIndex?: number) => void;
+  onOpenBook: (book: BookMeta, chapterIndex?: number, blockIndex?: number) => Promise<boolean>;
   onStartListening: (book: BookMeta, chapterIndex?: number) => Promise<AudioCommandResult>;
   onToggleAudioPlay: () => Promise<AudioCommandResult>;
   onSetAudioRate: (rate: number) => void;
@@ -441,7 +441,9 @@ function buildLangChainTools(
           return JSON.stringify({ opened: false, error: translate("找不到指定章节或段落。") });
         }
       }
-      ctx.onOpenBook(book, chapter_index, block_index);
+      if (!(await ctx.onOpenBook(book, chapter_index, block_index))) {
+        return JSON.stringify({ opened: false, error: translate("无法加载书籍正文。") });
+      }
       const loc =
         chapter_index !== undefined
           ? book.toc[chapter_index]?.title ?? translate("第 {value1} 章", { value1: chapter_index + 1 })

@@ -169,14 +169,16 @@ export function MiniPlayerBar({
               aria-label={status === 'playing' || status === 'loading' ? translate("暂停听书") : translate("继续听书")}
               className="group flex size-11 cursor-pointer items-center justify-center rounded-full sm:size-9"
             >
-              <span className="grid size-10 place-items-center rounded-full bg-[var(--plip-accent)] text-white shadow-xs transition group-hover:bg-[var(--plip-accent-hover)] group-active:scale-95 sm:size-9">
-                {status === 'loading' ? (
-                  <Loader2 className="size-5 animate-spin" />
-                ) : status === 'playing' ? (
-                  <Pause className="size-[22px] sm:size-5" />
-                ) : (
-                  <Play className="size-[19px] sm:size-5" />
-                )}
+              <span className="grid size-8.5 place-items-center rounded-full bg-[var(--plip-accent)] text-white shadow-xs transition-colors group-hover:bg-[var(--plip-accent-hover)]">
+                <span key={status} className="plip-motion-state-icon grid place-items-center" aria-hidden="true">
+                  {status === 'loading' ? (
+                    <Loader2 className="size-5 motion-safe:animate-spin" />
+                  ) : status === 'playing' ? (
+                    <Pause className="size-[22px] sm:size-5" />
+                  ) : (
+                    <Play className="size-[19px] sm:size-5" />
+                  )}
+                </span>
               </span>
             </button>
 

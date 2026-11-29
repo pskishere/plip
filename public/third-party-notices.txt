@@ -1,0 +1,3 @@
+Plip includes Bergamot Translator 0.4.9 for on-device translation.
+License: Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/)
+Source: https://github.com/browsermt/bergamot-translator/tree/8cc5d0495479c9ec56eafafd6bcd7fb5b929ca98

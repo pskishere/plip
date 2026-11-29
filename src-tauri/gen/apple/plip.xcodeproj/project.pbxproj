@@ -40,13 +40,12 @@
 		4861085B90BA0723CF6013C6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		4D756A468FF6D9CD34B43EAF /* plip_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = plip_iOS.entitlements; sourceTree = "<group>"; };
 		546F0F1E36FB81E289A8319A /* book_conversion.rs */ = {isa = PBXFileReference; path = book_conversion.rs; sourceTree = "<group>"; };
-		57BA4275A1FBFB0339EC5070 /* hosted_apple.rs */ = {isa = PBXFileReference; path = hosted_apple.rs; sourceTree = "<group>"; };
+		57BA4275A1FBFB0339EC5070 /* hosted.rs */ = {isa = PBXFileReference; path = hosted.rs; sourceTree = "<group>"; };
 		5C6AC093E3A93774572EE632 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
 		60E3E2FA8597D8E042315121 /* edge_tts.rs */ = {isa = PBXFileReference; path = edge_tts.rs; sourceTree = "<group>"; };
 		69A42E9D3A995A7269A09C95 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		6E3F947D7319733B02C1B0F5 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
 		6FA48D53BF954A87AE141D66 /* zlib_search.rs */ = {isa = PBXFileReference; path = zlib_search.rs; sourceTree = "<group>"; };
-		6FB50D8F2DD4DA02DE514680 /* cloud_import.rs */ = {isa = PBXFileReference; path = cloud_import.rs; sourceTree = "<group>"; };
 		724AF698F5D4856B22087020 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		7743B05AA195D8A0C1361789 /* desktop.rs */ = {isa = PBXFileReference; path = desktop.rs; sourceTree = "<group>"; };
 		77B87F4DF4D557A26A2BF62E /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -117,7 +116,6 @@
 			children = (
 				CAA5315367D80AF73B1EA334 /* apple_account.rs */,
 				546F0F1E36FB81E289A8319A /* book_conversion.rs */,
-				6FB50D8F2DD4DA02DE514680 /* cloud_import.rs */,
 				8EF346DF7DD328A559DDDFF1 /* db.rs */,
 				60E3E2FA8597D8E042315121 /* edge_tts.rs */,
 				9A11358CD94B6D3C412B619A /* fs_bridge.rs */,
@@ -216,7 +214,7 @@
 			children = (
 				FBE29DE0B60E79A85F4DF836 /* android_google.rs */,
 				7743B05AA195D8A0C1361789 /* desktop.rs */,
-				57BA4275A1FBFB0339EC5070 /* hosted_apple.rs */,
+				57BA4275A1FBFB0339EC5070 /* hosted.rs */,
 				CB63715A6A062D03001B5F43 /* icloud.rs */,
 				AACF3350A0B8B50E45AFA8EE /* ios_google.rs */,
 				CE7A754AE1C868399AB76F3D /* local.rs */,
@@ -467,6 +465,7 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
+				DEVELOPMENT_TEAM = "2Q2LMV7BR6";
 			};
 			name = debug;
 		};
@@ -566,6 +565,7 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
+				DEVELOPMENT_TEAM = "2Q2LMV7BR6";
 			};
 			name = release;
 		};

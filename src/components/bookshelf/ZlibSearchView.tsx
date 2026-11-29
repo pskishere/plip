@@ -27,6 +27,7 @@ import {
   type ImportZlibEdition,
 } from '../../lib/native/zlibAccount';
 import { SelectMenu } from '../common/SelectMenu';
+import { useListTransition } from '../../hooks/useListTransition';
 import { LibrarySearchBar } from './LibrarySearchBar';
 import { ZlibLoginView } from './ZlibLoginView';
 import { searchZlibBooks, type ZlibBook, type ZlibSearchPage } from '../../lib/native/zlibSearch';
@@ -154,6 +155,7 @@ function SiteSearch({
   const [query, setQuery] = useState(initialQuery.slice(0, 200));
   const [result, setResult] = useState(initialResult);
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const resultsMotionRef = useListTransition<HTMLUListElement>(JSON.stringify([result?.query, result?.page, formatFilter]));
   const [history, setHistory] = useState<string[]>(loadSearchHistory);
   const [loading, setLoading] = useState(false);
   const searchRequest = useRef<AbortController | null>(null);
@@ -320,7 +322,7 @@ function SiteSearch({
       >
         <div className="grid min-w-0 items-center gap-y-2.5 page-desktop:grid-cols-[1fr_auto]">
           <h1 id="zlib-search-title" className="sr-only page-desktop:not-sr-only text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">
-            {translate("ZLibrary 搜书")}
+            {translate("z-library 搜书")}
           </h1>
           <form
             role="search"
@@ -417,7 +419,7 @@ function SiteSearch({
                 className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--plip-surface)] px-2.5 text-[11.5px] font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-accent)] disabled:opacity-50 cursor-pointer"
               >
                 <User className="size-3" />
-                <span>{translate("登录ZLibrary账号")}</span>
+                <span>{translate("登录 z-library 账号")}</span>
               </button>
             )}
           </div>
@@ -438,7 +440,7 @@ function SiteSearch({
                   key={item.id}
                   type="button"
                   onClick={() => setFormatFilter(item.id)}
-                  className={`rounded-md px-2 py-0.5 font-medium whitespace-nowrap transition cursor-pointer ${
+                  className={`plip-press-control rounded-md px-2 py-0.5 font-medium whitespace-nowrap transition cursor-pointer ${
                     formatFilter === item.id
                       ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-semibold'
                       : 'text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]'
@@ -524,7 +526,7 @@ function SiteSearch({
                     key={topic}
                     type="button"
                     onClick={() => void search(translate(topic), 1)}
-                    className="rounded-full bg-[var(--plip-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--plip-ink-soft)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition hover:text-[var(--plip-accent)] cursor-pointer"
+                    className="plip-zlib-discovery-topic cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-accent)]"
                   >
                     {translate(topic)}
                   </button>
@@ -587,7 +589,7 @@ function SiteSearch({
             ) : (
               result && (
                 <>
-                  <ul className="grid grid-cols-1 gap-3 @[720px]/page:grid-cols-2">
+                  <ul ref={resultsMotionRef} className="grid grid-cols-1 gap-3 @[720px]/page:grid-cols-2">
                     {filteredBooks.map((book, index) => {
                       const publication = [
                         book.author,

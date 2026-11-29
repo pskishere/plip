@@ -14,6 +14,7 @@ import type { Annotation, BookMeta, HighlightColor } from '../../types/book';
 import { BookCover } from '../common/BookCover';
 import { HIGHLIGHT_COLORS } from '../reader/SelectionToolbar';
 import { ThoughtDrawer } from '../reader/ThoughtDrawer';
+import { useListTransition } from '../../hooks/useListTransition';
 
 export interface NotesFilters {
   bookId: string;
@@ -101,6 +102,7 @@ export function NotesCenterView({
   const selectedBook = bookMap.get(selectedBookId);
   const editingBook = editingNote ? bookMap.get(editingNote.bookId) : undefined;
   const hasFilters = Boolean(query.trim()) || selectedBookId !== 'all' || colorFilter !== 'all' || kind !== 'all';
+  const resultsMotionRef = useListTransition<HTMLDivElement>(JSON.stringify([selectedBookId, colorFilter, kind]));
 
   function patchFilters(patch: Partial<NotesFilters>) {
     onFiltersChange((current) => ({ ...current, ...patch }));
@@ -114,7 +116,7 @@ export function NotesCenterView({
       {/* Unified Compact Header */}
       <header
         data-tauri-drag-region
-        className="plip-page-gutter shrink-0 border-b border-[var(--plip-border)]/75 bg-[var(--plip-surface)]/92 pt-2.5 pb-3 @[520px]/page:pt-3.5 @[820px]/page:pt-4 backdrop-blur-md"
+        className="plip-page-gutter shrink-0 pt-2.5 pb-3 @[520px]/page:pt-4 @[820px]/page:pt-5"
       >
         <div className="flex flex-col gap-2.5">
           <div className={`flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between ${annotations.length ? '' : 'page-desktop:hidden'}`}>
@@ -248,7 +250,7 @@ export function NotesCenterView({
               type="button"
               aria-pressed={selectedBookId === 'all'}
               onClick={() => patchFilters({ bookId: 'all' })}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+              className={`plip-press-control inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
                 selectedBookId === 'all'
                   ? 'bg-[var(--plip-ink)] text-[var(--plip-surface)] font-semibold'
                   : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
@@ -266,7 +268,7 @@ export function NotesCenterView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => patchFilters({ bookId: book.id })}
-                  className={`inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                  className={`plip-press-control inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
                     active
                       ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] ring-1 ring-[var(--plip-accent)]/35 font-semibold'
                       : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
@@ -293,8 +295,8 @@ export function NotesCenterView({
         className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-4"
       >
         {filtered.length === 0 ? (
-          <div className="mt-2 flex w-full flex-col items-center rounded-2xl bg-[var(--plip-surface-muted)]/35 px-6 py-14 text-center">
-            <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
+          <div ref={resultsMotionRef} className="mt-2 flex w-full flex-col items-center rounded-2xl bg-[var(--plip-surface-muted)]/35 px-6 py-[clamp(2rem,9vh,4rem)] text-center">
+            <div className="mb-2.5 flex size-10 items-center justify-center rounded-2xl bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
               <Highlighter className="size-5" />
             </div>
             <h2 className="text-sm font-semibold text-[var(--plip-ink)]">
@@ -316,7 +318,7 @@ export function NotesCenterView({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 @[760px]/page:grid-cols-2">
+          <div ref={resultsMotionRef} className="grid grid-cols-1 gap-3 @[760px]/page:grid-cols-2 @[1180px]/page:grid-cols-3">
             {filtered.map((note) => {
               const book = bookMap.get(note.bookId);
               const accentHex =
@@ -375,7 +377,7 @@ export function NotesCenterView({
                   )}
 
                   {/* Subtle Micro Footer Actions */}
-                  <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-[var(--plip-border)]/60">
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--plip-border)]/60 pt-2">
                     <div className="flex items-center gap-1">
                       {book && (
                         <>

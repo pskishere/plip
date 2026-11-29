@@ -211,7 +211,21 @@ export interface ModelEndpoint {
   model: string;
 }
 
+export type ApiChatProvider = 'openai-api' | 'glm-api' | 'minimax-api' | 'kimi-api' | 'gemini-api'
+  | 'claude-api' | 'deepseek-api' | 'qwen-api' | 'mistral-api';
+export type CliChatProvider = 'kimi-account' | 'qwen-account' | 'mistral-account';
+export type ChatProvider = ApiChatProvider | CliChatProvider | 'compatible' | 'chatgpt' | 'gemini' | 'minimax-account' | 'claude-account';
+
 export interface AiSettings extends ModelEndpoint {
+  chatProvider?: ChatProvider;
+  chatGptModel?: string;
+  geminiModel?: string;
+  claudeModel?: string;
+  miniMaxModel?: string;
+  kimiModel?: string;
+  qwenModel?: string;
+  mistralModel?: string;
+  savedChatProviders?: Partial<Record<ApiChatProvider, ModelEndpoint>>;
   savedEmbeddingProviders?: Partial<Record<Exclude<EmbeddingProviderPreset, 'none'>, ModelEndpoint>>;
   embeddingEnabled?: boolean;
   embeddingPreset?: EmbeddingProviderPreset;

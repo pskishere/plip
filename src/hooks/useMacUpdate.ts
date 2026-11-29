@@ -6,12 +6,25 @@ import { isTauriApp } from '../lib/native/tauriBridge';
 
 const CHECK_INTERVAL = 60 * 60_000;
 const IDLE_BEFORE_INSTALL = 15_000;
+const preferencesKey = 'plip.desktop-update-preferences';
+
+function readPreferences() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? 'null');
+    return { autoUpdate: saved?.autoUpdate !== false, autoRestart: saved?.autoRestart !== false };
+  } catch {
+    return { autoUpdate: true, autoRestart: true };
+  }
+}
 
 type Phase = 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'installing'
   | 'checkFailed' | 'downloadFailed' | 'installFailed' | 'restart';
 
 export function useMacUpdate(canAutoInstall: () => boolean) {
-  const [currentVersion, setCurrentVersion] = useState('');
+  const [info, setInfo] = useState<{ version: string; canUpdate: boolean } | null>(null);
+  const [preferences, setPreferences] = useState(readPreferences);
+  const { autoUpdate, autoRestart } = preferences;
+  const canUpdate = info?.canUpdate ?? false;
   const [phase, setPhase] = useState<Phase>('idle');
   const [percent, setPercent] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -22,7 +35,7 @@ export function useMacUpdate(canAutoInstall: () => boolean) {
   const mayAutoInstall = useEffectEvent(canAutoInstall);
 
   const checkNow = useCallback(async () => {
-    if (!mounted.current || busy.current || resource.current || restartPending.current) return;
+    if (!canUpdate || !mounted.current || busy.current || resource.current || restartPending.current) return;
     busy.current = true;
     setPhase('checking');
     let update: Update | null = null;
@@ -35,6 +48,7 @@ export function useMacUpdate(canAutoInstall: () => boolean) {
       }
 
       setPercent(null);
+      setDismissed(false);
       setPhase('downloading');
       let bytes = 0;
       let total = 0;
@@ -57,34 +71,47 @@ export function useMacUpdate(canAutoInstall: () => boolean) {
       if (update) void update.close().catch(console.warn);
       busy.current = false;
     }
-  }, []);
+  }, [canUpdate]);
 
   useEffect(() => {
     if (!isTauriApp()) return;
     mounted.current = true;
     let cancelled = false;
-    const checkInForeground = () => {
-      if (document.visibilityState === 'visible') void checkNow();
-    };
-    let timer: number | undefined;
-    void invoke<string | null>('mac_update_version').then(version => {
-      if (cancelled || !version) return;
-      setCurrentVersion(version);
-      void checkNow();
-      timer = window.setInterval(checkInForeground, CHECK_INTERVAL);
-      window.addEventListener('online', checkInForeground);
+    void invoke<{ version: string; canUpdate: boolean } | null>('desktop_update_info').then(value => {
+      if (!cancelled) setInfo(value);
     }).catch(console.warn);
     return () => {
       cancelled = true;
       mounted.current = false;
-      window.clearInterval(timer);
-      window.removeEventListener('online', checkInForeground);
       if (resource.current) void resource.current.close().catch(console.warn);
       resource.current = null;
     };
-  }, [checkNow]);
+  }, []);
 
-  const install = useCallback(async () => {
+  useEffect(() => {
+    if (!canUpdate || !autoUpdate) return;
+    const checkInForeground = () => {
+      if (document.visibilityState === 'visible') void checkNow();
+    };
+    checkInForeground();
+    const timer = window.setInterval(checkInForeground, CHECK_INTERVAL);
+    window.addEventListener('online', checkInForeground);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', checkInForeground);
+    };
+  }, [autoUpdate, canUpdate, checkNow]);
+
+  useEffect(() => {
+    if (!info) return;
+    try {
+      localStorage.setItem(preferencesKey, JSON.stringify(preferences));
+    } catch {
+      // Keep the current preferences available for this session.
+    }
+  }, [info, preferences]);
+
+  const install = useCallback(async (restartAfterInstall = autoRestart) => {
     const update = resource.current;
     if (busy.current || (!update && !restartPending.current)) return;
     busy.current = true;
@@ -92,10 +119,14 @@ export function useMacUpdate(canAutoInstall: () => boolean) {
     try {
       if (update) {
         // On Windows the installer exits and relaunches the app itself.
-        await update.install({ restartAfterInstall: true });
+        await update.install({ restartAfterInstall });
         resource.current = null;
         void update.close().catch(console.warn);
         restartPending.current = true;
+        if (!restartAfterInstall) {
+          setPhase('restart');
+          return;
+        }
       }
       await relaunch();
     } catch (error) {
@@ -104,17 +135,17 @@ export function useMacUpdate(canAutoInstall: () => boolean) {
     } finally {
       busy.current = false;
     }
-  }, []);
+  }, [autoRestart]);
 
   useEffect(() => {
-    if (phase !== 'ready' || dismissed) return;
+    if (!autoUpdate || !autoRestart || phase !== 'ready' || dismissed) return;
     let timer: number;
     const schedule = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         const editing = document.activeElement?.closest('input, textarea, select, [contenteditable="true"]');
         if (document.visibilityState === 'visible' && !editing && mayAutoInstall()) {
-          void install();
+          void install(true);
         } else {
           schedule();
         }
@@ -127,9 +158,14 @@ export function useMacUpdate(canAutoInstall: () => boolean) {
       window.clearTimeout(timer);
       for (const event of events) document.removeEventListener(event, schedule);
     };
-  }, [dismissed, install, phase]);
+  }, [autoRestart, autoUpdate, dismissed, install, phase]);
 
-  return { currentVersion, phase, percent, dismissed, dismiss: () => setDismissed(true), checkNow, install };
+  return {
+    currentVersion: info?.version, canUpdate, autoUpdate, autoRestart, phase, percent, dismissed,
+    setAutoUpdate: (enabled: boolean) => setPreferences(current => ({ ...current, autoUpdate: enabled })),
+    setAutoRestart: (enabled: boolean) => setPreferences(current => ({ ...current, autoRestart: enabled })),
+    dismiss: () => setDismissed(true), checkNow, install: () => install(),
+  };
 }
 
 export type MacUpdate = ReturnType<typeof useMacUpdate>;

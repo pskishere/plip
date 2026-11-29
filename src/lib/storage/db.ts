@@ -28,6 +28,7 @@ import { getEdgeVoiceById } from '../audio/edgeVoices';
 import { findSearchMatch, foldSearchText } from '../text/librarySearch';
 import { getLocalDateKey } from '../utils';
 import type { BookTranslationPreferences, ChapterTranslation, TranslationLanguage } from '../ai/bookTranslation';
+import { recordKey, type LibraryChanges, type LibraryEntries, type LibraryRecord, type SyncBaseline, type SyncFingerprints } from './cloudLibrary';
 
 const DB_NAME = 'plip-db';
 const DB_VERSION = 2;
@@ -264,10 +265,15 @@ export async function deleteBook(bookId: string): Promise<void> {
   }
 
   const db = await openDB();
-  const tx = db.transaction(
-    [STORES.BOOKS, STORES.CHAPTERS, STORES.ANNOTATIONS, STORES.BOOKMARKS, STORES.AI_CHATS, STORES.ORIGINAL_PDFS, STORES.KV],
-    'readwrite'
-  );
+  const tx = db.transaction(syncStores, 'readwrite');
+  deleteIndexedBook(tx, bookId);
+  await txDone(tx);
+}
+
+const syncStores = [STORES.BOOKS, STORES.CHAPTERS, STORES.ANNOTATIONS, STORES.BOOKMARKS,
+  STORES.AI_CHATS, STORES.ORIGINAL_PDFS, STORES.KV];
+
+function deleteIndexedBook(tx: IDBTransaction, bookId: string) {
   tx.objectStore(STORES.BOOKS).delete(bookId);
   tx.objectStore(STORES.AI_CHATS).delete(bookId);
   tx.objectStore(STORES.ORIGINAL_PDFS).delete(bookId);
@@ -290,7 +296,108 @@ export async function deleteBook(bookId: string): Promise<void> {
   deleteByIndex(STORES.CHAPTERS);
   deleteByIndex(STORES.ANNOTATIONS);
   deleteByIndex(STORES.BOOKMARKS);
-  await txDone(tx);
+}
+
+async function readIndexedLibrary(tx: IDBTransaction) {
+  const [books, chapters, annotations, bookmarks] = await Promise.all([
+    reqToPromise<BookMeta[]>(tx.objectStore(STORES.BOOKS).getAll()),
+    reqToPromise<ChapterData[]>(tx.objectStore(STORES.CHAPTERS).getAll()),
+    reqToPromise<Annotation[]>(tx.objectStore(STORES.ANNOTATIONS).getAll()),
+    reqToPromise<Bookmark[]>(tx.objectStore(STORES.BOOKMARKS).getAll()),
+  ]);
+  const privateBooks = new Set(books.filter(book => book.isPrivate).map(book => book.id));
+  const chaptersByBook = new Map<string, ChapterData[]>();
+  for (const chapter of chapters) {
+    if (privateBooks.has(chapter.bookId)) continue;
+    const group = chaptersByBook.get(chapter.bookId);
+    if (group) group.push(chapter);
+    else chaptersByBook.set(chapter.bookId, [chapter]);
+  }
+  const entries: LibraryEntries = new Map();
+  const add = (record: LibraryRecord) => entries.set(recordKey(record), record);
+  for (const meta of books) {
+    if (meta.isPrivate) continue;
+    const content = chaptersByBook.get(meta.id) ?? [];
+    if (meta.totalChapters !== content.length) throw new Error('incomplete_cloud_library');
+    add({ kind: 'book', meta, chapters: content });
+  }
+  for (const value of annotations) {
+    if (entries.has('b:' + value.bookId)) add({ kind: 'annotation', value });
+  }
+  for (const value of bookmarks) {
+    if (entries.has('b:' + value.bookId)) add({ kind: 'bookmark', value });
+  }
+  return { entries, privateBooks };
+}
+
+type IndexedLibrary = Awaited<ReturnType<typeof readIndexedLibrary>>;
+const syncDeviceKey = 'cloud-sync:device';
+
+export async function readWebSyncLibrary(account: string) {
+  const db = await openDB();
+  const tx = db.transaction(syncStores, 'readwrite');
+  const done = txDone(tx);
+  const kv = tx.objectStore(STORES.KV);
+  const key = 'cloud-sync:baseline:' + account;
+  const deviceRequest = kv.get(syncDeviceKey);
+  const device = await new Promise<string>((resolve, reject) => {
+    deviceRequest.onerror = () => reject(deviceRequest.error);
+    deviceRequest.onsuccess = () => {
+      const value: string = deviceRequest.result?.value ?? crypto.randomUUID();
+      if (!deviceRequest.result) kv.put({ key: syncDeviceKey, value });
+      resolve(value);
+    };
+  });
+  const [library, row] = await Promise.all([
+    readIndexedLibrary(tx),
+    reqToPromise<{ value: SyncBaseline } | undefined>(kv.get(key)),
+  ]);
+  await done;
+  return { ...library, key, device, baseline: row?.value ?? { records: {}, privateBooks: [] } };
+}
+
+export async function applyWebSyncLibrary(
+  before: IndexedLibrary & { key: string; baseline: SyncBaseline },
+  changes: LibraryChanges, next: SyncBaseline, sent: SyncFingerprints,
+) {
+  const db = await openDB();
+  const tx = db.transaction(syncStores, 'readwrite');
+  const done = txDone(tx);
+  const current = await readIndexedLibrary(tx);
+  const unchanged = current.entries.size === before.entries.size
+    && current.privateBooks.size === before.privateBooks.size
+    && [...current.privateBooks].every(id => before.privateBooks.has(id))
+    && [...current.entries].every(([key, value]) => JSON.stringify(value) === JSON.stringify(before.entries.get(key)));
+  const kv = tx.objectStore(STORES.KV);
+  if (!unchanged) {
+    if (Object.keys(sent).length) {
+      kv.put({ key: before.key, value: { ...before.baseline, records: { ...before.baseline.records, ...sent } } });
+    }
+    await done;
+    return false;
+  }
+  for (const [key, value] of changes) {
+    if (!value) {
+      if (key.startsWith('b:')) deleteIndexedBook(tx, key.slice(2));
+      else tx.objectStore(key.startsWith('a:') ? STORES.ANNOTATIONS : STORES.BOOKMARKS).delete(key.slice(2));
+    } else if (value.kind === 'book') {
+      tx.objectStore(STORES.BOOKS).put(value.meta);
+      const chapters = tx.objectStore(STORES.CHAPTERS);
+      const previous = before.entries.get(key);
+      if (previous?.kind === 'book') {
+        const currentIds = new Set(value.chapters.map(chapter => chapter.id));
+        for (const chapter of previous.chapters) {
+          if (!currentIds.has(chapter.id)) chapters.delete(chapter.id);
+        }
+      }
+      for (const chapter of value.chapters) chapters.put(chapter);
+    } else {
+      tx.objectStore(value.kind === 'annotation' ? STORES.ANNOTATIONS : STORES.BOOKMARKS).put(value.value);
+    }
+  }
+  kv.put({ key: before.key, value: next });
+  await done;
+  return true;
 }
 
 export async function getBookChapter(bookId: string, chapterIndex: number): Promise<ChapterData | undefined> {
