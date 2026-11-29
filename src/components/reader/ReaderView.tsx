@@ -1791,15 +1791,16 @@ export function ReaderView({
         }}
       />
       {inlineParagraphs?.[bIdx] && (
-        <div
+        <p
           lang={translation.language}
+          dir="auto"
           data-translation-for={bIdx}
           data-ignore-offset="true"
           className="plip-paragraph-translation"
           style={{ marginBottom: `${settings.paragraphSpacing}em` }}
         >
           {inlineParagraphs[bIdx]}
-        </div>
+        </p>
       )}
       </React.Fragment>
     ))

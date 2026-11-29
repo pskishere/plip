@@ -250,7 +250,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
 
   const extraStateClasses = isFlashing ? 'plip-flash-block' : '';
   const spacingStyle = {
-    marginBottom: `${hasTranslation ? 0.28 : settings.paragraphSpacing}em`,
+    marginBottom: `${hasTranslation ? 0.55 : settings.paragraphSpacing}em`,
     letterSpacing: `${settings.letterSpacing ?? 0.02}em`,
   };
 
@@ -274,7 +274,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
       <h2
         data-block-idx={blockIndex}
         data-plain-text={displayBlockText}
-        style={hasTranslation ? { marginBottom: '.28em' } : undefined}
+        style={hasTranslation ? { marginBottom: '.4em' } : undefined}
         className={`${headingClass} ${extraStateClasses}`}
       >
         {renderSegments()}
@@ -327,7 +327,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
     );
   }
 
-  const shouldIndent = settings.textIndent && !block.align && !block.isPoetry;
+  const shouldIndent = settings.textIndent && !hasTranslation && !block.align && !block.isPoetry;
 
   return (
     <p

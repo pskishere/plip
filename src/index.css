@@ -990,14 +990,19 @@ button.plip-settings-row:focus-visible .plip-settings-row-label {
 }
 
 .plip-paragraph-translation {
-  color: var(--plip-ink-soft);
-  font-size: .86em;
-  line-height: 1.65;
+  color: inherit;
+  font-size: 1em;
+  line-height: inherit;
+  text-align: start;
   text-indent: 0;
   white-space: pre-line;
   overflow-wrap: anywhere;
   widows: 2;
   orphans: 2;
+}
+
+.plip-paragraph-translation:is(:lang(zh), :lang(ja), :lang(ko)) {
+  font-family: system-ui, sans-serif;
 }
 
 /* Keep headings attached to their following paragraph instead of orphaned at page bottom */
