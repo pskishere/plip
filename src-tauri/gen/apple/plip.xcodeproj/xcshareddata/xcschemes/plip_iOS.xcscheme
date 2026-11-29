@@ -16,7 +16,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "9BA357A3FA8AEBE371289524"
+               BlueprintIdentifier = "16C2A1FF4DED0A7295DCDAD5"
                BuildableName = "plip_iOS.app"
                BlueprintName = "plip_iOS"
                ReferencedContainer = "container:plip.xcodeproj">
@@ -33,7 +33,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "9BA357A3FA8AEBE371289524"
+            BlueprintIdentifier = "16C2A1FF4DED0A7295DCDAD5"
             BuildableName = "plip_iOS.app"
             BlueprintName = "plip_iOS"
             ReferencedContainer = "container:plip.xcodeproj">
@@ -70,7 +70,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "9BA357A3FA8AEBE371289524"
+            BlueprintIdentifier = "16C2A1FF4DED0A7295DCDAD5"
             BuildableName = "plip_iOS.app"
             BlueprintName = "plip_iOS"
             ReferencedContainer = "container:plip.xcodeproj">
@@ -101,7 +101,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "9BA357A3FA8AEBE371289524"
+            BlueprintIdentifier = "16C2A1FF4DED0A7295DCDAD5"
             BuildableName = "plip_iOS.app"
             BlueprintName = "plip_iOS"
             ReferencedContainer = "container:plip.xcodeproj">
