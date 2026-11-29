@@ -1,6 +1,6 @@
 import { getLocale, translate, type Locale } from '../i18n';
 import { invoke } from '@tauri-apps/api/core';
-import type { UnlistenFn } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -58,6 +58,26 @@ export function nativeBookSources(paths: string[]): NativeBookSource[] {
       },
     };
   });
+}
+
+export async function readIosImportInbox(): Promise<(NativeBookSource & { id: string })[]> {
+  const files = await invoke<{ id: string; name: string }[]>('ios_import_list');
+  return files.map(({ id, name }) => ({
+    id,
+    name,
+    read: async () => {
+      const bytes = await invoke<ArrayBuffer | number[]>('ios_import_read', { id });
+      return new File([new Uint8Array(bytes)], name);
+    },
+  }));
+}
+
+export function finishIosImportInbox(ids: string[]): Promise<void> {
+  return invoke('ios_import_finish', { ids });
+}
+
+export function subscribeIosImportInbox(onChange: (failed: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>('ios-book-import', event => onChange(event.payload));
 }
 
 export async function subscribeNativeDragDrop(

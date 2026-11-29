@@ -8,6 +8,8 @@ mod fs_bridge;
 mod ios_audiobook;
 mod ios_back_gesture;
 mod ios_bars;
+#[cfg(target_os = "ios")]
+mod ios_import;
 mod ios_keyboard;
 #[cfg(target_os = "ios")]
 mod ios_private_shelf;
@@ -51,7 +53,10 @@ pub fn run() {
         .manage(EdgeTtsState::default())
         .setup(|app| {
             #[cfg(target_os = "ios")]
-            ios_audiobook::attach(app.handle());
+            {
+                ios_audiobook::attach(app.handle());
+                ios_import::attach(app.handle());
+            }
             let app_dir = app
                 .path()
                 .app_data_dir()
@@ -105,6 +110,12 @@ pub fn run() {
             ios_private_shelf::ios_lock_private_shelf,
             #[cfg(target_os = "ios")]
             ios_audiobook::ios_audiobook_command,
+            #[cfg(target_os = "ios")]
+            ios_import::ios_import_list,
+            #[cfg(target_os = "ios")]
+            ios_import::ios_import_read,
+            #[cfg(target_os = "ios")]
+            ios_import::ios_import_finish,
             webdav::webdav_list,
             webdav::webdav_download,
             cloud_import::cloud_share_download,
@@ -143,6 +154,14 @@ pub fn run() {
             ios_bars::sync_ios_system_bars,
             macos_menu::sync_macos_menu,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Plip");
+        .build(tauri::generate_context!())
+        .expect("error while building Plip")
+        .run(|_app, _event| {
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                for url in &urls {
+                    ios_import::open(url);
+                }
+            }
+        });
 }

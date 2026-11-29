@@ -66,7 +66,7 @@ import {
 } from '../../lib/text/annotatedText';
 import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
 import { BlockRenderer, ReaderImage } from './BlockRenderer';
-import { beginPaperTurn, finishPaperTurn, paperContentBounds } from './paperTurn';
+import { beginMobilePaperDrag, beginPaperTurn, finishPaperTurn, paperContentBounds } from './paperTurn';
 import { PdfPageSpread, type PdfScanPage } from './PdfPageSpread';
 import { ReaderPlaybackMenu, type ReaderPlaybackControls } from '../audiobook/ReaderPlaybackMenu';
 import { useBookTranslation } from '../../hooks/useBookTranslation';
@@ -293,8 +293,13 @@ export function ReaderView({
   const touchStartRef = useRef<{
     x: number;
     y: number;
+    id: number;
+    time: number;
     atScrollStart: boolean;
     atScrollEnd: boolean;
+    axis?: 'horizontal' | 'vertical';
+    direction?: 'next' | 'prev';
+    paper?: ReturnType<typeof beginMobilePaperDrag>;
   } | null>(null);
   const swipeClickUntil = useRef(0);
   const pendingScrollSaveRef = useRef<{ timer: number; save: () => void } | null>(null);
@@ -485,10 +490,10 @@ export function ReaderView({
     (pageTurn.targetPage === undefined || pageTurn.targetPage === pageIndex) ? pageTurn : null;
 
   const triggerPageTurn = useCallback(
-    (dir: 'next' | 'prev', targetPage?: number, targetChapter = chapterIndex, clientY?: number) => {
+    (dir: 'next' | 'prev', targetPage?: number, targetChapter = chapterIndex, clientY?: number, useDrag = false) => {
       const host = paperTurnHostRef.current;
       const viewport = pagedViewportRef.current;
-      if (host && viewport && (settings.pageFlipStyle ?? 'curl') === 'curl' && !isViewportResizing &&
+      if (!useDrag && host && viewport && (settings.pageFlipStyle ?? 'curl') === 'curl' && !isViewportResizing &&
         !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         beginPaperTurn(host, viewport, dir, isTwoColumnSpread, clientY,
           document.documentElement.hasAttribute('data-ios') || window.matchMedia('(pointer: coarse)').matches);
@@ -614,6 +619,7 @@ export function ReaderView({
       }
 
       finishScrollSave();
+      touchStartRef.current?.paper?.release(false);
       touchStartRef.current = null;
       scrollWheelRef.current.delta = 0;
       setChapterIndex(clamped);
@@ -1023,12 +1029,12 @@ export function ReaderView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageIndex, totalPages, isPaginatedMode]);
 
-  const nextPageOrChapter = useCallback((clientY?: number) => {
+  const nextPageOrChapter = useCallback((clientY?: number, useDrag = false) => {
     if (loading) return;
     setActiveFootnote(null);
     if (isPaginatedMode) {
       if (pageIndex < totalPages - 1) {
-        triggerPageTurn('next', pageIndex + 1, chapterIndex, clientY);
+        triggerPageTurn('next', pageIndex + 1, chapterIndex, clientY, useDrag);
         setPageIndex((p) => p + 1);
       } else if (chapterIndex < allChapters.length - 1) {
         goToChapter(chapterIndex + 1);
@@ -1054,12 +1060,12 @@ export function ReaderView({
     triggerPageTurn,
   ]);
 
-  const prevPageOrChapter = useCallback((clientY?: number) => {
+  const prevPageOrChapter = useCallback((clientY?: number, useDrag = false) => {
     if (loading) return;
     setActiveFootnote(null);
     if (isPaginatedMode) {
       if (pageIndex > 0) {
-        triggerPageTurn('prev', pageIndex - 1, chapterIndex, clientY);
+        triggerPageTurn('prev', pageIndex - 1, chapterIndex, clientY, useDrag);
         setPageIndex((p) => p - 1);
       } else if (chapterIndex > 0) {
         goToChapter(chapterIndex - 1, { openLastPage: true });
@@ -1584,28 +1590,79 @@ export function ReaderView({
     else setShowHud((v) => !v);
   };
 
-  const handleTouchStart = (e: React.TouchEvent) => {
+  const cancelTouch = () => {
+    touchStartRef.current?.paper?.release(false);
     touchStartRef.current = null;
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    cancelTouch();
     swipeClickUntil.current = 0;
     if (e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    if (isPaginatedMode && ((e.target as HTMLElement).closest('button, input, select, textarea') ||
+      (document.documentElement.hasAttribute('data-ios') && touch.clientX < 24))) return;
     const container = scrollContainerRef.current;
     touchStartRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
+      x: touch.clientX,
+      y: touch.clientY,
+      id: touch.identifier,
+      time: performance.now(),
       atScrollStart: isAtScrollStart(container),
       atScrollEnd: isAtScrollEnd(container),
     };
   };
 
+  const handlePagedTouchMove = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    if (!start) return;
+    const touch = e.touches[0];
+    if (e.touches.length !== 1 || touch.identifier !== start.id || activePanel !== 'none') {
+      cancelTouch();
+      return;
+    }
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) {
+      cancelTouch();
+      return;
+    }
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const horizontal = Math.abs(dx);
+    const vertical = Math.abs(dy);
+    if (!start.axis && Math.max(horizontal, vertical) >= 9) {
+      if (vertical > horizontal * 1.25) start.axis = 'vertical';
+      else if (horizontal > vertical * 1.25) {
+        start.axis = 'horizontal';
+        start.direction = dx < 0 ? 'next' : 'prev';
+        const host = paperTurnHostRef.current;
+        const viewport = pagedViewportRef.current;
+        const adjacentPageExists = start.direction === 'next' ? pageIndex < totalPages - 1 : pageIndex > 0;
+        if (host && viewport && adjacentPageExists && !pdfScanPages && !isTwoColumnSpread && !isViewportResizing &&
+          (settings.pageFlipStyle ?? 'curl') === 'curl' &&
+          (document.documentElement.hasAttribute('data-ios') || window.matchMedia('(pointer: coarse)').matches) &&
+          !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          start.paper = beginMobilePaperDrag(host, viewport, start.direction, start.y, pageStepPx);
+        }
+      }
+    }
+    start.paper?.move((start.direction === 'next' ? -dx : dx) / viewportMetrics.width);
+  };
+
   const handleTouchEnd = (e: React.TouchEvent) => {
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (!start || e.touches.length > 0 || activePanel !== 'none') return;
-    const dx = e.changedTouches[0].clientX - start.x;
-    const dy = e.changedTouches[0].clientY - start.y;
+    if (!start) return;
+    const touch = Array.from(e.changedTouches).find(touch => touch.identifier === start.id);
+    if (!touch || e.touches.length > 0 || activePanel !== 'none') {
+      start.paper?.release(false);
+      return;
+    }
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
     const container = scrollContainerRef.current;
 
-    if (Math.abs(dy) > Math.abs(dx) * 1.6) {
+    if (start.axis !== 'horizontal' && Math.abs(dy) > Math.abs(dx) * 1.6) {
       if (!isPaginatedMode && activePanel === 'none' && Math.abs(dy) > 56) {
         const goingBack = dy > 0;
         const targetChapter = chapterIndex + (goingBack ? -1 : 1);
@@ -1625,12 +1682,19 @@ export function ReaderView({
       }
     }
 
-    if (isPaginatedMode && Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-      const selection = window.getSelection();
-      if (selection && !selection.isCollapsed) return;
+    const dir = dx < 0 ? 'next' : 'prev';
+    const fastFlick = Math.abs(dx) >= 24 && Math.abs(dx) / Math.max(1, performance.now() - start.time) > 0.5;
+    const commit = isPaginatedMode && start.axis !== 'vertical' && (!start.direction || start.direction === dir) &&
+      (Math.abs(dx) > 36 || fastFlick) && Math.abs(dx) > Math.abs(dy) * 1.25 &&
+      (window.getSelection()?.isCollapsed ?? true);
+    start.paper?.move(Math.abs(dx) / viewportMetrics.width * (start.direction === dir ? 1 : 0));
+    const useDrag = start.paper?.release(commit) ?? false;
+    if (commit || start.axis === 'horizontal') {
       swipeClickUntil.current = performance.now() + 300;
-      if (dx < 0) nextPageOrChapter(start.y);
-      else prevPageOrChapter(start.y);
+    }
+    if (commit) {
+      if (dir === 'next') nextPageOrChapter(start.y, useDrag);
+      else prevPageOrChapter(start.y, useDrag);
     }
   };
 
@@ -2087,7 +2151,7 @@ export function ReaderView({
           onScroll={handleScrollContainerScroll}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
-          onTouchCancel={() => { touchStartRef.current = null; }}
+          onTouchCancel={cancelTouch}
           className={`plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)] ${
             hasMiniPlayer
               ? 'pb-4 sm:pb-6'
@@ -2182,8 +2246,9 @@ export function ReaderView({
           className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pan-y_pinch-zoom] ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
           onWheel={handlePaginatedWheel}
           onTouchStart={handleTouchStart}
+          onTouchMove={handlePagedTouchMove}
           onTouchEnd={handleTouchEnd}
-          onTouchCancel={() => { touchStartRef.current = null; }}
+          onTouchCancel={cancelTouch}
           onClickCapture={(event) => {
             if (!event.detail || performance.now() >= swipeClickUntil.current) return;
             swipeClickUntil.current = 0;

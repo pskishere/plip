@@ -45,9 +45,30 @@ targets:
       path: plip_iOS/Info.plist
       properties:
         CFBundleDisplayName: Plip
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Books and Documents
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.idpf.epub-container
+              - com.adobe.pdf
+              - public.plain-text
+              - public.rtf
+              - com.pskishere.plip.cbz
+              - com.pskishere.plip.cbr
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.pskishere.plip.cbz
+            UTTypeConformsTo: [public.archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [cbz]
+          - UTTypeIdentifier: com.pskishere.plip.cbr
+            UTTypeConformsTo: [public.archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [cbr]
         CFBundleURLTypes:
           - CFBundleURLSchemes: [com.googleusercontent.apps.603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9]
         LSRequiresIPhoneOS: true
+        LSSupportsOpeningDocumentsInPlace: false
         NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
         UIBackgroundModes: [audio]
         UILaunchStoryboardName: LaunchScreen
@@ -77,6 +98,7 @@ targets:
     settings:
       base:
         ENABLE_BITCODE: false
+        SWIFT_VERSION: "5.0"
         ARCHS: [arm64]
         VALID_ARCHS: arm64
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)

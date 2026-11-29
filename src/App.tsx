@@ -53,10 +53,13 @@ import {
   updateBookMeta,
 } from './lib/storage/db';
 import {
+  finishIosImportInbox,
   isTauriApp,
   nativeBookSources,
   pickNativeBookSources,
+  readIosImportInbox,
   saveNativeTextFile,
+  subscribeIosImportInbox,
   subscribeNativeDragDrop,
   syncNativeLanguage,
   type NativeBookSource,
@@ -228,6 +231,8 @@ export function App() {
 
   const [importing, setImporting] = useState(false);
   const importBusy = useRef(false);
+  const iosImportDrain = useRef({ active: false, requested: false, processed: new Set<string>() });
+  const [iosImportRevision, setIosImportRevision] = useState(0);
   const [importReport, setImportReport] = useState<{ imported: number; failures: ImportFailure[] } | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -618,6 +623,69 @@ export function App() {
     },
     [importSupport, refreshLibrary, showToast]
   );
+
+  const drainIosImport = useEffectEvent(async () => {
+    const drain = iosImportDrain.current;
+    if (drain.active) {
+      drain.requested = true;
+      return;
+    }
+    if (importBusy.current || importReport) return;
+    drain.active = true;
+    try {
+      const files = await readIosImportInbox();
+      // A file picker can finish while the inbox is being read.
+      if (importBusy.current || !files.length) return;
+      const pending = files.filter(file => !drain.processed.has(file.id));
+      if (pending.length) {
+        await handleImportFiles(pending);
+        pending.forEach(file => drain.processed.add(file.id));
+      }
+      await finishIosImportInbox(files.map(file => file.id));
+      files.forEach(file => drain.processed.delete(file.id));
+    } catch (error) {
+      showToast(localizeNativeError(error));
+    } finally {
+      drain.active = false;
+      if (drain.requested) {
+        drain.requested = false;
+        setIosImportRevision(revision => revision + 1);
+      }
+    }
+  });
+
+  useEffect(() => {
+    if (nativeIosBack && !importing && !importReport) void drainIosImport();
+  }, [nativeIosBack, importing, importReport, iosImportRevision]);
+
+  useEffect(() => {
+    if (!nativeIosBack) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const reloadInbox = () => setIosImportRevision(revision => revision + 1);
+    const reloadWhenVisible = () => {
+      if (document.visibilityState === 'visible') reloadInbox();
+    };
+    void subscribeIosImportInbox(failed => {
+      if (disposed) return;
+      if (failed) showToast(translate("无法读取所选文件。"));
+      else reloadInbox();
+    }).then(cleanup => {
+      if (disposed) cleanup();
+      else {
+        unlisten = cleanup;
+        reloadInbox();
+      }
+    }).catch(() => { /* The inbox is also checked on launch and when returning to the app. */ });
+    window.addEventListener('focus', reloadInbox);
+    document.addEventListener('visibilitychange', reloadWhenVisible);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener('focus', reloadInbox);
+      document.removeEventListener('visibilitychange', reloadWhenVisible);
+    };
+  }, [nativeIosBack, showToast]);
 
   const importZlibBook = async (book: ZlibBook, loadFile: () => Promise<File>) => {
     const source = editionId(book);

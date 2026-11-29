@@ -106,10 +106,10 @@ export function paperContentBounds(viewport: HTMLElement) {
   } : null;
 }
 
-function pageFace(viewport: HTMLElement, side: Side, copyImagesDirectly = false) {
+function pageFace(viewport: HTMLElement, side: Side, copyImagesDirectly = false, offset = 0) {
   const face = layer('plip-paper-face');
   const bounds = viewport.getBoundingClientRect();
-  const left = bounds.left + (side === 'right' ? bounds.width / 2 : 0);
+  const left = bounds.left + (side === 'right' ? bounds.width / 2 : 0) + offset;
   const right = left + bounds.width / (side === 'full' ? 1 : 2);
   const page: PageFace = { layout: face, width: right - left, images: [], copyImagesDirectly };
   const intersects = (rect: DOMRect) => rect.right > left && rect.left < right &&
@@ -231,6 +231,8 @@ interface MobileSheet {
   normalX: number;
   normalY: number;
   extent: number;
+  distance: number;
+  preview?: HTMLElement;
 }
 
 const mobileSheets = new WeakMap<HTMLElement, MobileSheet>();
@@ -243,7 +245,7 @@ function mobileFace(sheet: MobileSheet, distance: number) {
   return `translate3d(${-distance}px,0,0) rotate(${-sheet.angle}rad)`;
 }
 
-function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Direction, clientY?: number) {
+function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Direction, clientY?: number, pageStep?: number) {
   const { top, width, height } = viewport.getBoundingClientRect();
   if (!width || !height) return;
   const { layout: face } = pageFace(viewport, 'full', true);
@@ -258,7 +260,7 @@ function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Dir
   const extent = Math.ceil((width * Math.abs(normalX) + height * Math.abs(normalY)) / 2) + 2;
   const halfHeight = Math.ceil((width * Math.abs(normalY) + height * Math.abs(normalX)) / 2) + 2;
   const foldWidth = Math.min(38, Math.max(22, width * 0.085));
-  const sheet = { mask, face, fold, angle, normalX, normalY, extent };
+  const sheet: MobileSheet = { mask, face, fold, angle, normalX, normalY, extent, distance: extent };
 
   // Move a straight crease across the corner. The inverse transform keeps the
   // outgoing text and illustrations stationary without repainting polygon clips.
@@ -276,24 +278,69 @@ function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Dir
     width: `${foldWidth}px`, height: `${2 * halfHeight}px`, transform: crease,
   });
   mask.append(face);
+  if (pageStep !== undefined) {
+    sheet.preview = pageFace(viewport, 'full', true, dir === 'next' ? pageStep : -pageStep).layout;
+    stage.append(sheet.preview);
+  }
   stage.append(mask, fold);
   mobileSheets.set(stage, sheet);
   host.replaceChildren(stage);
+  return stage;
 }
 
-function finishMobilePaperTurn(stage: HTMLElement) {
+function finishMobilePaperTurn(stage: HTMLElement, complete = true) {
   const sheet = mobileSheets.get(stage);
   if (!sheet) return;
-  const { mask, face, fold, extent } = sheet;
-  const distances = [extent, -extent];
-  const timing: KeyframeAnimationOptions = { duration: 230, easing: 'cubic-bezier(.23,.68,.3,1)', fill: 'both' };
+  const { mask, face, fold, extent, distance, preview } = sheet;
+  if (complete) preview?.remove();
+  const end = complete ? -extent : extent;
+  const distances = [distance, end];
+  const remaining = Math.abs(distance - end) / (2 * extent);
+  const duration = complete ? 110 + remaining * 120 : 90 + remaining * 90;
+  const timing: KeyframeAnimationOptions = { duration, easing: 'cubic-bezier(.23,.68,.3,1)', fill: 'both' };
   const crease = distances.map(distance => ({ transform: mobileCrease(sheet, distance) }));
   const sweep = mask.animate(crease, timing);
   face.animate(distances.map(distance => ({ transform: mobileFace(sheet, distance) })), timing);
   fold.animate(crease, timing);
-  fold.animate([{ opacity: 0 }, { opacity: 0.95, offset: 0.22 }, { opacity: 0.55, offset: 0.76 }, { opacity: 0 }],
-    { duration: timing.duration });
+  const opacity = Number(fold.style.opacity);
+  fold.animate(complete && distance === extent
+    ? [{ opacity: 0 }, { opacity: 0.8, offset: 0.24 }, { opacity: 0.45, offset: 0.76 }, { opacity: 0 }]
+    : [{ opacity }, { opacity: 0 }], timing);
   void sweep.finished.then(() => stage.remove(), () => stage.remove());
+}
+
+export function beginMobilePaperDrag(
+  host: HTMLElement, viewport: HTMLElement, dir: Direction, clientY: number, pageStep: number,
+) {
+  if (host.firstElementChild) return;
+  const stage = beginMobilePaperTurn(host, viewport, dir, clientY, pageStep);
+  if (!stage) return;
+  const sheet = mobileSheets.get(stage)!;
+  let frame = 0;
+  let pending = 0;
+  const paint = () => {
+    frame = 0;
+    const { mask, face, fold, extent } = sheet;
+    // Keep a little paper visible until release, even on long drags.
+    const progress = Math.min(0.9, Math.max(0, pending));
+    sheet.distance = extent * (1 - 2 * progress);
+    mask.style.transform = fold.style.transform = mobileCrease(sheet, sheet.distance);
+    face.style.transform = mobileFace(sheet, sheet.distance);
+    fold.style.opacity = String(Math.min(progress * 6, 0.78));
+  };
+  return {
+    move(progress: number) {
+      pending = progress;
+      if (!frame) frame = requestAnimationFrame(paint);
+    },
+    release(complete: boolean) {
+      cancelAnimationFrame(frame);
+      if (!stage.isConnected) return false;
+      paint();
+      if (!complete) finishMobilePaperTurn(stage, false);
+      return complete;
+    },
+  };
 }
 
 export function beginPaperTurn(
