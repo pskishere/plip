@@ -1,43 +1,26 @@
-use serde::Serialize;
+use crate::chatgpt::{self, ChatGptState, ResponseEvent};
+use crate::oauth_common::{self, AccountStatus, PollSleepOutcome};
+use reqwest::{Client, Response, Url};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{env, fs, io::Write, path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
-use tauri::{ipc::Channel, AppHandle, Manager, State};
-use tauri_plugin_opener::OpenerExt;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{oneshot, Mutex as AsyncMutex},
-    time::timeout,
-};
+use std::{collections::HashSet, sync::Mutex, time::Duration};
+use tauri::{ipc::Channel, AppHandle, State};
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
-const UNAVAILABLE: &str = "mistralCliUnavailable";
-const MISSING: &str = "mistralCliMissing";
-const RECONNECT: &str = "mistralCliReconnect";
-const BUSY: &str = "mistralCliBusy";
-const CANCELLED: &str = "mistralCliCancelled";
-const AUTH_DEADLINE: Duration = Duration::from_secs(300);
-const RPC_DEADLINE: Duration = Duration::from_secs(20);
-const MAX_OUTPUT: usize = 1024 * 1024;
-const CLIENT_KEY_NAME: &str = "PLIP_MISTRAL_VIBE_API_KEY";
-const READING_SYSTEM_PROMPT: &str =
-    "You are Plip's reading assistant. Follow the task and output requirements in the request.";
-const VIBE_PROFILE: &str = r#"
-enable_telemetry = false
-enable_auto_approve = false
-experimental_enable_remote_plugins = false
-experimental_enable_registry_skills = false
-enabled_skills = ["re:^$"]
+type MistralErr = &'static str;
 
-[session_logging]
-enabled = false
-generate_titles = false
+const UNAVAILABLE: MistralErr = "mistralCliUnavailable";
+const RECONNECT: MistralErr = "mistralCliReconnect";
+const CANCELLED: MistralErr = "mistralCliCancelled";
+const BUSY: MistralErr = "mistralCliBusy";
+const LIMIT: MistralErr = "mistralCliLimit";
 
-[[providers]]
-name = "mistral"
-api_base = "https://api.mistral.ai/v1"
-api_key_env_var = "PLIP_MISTRAL_VIBE_API_KEY"
-backend = "mistral"
-"#;
+const CONSOLE_HOST: &str = "console.mistral.ai";
+const CONSOLE_API_BASE: &str = "https://console.mistral.ai/api";
+const API_BASE: &str = "https://api.mistral.ai/v1";
+const DEFAULT_MODELS: &[&str] = &["mistral-large-4-0", "mistral-vibe-cli-latest"];
+const KEYRING_SUFFIX: &str = "mistral";
+const KEYRING_ACCOUNT: &str = "oauth-account";
 
 #[derive(Default)]
 pub struct MistralCliState {
@@ -45,208 +28,208 @@ pub struct MistralCliState {
     login: Mutex<Option<oneshot::Sender<()>>>,
 }
 
-#[derive(Serialize)]
-pub struct AccountStatus {
-    connected: bool,
+#[derive(Clone, Serialize, Deserialize)]
+struct Credentials {
+    api_key: String,
     email: Option<String>,
 }
 
-fn profile(app: &AppHandle) -> Result<PathBuf, &'static str> {
-    let path = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|_| UNAVAILABLE)?
-        .join("mistral-vibe");
-    fs::create_dir_all(&path).map_err(|_| UNAVAILABLE)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(|_| UNAVAILABLE)?;
-    }
-    let config = path.join("config.toml");
-    if !config.is_file() {
-        let mut file = tempfile::NamedTempFile::new_in(&path).map_err(|_| UNAVAILABLE)?;
-        file.write_all(VIBE_PROFILE.as_bytes())
-            .map_err(|_| UNAVAILABLE)?;
-        match file.persist_noclobber(config) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(UNAVAILABLE),
-        }
-    }
-    Ok(path)
+#[derive(Deserialize)]
+struct CreateProcessPayload {
+    process_id: String,
+    sign_in_url: String,
+    poll_url: String,
 }
 
-fn command(app: &AppHandle, executable: &str) -> Result<Command, &'static str> {
-    let mut directories = Vec::new();
-    if let Ok(resources) = app.path().resource_dir() {
-        directories.push(resources.join("bin"));
-    }
-    if let Ok(home) = app.path().home_dir() {
-        directories.push(home.join(".local/bin"));
-    }
-    directories.extend(
-        env::var_os("PATH")
-            .into_iter()
-            .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
-            .filter(|path| path.is_absolute()),
-    );
-    #[cfg(unix)]
-    directories.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
-    let binary = directories
-        .iter()
-        .map(|dir| dir.join(format!("{executable}{}", env::consts::EXE_SUFFIX)))
-        .find(|path| path.is_file())
-        .ok_or(MISSING)?;
-    let profile = profile(app)?;
-    let mut command = Command::new(binary);
-    for (key, _) in env::vars_os() {
-        let upper = key.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("VIBE_")
-            || upper.starts_with("MISTRAL_")
-            || upper.starts_with("PYTHON")
-            || upper == CLIENT_KEY_NAME
-            || upper == "OPENAI_API_KEY"
-        {
-            command.env_remove(key);
-        }
-    }
-    command
-        .env("VIBE_HOME", &profile)
-        // Vibe's keyring is shared across profiles. Use its owner-only .env fallback here.
-        .env("VIBE_TEST_DISABLE_KEYRING", "1")
-        .current_dir(profile)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    Ok(command)
+#[derive(Deserialize)]
+struct PollPayload {
+    status: String,
+    exchange_token: Option<String>,
 }
 
-struct Acp {
-    _child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    next_id: u64,
+#[derive(Deserialize)]
+struct ExchangePayload {
+    api_key: Option<String>,
 }
 
-impl Acp {
-    async fn start(app: &AppHandle) -> Result<Self, &'static str> {
-        let mut child = command(app, "vibe-acp")?.spawn().map_err(|_| UNAVAILABLE)?;
-        let input = child.stdin.take().ok_or(UNAVAILABLE)?;
-        let output = BufReader::new(child.stdout.take().ok_or(UNAVAILABLE)?);
-        let mut acp = Self {
-            _child: child,
-            input,
-            output,
-            next_id: 0,
-        };
-        let initialized = acp
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": 1,
-                    "clientCapabilities": { "_meta": { "browser-auth-delegated": true } },
-                    "clientInfo": { "name": "Plip", "version": env!("CARGO_PKG_VERSION") }
-                }),
-                RPC_DEADLINE,
-            )
-            .await?;
-        if initialized["protocolVersion"].as_u64() != Some(1)
-            || initialized["agentInfo"]["name"].as_str() != Some("@mistralai/mistral-vibe")
-        {
-            return Err(UNAVAILABLE);
-        }
-        Ok(acp)
+fn status_from(creds: Option<&Credentials>) -> AccountStatus {
+    match creds {
+        Some(creds) if !creds.api_key.is_empty() => AccountStatus {
+            connected: true,
+            email: creds.email.clone(),
+        },
+        _ => AccountStatus::disconnected(),
     }
+}
 
-    async fn request(
-        &mut self,
-        method: &str,
-        params: Value,
-        deadline: Duration,
-    ) -> Result<Value, &'static str> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        timeout(deadline, async {
-            self.input
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .map_err(|_| UNAVAILABLE)?;
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                (&mut self.output)
-                    .take(MAX_OUTPUT as u64)
-                    .read_until(b'\n', &mut line)
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
-                if !line.ends_with(b"\n") || line.len() >= MAX_OUTPUT {
-                    return Err(UNAVAILABLE);
-                }
-                let message: Value = serde_json::from_slice(&line).map_err(|_| UNAVAILABLE)?;
-                if message["id"].as_u64() == Some(id) {
-                    return message.get("result").cloned().ok_or(UNAVAILABLE);
-                }
-            }
-        })
+fn validate_sign_in_url(raw: &str) -> Result<Url, MistralErr> {
+    oauth_common::validate_https_url(raw, &[CONSOLE_HOST], UNAVAILABLE)
+}
+
+fn validate_poll_url(raw: &str) -> Result<Url, MistralErr> {
+    let url = oauth_common::validate_https_url(raw, &[CONSOLE_HOST], UNAVAILABLE)?;
+    if !url.path().starts_with("/api/") || url.path().contains("..") {
+        return Err(UNAVAILABLE);
+    }
+    Ok(url)
+}
+
+fn valid_process_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+enum PollResult {
+    Pending,
+    Completed(String),
+}
+
+async fn poll_once(http: &Client, poll_url: &Url) -> Result<PollResult, MistralErr> {
+    let response = http
+        .get(poll_url.clone())
+        .header("Accept", "application/json")
+        .send()
         .await
-        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)?;
+    if response.status().as_u16() == 410 {
+        return Err(CANCELLED);
     }
+    if !response.status().is_success() {
+        return Err(UNAVAILABLE);
+    }
+    let payload: PollPayload = response.json().await.map_err(|_| UNAVAILABLE)?;
+    match payload.status.as_str() {
+        "pending" => Ok(PollResult::Pending),
+        "completed" => {
+            let token = payload
+                .exchange_token
+                .filter(|v| !v.is_empty())
+                .ok_or(UNAVAILABLE)?;
+            Ok(PollResult::Completed(token))
+        }
+        "expired" | "denied" => Err(CANCELLED),
+        _ => Err(UNAVAILABLE),
+    }
+}
 
-    async fn account_status(&mut self, app: &AppHandle) -> Result<AccountStatus, &'static str> {
-        let status = self
-            .request("_auth/status", json!({}), RPC_DEADLINE)
-            .await?;
-        let connected = status["authenticated"].as_bool().ok_or(UNAVAILABLE)?
-            && profile(app)?.join(".env").is_file();
-        Ok(AccountStatus {
-            connected,
-            email: None,
-        })
+async fn exchange_for_api_key(
+    http: &Client,
+    process_id: &str,
+    exchange_token: &str,
+    code_verifier: &str,
+) -> Result<Credentials, MistralErr> {
+    let response = http
+        .post(format!("{CONSOLE_API_BASE}/vibe/sign-in/{process_id}/exchange"))
+        .json(&json!({
+            "exchange_token": exchange_token,
+            "code_verifier": code_verifier,
+        }))
+        .send()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if !response.status().is_success() {
+        return Err(UNAVAILABLE);
     }
+    let payload: ExchangePayload = response.json().await.map_err(|_| UNAVAILABLE)?;
+    let api_key = payload
+        .api_key
+        .filter(|v| !v.trim().is_empty())
+        .ok_or(UNAVAILABLE)?;
+    Ok(Credentials {
+        api_key,
+        email: None,
+    })
+}
 
-    async fn connect(
-        &mut self,
-        app: &AppHandle,
-        events: &Channel<String>,
-    ) -> Result<(), &'static str> {
-        let start = self
-            .request("authenticate", json!({
-                "methodId": "browser-auth-delegated", "action": "start", "signInTarget": "mistral"
-            }), RPC_DEADLINE)
-            .await?;
-        let attempt = &start["_meta"]["browser-auth-delegated"];
-        let id = attempt["attemptId"].as_str().ok_or(UNAVAILABLE)?;
-        let link = attempt["signInUrl"].as_str().ok_or(UNAVAILABLE)?;
-        let url = reqwest::Url::parse(link).map_err(|_| UNAVAILABLE)?;
-        if url.scheme() != "https"
-            || url.host_str() != Some("console.mistral.ai")
-            || url.port().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(UNAVAILABLE);
-        }
-        let opened = app.opener().open_url(url.as_str(), None::<&str>).is_ok();
-        if events.send(url.to_string()).is_err() && !opened {
-            return Err(UNAVAILABLE);
-        }
-        let end = self
-            .request(
-                "authenticate",
-                json!({
-                    "methodId": "browser-auth-delegated", "action": "complete", "attemptId": id
-                }),
-                AUTH_DEADLINE,
-            )
-            .await?;
-        if end["_meta"]["browser-auth-delegated"]["persistResult"].as_str() != Some("completed") {
-            return Err(UNAVAILABLE);
-        }
-        Ok(())
+async fn sign_in(app: &AppHandle, events: &Channel<String>) -> Result<Credentials, MistralErr> {
+    let http = oauth_common::http_client(30, UNAVAILABLE)?;
+    let (verifier, challenge) = oauth_common::pkce_pair(32, UNAVAILABLE)?;
+    let response = http
+        .post(format!("{CONSOLE_API_BASE}/vibe/sign-in"))
+        .json(&json!({
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }))
+        .send()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if !response.status().is_success() {
+        return Err(UNAVAILABLE);
     }
+    let process: CreateProcessPayload = response.json().await.map_err(|_| UNAVAILABLE)?;
+    if !valid_process_id(&process.process_id) {
+        return Err(UNAVAILABLE);
+    }
+    let sign_in_url = validate_sign_in_url(&process.sign_in_url)?;
+    let poll_url = validate_poll_url(&process.poll_url)?;
+    let _ = events.send(sign_in_url.as_str().to_owned());
+
+    let mut browser = oauth_common::open_auth_browser(app, &sign_in_url, BUSY, UNAVAILABLE)?;
+    let deadline = oauth_common::now_secs().saturating_add(300);
+    let mut consecutive_failures = 0_u8;
+
+    while oauth_common::now_secs() < deadline {
+        match oauth_common::sleep_for_poll(&mut browser, Duration::from_secs(3)).await {
+            PollSleepOutcome::Elapsed => match poll_once(&http, &poll_url).await {
+                Ok(PollResult::Completed(token)) => {
+                    drop(browser);
+                    return exchange_for_api_key(&http, &process.process_id, &token, &verifier)
+                        .await;
+                }
+                Ok(PollResult::Pending) => consecutive_failures = 0,
+                Err(CANCELLED) => return Err(CANCELLED),
+                Err(err) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 3 {
+                        return Err(err);
+                    }
+                }
+            },
+            PollSleepOutcome::BrowserDismissed => {
+                if let Ok(PollResult::Completed(token)) = poll_once(&http, &poll_url).await {
+                    drop(browser);
+                    return exchange_for_api_key(&http, &process.process_id, &token, &verifier)
+                        .await;
+                }
+                return Err(CANCELLED);
+            }
+            PollSleepOutcome::BrowserUnavailable => return Err(UNAVAILABLE),
+        }
+    }
+    Err(CANCELLED)
+}
+
+async fn resolve_api_key(
+    app: &AppHandle,
+    state: &MistralCliState,
+) -> Result<String, MistralErr> {
+    let _guard = state.account.lock().await;
+    let entry = oauth_common::keyring_entry(app, KEYRING_SUFFIX, KEYRING_ACCOUNT)?;
+    let creds: Credentials = oauth_common::load_secret(&entry)?.ok_or(RECONNECT)?;
+    if creds.api_key.is_empty() {
+        return Err(RECONNECT);
+    }
+    Ok(creds.api_key)
+}
+
+fn verify_api_response(response: Response) -> Result<Response, MistralErr> {
+    match response.status().as_u16() {
+        200..=299 => Ok(response),
+        401 | 403 => Err(RECONNECT),
+        429 => Err(LIMIT),
+        _ => Err(UNAVAILABLE),
+    }
+}
+
+fn is_chat_model(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    oauth_common::valid_model_id(id)
+        && !["embed", "moderation", "ocr", "voxtral"]
+            .iter()
+            .any(|blocked| lower.contains(blocked))
 }
 
 #[tauri::command]
@@ -255,123 +238,152 @@ pub async fn mistral_cli_account(
     events: Channel<String>,
     app: AppHandle,
     state: State<'_, MistralCliState>,
-) -> Result<AccountStatus, &'static str> {
+) -> Result<AccountStatus, MistralErr> {
+    if action == "cancel" {
+        if let Some(cancel) = state.login.lock().map_err(|_| UNAVAILABLE)?.take() {
+            let _ = cancel.send(());
+        }
+        let entry = oauth_common::keyring_entry(&app, KEYRING_SUFFIX, KEYRING_ACCOUNT)?;
+        let stored: Option<Credentials> = oauth_common::load_secret(&entry)?;
+        return Ok(status_from(stored.as_ref()));
+    }
+    let _guard = if action == "status" {
+        state.account.lock().await
+    } else {
+        state.account.try_lock().map_err(|_| BUSY)?
+    };
+    let entry = oauth_common::keyring_entry(&app, KEYRING_SUFFIX, KEYRING_ACCOUNT)?;
     match action.as_str() {
-        "status" => Acp::start(&app).await?.account_status(&app).await,
+        "status" => {
+            let stored: Option<Credentials> = oauth_common::load_secret(&entry)?;
+            Ok(status_from(stored.as_ref()))
+        }
         "connect" => {
-            let _guard = state.account.try_lock().map_err(|_| BUSY)?;
             let (cancel, cancelled) = oneshot::channel();
             *state.login.lock().map_err(|_| UNAVAILABLE)? = Some(cancel);
             let result = tokio::select! {
+                biased;
                 _ = cancelled => Err(CANCELLED),
-                result = async {
-                    let mut acp = Acp::start(&app).await?;
-                    acp.connect(&app, &events).await?;
-                    let status = acp.account_status(&app).await?;
-                    if !status.connected { return Err(RECONNECT); }
-                    Ok(status)
-                } => result,
+                res = sign_in(&app, &events) => res,
             };
             state.login.lock().map_err(|_| UNAVAILABLE)?.take();
-            result
-        }
-        "cancel" => {
-            if let Some(cancel) = state.login.lock().map_err(|_| UNAVAILABLE)?.take() {
-                let _ = cancel.send(());
-            }
-            Ok(AccountStatus {
-                connected: false,
-                email: None,
-            })
+            let creds = result?;
+            oauth_common::save_secret(&entry, &creds)?;
+            Ok(status_from(Some(&creds)))
         }
         "disconnect" => {
-            let _guard = state.account.try_lock().map_err(|_| BUSY)?;
-            match fs::remove_file(profile(&app)?.join(".env")) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(UNAVAILABLE),
-            }
-            Ok(AccountStatus {
-                connected: false,
-                email: None,
-            })
+            oauth_common::delete_secret(&entry)?;
+            Ok(AccountStatus::disconnected())
         }
         _ => Err(UNAVAILABLE),
     }
 }
 
 #[tauri::command]
-pub async fn mistral_cli_complete(
-    prompt: String,
-    model: String,
+pub async fn mistral_cli_models(
     app: AppHandle,
-) -> Result<String, &'static str> {
-    if prompt.trim().is_empty()
-        || prompt.len() > MAX_OUTPUT
-        || model.starts_with('-')
-        || model.len() > 100
-        || !model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
-    {
-        return Err(UNAVAILABLE);
-    }
-    if !Acp::start(&app)
-        .await?
-        .account_status(&app)
-        .await?
-        .connected
-    {
-        return Err(RECONNECT);
-    }
-    let mut system_prompt = tempfile::NamedTempFile::new().map_err(|_| UNAVAILABLE)?;
-    system_prompt
-        .write_all(READING_SYSTEM_PROMPT.as_bytes())
-        .map_err(|_| UNAVAILABLE)?;
-    let mut command = command(&app, "vibe")?;
-    command.args([
-        "--prompt",
-        "--output",
-        "text",
-        "--max-turns",
-        "1",
-        "--time-limit",
-        "150",
-        "--enabled-tools",
-        "re:^$",
-        "--disabled-tools",
-        "re:.*",
-    ]);
-    command
-        .arg("--system-prompt-file")
-        .arg(system_prompt.path());
-    if !model.is_empty() && model != "auto" {
-        command.args(["--model", model.as_str()]);
-    }
-    let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
-    let mut input = child.stdin.take().ok_or(UNAVAILABLE)?;
-    let output = child.stdout.take().ok_or(UNAVAILABLE)?;
-    timeout(Duration::from_secs(180), async {
-        input
-            .write_all(prompt.as_bytes())
+    state: State<'_, MistralCliState>,
+) -> Result<Vec<String>, MistralErr> {
+    let api_key = resolve_api_key(&app, &state).await?;
+    let http = oauth_common::http_client(30, UNAVAILABLE)?;
+    let response = verify_api_response(
+        http.get(format!("{API_BASE}/models"))
+            .header("Accept", "application/json")
+            .bearer_auth(&api_key)
+            .send()
             .await
-            .map_err(|_| UNAVAILABLE)?;
-        drop(input);
-        let mut bytes = Vec::new();
-        output
-            .take(MAX_OUTPUT as u64)
-            .read_to_end(&mut bytes)
+            .map_err(|_| UNAVAILABLE)?,
+    )?;
+    let payload: Value = response.json().await.map_err(|_| UNAVAILABLE)?;
+    let mut seen = HashSet::new();
+    let mut remote = Vec::new();
+    for id in payload["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["id"].as_str())
+        .filter(|id| is_chat_model(id))
+    {
+        if seen.insert(id.to_owned()) {
+            remote.push(id.to_owned());
+        }
+    }
+    let mut prioritized = Vec::new();
+    for preferred in DEFAULT_MODELS {
+        if let Some(pos) = remote.iter().position(|id| id == preferred) {
+            prioritized.push(remote.remove(pos));
+        }
+    }
+    prioritized.extend(remote);
+    if prioritized.is_empty() {
+        prioritized.extend(DEFAULT_MODELS.iter().map(|m| (*m).to_owned()));
+    }
+    Ok(prioritized)
+}
+
+#[tauri::command]
+pub async fn mistral_cli_response(
+    app: AppHandle,
+    state: State<'_, MistralCliState>,
+    streams: State<'_, ChatGptState>,
+    request_id: String,
+    mut body: Value,
+    events: Channel<ResponseEvent>,
+) -> Result<(), MistralErr> {
+    let requested = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let model = if !requested.is_empty()
+        && !requested.eq_ignore_ascii_case("auto")
+        && oauth_common::valid_model_id(requested)
+    {
+        requested.to_owned()
+    } else {
+        mistral_cli_models(app.clone(), state.clone())
             .await
-            .map_err(|_| UNAVAILABLE)?;
-        if bytes.len() >= MAX_OUTPUT || !child.wait().await.map_err(|_| UNAVAILABLE)?.success() {
-            return Err(UNAVAILABLE);
-        }
-        let reply = std::str::from_utf8(&bytes).map_err(|_| UNAVAILABLE)?.trim();
-        if reply.is_empty() {
-            return Err(UNAVAILABLE);
-        }
-        Ok(reply.to_owned())
+            .ok()
+            .and_then(|list| list.into_iter().next())
+            .unwrap_or_else(|| DEFAULT_MODELS[0].to_owned())
+    };
+    let params = body.as_object_mut().ok_or(UNAVAILABLE)?;
+    params.insert("model".into(), Value::String(model));
+    params.insert("stream".into(), Value::Bool(true));
+
+    chatgpt::relay_response(&streams, request_id, events, async {
+        let api_key = resolve_api_key(&app, &state).await?;
+        let http = oauth_common::http_client(180, UNAVAILABLE)?;
+        verify_api_response(
+            http.post(format!("{API_BASE}/chat/completions"))
+                .header("Accept", "text/event-stream")
+                .bearer_auth(&api_key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| UNAVAILABLE)?,
+        )
     })
     .await
-    .map_err(|_| UNAVAILABLE)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_mistral_urls_and_models() {
+        assert!(
+            validate_sign_in_url("https://console.mistral.ai/codestral/cli/authenticate?process_id=123")
+                .is_ok()
+        );
+        assert!(
+            validate_poll_url("https://console.mistral.ai/api/vibe/sign-in/poll/token").is_ok()
+        );
+        assert!(validate_poll_url("https://console.mistral.ai/other/path").is_err());
+        assert!(validate_poll_url("https://evil.example/api/vibe/sign-in/poll/token").is_err());
+        assert!(is_chat_model("mistral-large-4-0"));
+        assert!(!is_chat_model("mistral-embed"));
+        assert!(!is_chat_model("mistral-ocr-latest"));
+    }
 }

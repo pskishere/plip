@@ -11,10 +11,10 @@ export function useListTransition<Element extends HTMLElement>(changeKey: string
     const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
     if (!list || !list.animate || preference.matches) return;
 
-    // Animate the updated collection in place so scroll and selection stay intact.
+    // Fade the updated collection in place so scroll and selection stay intact (no jumping).
     const animation = list.animate(
-      [{ opacity: 0.72, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
-      { duration: 180, easing: 'cubic-bezier(0.22, 0.72, 0.28, 1)' },
+      [{ opacity: 0.76 }, { opacity: 1 }],
+      { duration: 150, easing: 'ease-out' },
     );
     const onPreferenceChange = (event: MediaQueryListEvent) => {
       if (event.matches) animation.cancel();

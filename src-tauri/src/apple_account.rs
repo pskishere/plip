@@ -20,10 +20,10 @@ pub struct AppleAccountStatus {
     target_os = "ios",
     target_os = "android",
 ))]
-mod local;
+pub(crate) mod local;
 
 #[cfg(target_os = "android")]
-mod android_google;
+pub(crate) mod android_google;
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) mod desktop;
@@ -35,10 +35,10 @@ pub(crate) mod desktop;
     target_os = "ios",
     target_os = "android",
 ))]
-mod hosted;
+pub(crate) mod hosted;
 
 #[cfg(target_os = "ios")]
-mod ios_google;
+pub(crate) mod ios_google;
 
 #[cfg(any(
     all(target_os = "ios", not(target_abi = "sim")),

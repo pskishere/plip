@@ -46,7 +46,47 @@ a:focus-visible, summary:focus-visible {
   text-decoration: none;
 }
 
+/* Navigation: quiet text links (matches the original minimal masthead look). */
+.masthead nav { gap: 1.1rem; }
+.masthead nav a {
+  padding-block: .4rem;
+  color: var(--muted);
+  font-size: .9rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color .15s ease;
+}
+.masthead nav a:hover { color: var(--accent); }
+.masthead nav .web-reader-link { color: var(--accent); }
+.masthead nav .web-reader-link:hover { color: var(--accent-hover); }
+.masthead nav span { margin-inline-start: .12rem; }
+
 .masthead nav a:hover, .release-notes summary:hover { color: var(--accent); }
+
+.download-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: .55rem;
+  color: var(--muted);
+  font-size: .9rem;
+}
+
+.pulse-dot {
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: plip-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes plip-pulse {
+  0%, 100% { opacity: .35; scale: .8; }
+  50% { opacity: 1; scale: 1.1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot { animation: none; }
+}
 .masthead nav span { margin-inline-start: .12rem; }
 .masthead nav { gap: 1rem; }
 .masthead nav .web-reader-link { color: var(--accent); }
@@ -179,25 +219,96 @@ a:focus-visible, summary:focus-visible {
 }
 
 .downloads {
-  margin-top: 1.3rem;
+  margin-top: 1.35rem;
   scroll-margin-top: 1rem;
 }
 
-.download-actions, .download-row {
+.download-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .3rem .6rem;
+  gap: .55rem 1rem;
 }
 
-.download-row { column-gap: .9rem; }
-.download-list { display: grid; gap: .4rem; list-style: none; padding: 0; }
+.download-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem;
+  list-style: none;
+  padding: 0;
+}
+
+.download-card {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+  min-height: 2.9rem;
+  padding: .35rem 1rem .35rem .9rem;
+  border: 1px solid #e3e7e9;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 2px #19232e0a;
+  transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+
+.download-card:hover {
+  border-color: #c4d7f2;
+  box-shadow: 0 4px 14px -6px #1b88ee33, 0 1px 3px #19232e0d;
+  transform: translateY(-1px);
+}
+
+.package-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.1rem;
+  color: var(--accent);
+  font-size: .9rem;
+  font-weight: 680;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.package-label { letter-spacing: .01em; }
+
+.package-link:hover { color: var(--accent-hover); }
+.package-link:hover .package-label { text-decoration: underline; text-underline-offset: .22em; }
+
+.download-card .platform-detail {
+  padding-left: .65rem;
+  border-left: 1px solid #e6e9eb;
+  line-height: 1.1;
+}
+
 .quiet, .version, .platform-detail, .release-notes { color: var(--muted); }
-.platform-detail, .version { font-size: .81rem; }
-.version { font-variant-numeric: tabular-nums; }
-.release-notes { margin-top: .55rem; font-size: .85rem; }
-.release-notes summary { width: fit-content; cursor: pointer; }
-.release-notes p { margin-top: .6rem; white-space: pre-line; overflow-wrap: anywhere; }
+.platform-detail, .version { font-size: .8rem; }
+.version {
+  font-variant-numeric: tabular-nums;
+  padding: .22rem .6rem;
+  border-radius: 999px;
+  background: #f1f3f2;
+  font-weight: 600;
+}
+.release-notes { margin-top: .8rem; font-size: .85rem; }
+.release-notes summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--muted);
+  padding: .3rem .7rem;
+  border-radius: 999px;
+  transition: color .15s ease, background-color .15s ease;
+}
+.release-notes summary:hover { color: var(--accent); background: #f1f5fa; }
+.release-notes[open] summary { color: var(--accent); }
+.release-notes p {
+  margin-top: .65rem;
+  padding: .8rem 1rem;
+  border: 1px solid #e6e9eb;
+  border-radius: .8rem;
+  background: #fafbfa;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 
 @media (max-width: 56rem) {
   .overview {

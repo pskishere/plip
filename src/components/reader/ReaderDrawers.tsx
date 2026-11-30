@@ -81,8 +81,8 @@ export function TocDrawer({
       data-motion-state={closing ? 'closing' : 'open'}
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-motion-overlay fixed inset-0 z-40 flex justify-start bg-black/22 backdrop-blur-[2px] p-0 sm:p-3 ${
-        isTauriApp() ? 'sm:pt-9' : ''
+      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-start bg-black/22 backdrop-blur-[2px] ${
+        isTauriApp() ? 'pointer-fine:sm:pt-9' : ''
       }`}
       onClick={onClose}
     >
@@ -107,9 +107,9 @@ export function TocDrawer({
           <button
             onClick={onClose}
             aria-label={translate("关闭")}
-            className="rounded-full p-1.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+            className="flex size-6 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
           >
-            <X className="h-4 w-4" />
+            <X className="size-3.5" />
           </button>
         </div>
 
@@ -283,8 +283,8 @@ export function NotesDrawer({
       data-motion-state={closing ? 'closing' : 'open'}
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-motion-overlay fixed inset-0 z-40 flex justify-end bg-black/22 backdrop-blur-[2px] p-0 sm:p-3 ${
-        isTauriApp() ? 'sm:pt-9' : ''
+      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-end bg-black/22 backdrop-blur-[2px] ${
+        isTauriApp() ? 'pointer-fine:sm:pt-9' : ''
       }`}
       onClick={onClose}
     >
@@ -333,9 +333,9 @@ export function NotesDrawer({
             <button
               onClick={onClose}
               aria-label={translate("关闭")}
-              className="rounded-full p-1.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+              className="flex size-6 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
             >
-              <X className="h-4 w-4" />
+              <X className="size-3.5" />
             </button>
           </div>
         </div>
@@ -710,8 +710,8 @@ export function SearchDrawer({
       data-motion-state={closing ? 'closing' : 'open'}
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-motion-overlay fixed inset-0 z-40 flex justify-end bg-black/22 backdrop-blur-[2px] p-0 sm:p-3 ${
-        isTauriApp() ? 'sm:pt-9' : ''
+      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-end bg-black/22 backdrop-blur-[2px] ${
+        isTauriApp() ? 'pointer-fine:sm:pt-9' : ''
       }`}
       onClick={close}
     >

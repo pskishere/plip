@@ -10,7 +10,7 @@ remote_stage=$(ssh -o BatchMode=yes tx 'mktemp -d /tmp/plip-web-deploy.XXXXXX')
 [[ "$remote_stage" =~ ^/tmp/plip-web-deploy\.[A-Za-z0-9]+$ ]]
 trap 'ssh -o BatchMode=yes tx "sudo -n rm -rf -- $remote_stage" >/dev/null 2>&1 || true' EXIT
 
-COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist server/plip-control.mjs server/plip-web-reader.mjs \
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist server/plip-control.mjs server/plip-claude-linked-billing.mjs server/plip-web-reader.mjs \
   server/plip-site.css server/zlib-api.mjs server/zlib-sessions.mjs shared/zlib-sites.json |
   ssh -o BatchMode=yes tx "tar -xf - -C $remote_stage"
 
@@ -23,8 +23,8 @@ service=/opt/plip-control
 destination="$reader/releases/$build"
 exec 9>/run/lock/plip-web-deploy.lock
 flock -n 9
-files=(plip-control.mjs plip-web-reader.mjs plip-site.css zlib-api.mjs zlib-sessions.mjs zlib-sites.json)
-for name in plip-control.mjs plip-web-reader.mjs zlib-api.mjs zlib-sessions.mjs; do
+files=(plip-control.mjs plip-claude-linked-billing.mjs plip-web-reader.mjs plip-site.css zlib-api.mjs zlib-sessions.mjs zlib-sites.json)
+for name in plip-control.mjs plip-claude-linked-billing.mjs plip-web-reader.mjs zlib-api.mjs zlib-sessions.mjs; do
   node --check "$stage/server/$name"
 done
 test -s "$stage/dist/index.html"

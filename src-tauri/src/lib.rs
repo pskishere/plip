@@ -1,19 +1,13 @@
 mod apple_account;
 mod book_conversion;
-#[cfg(desktop)]
 mod chatgpt;
-#[cfg(desktop)]
 mod claude;
-#[cfg(desktop)]
 mod gemini;
-#[cfg(desktop)]
 mod minimax;
-#[cfg(desktop)]
 mod kimi_cli;
-#[cfg(desktop)]
 mod qwen_cli;
-#[cfg(desktop)]
 mod mistral_cli;
+mod oauth_common;
 mod db;
 #[cfg(all(desktop, not(feature = "app-store")))]
 mod desktop_update;
@@ -61,12 +55,10 @@ struct DesktopUpdateInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
-    #[cfg(desktop)]
-    let builder = builder
+    let builder = tauri::Builder::default()
         .manage(chatgpt::ChatGptState::default())
-        .manage(claude::ClaudeState::default())
         .manage(gemini::GeminiState::default())
+        .manage(claude::ClaudeState::default())
         .manage(kimi_cli::KimiCliState::default())
         .manage(qwen_cli::QwenCliState::default())
         .manage(mistral_cli::MistralCliState::default())
@@ -114,44 +106,28 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             apple_account::apple_account_action,
-            #[cfg(desktop)]
             chatgpt::chatgpt_account,
-            #[cfg(desktop)]
             chatgpt::chatgpt_models,
-            #[cfg(desktop)]
             chatgpt::chatgpt_response,
-            #[cfg(desktop)]
             chatgpt::chatgpt_cancel_response,
-            #[cfg(desktop)]
             claude::claude_account,
-            #[cfg(desktop)]
             claude::claude_models,
-            #[cfg(desktop)]
             claude::claude_chat,
-            #[cfg(desktop)]
             gemini::gemini_configured,
-            #[cfg(desktop)]
             gemini::gemini_account,
-            #[cfg(desktop)]
             gemini::gemini_models,
-            #[cfg(desktop)]
             gemini::gemini_response,
-            #[cfg(desktop)]
             minimax::minimax_account,
-            #[cfg(desktop)]
             minimax::minimax_chat,
-            #[cfg(desktop)]
             kimi_cli::kimi_cli_account,
-            #[cfg(desktop)]
-            kimi_cli::kimi_cli_complete,
-            #[cfg(desktop)]
+            kimi_cli::kimi_cli_models,
+            kimi_cli::kimi_cli_response,
             qwen_cli::qwen_cli_account,
-            #[cfg(desktop)]
-            qwen_cli::qwen_cli_complete,
-            #[cfg(desktop)]
+            qwen_cli::qwen_cli_models,
+            qwen_cli::qwen_cli_response,
             mistral_cli::mistral_cli_account,
-            #[cfg(desktop)]
-            mistral_cli::mistral_cli_complete,
+            mistral_cli::mistral_cli_models,
+            mistral_cli::mistral_cli_response,
             desktop_update_info,
             db::db_save_book_with_chapters,
             db::db_get_all_books,

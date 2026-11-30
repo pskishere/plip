@@ -105,9 +105,9 @@ export function CommandPalette({
           <button
             onClick={() => setQuery('')}
             aria-label={translate("清空输入")}
-            className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="size-3.5" />
           </button>
         )}
         <kbd className="hidden sm:inline-flex items-center rounded-md bg-[var(--plip-surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--plip-ink-muted)]">

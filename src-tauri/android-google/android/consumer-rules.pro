@@ -1,2 +1,3 @@
 -keep class com.pskishere.plip.google.GoogleSignInPlugin { *; }
 -keep class com.pskishere.plip.google.SignInArgs { *; }
+-keep class com.pskishere.plip.google.CloudAuthorizationArgs { *; }

@@ -1,3 +1,7 @@
+#[cfg(target_os = "ios")]
+#[path = "ios_browser.rs"]
+mod ios_browser;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 use reqwest::{Client, Url};
 use ring::signature;
@@ -5,6 +9,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
+#[cfg(not(target_os = "ios"))]
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -296,21 +301,45 @@ async fn handle_callback(
     } else {
         None
     };
-    let (status, body) = if result.is_some() {
-        ("200 OK", "<p>Return to Plip to finish signing in.</p><script>history.replaceState(null,'','/')</script>")
-    } else {
-        (
+    let (status, message) = match &result {
+        Some(Ok(_)) => ("200 OK", "Return to Plip to finish signing in."),
+        Some(Err(_)) => ("200 OK", "Return to Plip to check your sign-in."),
+        None => (
             "400 Bad Request",
-            "<p>This request does not match a Plip sign-in.</p>",
-        )
+            "This request does not match a Plip sign-in.",
+        ),
     };
+    let body = format!("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width, initial-scale=1\"><meta name=color-scheme content=\"light dark\"><title>Plip</title><p>{message}</p><script>history.replaceState(null,'','/')</script></html>");
     let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     let _ = stream.write_all(reply.as_bytes()).await;
     result
 }
 
+async fn wait_for_callback(
+    listener: TcpListener,
+    redirect: &Url,
+    state: &str,
+    saved_client: Option<&str>,
+) -> Result<Code, &'static str> {
+    timeout(Duration::from_secs(300), async {
+        loop {
+            let (stream, _) = listener.accept().await.map_err(|_| "chatgptUnavailable")?;
+            if let Ok(Some(result)) = timeout(
+                Duration::from_secs(2),
+                handle_callback(stream, redirect, state, saved_client),
+            )
+            .await
+            {
+                return result;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "chatgptCancelled")?
+}
+
 pub async fn authorize(
-    app: &AppHandle,
+    _app: &AppHandle,
     provider: &Provider,
     host_id: &str,
     saved_client: Option<&str>,
@@ -342,24 +371,28 @@ pub async fn authorize(
     if saved_client.is_none() {
         url.query_pairs_mut().append_pair("agent_name_hint", "Plip");
     }
-    app.opener()
-        .open_url(url.as_str(), None::<&str>)
-        .map_err(|_| "chatgptUnavailable")?;
-    let code = timeout(Duration::from_secs(300), async {
-        loop {
-            let (stream, _) = listener.accept().await.map_err(|_| "chatgptUnavailable")?;
-            if let Ok(Some(result)) = timeout(
-                Duration::from_secs(2),
-                handle_callback(stream, &redirect, &state, saved_client),
-            )
-            .await
-            {
-                return result;
-            }
-        }
-    })
-    .await
-    .map_err(|_| "chatgptCancelled")??;
+    let callback = wait_for_callback(listener, &redirect, &state, saved_client);
+    #[cfg(target_os = "ios")]
+    let code = {
+        // Keep Plip active while Safari follows the provider's HTTP loopback redirect.
+        let mut browser = ios_browser::Browser::open(&url)?;
+        tokio::select! {
+            biased;
+            result = callback => result,
+            reason = browser.wait_for_exit() => Err(reason),
+        }?
+    };
+    #[cfg(not(target_os = "ios"))]
+    let code = {
+        #[cfg(target_os = "android")]
+        let browser = Some("inAppBrowser");
+        #[cfg(not(target_os = "android"))]
+        let browser = None::<&str>;
+        _app.opener()
+            .open_url(url.as_str(), browser)
+            .map_err(|_| "chatgptUnavailable")?;
+        callback.await?
+    };
     Ok((code, redirect, verifier, nonce))
 }
 
@@ -405,5 +438,48 @@ mod tests {
                 .client_id,
             "c"
         );
+    }
+
+    #[tokio::test]
+    async fn listens_on_http_loopback_until_a_matching_callback() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let redirect = Url::parse(&format!("http://{address}{CALLBACK}")).unwrap();
+        let send = |host, callback_state| async move {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream
+                .write_all(
+                    format!("GET {CALLBACK}?state={callback_state}&code=secret&client_id=oaiapp_test HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            reply
+        };
+        let browser = async {
+            let host = address.to_string();
+            assert!(send("plip.invalid".to_owned(), "valid")
+                .await
+                .starts_with("HTTP/1.1 400"));
+            assert!(send(host.clone(), "wrong")
+                .await
+                .starts_with("HTTP/1.1 400"));
+            let reply = send(host, "valid").await;
+            assert!(reply.starts_with("HTTP/1.1 200"));
+            assert!(reply.contains("Cache-Control: no-store\r\n"));
+            assert!(!reply.contains("secret"));
+        };
+        let (code, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                wait_for_callback(listener, &redirect, "valid", None),
+                browser
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(code.unwrap().client_id, "oaiapp_test");
     }
 }

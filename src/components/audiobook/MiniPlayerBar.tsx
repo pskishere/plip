@@ -71,13 +71,13 @@ export function MiniPlayerBar({
     <div
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-mini-player pointer-events-none relative z-30 ${desktopOnly ? 'hidden md:flex' : 'flex'} justify-center ${
+      className={`plip-mini-player pointer-events-none relative z-30 ${desktopOnly ? 'hidden pointer-fine:md:flex' : 'flex'} justify-center ${
         inReaderToolbar
-          ? 'mb-2 w-full max-w-[430px] md:hidden'
+          ? 'w-full max-w-[430px] md:max-w-[520px] pointer-fine:md:max-w-[760px]'
           : 'px-3.5 sm:px-6'
       } ${
         inReader && !inReaderToolbar
-          ? 'shrink-0 bg-[var(--plip-paper)] pt-2 pb-[max(14px,env(safe-area-inset-bottom,0px))] sm:pb-[max(16px,env(safe-area-inset-bottom,0px))]'
+          ? 'plip-safe-x shrink-0 bg-[var(--plip-paper)] pt-2 pb-[max(14px,env(safe-area-inset-bottom,0px))] sm:pb-[max(16px,env(safe-area-inset-bottom,0px))]'
           : ''
       }`}
     >
@@ -104,7 +104,7 @@ export function MiniPlayerBar({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-xs font-bold group-hover:text-[var(--plip-accent)]">
-                  {inReader ? translate("边看边听") : book.title}
+                  {inReader ? translate("听书") : book.title}
                 </span>
                 {!inReader && (
                   <span className="hidden sm:inline shrink-0 text-[11px] text-[var(--plip-ink-muted)] truncate max-w-[150px]">
@@ -172,11 +172,11 @@ export function MiniPlayerBar({
               <span className="grid size-8.5 place-items-center rounded-full bg-[var(--plip-accent)] text-white shadow-xs transition-colors group-hover:bg-[var(--plip-accent-hover)]">
                 <span key={status} className="plip-motion-state-icon grid place-items-center" aria-hidden="true">
                   {status === 'loading' ? (
-                    <Loader2 className="size-5 motion-safe:animate-spin" />
+                    <Loader2 className="size-4 motion-safe:animate-spin" />
                   ) : status === 'playing' ? (
-                    <Pause className="size-[22px] sm:size-5" />
+                    <Pause className="size-4" />
                   ) : (
-                    <Play className="size-[19px] sm:size-5" />
+                    <Play className="size-[15px]" />
                   )}
                 </span>
               </span>
@@ -197,9 +197,9 @@ export function MiniPlayerBar({
               onClick={onStop}
               title={translate("退出听书")}
               aria-label={translate("退出听书")}
-              className="flex h-11 w-10 cursor-pointer items-center justify-center rounded-full text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:size-8"
+              className="flex h-9 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:size-7 plip-close-button"
             >
-              <X className="size-[18px]" />
+              <X className="size-3.5" />
             </button>
           </div>
         </div>

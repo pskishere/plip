@@ -6,7 +6,7 @@ use tauri_plugin_opener::OpenerExt;
 
 pub(super) const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub(super) fn origin() -> Option<Url> {
+pub(crate) fn origin() -> Option<Url> {
     let origin = Url::parse(
         option_env!("PLIP_APPLE_AUTH_ORIGIN")
             .filter(|value| !value.is_empty())

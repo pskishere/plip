@@ -1,5 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { ChatGptStatus } from './chatgptConnection';
+import { chatGptError, type ChatGptStatus } from './chatgptConnection';
 import { translate } from '../i18n';
 import { messagesFetch } from './messagesConnection';
 
@@ -19,6 +19,7 @@ export function miniMaxError(reason: unknown) {
     case 'miniMaxBusy': return translate('正在处理 MiniMax 授权。');
     case 'miniMaxReconnect': return translate('请重新连接 MiniMax。');
     case 'miniMaxLimit': return translate('MiniMax 用量已达上限。');
+    case 'chatgptStorageUnavailable': return chatGptError(reason);
     default: return translate('暂时无法连接 MiniMax，请重试。');
   }
 }

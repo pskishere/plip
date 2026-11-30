@@ -116,6 +116,8 @@ jobs:
           java-version: '17'
       - name: Build Android test APK and release bundle
         if: matrix.platform == 'Android'
+        env:
+          PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
         run: |
           export NDK_HOME="${ANDROID_NDK_LATEST_HOME:?Android NDK missing on runner}"
           rustup target add aarch64-linux-android
@@ -129,6 +131,8 @@ jobs:
 
       - name: Build iOS simulator app
         if: matrix.platform == 'iOS'
+        env:
+          PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
         run: |
           rustup target add aarch64-apple-ios-sim
           mkdir -p src-tauri/gen/apple/assets

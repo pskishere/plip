@@ -233,7 +233,7 @@ export function ProfileStatsView({
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]">
-      <div className={`plip-page-gutter shrink-0 ${signedIn ? 'pt-3' : 'page-desktop:pt-3'} ${section === 'settings' ? 'plip-settings-stage' : ''}`}>
+      <div className={`plip-page-gutter shrink-0 pt-[max(0.75rem,env(safe-area-inset-top,0px))] page-desktop:pt-3 ${section === 'settings' ? 'plip-settings-stage' : ''}`}>
         <div className="flex items-center gap-3">
           <h1 className="sr-only page-desktop:not-sr-only text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">
             {translate("我的")}
@@ -525,7 +525,7 @@ export function ProfileStatsView({
                   </div>
                   <button type="button" aria-expanded={showAllVoices} aria-controls="profile-voice-options"
                     onClick={() => setShowAllVoices(value => !value)}
-                    className="flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] pointer-coarse:min-h-10">
+                    className="flex min-h-[1.875rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)]">
                     {translate(showAllVoices ? '收起音色' : '显示全部音色')}
                     <ChevronDown className={`size-3 transition-transform motion-reduce:transition-none ${showAllVoices ? 'rotate-180' : ''}`} aria-hidden="true" />
                   </button>
@@ -620,7 +620,7 @@ export function ProfileStatsView({
                           value={endpoint.url}
                           onChange={(e) => setEndpoint({ ...endpoint, url: e.target.value })}
                           disabled={cloudBusy}
-                          className="plip-profile-input h-8 w-full rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-coarse:h-10"
+                          className="plip-profile-input h-[1.875rem] w-full rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
                         />
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <input
@@ -629,20 +629,20 @@ export function ProfileStatsView({
                             value={endpoint.username}
                             onChange={(e) => setEndpoint({ ...endpoint, username: e.target.value })}
                             disabled={cloudBusy}
-                            className="plip-profile-input h-8 min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-coarse:h-10"
+                            className="plip-profile-input h-[1.875rem] min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
                           />
                           <input
                             name="password"
                             type="password"
                             placeholder={translate("应用密码")}
                             disabled={cloudBusy}
-                            className="plip-profile-input h-8 min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-coarse:h-10"
+                            className="plip-profile-input h-[1.875rem] min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
                           />
                         </div>
                         <button
                           type="submit"
                           disabled={cloudBusy}
-                          className="h-7 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--plip-accent-hover)] disabled:opacity-55 cursor-pointer pointer-coarse:h-9"
+                          className="h-[1.875rem] rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--plip-accent-hover)] disabled:opacity-55 cursor-pointer"
                         >
                           {translate("连接云盘")}
                         </button>

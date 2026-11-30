@@ -1,19 +1,21 @@
-use crate::{
-    apple_account::desktop::google,
-    chatgpt::{self, ChatGptState, ResponseEvent},
-};
+#[cfg(target_os = "android")]
+use crate::apple_account::android_google;
+#[cfg(desktop)]
+use crate::apple_account::desktop::google;
+#[cfg(target_os = "ios")]
+use crate::apple_account::ios_google;
+use crate::chatgpt::{self, ChatGptState, ResponseEvent};
 use keyring::{Entry, Error as KeyringError};
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    collections::BTreeSet,
-    sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+#[cfg(not(target_os = "android"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{collections::BTreeSet, sync::Mutex, time::Duration};
 use tauri::{ipc::Channel, AppHandle, State};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
+#[cfg(not(target_os = "android"))]
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const HOST: &str = "https://aiplatform.googleapis.com";
 const FAILED: &str = "geminiUnavailable";
@@ -25,6 +27,12 @@ pub struct GeminiState {
     login: Mutex<Option<oneshot::Sender<()>>>,
 }
 
+#[cfg(desktop)]
+type Token = google::Token;
+#[cfg(target_os = "ios")]
+type Token = ios_google::GeminiToken;
+
+#[cfg(not(target_os = "android"))]
 #[derive(Serialize, Deserialize)]
 struct Credentials {
     access: String,
@@ -39,10 +47,12 @@ pub struct Status {
 }
 
 fn project() -> Option<&'static str> {
+    #[cfg(desktop)]
     client()?;
     option_env!("PLIP_GEMINI_PROJECT").filter(|project| valid_project(project))
 }
 
+#[cfg(desktop)]
 fn client() -> Option<(&'static str, &'static str)> {
     let id = option_env!("PLIP_GEMINI_CLIENT_ID")
         .filter(|id| id.ends_with(".apps.googleusercontent.com"))?;
@@ -64,10 +74,17 @@ fn valid_project(project: &str) -> bool {
 
 fn entry(app: &AppHandle) -> Result<Entry, &'static str> {
     let project = project().ok_or(FAILED)?;
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        android_google::gemini_credential(project)
+    }
+    #[cfg(not(target_os = "android"))]
     Entry::new(&format!("{}.gemini", app.config().identifier), project)
         .map_err(|_| "chatgptStorageUnavailable")
 }
 
+#[cfg(not(target_os = "android"))]
 fn read(entry: &Entry) -> Result<Option<Credentials>, &'static str> {
     match entry.get_secret() {
         Ok(value) => serde_json::from_slice(&value)
@@ -78,6 +95,16 @@ fn read(entry: &Entry) -> Result<Option<Credentials>, &'static str> {
     }
 }
 
+#[cfg(target_os = "android")]
+fn read(entry: &Entry) -> Result<Option<String>, &'static str> {
+    match entry.get_password() {
+        Ok(email) => Ok(Some(email)),
+        Err(KeyringError::NoEntry) => Ok(None),
+        Err(_) => Err("chatgptStorageUnavailable"),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -85,16 +112,15 @@ fn now() -> u64 {
         .as_secs()
 }
 
+#[cfg(not(target_os = "android"))]
 fn save(
     entry: &Entry,
-    token: google::Token,
+    token: Token,
     previous: Option<String>,
 ) -> Result<Credentials, &'static str> {
-    if token
-        .scope
-        .as_deref()
-        .is_some_and(|scope| !scope.split_ascii_whitespace().any(|value| value == SCOPE))
-    {
+    if !token.scope.as_deref().map_or(previous.is_some(), |scope| {
+        scope.split_ascii_whitespace().any(|value| value == SCOPE)
+    }) {
         return Err("geminiPermissionRequired");
     }
     let refresh = token
@@ -142,26 +168,35 @@ pub async fn gemini_account(
     action: String,
 ) -> Result<Status, &'static str> {
     let entry = entry(&app)?;
-    let connected = match action.as_str() {
-        "status" => read(&entry)?.is_some(),
+    match action.as_str() {
+        "status" => {}
         "cancel" => {
             if let Some(cancel) = state.login.lock().map_err(|_| FAILED)?.take() {
                 let _ = cancel.send(());
             }
-            read(&entry)?.is_some()
         }
         "connect" => {
             let _guard = state.account.try_lock().map_err(|_| "geminiBusy")?;
-            let (id, secret) = client().ok_or(FAILED)?;
             let (cancel, cancelled) = oneshot::channel();
             *state.login.lock().map_err(|_| FAILED)? = Some(cancel);
             let result = tokio::select! {
-                token = google::authorize(&app, id, secret, SCOPE, true) => token.map_err(|error| if error == "cancelled" { "geminiCancelled" } else { FAILED }),
-                _ = cancelled => Err("geminiCancelled"),
+                biased;
+                _ = cancelled => {
+                    #[cfg(target_os = "ios")]
+                    ios_google::cancel_gemini();
+                    #[cfg(target_os = "android")]
+                    android_google::cancel_gemini(&app).await;
+                    Err("geminiCancelled")
+                },
+                credential = authorize(&app) => credential,
             };
             state.login.lock().map_err(|_| FAILED)?.take();
+            #[cfg(not(target_os = "android"))]
             save(&entry, result?, None)?;
-            true
+            #[cfg(target_os = "android")]
+            entry
+                .set_password(&result?)
+                .map_err(|_| "chatgptStorageUnavailable")?;
         }
         "disconnect" => {
             let _guard = state.account.try_lock().map_err(|_| "geminiBusy")?;
@@ -169,35 +204,105 @@ pub async fn gemini_account(
                 entry
                     .delete_credential()
                     .map_err(|_| "chatgptStorageUnavailable")?;
-                http()?
-                    .post("https://oauth2.googleapis.com/revoke")
-                    .form(&[("token", credential.refresh)])
-                    .send()
-                    .await
-                    .and_then(|r| r.error_for_status())
-                    .map_err(|_| "geminiRevocationUnconfirmed")?;
+                #[cfg(not(target_os = "android"))]
+                revoke(credential).await?;
+                #[cfg(target_os = "android")]
+                android_google::revoke_gemini(&app, &credential).await?;
             }
-            false
         }
         _ => return Err(FAILED),
-    };
+    }
+    let credential = read(&entry)?;
     Ok(Status {
-        connected,
+        connected: credential.is_some(),
+        #[cfg(not(target_os = "android"))]
         email: None,
+        #[cfg(target_os = "android")]
+        email: credential,
     })
+}
+
+#[cfg(desktop)]
+async fn authorize(app: &AppHandle) -> Result<Token, &'static str> {
+    let (id, secret) = client().ok_or(FAILED)?;
+    google::authorize(app, id, secret, SCOPE, true)
+        .await
+        .map_err(|error| {
+            if error == "cancelled" {
+                "geminiCancelled"
+            } else {
+                FAILED
+            }
+        })
+}
+
+#[cfg(target_os = "ios")]
+async fn authorize(_app: &AppHandle) -> Result<Token, &'static str> {
+    ios_google::gemini_token(None).await
+}
+
+#[cfg(target_os = "android")]
+async fn authorize(app: &AppHandle) -> Result<String, &'static str> {
+    #[derive(Deserialize)]
+    struct GoogleAccount {
+        email: String,
+        email_verified: bool,
+    }
+    let token = android_google::gemini_token(app, None).await?;
+    let account: GoogleAccount = verify(
+        http()?
+            .get("https://openidconnect.googleapis.com/v1/userinfo")
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| FAILED)?,
+    )?
+    .json()
+    .await
+    .map_err(|_| FAILED)?;
+    if !account.email_verified || account.email.len() > 254 || !account.email.contains('@') {
+        return Err("geminiPermissionRequired");
+    }
+    Ok(account.email)
+}
+
+#[cfg(not(target_os = "android"))]
+async fn revoke(credential: Credentials) -> Result<(), &'static str> {
+    http()?
+        .post("https://oauth2.googleapis.com/revoke")
+        .form(&[("token", credential.refresh)])
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "geminiRevocationUnconfirmed")?;
+    Ok(())
 }
 
 async fn access(
     app: &AppHandle,
     state: &GeminiState,
-    http: &Client,
+    _http: &Client,
 ) -> Result<String, &'static str> {
     let _guard = state.account.lock().await;
     let entry = entry(app)?;
     let stored = read(&entry)?.ok_or(DISCONNECTED)?;
-    if stored.expires > now().saturating_add(45) {
-        return Ok(stored.access);
+    #[cfg(target_os = "android")]
+    return android_google::gemini_token(app, Some(&stored)).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        if stored.expires > now().saturating_add(45) {
+            return Ok(stored.access);
+        }
+        #[cfg(desktop)]
+        let refreshed = refresh(_http, &stored.refresh).await?;
+        #[cfg(target_os = "ios")]
+        let refreshed = ios_google::gemini_token(Some(&stored.refresh)).await?;
+        Ok(save(&entry, refreshed, Some(stored.refresh))?.access)
     }
+}
+
+#[cfg(desktop)]
+async fn refresh(http: &Client, refresh_token: &str) -> Result<Token, &'static str> {
     let (id, secret) = client().ok_or(FAILED)?;
     let refreshed = http
         .post("https://oauth2.googleapis.com/token")
@@ -205,7 +310,7 @@ async fn access(
             ("grant_type", "refresh_token"),
             ("client_id", id),
             ("client_secret", secret),
-            ("refresh_token", &stored.refresh),
+            ("refresh_token", refresh_token),
         ])
         .send()
         .await
@@ -217,8 +322,7 @@ async fn access(
             FAILED
         });
     }
-    let refreshed = refreshed.json().await.map_err(|_| FAILED)?;
-    Ok(save(&entry, refreshed, Some(stored.refresh))?.access)
+    refreshed.json().await.map_err(|_| FAILED)
 }
 
 fn verify(response: Response) -> Result<Response, &'static str> {

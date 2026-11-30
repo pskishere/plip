@@ -2,14 +2,16 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAppleSignIn } from './apple-sign-in.mjs';
 import { createGoogleSignIn } from './google-sign-in.mjs';
+import { createClaudeLinkedBilling } from './plip-claude-linked-billing.mjs';
 import { form, json, reply } from './plip-oauth.mjs';
 import { createReleaseStore, updateFor } from './plip-releases.mjs';
 import { serveWebReader } from './plip-web-reader.mjs';
 import { zlibApi } from './zlib-api.mjs';
+import { modelRelay } from './model-relay.mjs';
 
 const css = readFileSync(new URL('./plip-admin.css', import.meta.url), 'utf8');
 const siteCss = readFileSync(new URL('./plip-site.css', import.meta.url), 'utf8');
@@ -36,8 +38,11 @@ function landingPage(latest, hasReader) {
     const dmg = platform === 'macos' && /\.dmg$/i.test(pathname);
     const appleSilicon = dmg && /arm64|aarch64/i.test(pathname);
     const label = platformNames[platform];
-    return `<li class="download-row">
-      <a class="package-link" href="${htmlEscape(href)}" aria-label="下载 ${dmg ? 'DMG（macOS）' : label}"><span class="download-icon" aria-hidden="true"></span><span>${dmg ? '下载 DMG' : '下载'}</span></a>
+    return `<li class="download-card">
+      <a class="package-link" href="${htmlEscape(href)}" aria-label="下载 ${dmg ? 'DMG（macOS）' : label}">
+        <span class="download-icon" aria-hidden="true"></span>
+        <span class="package-label">${dmg ? '下载 DMG' : '下载'}</span>
+      </a>
       <span class="platform-detail">${label}${appleSilicon ? ' · Apple 芯片' : ''}</span>
     </li>`;
   }).join('');
@@ -66,10 +71,9 @@ function landingPage(latest, hasReader) {
         <p>电子书、PDF 和漫画阅读器</p>
         <div class="downloads" id="downloads" role="group" aria-label="安装包">
           <div class="download-actions">
-            ${downloads ? `<ul class="download-list">${downloads}</ul>` : '<p class="quiet">当前没有下载包。</p>'}
+            ${downloads ? `<ul class="download-list">${downloads}</ul>` : `<p class="download-empty"><span class="pulse-dot" aria-hidden="true"></span>新版本即将发布，敬请期待</p>`}
             ${latest ? `<span class="version">${htmlEscape(latest.version)}</span>` : ''}
           </div>
-          ${latest?.notes ? `<details class="release-notes"><summary>更新说明</summary><p>${htmlEscape(latest.notes)}</p></details>` : ''}
         </div>
       </div>
       <div class="showcase">
@@ -121,7 +125,7 @@ function accountStore(directory, secret) {
   };
 }
 
-export function createPlipControl({ origin, directory, adminPassword, identityKey, apple, google, webOrigins = [], readerDirectory }) {
+export function createPlipControl({ origin, directory, adminPassword, identityKey, apple, google, claude, webOrigins = [], readerDirectory }) {
   if (new URL(origin).origin !== origin || !origin.startsWith('https://')
     || !adminPassword || adminPassword.length < 24 || !identityKey || identityKey.length < 32) {
     throw new Error('Configure the public HTTPS origin, admin password, and identity key');
@@ -129,6 +133,7 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
   const expectedAuth = hash('plip-admin:' + adminPassword);
   const releases = createReleaseStore(directory);
   const identities = accountStore(directory, identityKey);
+  const claudeLinked = createClaudeLinkedBilling({ ...claude, origin, directory });
   const oauth = {
     apple: apple && createAppleSignIn({
       ...apple, callbackUrl: origin + '/api/apple/callback', onSignIn: identities.signIn,
@@ -176,6 +181,13 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     const url = new URL(req.url, 'http://localhost');
     const route = url.pathname;
     const read = req.method === 'GET' || req.method === 'HEAD';
+    if (readerDirectory && route.startsWith('/app/api/model/')) {
+      return modelRelay(req, res, () => reply(res, 404, 'Not found'), {
+        basePath: '/app',
+        origin,
+        redirectUri: `${origin}/app/auth/callback`,
+      });
+    }
     if (readerDirectory && route.startsWith('/app/api/zlib/')) {
       return zlibApi(req, res, () => reply(res, 404, 'Not found'), { basePath: '/app' });
     }
@@ -205,6 +217,7 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     if (req.method === 'GET' && route === '/api/auth/providers') {
       return json(res, 200, { apple: Boolean(oauth.apple), google: Boolean(oauth.google) });
     }
+    if (route.startsWith('/api/claude-linked/')) return claudeLinked.handle(req, res);
     const provider = /^\/api\/(apple|google)\/(start|status|callback)$/.exec(route)?.[1];
     if (provider && !route.endsWith('/callback') && req.headers.origin && webOrigins.includes(req.headers.origin)) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
@@ -246,7 +259,10 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     }
     return reply(res, 404, 'Not found');
   };
-  handler.close = identities.close;
+  handler.close = () => {
+    claudeLinked.close();
+    identities.close();
+  };
   return handler;
 }
 
@@ -257,14 +273,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       privateKey: readFileSync(env.APPLE_PRIVATE_KEY_FILE) } : undefined;
   const google = env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
     ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : undefined;
+  const claudeProfiles = env.PLIP_CLAUDE_PROFILES_FILE;
+  const claude = claudeProfiles && isAbsolute(claudeProfiles) ? {
+    storageKey: env.PLIP_CLAUDE_STORAGE_KEY,
+    clientId: env.PLIP_CLAUDE_CLIENT_ID,
+    clientAssertionFile: env.PLIP_CLAUDE_ASSERTION_FILE,
+    clientAudience: env.PLIP_CLAUDE_ASSERTION_AUDIENCE,
+    resolveProfile: id => {
+      const profiles = JSON.parse(readFileSync(claudeProfiles, 'utf8'));
+      return profiles && Object.hasOwn(profiles, id) ? profiles[id] : undefined;
+    },
+  } : undefined;
   const handler = createPlipControl({
     origin: env.PLIP_ORIGIN, directory: env.STATE_DIRECTORY, adminPassword: env.PLIP_ADMIN_PASSWORD,
-    identityKey: env.PLIP_IDENTITY_KEY, apple, google,
+    identityKey: env.PLIP_IDENTITY_KEY, apple, google, claude,
     webOrigins: (env.PLIP_WEB_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean),
     readerDirectory: env.PLIP_READER_DIR || '/var/www/plip-reader/current',
   });
-  const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) =>
+  const server = createServer({ requestTimeout: 300000, headersTimeout: 61000, keepAliveTimeout: 72000 }, (req, res) =>
     handler(req, res).catch(() => reply(res, 500, 'Plip is temporarily unavailable.')));
   server.on('close', handler.close);
+  server.keepAliveTimeout = 72000;
+  server.requestTimeout = 300000;
   server.listen(Number(env.PORT ?? 8797), '127.0.0.1');
 }

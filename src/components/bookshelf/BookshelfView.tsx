@@ -345,7 +345,7 @@ export function BookshelfView({
     >
       <header
         data-tauri-drag-region
-        className="plip-page-gutter relative z-10 shrink-0 pt-2.5 @[520px]/shelf:pt-4 page-desktop:pb-3 @[820px]/shelf:pt-5"
+        className="plip-page-gutter relative z-10 shrink-0 pt-[max(0.625rem,env(safe-area-inset-top,0px))] @[520px]/shelf:pt-4 page-desktop:pb-3 @[820px]/shelf:pt-5"
       >
         <div className="flex flex-col gap-0.5 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between page-desktop:gap-2.5">
           <h1 className="sr-only page-desktop:not-sr-only shrink-0 text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">
@@ -907,22 +907,22 @@ export function BookshelfView({
                           <BookCover book={book} />
 
                           {!manageMode && (book.isPrivate || book.pinned) && (
-                            <div className="pointer-events-none absolute top-2 left-2 z-[3] flex flex-col gap-1">
+                            <div className="pointer-events-none absolute top-1.5 left-1.5 @[480px]/shelf:top-2 @[480px]/shelf:left-2 z-[3] flex flex-col gap-1">
                               {book.isPrivate && (
-                                <span role="img" aria-label={translate("私密")} className="grid size-5 place-items-center rounded-md bg-black/55 text-white">
-                                  <Lock className="size-3" aria-hidden="true" />
+                                <span role="img" aria-label={translate("私密")} className="grid size-4 @[480px]/shelf:size-5 place-items-center rounded-md bg-black/55 text-white">
+                                  <Lock className="size-2.5 @[480px]/shelf:size-3" aria-hidden="true" />
                                 </span>
                               )}
                               {book.pinned && (
-                                <span role="img" aria-label={translate("置顶")} className="grid size-5 place-items-center rounded-md bg-[var(--plip-accent)] text-white">
-                                  <Pin className="size-3" aria-hidden="true" />
+                                <span role="img" aria-label={translate("置顶")} className="grid size-4 @[480px]/shelf:size-5 place-items-center rounded-md bg-[var(--plip-accent)] text-white">
+                                  <Pin className="size-2.5 @[480px]/shelf:size-3" aria-hidden="true" />
                                 </span>
                               )}
                             </div>
                           )}
 
                           {!manageMode && isFinished && (
-                            <div className="absolute bottom-2 left-2 z-[3] inline-flex items-center gap-0.5 rounded-md bg-emerald-600/85 px-1.5 py-0.5 text-[9.5px] font-semibold text-white backdrop-blur-xs">
+                            <div className="absolute bottom-1.5 left-1.5 @[480px]/shelf:bottom-2 @[480px]/shelf:left-2 z-[3] inline-flex items-center gap-0.5 rounded-md bg-emerald-600/85 px-1 py-0.5 text-[8.5px] @[480px]/shelf:px-1.5 @[480px]/shelf:text-[9.5px] font-semibold text-white backdrop-blur-xs">
                               <Check className="h-2.5 w-2.5" />
                               <span>{translate("已读完")}</span>
                             </div>
@@ -930,13 +930,13 @@ export function BookshelfView({
 
                           {manageMode && (
                             <div
-                              className={`absolute top-2.5 right-2.5 z-[4] flex h-6 w-6 items-center justify-center rounded-full border-2 ${
+                              className={`absolute top-1.5 right-1.5 @[480px]/shelf:top-2.5 @[480px]/shelf:right-2.5 z-[4] flex size-5 @[480px]/shelf:size-6 items-center justify-center rounded-full border-2 ${
                                 selected
                                   ? 'border-[var(--plip-accent)] bg-[var(--plip-accent)] text-white'
                                   : 'border-white/90 bg-black/35 text-transparent'
                               }`}
                             >
-                              <Check className="h-3.5 w-3.5" />
+                              <Check className="h-3 w-3 @[480px]/shelf:h-3.5 @[480px]/shelf:w-3.5" />
                             </div>
                           )}
 
@@ -953,18 +953,18 @@ export function BookshelfView({
                               title={translate("更多操作")}
                               className="group/book-menu absolute top-1 right-1 z-[4] grid size-7 cursor-pointer place-items-center rounded-full text-white opacity-90 transition sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:-top-1 pointer-coarse:-right-1 pointer-coarse:size-11"
                             >
-                              <span className="grid size-5 place-items-center rounded-full bg-black/42 backdrop-blur-xs transition-colors group-hover/book-menu:bg-black/68" aria-hidden="true">
-                                <MoreHorizontal className="size-3" />
+                              <span className="grid size-4.5 @[480px]/shelf:size-5 place-items-center rounded-full bg-black/42 backdrop-blur-xs transition-colors group-hover/book-menu:bg-black/68" aria-hidden="true">
+                                <MoreHorizontal className="size-2.5 @[480px]/shelf:size-3" />
                               </span>
                             </button>
                           )}
                         </div>
 
                         <div className="mt-1.5 px-0.5 cursor-pointer">
-                          <h3 className="line-clamp-2 text-[12px] @[480px]/shelf:text-[13px] font-semibold leading-[1.35] text-[var(--plip-ink)] group-hover:text-[var(--plip-accent)] transition-colors">
+                          <h3 className="line-clamp-2 text-[11px] @[480px]/shelf:text-[13px] font-semibold leading-[1.3] @[480px]/shelf:leading-[1.35] text-[var(--plip-ink)] group-hover:text-[var(--plip-accent)] transition-colors">
                             {book.title}
                           </h3>
-                          <p className="mt-0.5 truncate text-[10px] text-[var(--plip-ink-muted)] @[480px]/shelf:text-[10.5px]">
+                          <p className="mt-0.5 truncate text-[9.5px] text-[var(--plip-ink-muted)] @[480px]/shelf:text-[10.5px]">
                             {isFinished ? (
                               <span>{translate("已读完")}</span>
                             ) : pct > 0 ? (

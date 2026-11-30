@@ -1,6 +1,7 @@
 use super::{hosted, local, AppleAccountStatus};
 use crate::db::DbState;
-use std::ffi::{c_char, c_void, CStr};
+use serde::Deserialize;
+use std::ffi::{c_char, c_void, CStr, CString};
 use tauri::{
     async_runtime::{channel, Sender},
     AppHandle,
@@ -8,6 +9,16 @@ use tauri::{
 
 extern "C" {
     fn plip_ios_google_sign_in(
+        context: *mut c_void,
+        callback: extern "C" fn(*mut c_void, i32, *const c_char),
+    );
+    fn plip_ios_google_gemini_authorize(
+        context: *mut c_void,
+        callback: extern "C" fn(*mut c_void, i32, *const c_char),
+    );
+    fn plip_ios_google_gemini_cancel();
+    fn plip_ios_google_gemini_refresh(
+        refresh: *const c_char,
         context: *mut c_void,
         callback: extern "C" fn(*mut c_void, i32, *const c_char),
     );
@@ -19,6 +30,47 @@ extern "C" fn complete(context: *mut c_void, status: i32, message: *const c_char
         .to_string_lossy()
         .into_owned();
     let _ = sender.try_send(if status == 0 { Ok(value) } else { Err(value) });
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GeminiToken {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<u64>,
+    pub scope: Option<String>,
+}
+
+pub(crate) fn cancel_gemini() {
+    unsafe { plip_ios_google_gemini_cancel() }
+}
+
+pub(crate) async fn gemini_token(refresh: Option<&str>) -> Result<GeminiToken, &'static str> {
+    let (sender, mut receiver) = channel::<Result<String, String>>(1);
+    if let Some(refresh) = refresh {
+        let refresh = CString::new(refresh).map_err(|_| "geminiReconnect")?;
+        unsafe {
+            plip_ios_google_gemini_refresh(
+                refresh.as_ptr(),
+                Box::into_raw(Box::new(sender)).cast(),
+                complete,
+            )
+        }
+    } else {
+        unsafe {
+            plip_ios_google_gemini_authorize(Box::into_raw(Box::new(sender)).cast(), complete)
+        }
+    }
+    let result =
+        receiver
+            .recv()
+            .await
+            .ok_or("geminiUnavailable")?
+            .map_err(|reason| match reason.as_str() {
+                "cancelled" => "geminiCancelled",
+                "geminiReconnect" => "geminiReconnect",
+                _ => "geminiUnavailable",
+            })?;
+    serde_json::from_str(&result).map_err(|_| "geminiUnavailable")
 }
 
 #[cfg(not(target_abi = "sim"))]

@@ -39,7 +39,7 @@ const OPTICAL_VIEW_BOXES: Readonly<Record<string, string>> = {
   ChevronRight: '32 32 960 960',
   Forward15: '-32 -32 1088 1088',
   Pause: '126 126 772 772',
-  Play: '106 106 812 812',
+  Play: '72 106 812 812',
   Rewind15: '0 0 1024 1024',
   X: '76 76 872 872',
 };

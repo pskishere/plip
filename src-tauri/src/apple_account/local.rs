@@ -5,7 +5,7 @@ use tauri::async_runtime::Mutex;
 
 pub(super) static LOCK: Mutex<()> = Mutex::const_new(());
 
-pub(super) fn credential(account: &str) -> Result<Entry, &'static str> {
+pub(crate) fn credential(account: &str) -> Result<Entry, &'static str> {
     #[cfg(target_os = "android")]
     {
         static READY: std::sync::OnceLock<Result<(), &'static str>> = std::sync::OnceLock::new();
@@ -16,7 +16,7 @@ pub(super) fn credential(account: &str) -> Result<Entry, &'static str> {
     Entry::new("com.pskishere.plip.apple-account", account).map_err(|_| "appleKeychain")
 }
 
-pub(super) fn read(entry: &Entry) -> Result<Option<String>, &'static str> {
+pub(crate) fn read(entry: &Entry) -> Result<Option<String>, &'static str> {
     match entry.get_password() {
         Ok(user) => Ok(Some(user)),
         Err(KeyringError::NoEntry) => Ok(None),

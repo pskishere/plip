@@ -84,6 +84,9 @@ export function observeIosKeyboard() {
     if (restingWidth !== window.innerWidth || (!editor && !isOpen && !nativeOverlap && time >= watchUntil)) {
       restingWidth = window.innerWidth;
       restingHeight = window.innerHeight;
+    } else if (!editor && !nativeOverlap && Math.abs(window.innerHeight - restingHeight) > 80) {
+      // Live fold / unfold or Split View height change while keyboard is closed.
+      restingHeight = window.innerHeight;
     }
     const visibleHeight = Math.min(viewport.height, restingHeight - nativeOverlap);
     const keyboardVisible = Boolean(editor || isOpen || nativeOverlap) && atNormalScale
@@ -172,6 +175,7 @@ export function observeIosKeyboard() {
   viewport.addEventListener('resize', schedule);
   viewport.addEventListener('scroll', schedule);
   window.addEventListener('resize', schedule);
+  window.addEventListener('orientationchange', schedule);
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('plip:ios-keyboard', updateNativeOverlap);
   document.addEventListener('focusin', trackFocus);
@@ -181,6 +185,7 @@ export function observeIosKeyboard() {
     viewport.removeEventListener('resize', schedule);
     viewport.removeEventListener('scroll', schedule);
     window.removeEventListener('resize', schedule);
+    window.removeEventListener('orientationchange', schedule);
     window.removeEventListener('scroll', schedule);
     window.removeEventListener('plip:ios-keyboard', updateNativeOverlap);
     document.removeEventListener('focusin', trackFocus);

@@ -83,7 +83,7 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
-html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] textarea, [data-app-drawer] input:not([type="checkbox"]), .plip-zlib-login-page input:not([type="checkbox"]), .plip-profile-settings input:not([type="checkbox"], [type="radio"])) {
+html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] textarea, [data-app-drawer] input:not([type="checkbox"]), .plip-zlib-login-page input:not([type="checkbox"])) {
   font-size: 16px;
 }
 
@@ -95,7 +95,7 @@ html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] texta
 
 .plip-selection-toolbar {
   --plip-selection-caret-size: 0.75rem;
-  width: min(23.25rem, calc(100vw - 1rem));
+  width: min(23.25rem, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem));
 }
 
 .plip-selection-toolbar:not([data-positioned]) {
@@ -126,7 +126,7 @@ html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] texta
 @media (width < 40rem), (pointer: coarse) {
   .plip-selection-toolbar {
     --plip-selection-caret-size: 0.5625rem;
-    width: min(21rem, calc(100vw - 1rem));
+    width: min(21rem, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem));
     padding: 0.375rem 0.5rem;
     border-radius: 0.875rem;
   }
@@ -259,11 +259,38 @@ html[data-ios-keyboard] body {
   max-height: calc(var(--plip-keyboard-height) - env(safe-area-inset-top, 0px));
 }
 
+.plip-drawer-overlay {
+  --plip-safe-left: 0px;
+  --plip-safe-right: 0px;
+  padding-top: max(8px, env(safe-area-inset-top, 0px));
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.plip-drawer-overlay[data-drawer-side="true"] {
+  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+}
+
+.plip-reader-drawer-overlay {
+  --plip-safe-left: 0px;
+  --plip-safe-right: 0px;
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+@media (min-width: 40rem) {
+  .plip-drawer-overlay,
+  .plip-reader-drawer-overlay {
+    padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  }
+}
+
 [data-ios-keyboard] .plip-drawer-overlay {
   top: var(--plip-keyboard-offset-top);
   bottom: auto;
   height: var(--plip-keyboard-height);
   padding-top: max(8px, env(safe-area-inset-top, 0px));
+  padding-bottom: 0;
 }
 
 [data-ios-keyboard] .plip-app-drawer {
@@ -313,6 +340,25 @@ html[data-ios-keyboard] body {
 .plip-workspace-rail {
   background: color-mix(in srgb, var(--plip-surface-muted) 72%, var(--plip-surface));
   color: var(--plip-ink);
+}
+
+@media (max-height: 500px) {
+  .plip-workspace-rail .plip-rail-brand {
+    padding-bottom: 0.625rem;
+  }
+
+  .plip-workspace-rail .plip-rail-nav {
+    gap: 0.125rem;
+  }
+
+  .plip-workspace-rail .plip-rail-item {
+    min-height: 2rem;
+    padding-block: 0.25rem;
+  }
+
+  .plip-workspace-rail .plip-rail-footer {
+    padding-block: 0.375rem;
+  }
 }
 
 .plip-rail-item {
@@ -850,22 +896,10 @@ html[data-ios-keyboard] body {
 }
 
 @media (pointer: coarse), (max-width: 639px) {
-  /* Inset the color while preserving the full touch area. */
   .plip-settings-service .plip-settings-action {
     min-width: 2.75rem;
-    min-height: 2.75rem;
+    min-height: 1.875rem;
     padding: 0.25rem 0.625rem;
-    border-block: 0.4375rem solid transparent;
-    background-clip: padding-box;
-  }
-
-  .plip-chat-config {
-    --plip-chat-control-inset: 0.375rem;
-  }
-
-  .plip-chat-config :is(.plip-chat-select, .plip-profile-input, .plip-settings-action, .plip-chat-connection-modes) {
-    border-block: var(--plip-chat-control-inset) solid transparent;
-    background-clip: padding-box;
   }
 }
 
@@ -913,8 +947,14 @@ html[data-ios-keyboard] body {
 
 .plip-page-gutter {
   --plip-page-gutter: 0.875rem;
-  padding-inline-start: max(var(--plip-page-gutter), var(--plip-page-gutter-start-min, 0px), env(safe-area-inset-left, 0px));
-  padding-inline-end: max(var(--plip-page-gutter), var(--plip-page-gutter-end-min, 0px), env(safe-area-inset-right, 0px));
+  padding-inline-start: max(
+    calc(var(--plip-page-gutter) + var(--plip-safe-left, env(safe-area-inset-left, 0px))),
+    var(--plip-page-gutter-start-min, 0px)
+  );
+  padding-inline-end: max(
+    calc(var(--plip-page-gutter) + var(--plip-safe-right, env(safe-area-inset-right, 0px))),
+    var(--plip-page-gutter-end-min, 0px)
+  );
 }
 
 @container page (min-width: 520px) {
@@ -956,25 +996,40 @@ html[data-ios-keyboard] body {
   column-gap: 18px;
   row-gap: 22px;
 }
+@media (pointer: coarse) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(0, 96px));
+    column-gap: 14px;
+    row-gap: 18px;
+  }
+}
 @container shelf (max-width: 819px) {
   .plip-shelf-grid {
-    grid-template-columns: repeat(auto-fill, minmax(0, 104px));
-    column-gap: 15px;
-    row-gap: 18px;
+    grid-template-columns: repeat(auto-fill, minmax(0, 92px));
+    column-gap: 13px;
+    row-gap: 16px;
   }
 }
 @container shelf (max-width: 560px) {
   .plip-shelf-grid {
-    gap: 1rem 0.75rem;
+    grid-template-columns: repeat(auto-fill, minmax(0, 84px));
+    gap: 0.875rem 0.6875rem;
   }
 }
 @container shelf (max-width: 440px) {
   .plip-shelf-grid {
-    grid-template-columns: repeat(3, minmax(0, 108px));
+    grid-template-columns: repeat(4, minmax(0, 84px));
+    gap: 0.875rem 0.625rem;
+  }
+}
+@container shelf (max-width: 319px) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(3, minmax(0, 84px));
+    gap: 0.75rem 0.5rem;
   }
 }
 
-/* Hardware dual-screen foldable hinge awareness (Surface Duo / iPhone Duo spanned) */
+/* Hardware dual-screen foldable hinge awareness (iPhone Duo / Surface Duo spanned) */
 @media (horizontal-viewport-segments: 2) {
   .plip-shelf-stage .plip-page-gutter {
     --plip-page-gutter-start-min: 16px;
@@ -982,9 +1037,25 @@ html[data-ios-keyboard] body {
   }
   .plip-shelf-grid {
     column-gap: max(
-      18px,
+      16px,
       calc(env(viewport-segment-left 1 0, 0px) - env(viewport-segment-right 0 0, 0px))
     );
+  }
+  .plip-book-spine {
+    left: calc(
+      env(viewport-segment-right 0 0, 50%) +
+      (env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%)) / 2
+    );
+    width: max(
+      1.5rem,
+      calc(env(viewport-segment-left 1 0, 0px) - env(viewport-segment-right 0 0, 0px))
+    );
+  }
+}
+
+@media (vertical-viewport-segments: 2) {
+  .plip-reader-chrome-bottom {
+    padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -1054,10 +1125,11 @@ html[data-ios-keyboard] body {
 .plip-book-cover {
   position: relative;
   overflow: hidden;
+  container-name: cover;
+  container-type: inline-size;
   border-radius: 5px 9px 9px 5px;
   box-shadow: 0 8px 20px -4px rgba(15, 23, 42, 0.14), 0 2px 5px rgba(15, 23, 42, 0.08),
     inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
-  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.24s ease;
 }
 .plip-book-cover::before {
   content: "";
@@ -1076,7 +1148,6 @@ html[data-ios-keyboard] body {
   z-index: 2;
 }
 .group:hover .plip-book-cover {
-  transform: translateY(-4px);
   box-shadow: 0 16px 30px -6px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(15, 23, 42, 0.09),
     inset 0 0 0 0.5px rgba(15, 23, 42, 0.1);
 }
@@ -1455,14 +1526,14 @@ html[data-ios-keyboard] body {
   max-inline-size: 980px;
 }
 
-/* Reserve space for the desktop toolbar and page arrows beside the text. */
-@media (min-width: 768px) {
+/* Reserve space for the desktop hover toolbar and page arrows beside the text (fine pointers only). */
+@media (min-width: 768px) and (pointer: fine) {
   .plip-gutter {
     --plip-page-gutter-end-min: 64px;
   }
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 1024px) and (pointer: fine) {
   .plip-paged-gutter {
     --plip-page-gutter-start-min: 60px;
     --plip-page-gutter-end-min: 108px;
@@ -1590,8 +1661,37 @@ html[data-ios-keyboard] body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 .plip-safe-x {
+  --plip-safe-left: 0px;
+  --plip-safe-right: 0px;
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* One shared close-button standard across every surface: 24px square, 14px glyph,
+   with a 44px touch hit-area kept via ::before on coarse pointers. */
+.plip-close-button {
+  position: relative;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border-radius: 0.375rem;
+}
+
+.plip-close-button > svg {
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .plip-close-button::before {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+    translate: -50% -50%;
+    border-radius: 50%;
+  }
 }
 @media (max-width: 639px) {
   html,

@@ -2,6 +2,7 @@ import { MotionPresence, PopoverPresence, ScreenPresence } from './components/co
 import { invoke } from '@tauri-apps/api/core';
 import { useMacUpdate } from './hooks/useMacUpdate';
 import { isIosDevice, observeIosKeyboard } from './lib/iosKeyboard';
+import { observeFoldableViewport } from './lib/foldable';
 import { MacSoftwareUpdate } from './components/profile/MacSoftwareUpdate';
 import { localizeNativeError } from './lib/native/localizedErrors';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
@@ -138,6 +139,7 @@ function readAiSettingsPanel(): AiSettingsPanel | undefined {
 
 export function App() {
   useEffect(observeIosKeyboard, []);
+  useEffect(observeFoldableViewport, []);
   const locale = useLocale();
   useEffect(() => {
     syncDocumentLanguage();
@@ -1071,7 +1073,7 @@ export function App() {
     [audiobook.translationLanguage, locale, ttsSettings.edgeVoice],
   );
 
-  const readerPlayer = (mobile: boolean) => showMiniPlayer && audiobook.book ? (
+  const readerFloatingPlayer = showMiniPlayer && audiobook.book ? (
     <MiniPlayerBar
       book={audiobook.book}
       chapterTitle={audiobook.currentChapter?.title ?? ''}
@@ -1082,8 +1084,7 @@ export function App() {
       status={audiobook.status}
       rate={audiobook.rate}
       inReader
-      inReaderToolbar={mobile}
-      desktopOnly={!mobile}
+      inReaderToolbar
       onExpand={goToNarration}
       onTogglePlay={audiobook.togglePlay}
       onSkipSeconds={audiobook.skipSeconds}
@@ -1127,7 +1128,7 @@ export function App() {
         }}
       />
       {isDraggingFile && (
-        <div role="status" className="pointer-events-none fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[75] flex justify-center sm:left-auto">
+        <div role="status" className="pointer-events-none fixed right-[calc(12px+env(safe-area-inset-right,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] bottom-[max(16px,env(safe-area-inset-bottom,0px))] z-[75] flex justify-center sm:left-auto">
           <div className="flex w-full max-w-sm items-center gap-3 rounded-xl border border-dashed border-[var(--plip-accent)] bg-[var(--plip-surface)] px-4 py-3 shadow-xl">
             <Upload className="size-5 shrink-0 text-[var(--plip-accent)]" />
             <div>
@@ -1139,7 +1140,7 @@ export function App() {
       )}
 
       {openingBook && (
-        <div className="pointer-events-none fixed inset-x-4 top-[calc(max(16px,env(safe-area-inset-top,0px))+16px)] z-[80] flex justify-center sm:top-14">
+        <div className="pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+12px)] right-[calc(12px+env(safe-area-inset-right,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[80] flex justify-center pointer-fine:sm:top-14">
           <p role="status" className="flex items-center gap-2 rounded-2xl bg-[var(--plip-popover-bg)] px-4 py-2 text-xs font-medium text-[var(--plip-popover-text)] shadow-xl">
             <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
             {translate("读取中…")}
@@ -1181,7 +1182,7 @@ export function App() {
                   audiobook.book?.id === activeBookForReader.id && audiobook.status === 'paused'
                 }
                 hasMiniPlayer={showMiniPlayer && Boolean(audiobook.book)}
-                mobilePlayer={readerPlayer(true)}
+                floatingPlayer={readerFloatingPlayer}
                 onBack={returnToBookshelf}
                 onStartListening={(chIdx, blockIdx, translationLanguage) => {
                   audiobook.openBookForListening(activeBookForReader, {
@@ -1201,7 +1202,6 @@ export function App() {
               />
             </DeferredView>
           </div>
-          <MotionPresence>{readerPlayer(false)}</MotionPresence>
         </div>
       )}</ScreenPresence>
         <div
@@ -1211,12 +1211,12 @@ export function App() {
           className={`plip-safe-top plip-safe-x flex flex-1 overflow-hidden bg-[var(--plip-surface)] ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : ''}`}
         >
           {/* 3-Tier Adaptive Navigation Rail: Bottom Bar (<640px) -> Compact Icon Rail (640-1023px) -> Slim macOS Sidebar (>=1024px) */}
-          <aside className="plip-workspace-rail hidden shrink-0 flex-col sm:flex sm:w-[70px] lg:w-[178px]">
-            <div data-tauri-drag-region className={inTauri ? 'h-10 shrink-0' : 'h-3.5 shrink-0'} />
+          <aside className="plip-workspace-rail plip-no-scrollbar hidden shrink-0 flex-col overflow-y-auto sm:flex sm:w-[70px] lg:w-[178px]">
+            <div data-tauri-drag-region className={inTauri ? 'h-2.5 pointer-fine:h-10 shrink-0' : 'h-3.5 shrink-0'} />
 
             <div
               data-tauri-drag-region
-              className="flex items-center justify-center gap-2 px-2 pb-5 lg:justify-start lg:px-4"
+              className="plip-rail-brand flex items-center justify-center gap-2 px-2 pb-5 lg:justify-start lg:px-4"
             >
               <PlipLogo size={26} className="shrink-0 drop-shadow-xs" />
               <span className="hidden truncate text-[14.5px] font-bold tracking-tight lg:inline">
@@ -1224,7 +1224,7 @@ export function App() {
               </span>
             </div>
 
-            <nav className="flex-1 space-y-1 px-2 lg:px-2.5">
+            <nav className="plip-rail-nav flex flex-1 flex-col space-y-1 px-2 lg:px-2.5">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -1249,7 +1249,7 @@ export function App() {
             </nav>
 
             {/* Minimal Single-Action Footer: Appearance Toggle Only */}
-            <div className="p-2 lg:px-2.5 lg:py-3">
+            <div className="plip-rail-footer p-2 pb-[max(8px,env(safe-area-inset-bottom,0px))] lg:px-2.5 lg:py-3">
               <button
                 onClick={() =>
                   handleUpdateSettings({ appAppearance: isDark ? 'light' : 'dark' })
@@ -1559,7 +1559,7 @@ export function App() {
       <PopoverPresence>{toast ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+10px)] right-[calc(12px+env(safe-area-inset-right,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[80] flex justify-center sm:top-14"
+          className="pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+10px)] right-[calc(12px+env(safe-area-inset-right,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[80] flex justify-center pointer-fine:sm:top-14"
         >
           {typeof toast === 'string' ? (
             <div dir="auto" tabIndex={-1}

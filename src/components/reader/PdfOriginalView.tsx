@@ -17,11 +17,10 @@ interface PdfOriginalViewProps {
   onTurnPage: (step: number) => void;
   onToggleHud: () => void;
   onClearPage: () => void;
-  hasMiniPlayer: boolean;
 }
 
 export default function PdfOriginalView({
-  book, initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage, hasMiniPlayer,
+  book, initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
 }: PdfOriginalViewProps) {
   const initialPage = useRef(getInitialPage);
   const sourceAtOpen = useRef(initialSource);
@@ -213,7 +212,7 @@ export default function PdfOriginalView({
 
   return (
     <section
-      className={`relative flex min-h-0 flex-1 flex-col pb-[calc(7rem+env(safe-area-inset-bottom,0px))] pt-[calc(3.5rem+env(safe-area-inset-top,0px))] ${hasMiniPlayer ? 'md:pb-2' : 'md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))]'}`}
+      className="plip-safe-x relative flex min-h-0 flex-1 flex-col pt-[max(1rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
       aria-label={translate("PDF 原文件")}
     >
       <div

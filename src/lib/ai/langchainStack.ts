@@ -52,7 +52,7 @@ export function createLangChainChatModel(
     return new ChatOpenAI({
       model: chatModelName(aiSettings),
       apiKey: 'native-oauth',
-      streaming: Boolean(options?.streaming),
+      streaming: true,
       streamUsage: false,
       maxRetries: 0,
       configuration: { baseURL: cliModelBase, dangerouslyAllowBrowser: true, fetch: createCliModelFetch(cliProvider) },

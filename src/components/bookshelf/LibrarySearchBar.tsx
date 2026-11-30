@@ -33,9 +33,9 @@ export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, ac
               ref.current?.focus();
             }}
             aria-label={clearLabel}
-            className="absolute right-0.5 grid size-6 cursor-pointer place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+            className="absolute right-0.5 grid size-6 cursor-pointer place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] plip-close-button"
           >
-            <X className="size-4" aria-hidden="true" />
+            <X className="size-3.5" aria-hidden="true" />
           </button>
         )}
       </div>

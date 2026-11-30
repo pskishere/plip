@@ -52,11 +52,20 @@ fn http() -> Result<Client, &'static str> {
 }
 
 fn entry(app: &AppHandle) -> Result<Entry, &'static str> {
-    Entry::new(
-        &format!("{}.chatgpt", app.config().identifier),
-        "agent-account",
-    )
-    .map_err(|_| STORAGE)
+    let service = format!("{}.chatgpt", app.config().identifier);
+    #[cfg(target_os = "android")]
+    {
+        use android_keyring::credential::AndroidBuilder;
+        use keyring::credential::CredentialBuilderApi;
+
+        let keyring = AndroidBuilder::from_ndk_context().map_err(|_| STORAGE)?;
+        let credential = keyring
+            .build(None, &service, "agent-account")
+            .map_err(|_| STORAGE)?;
+        Ok(Entry::new_with_credential(credential))
+    }
+    #[cfg(not(target_os = "android"))]
+    Entry::new(&service, "agent-account").map_err(|_| STORAGE)
 }
 
 fn load(entry: &Entry) -> Result<Option<Account>, &'static str> {

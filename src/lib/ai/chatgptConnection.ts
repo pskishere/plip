@@ -3,11 +3,17 @@ import { translate } from '../i18n';
 import { isIosDevice } from '../iosKeyboard';
 import { isTauriApp } from '../native/tauriBridge';
 
-export function supportsChatGptLogin() {
-  return isTauriApp() && !isIosDevice() && !/Android/i.test(navigator.userAgent);
+export function isMobileModelApp() {
+  return isTauriApp() && (isIosDevice() || /Android/i.test(navigator.userAgent));
 }
 
-export type ChatGptStatus = { connected: boolean; email: string | null };
+export function supportsDesktopModelAccounts() {
+  return isTauriApp() && !isMobileModelApp();
+}
+
+export const supportsChatGptLogin = isTauriApp;
+
+export type ChatGptStatus = { connected: boolean; email: string | null; enrollmentCode?: string | null };
 
 export const chatGptAccount = (action: 'status' | 'connect' | 'cancel' | 'disconnect') =>
   invoke<ChatGptStatus>('chatgpt_account', { action });
@@ -50,8 +56,19 @@ type ResponseEvent = { type: 'start' } | { type: 'chunk'; data: number[] } | { t
 export const GEMINI_SDK_BASE = 'https://aiplatform.googleapis.com/v1';
 type RequestBody = Record<string, unknown>;
 
-async function nativeModelFetch(request: Request, body: unknown, command: 'chatgpt_response' | 'gemini_response') {
-  const showError = command === 'chatgpt_response' ? chatGptError : geminiError;
+export type NativeStreamCommand =
+  | 'chatgpt_response'
+  | 'gemini_response'
+  | 'kimi_cli_response'
+  | 'qwen_cli_response'
+  | 'mistral_cli_response';
+
+export async function nativeModelFetch(
+  request: Request,
+  body: unknown,
+  command: NativeStreamCommand,
+  showError: (error: unknown) => string = command === 'chatgpt_response' ? chatGptError : geminiError,
+) {
   request.signal.throwIfAborted();
   return new Promise<Response>((resolve, reject) => {
     const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -102,9 +119,10 @@ async function nativeModelFetch(request: Request, body: unknown, command: 'chatg
         finish(new Error(message));
         return;
       }
-      const status = error === 'chatgptReconnect' || error === 'geminiReconnect' ? 401
-        : error === 'chatgptPermissionRequired' || error === 'geminiPermissionRequired' ? 403
-        : error === 'chatgptLimit' || error === 'geminiLimit' ? 429 : 503;
+      const code = String(error);
+      const status = code.endsWith('Reconnect') ? 401
+        : code.endsWith('PermissionRequired') || code === 'qwenCliSubscriptionRequired' ? 403
+        : code.endsWith('Limit') ? 429 : 503;
       finish();
       resolve(new Response(JSON.stringify({ error: { message } }), {
         status, headers: { 'content-type': 'application/json' },
@@ -114,7 +132,7 @@ async function nativeModelFetch(request: Request, body: unknown, command: 'chatg
 }
 
 export const chatGptFetch: typeof fetch = async (input, init) => {
-  if (!supportsChatGptLogin()) throw new Error(translate('请在桌面版连接 ChatGPT。'));
+  if (!supportsChatGptLogin()) throw new Error(translate('请在 Plip App 中连接 ChatGPT。'));
   const request = new Request(input, init);
   if (request.url !== 'https://api.openai.com/v1/responses' || request.method !== 'POST') {
     throw new Error(chatGptError('chatgptUnavailable'));

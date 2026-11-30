@@ -2,15 +2,18 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { AiSettings, ApiChatProvider, ChatProvider, ModelEndpoint } from '../../types/book';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { translate } from '../../lib/i18n';
+import { isIosDevice } from '../../lib/iosKeyboard';
 import { ExternalLink, RefreshCw, Sliders } from '../icons/IconfontIcons';
 import { SelectMenu, type SelectMenuOption } from '../common/SelectMenu';
 import { ProviderLogo, ProviderSignInButton, type ProviderBrand } from '../icons/ProviderLogo';
 import { listChatModels } from '../../lib/ai/chatModels';
 import { apiChatProvider, chatEndpoint, chatProviderPresets } from '../../lib/ai/chatProviders';
-import { chatGptAccount, chatGptError, getChatGptModels, geminiAccount, geminiError, getGeminiModels, isGeminiConfigured, supportsChatGptLogin, type ChatGptStatus } from '../../lib/ai/chatgptConnection';
+import { chatGptAccount, chatGptError, getChatGptModels, geminiAccount, geminiError, getGeminiModels, isGeminiConfigured, isMobileModelApp, supportsChatGptLogin, type ChatGptStatus } from '../../lib/ai/chatgptConnection';
 import { miniMaxAccount, miniMaxError, miniMaxModels } from '../../lib/ai/miniMaxConnection';
 import { claudeAccount, claudeError, getClaudeModels } from '../../lib/ai/claudeConnection';
-import { cliAccount, cliAccountError, cliModelAccounts, cliModelProvider } from '../../lib/ai/cliModelConnection';
+import { cliAccount, cliAccountError, cliModelProvider, getCliModels } from '../../lib/ai/cliModelConnection';
+import { webConnections, webModelError, type WebConnection } from '../../lib/ai/webAccountConnection';
+import { webModelComplete } from '../../lib/ai/webModelConnection';
 import { missingChatField, serviceOrigin } from '../../lib/ai/modelSettings';
 import readerSkill from '../../../skills/plip/SKILL.md?raw';
 
@@ -52,7 +55,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
           autoCapitalize="none"
           autoComplete="off"
           onChange={(event) => onChange(event.currentTarget.value)}
-          className={`plip-profile-input h-9 w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-[var(--plip-ink)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 pointer-coarse:h-11 pointer-coarse:text-base ${models?.length ? 'pr-11' : ''}`}
+          className={`plip-profile-input h-[1.875rem] w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 ${models?.length ? 'pr-11' : ''}`}
         />
         {models && models.length > 0 && (
           <SelectMenu
@@ -105,7 +108,7 @@ export function ExternalAiSettings({ showHeading = true }: { showHeading?: boole
             {translate("外部 AI")}
           </h3>
         )}
-        <button type="button" onClick={copy} className="plip-settings-action min-h-8 cursor-pointer rounded-lg bg-[var(--plip-accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)] pointer-coarse:min-h-11">
+        <button type="button" onClick={copy} className="plip-settings-action inline-flex min-h-[1.875rem] cursor-pointer items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)]">
           {translate("复制 Skill")}
         </button>
       </div>
@@ -120,8 +123,8 @@ export function ExternalAiSettings({ showHeading = true }: { showHeading?: boole
 }
 
 const endpointFieldsClass = 'grid gap-[var(--plip-profile-field-gap,0.75rem)] @[500px]/ai-settings:grid-cols-2 @[500px]/ai-settings:[&>:first-child]:col-span-2 @[680px]/ai-settings:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] @[680px]/ai-settings:[&>:first-child]:col-span-1';
-const choiceClass = 'plip-settings-action min-h-8 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-xs text-[var(--plip-ink-soft)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11';
-const chatActionClass = 'plip-settings-action inline-flex min-h-8 items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 pointer-coarse:min-h-11';
+const choiceClass = 'plip-settings-action min-h-[1.875rem] rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1 text-xs text-[var(--plip-ink-soft)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)]';
+const chatActionClass = 'plip-settings-action inline-flex min-h-[1.875rem] items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50';
 
 const accountModes = {
   'openai-api': 'chatgpt',
@@ -154,7 +157,7 @@ function providerOption(value: Exclude<ProviderOption, 'compatible'>, label: str
 const loginProviders = {
   chatgpt: {
     field: 'chatGptModel', account: chatGptAccount, error: chatGptError, models: getChatGptModels, brand: 'openai',
-    signIn: '使用 ChatGPT 登录', connected: '已连接 ChatGPT', intro: '使用你的 ChatGPT 套餐', unavailable: '请在桌面版连接 ChatGPT。',
+    signIn: '使用 ChatGPT 登录', connected: '已连接 ChatGPT', intro: '使用你的 ChatGPT 套餐', unavailable: '请在 Plip App 中连接 ChatGPT。',
   },
   gemini: {
     field: 'geminiModel', account: geminiAccount, error: geminiError, models: getGeminiModels, brand: 'google',
@@ -162,26 +165,26 @@ const loginProviders = {
   },
   'minimax-account': {
     field: 'miniMaxModel', account: miniMaxAccount, error: miniMaxError, models: async () => [...miniMaxModels], brand: 'minimax',
-    signIn: '使用 MiniMax 登录', connected: '已连接 MiniMax', intro: '使用 MiniMax 套餐', unavailable: '请在桌面版连接 MiniMax。',
+    signIn: '使用 MiniMax 登录', connected: '已连接 MiniMax', intro: '使用 MiniMax 套餐', unavailable: '请在 Plip App 中连接此账号。',
   },
   'claude-account': {
     field: 'claudeModel', account: claudeAccount, error: claudeError, models: getClaudeModels, brand: 'claude',
-    signIn: '使用 Claude 登录', connected: '已连接 Claude', intro: '使用你的 Claude Console 账号', unavailable: '请在桌面版连接 Claude。',
+    signIn: '使用 Claude 登录', connected: '已连接 Claude', intro: '使用你的 Claude Console 账号', unavailable: '请在 Plip App 中连接此账号。',
   },
   'kimi-account': {
     field: 'kimiModel', account: (action: Parameters<typeof cliAccount>[1]) => cliAccount('kimi-account', action),
-    error: (error: unknown) => cliAccountError('kimi-account', error), models: async () => [...cliModelAccounts['kimi-account'].models], brand: 'kimi',
-    signIn: '使用 Kimi 登录', connected: '已连接 Kimi', intro: '使用你的 Kimi Code 账号', unavailable: '此账号需在桌面版授权。',
+    error: (error: unknown) => cliAccountError('kimi-account', error), models: () => getCliModels('kimi-account'), brand: 'kimi',
+    signIn: '使用 Kimi 登录', connected: '已连接 Kimi', intro: '使用你的 Kimi Code 账号', unavailable: '请在 Plip App 中连接此账号。',
   },
   'qwen-account': {
     field: 'qwenModel', account: (action: Parameters<typeof cliAccount>[1]) => cliAccount('qwen-account', action),
-    error: (error: unknown) => cliAccountError('qwen-account', error), models: async () => [...cliModelAccounts['qwen-account'].models], brand: 'qwen',
-    signIn: '使用千问账号登录', connected: '已连接千问', intro: '千问账号授权需要有效的 Plus 或 Pro 订阅。', unavailable: '此账号需在桌面版授权。',
+    error: (error: unknown) => cliAccountError('qwen-account', error), models: () => getCliModels('qwen-account'), brand: 'qwen',
+    signIn: '使用千问账号登录', connected: '已连接千问', intro: '千问账号授权需要有效的 Plus 或 Pro 订阅。', unavailable: '请在 Plip App 中连接此账号。',
   },
   'mistral-account': {
     field: 'mistralModel', account: (action: Parameters<typeof cliAccount>[1]) => cliAccount('mistral-account', action),
-    error: (error: unknown) => cliAccountError('mistral-account', error), models: async () => [...cliModelAccounts['mistral-account'].models], brand: 'mistral',
-    signIn: '使用 Mistral 登录', connected: '已连接 Mistral', intro: '使用你的 Mistral Vibe 账号', unavailable: '此账号需在桌面版授权。',
+    error: (error: unknown) => cliAccountError('mistral-account', error), models: () => getCliModels('mistral-account'), brand: 'mistral',
+    signIn: '使用 Mistral 登录', connected: '已连接 Mistral', intro: '使用你的 Mistral Vibe 账号', unavailable: '请在 Plip App 中连接此账号。',
   },
 } as const;
 
@@ -189,10 +192,48 @@ function accountMode(provider?: ChatProvider): keyof typeof loginProviders | nul
   return provider && Object.hasOwn(loginProviders, provider) ? provider as keyof typeof loginProviders : null;
 }
 
+const webProviderByAccount: Partial<Record<keyof typeof loginProviders, WebConnection>> = {
+  chatgpt: webConnections.chatgpt,
+  'claude-account': webConnections.claude,
+  'kimi-account': webConnections.kimi,
+  'qwen-account': webConnections.qwen,
+  'mistral-account': webConnections.mistral,
+  'minimax-account': webConnections.minimax,
+};
+
+function webConnectionFor(provider: keyof typeof loginProviders): WebConnection | null {
+  return webProviderByAccount[provider] ?? null;
+}
+
+/** Consume ?code=…&state=… after a PKCE redirect (Claude / ChatGPT on web). */
+function usePkceCallbackRecovery(onConnected: () => void) {
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    if (!code || !state) return;
+    void (async () => {
+      for (const provider of ['claude', 'chatgpt'] as const) {
+        try {
+          const result = await webModelComplete(provider, state, code);
+          if (result.status === 'ok') {
+            url.searchParams.delete('code');
+            url.searchParams.delete('state');
+            window.history.replaceState({}, '', url.toString());
+            onConnected();
+            return;
+          }
+        } catch { /* try next provider */ }
+      }
+    })();
+  }, [onConnected]);
+}
+
 function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFieldsProps, 'settings' | 'onChange'> & {
   provider: keyof typeof loginProviders;
 }) {
   const connection = loginProviders[provider];
+  const web = supportsChatGptLogin() ? null : webConnectionFor(provider);
   const miniMax = provider === 'minimax-account';
   const cli = cliModelProvider(provider);
   const { field, brand } = connection;
@@ -208,23 +249,41 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
   const chooseFirst = useEffectEvent((available: string[]) => {
     if (available[0]) onChange(current => current[field] ? {} : { [field]: available[0] });
   });
+  usePkceCallbackRecovery(useEffectEvent(() => {
+    if (!mounted.current) return;
+    setPending(null);
+    signingIn.current = false;
+    void (async () => {
+      try {
+        const status = await (web ? web.status() : connection.account('status'));
+        if (!mounted.current) return;
+        setAccount(status);
+        if (status.connected) {
+          const available = await (web ? web.models() : connection.models());
+          if (!mounted.current) return;
+          setModels(available);
+          chooseFirst(available);
+        }
+      } catch { /* ignore */ }
+    })();
+  }));
 
   useEffect(() => {
     let active = true;
     mounted.current = true;
     void (async () => {
       try {
-        const status = await connection.account('status');
+        const status = await (web ? web.status() : connection.account('status'));
         if (!active) return;
         setAccount(status);
         if (status.connected) {
-          const available = await connection.models();
+          const available = await (web ? web.models() : connection.models());
           if (!active) return;
           setModels(available);
           chooseFirst(available);
         }
       } catch (reason) {
-        if (active) setError(connection.error(reason));
+        if (active) setError(web ? webModelError(reason) : connection.error(reason));
       } finally {
         if (active) setPending(null);
       }
@@ -232,9 +291,12 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
     return () => {
       active = false;
       mounted.current = false;
-      if (signingIn.current) void connection.account('cancel').catch(() => {});
+      if (signingIn.current) {
+        if (web) web.cancel();
+        else void connection.account('cancel').catch(() => {});
+      }
     };
-  }, [connection]);
+  }, [connection, web]);
 
   async function run(action: 'connect' | 'disconnect' | 'models') {
     setError('');
@@ -249,8 +311,10 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           if (value.startsWith('https://')) setAuthorizationLink(value);
           else setAuthorizationCode(value);
         };
-        const next = await (miniMax && action === 'connect' ? miniMaxAccount(action, region, saveNotice)
-          : cli && action === 'connect' ? cliAccount(cli, action, saveNotice) : connection.account(action));
+        const next = web
+          ? await (action === 'connect' ? web.connect(saveNotice, miniMax ? region : undefined) : web.disconnect())
+          : await (miniMax && action === 'connect' ? miniMaxAccount(action, region, saveNotice)
+            : cli && action === 'connect' ? cliAccount(cli, action, saveNotice) : connection.account(action));
         if (!mounted.current) return;
         setAccount(next);
         if (!next.connected) {
@@ -259,15 +323,20 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           return;
         }
       }
-      const available = await connection.models();
+      const available = await (web ? web.models() : connection.models());
       if (!mounted.current) return;
       setModels(available);
       if (available[0]) onChange(current => current[field] ? {} : { [field]: available[0] });
       if (!available.length) setError(translate('接口没有返回可用模型。'));
     } catch (reason) {
       if (!mounted.current) return;
-      if (action === 'disconnect') {
-        const next = await connection.account('status').catch(() => undefined);
+      if (String(reason) === 'redirecting') {
+        setPending(null);
+        signingIn.current = false;
+        return; // PKCE flow navigated the page away.
+      }
+      if (action === 'disconnect' || String(reason) === 'claudeEnrollmentRequired') {
+        const next = await (web ? web.status().catch(() => undefined) : connection.account('status').catch(() => undefined));
         if (!mounted.current) return;
         setAccount(next);
         if (next && !next.connected) {
@@ -275,11 +344,20 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           onChange({ [field]: '' });
         }
       }
-      setError(connection.error(reason));
+      setError(web ? webModelError(reason) : connection.error(reason));
     } finally {
       signingIn.current = false;
       if (mounted.current) setPending(null);
     }
+  }
+
+  /** Web flows can't be cancelled server-side; abort the local wait and reset UI. */
+  function handleWebCancel() {
+    web?.cancel();
+    signingIn.current = false;
+    setPending(null);
+    setAuthorizationCode('');
+    setAuthorizationLink('');
   }
 
   return (
@@ -300,7 +378,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           )}
           {pending === 'connect' ? <>
             <span role="status" className="text-xs text-[var(--plip-ink-soft)]">{translate('请在浏览器中完成授权。')}</span>
-            <button type="button" className={choiceClass} onClick={() => void connection.account('cancel').catch(() => {})}>{translate('取消')}</button>
+            <button type="button" className={choiceClass} onClick={() => void (web ? handleWebCancel() : connection.account('cancel').catch(() => {}))}>{translate('取消')}</button>
           </> : account?.connected ? <>
             <ProviderSignInButton brand={brand} disabled={Boolean(pending)} onClick={() => void run('connect')}>
               {translate('重新授权')}
@@ -332,6 +410,13 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
         </div>
       )}
       {error && <p role="status" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+      {provider === 'claude-account' && error && account?.enrollmentCode && (
+        <label className="grid min-w-0 gap-1 text-xs text-[var(--plip-ink-soft)]">
+          {translate('设备授权码')}
+          <input readOnly value={account.enrollmentCode} onFocus={event => event.currentTarget.select()}
+            className="plip-profile-input h-9 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)]" />
+        </label>
+      )}
     </div>
   );
 }
@@ -342,14 +427,23 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
   const endpoint = chatEndpoint(settings, apiProvider);
   const { baseUrl, apiKey, model } = endpoint;
   const preset = apiProvider ? chatProviderPresets[apiProvider] : undefined;
-  const supportsLogin = supportsChatGptLogin();
+  const nativeApp = supportsChatGptLogin();
+  const mobileApp = isMobileModelApp();
+  const mobileDevice = mobileApp || isIosDevice() || /Android/i.test(navigator.userAgent);
   const provider = accountMode(settings.chatProvider);
   const [geminiReady, setGeminiReady] = useState(false);
   const accountEntry = Object.entries(accountModes).find(([, mode]) => mode === provider);
   const selectedProvider = accountEntry ? accountEntry[0] as keyof typeof accountModes : apiProvider;
   const availableAccount = selectedProvider && Object.hasOwn(accountModes, selectedProvider)
     ? accountModes[selectedProvider as keyof typeof accountModes] : null;
-  const canAuthorize = Boolean(availableAccount && supportsLogin && (availableAccount !== 'gemini' || geminiReady));
+  const canAuthorize = availableAccount === 'gemini'
+    ? nativeApp && geminiReady
+    : Boolean(availableAccount && (nativeApp || (availableAccount && webConnectionFor(availableAccount))));
+  const authorizationUnavailable = availableAccount ? loginProviders[availableAccount].unavailable
+    : '此服务的移动端连接需要 API Key。';
+  const showAuthorization = mobileDevice
+    ? Boolean(canAuthorize || provider)
+    : Boolean(availableAccount);
   const providerOptions: SelectMenuOption<ProviderOption>[] = [
     { value: 'compatible', label: translate('自定义接口'), icon: <Sliders className="size-[1.125rem] shrink-0" aria-hidden="true" /> },
   ];
@@ -358,11 +452,11 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
   }
 
   useEffect(() => {
-    if (!supportsLogin) return;
+    if (!nativeApp || availableAccount !== 'gemini') return;
     let active = true;
     void isGeminiConfigured().then(ready => { if (active) setGeminiReady(ready); }).catch(() => {});
     return () => { active = false; };
-  }, [supportsLogin]);
+  }, [availableAccount, nativeApp]);
   const [lookup, setLookup] = useState<ModelLookup>();
   const modelRequest = useRef<AbortController | null>(null);
   const currentLookup = lookup?.baseUrl === baseUrl && lookup.apiKey === apiKey && lookup.apiProvider === apiProvider ? lookup : undefined;
@@ -423,11 +517,11 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
             onChange={selectProvider}
             className={`plip-chat-select w-44 ${selectedProvider ? `plip-provider-select plip-brand-${chatProviderBrands[selectedProvider]}` : ''}`}
           />
-          {selectedProvider && availableAccount && (
+          {selectedProvider && showAuthorization && (
             <div role="group" aria-label={translate('连接方式')} className="plip-chat-connection-modes">
               <button type="button" aria-pressed={Boolean(provider)} disabled={!canAuthorize}
-                title={!canAuthorize ? translate(loginProviders[availableAccount].unavailable) : undefined}
-                onClick={() => selectProvider(availableAccount)}>
+                title={!canAuthorize ? translate(authorizationUnavailable) : undefined}
+                onClick={() => availableAccount && selectProvider(availableAccount)}>
                 {translate('账号授权')}
               </button>
               <button type="button" aria-pressed={!provider}
@@ -439,7 +533,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
         </div>
         {provider ? (canAuthorize
           ? <ProviderSettings key={provider} provider={provider} settings={settings} onChange={onChange} />
-          : <p role="status" className="text-xs text-[var(--plip-ink-soft)]">{translate(loginProviders[provider].unavailable)}</p>
+          : <p role="status" className="text-xs text-[var(--plip-ink-soft)]">{translate(authorizationUnavailable)}</p>
         ) : <>
         <div className={preset?.bases.length === 1 ? 'grid gap-3 @[500px]/ai-settings:grid-cols-2' : endpointFieldsClass}>
           {preset ? preset.bases.length > 1 && (

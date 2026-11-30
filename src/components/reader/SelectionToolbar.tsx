@@ -10,6 +10,7 @@ import {
   Volume2,
 } from '../icons/IconfontIcons';
 import type { HighlightColor, HighlightStyle } from '../../types/book';
+import { readSafeAreaInsets } from '../../lib/foldable';
 import { useMotionClosing } from '../common/MotionPresence';
 
 export const HIGHLIGHT_COLORS: Array<{ id: HighlightColor; label: string; hex: string }> = [
@@ -46,16 +47,21 @@ interface SelectionToolbarProps {
 function computeToolbarPosition(targetRect: DOMRect, toolbarWidth: number, toolbarHeight: number, caretSize: number) {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const safe = readSafeAreaInsets();
+  const minLeft = safe.left + 8;
+  const maxLeft = Math.max(minLeft, vw - safe.right - toolbarWidth - 8);
   const centerX = targetRect.left + targetRect.width / 2;
-  const clampedLeft = Math.max(8, Math.min(vw - toolbarWidth - 8, centerX - toolbarWidth / 2));
+  const clampedLeft = Math.max(minLeft, Math.min(maxLeft, centerX - toolbarWidth / 2));
   const caretInset = caretSize * 1.5;
   const caretLeft = Math.max(caretInset, Math.min(toolbarWidth - caretInset, centerX - clampedLeft));
 
-  const minTopClearance = toolbarHeight + 20;
+  const minTop = safe.top + 10;
+  const maxTop = Math.max(minTop, vh - safe.bottom - toolbarHeight - 10);
+  const minTopClearance = safe.top + toolbarHeight + 20;
   const placeBelow = targetRect.top < minTopClearance;
   const rawTop = placeBelow ? targetRect.bottom + caretSize : targetRect.top - toolbarHeight - caretSize;
-  const top = Math.max(10, Math.min(vh - toolbarHeight - 10, rawTop));
-  const offscreen = targetRect.bottom < 44 || targetRect.top > vh - 12;
+  const top = Math.max(minTop, Math.min(maxTop, rawTop));
+  const offscreen = targetRect.bottom < safe.top + 44 || targetRect.top > vh - safe.bottom - 12;
 
   return { clampedLeft, top, caretLeft, placeBelow, offscreen };
 }

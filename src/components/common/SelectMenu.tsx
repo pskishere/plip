@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight } from '../icons/IconfontIcons';
+import { readSafeAreaInsets } from '../../lib/foldable';
 import { PopoverPresence } from './MotionPresence';
 
 export interface SelectMenuOption<Value extends string> {
@@ -46,14 +47,18 @@ export function SelectMenu<Value extends string>({
     const trigger = triggerRef.current;
     const placeList = () => {
       const rect = (anchorRef?.current ?? trigger).getBoundingClientRect();
+      const safe = readSafeAreaInsets();
       const margin = 8;
       const gap = 5;
-      const width = Math.min(Math.max(rect.width, comfortable ? 160 : 148), window.innerWidth - 2 * margin);
-      const below = window.innerHeight - rect.bottom - gap - margin;
-      const above = rect.top - gap - margin;
+      const minLeft = safe.left + margin;
+      const maxRight = window.innerWidth - safe.right - margin;
+      const availableWidth = Math.max(120, maxRight - minLeft);
+      const width = Math.min(Math.max(rect.width, comfortable ? 160 : 148), availableWidth);
+      const below = window.innerHeight - safe.bottom - rect.bottom - gap - margin;
+      const above = rect.top - safe.top - gap - margin;
       const listHeight = comfortable ? options.length * 38 + 10 : options.length * 32 + 8;
       const showAbove = below < Math.min(248, listHeight) && above > below;
-      const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+      const left = Math.max(minLeft, Math.min(rect.left, maxRight - width));
       const originX = Math.min(width, Math.max(0, rect.left + rect.width / 2 - left));
       setPosition({
         left,

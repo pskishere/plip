@@ -318,7 +318,7 @@ function SiteSearch({
       {/* Compact Workspace Header (Unified with 书架 / 笔记 / 我) */}
       <header
         data-tauri-drag-region
-        className="plip-page-gutter shrink-0 border-b border-[var(--plip-border)]/80 bg-[var(--plip-surface)]/92 pt-3 pb-3 @[520px]/page:pt-3.5 @[820px]/page:pt-4 backdrop-blur-md"
+        className="plip-page-gutter shrink-0 border-b border-[var(--plip-border)]/80 bg-[var(--plip-surface)]/92 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-3 @[520px]/page:pt-3.5 @[820px]/page:pt-4 backdrop-blur-md"
       >
         <div className="grid min-w-0 items-center gap-y-2.5 page-desktop:grid-cols-[1fr_auto]">
           <h1 id="zlib-search-title" className="sr-only page-desktop:not-sr-only text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">

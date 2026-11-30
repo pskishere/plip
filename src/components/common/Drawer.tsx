@@ -114,11 +114,12 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
   return createPortal(
     <div
       data-motion-state={closing ? 'closing' : 'open'}
+      data-drawer-side={side ? 'true' : undefined}
       inert={closing}
       aria-hidden={closing || undefined}
       className={`plip-motion-overlay plip-drawer-overlay fixed inset-0 z-[70] flex justify-end bg-black/22 backdrop-blur-[2px] ${side
-        ? `items-stretch p-3 ${native ? 'pt-9' : ''}`
-        : `items-end sm:items-stretch sm:p-3 ${native ? 'sm:pt-9' : ''}`}`}
+        ? `items-stretch ${native ? 'pointer-fine:pt-9' : ''}`
+        : `items-end sm:items-stretch ${native ? 'pointer-fine:sm:pt-9' : ''}`}`}
       onClick={(event) => {
         event.stopPropagation();
         if (event.target === event.currentTarget) onClose?.();
@@ -155,9 +156,9 @@ export function DrawerCloseButton({ onClose }: { onClose?: () => void }) {
       onClick={onClose}
       disabled={!onClose}
       aria-label={translate("关闭")}
-      className="plip-press-control flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:cursor-default disabled:opacity-50"
+      className="plip-close-button plip-press-control flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:cursor-default disabled:opacity-50"
     >
-      <X className="size-[18px]" />
+      <X className="size-3.5" />
     </button>
   );
 }

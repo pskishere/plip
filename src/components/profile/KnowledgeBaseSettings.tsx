@@ -17,7 +17,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
   const indexedRows = ragStats?.books.filter(book => visibleBookIds.has(book.bookId)) ?? [];
   const indexedCount = indexedRows.filter(book => book.indexed).length;
   const totalChunks = indexedRows.reduce((sum, book) => sum + book.chunkCount, 0);
-  const actionClass = 'inline-flex min-h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors enabled:cursor-pointer disabled:opacity-55 pointer-coarse:min-h-10';
+  const actionClass = 'inline-flex min-h-[1.875rem] shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors enabled:cursor-pointer disabled:opacity-55';
 
   useEffect(() => {
     let active = true;

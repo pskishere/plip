@@ -31,16 +31,16 @@ percent-encoding = "2"
 
 keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 tauri-plugin-http = { version = "2", default-features = false }
+getrandom = "0.3"
+ring = "0.17"
+tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros"] }
+uuid = "1"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 tempfile = "3"
-getrandom = "0.3"
-tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros", "process"] }
-ring = "0.17"
-uuid = "1"
+tokio = { version = "1", features = ["process"] }
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
-portable-pty = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }
@@ -50,15 +50,11 @@ plist = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-keyring = { version = "0.2", features = ["ndk-context"] }
-getrandom = "0.3"
-ring = "0.17"
 tauri-plugin-plip-google = { path = "android-google" }
-tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 flate2 = "1"
 edge-tts-rust = "=0.1.7"
-tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 tempfile = "3"

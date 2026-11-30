@@ -56,6 +56,7 @@ import {
   saveBookmark,
 } from '../../lib/storage/db';
 import { isTauriApp, saveNativePngDataUrl, saveNativeTextFile } from '../../lib/native/tauriBridge';
+import { readSafeAreaInsets, useFoldableViewport } from '../../lib/foldable';
 import {
   extractSelectionFromReader,
   getReaderTextRange,
@@ -129,7 +130,7 @@ interface ReaderViewProps {
   isAudioPlayingForThisBook: boolean;
   isAudioPausedForThisBook?: boolean;
   hasMiniPlayer?: boolean;
-  mobilePlayer?: React.ReactElement | null;
+  floatingPlayer?: React.ReactElement | null;
   onBack: () => void;
   onStartListening: (chapterIndex: number, blockIndex: number, language?: TranslationLanguage | null) => void;
   onSwitchListeningLanguage?: (language: TranslationLanguage | null) => void;
@@ -187,7 +188,7 @@ export function ReaderView({
   isAudioPlayingForThisBook,
   isAudioPausedForThisBook = false,
   hasMiniPlayer = false,
-  mobilePlayer,
+  floatingPlayer,
   onBack,
   onStartListening,
   onSwitchListeningLanguage,
@@ -249,9 +250,11 @@ export function ReaderView({
   } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const foldable = useFoldableViewport();
+
   // Immersive HUD: starts hidden in paginated/dual modes for pure paper calm (tap center or press H to reveal!)
   const [showHud, setShowHud] = useState(() => pdfOriginalOpen || settings.readingMode === 'scroll');
-  const showBottomHud = showHud || hasMiniPlayer;
+  const showBottomHud = showHud;
   const [scrubPreviewChapter, setScrubPreviewChapter] = useState<number | null>(null);
   const mobileChapterScrubbing = useRef(false);
   const [undoJumpTarget, setUndoJumpTarget] = useState<{
@@ -464,9 +467,15 @@ export function ReaderView({
     return () => window.clearInterval(interval);
   }, [onUpdateBook, onReadingActivity, isAudioPlayingForThisBook]);
 
-  const isTwoColumnSpread = settings.readingMode === 'dual' && viewportMetrics.width >= 760;
+  const isTwoColumnSpread = settings.readingMode === 'dual' && (
+    viewportMetrics.width >= 760 || (foldable.isDualHorizontal && viewportMetrics.width >= 560)
+  );
   const pageColumnGap = isTwoColumnSpread
-    ? Math.round(Math.max(36, Math.min(64, viewportMetrics.width * 0.05)))
+    ? Math.round(Math.max(
+      36,
+      Math.min(64, viewportMetrics.width * 0.05),
+      foldable.isDualHorizontal && foldable.hingeGapPx > 0 ? foldable.hingeGapPx + 32 : 0
+    ))
     : 32;
   const pageStepPx = viewportMetrics.width + pageColumnGap;
   const pagesPerSpread = isTwoColumnSpread ? 2 : 1;
@@ -493,7 +502,11 @@ export function ReaderView({
 
   useLayoutEffect(() => {
     const host = paperTurnHostRef.current;
-    return () => host?.replaceChildren();
+    return () => {
+      touchStartRef.current?.paper?.release(false);
+      touchStartRef.current = null;
+      host?.replaceChildren();
+    };
   }, [viewportMetrics, settings, isPaginatedMode]);
 
   useLayoutEffect(() => {
@@ -1606,8 +1619,8 @@ export function ReaderView({
     if (target.closest('button, a, img, .plip-mark')) return;
 
     if (!isPaginatedMode) {
-      // In scroll mode, clicking neutral blank margin gently toggles HUD on mobile
-      if (window.innerWidth < 768) setShowHud((v) => !v);
+      // In scroll mode, clicking neutral reading area toggles top status bar and floating player/controls
+      setShowHud((v) => !v);
       return;
     }
 
@@ -1964,9 +1977,9 @@ export function ReaderView({
 
   const navIndex = pdfOriginalOpen ? (pdfPageInfo?.page ?? 1) - 1 : chapterIndex;
   const navCount = pdfOriginalOpen ? pdfPageInfo?.count ?? 0 : allChapters.length;
-  const bottomPopoverPosition = hasMiniPlayer
-    ? (!pdfOriginalOpen && allChapters.length > 1 ? 'bottom-16 md:bottom-14' : 'bottom-16 md:bottom-4')
-    : 'bottom-16';
+  const bottomPopoverPosition = showHud
+    ? (hasMiniPlayer ? 'bottom-36 pointer-fine:md:bottom-36' : 'bottom-28 pointer-fine:md:bottom-20')
+    : 'bottom-12';
   const navPreview = scrubPreviewChapter ?? navIndex;
   const pdfPageLabel = translate("第 {page} / {total} 页", { page: navPreview + 1, total: navCount });
   const setNavIndex = (next: number, recordUndo = false) => {
@@ -1994,7 +2007,6 @@ export function ReaderView({
         if (activeFootnote) setActiveFootnote(null);
       }}
     >
-      <div className={hasMiniPlayer ? 'contents md:relative md:flex md:min-h-0 md:flex-1 md:flex-col' : 'contents'}>
       {/* Software Brightness Dimming & Warm Eye-Care Filter */}
       {brightnessOpacity > 0.01 && (
         <div
@@ -2013,18 +2025,20 @@ export function ReaderView({
       {pullDownPx > 8 && (
         <div
           style={{ transform: `translateY(${Math.min(54, pullDownPx - 20)}px)` }}
-          className="pointer-events-none fixed top-[env(safe-area-inset-top,0px)] left-1/2 z-40 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-[var(--plip-popover-bg)] px-3.5 py-1.5 text-xs text-white shadow-lg transition-transform"
+          className="plip-safe-x pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top,0px)] z-40 flex justify-center transition-transform"
         >
-          <BookmarkIcon
-            className={`h-3.5 w-3.5 ${pullDownPx >= 76 ? 'text-red-400 fill-red-400' : 'text-white/70'}`}
-          />
-          <span>
-            {pullDownPx >= 76
-              ? hasCurrentChapterBookmark
-                ? translate("松开撕下本章书签")
-                : translate("松开夹入书签")
-              : translate("继续下拉添加书签")}
-          </span>
+          <div className="flex items-center gap-1.5 rounded-full bg-[var(--plip-popover-bg)] px-3.5 py-1.5 text-xs text-white shadow-lg">
+            <BookmarkIcon
+              className={`h-3.5 w-3.5 ${pullDownPx >= 76 ? 'text-red-400 fill-red-400' : 'text-white/70'}`}
+            />
+            <span>
+              {pullDownPx >= 76
+                ? hasCurrentChapterBookmark
+                  ? translate("松开撕下本章书签")
+                  : translate("松开夹入书签")
+                : translate("继续下拉添加书签")}
+            </span>
+          </div>
         </div>
       )}
 
@@ -2132,7 +2146,7 @@ export function ReaderView({
               >
                 <Headphones className="size-4" />
                 <span className="hidden sm:inline">
-                  {isAudioPlayingForThisBook ? translate("听书中") : translate("边看边听")}
+                  {isAudioPlayingForThisBook ? translate("听书中") : translate("听书")}
                 </span>
                 <span className="sm:hidden">{isAudioPlayingForThisBook ? translate("听中") : translate("听书")}</span>
               </button>
@@ -2158,7 +2172,6 @@ export function ReaderView({
             onTurnPage={turnPdfPage}
             onToggleHud={() => setShowHud(value => !value)}
             onClearPage={() => setPdfPageInfo(null)}
-            hasMiniPlayer={hasMiniPlayer}
           />
         </Suspense>
       )}
@@ -2173,9 +2186,7 @@ export function ReaderView({
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={cancelTouch}
-          className={`plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pb-[calc(env(safe-area-inset-bottom,0px)+88px)] pt-[calc(env(safe-area-inset-top,0px)+52px)] sm:pb-14 ${
-            hasMiniPlayer ? 'md:pb-6' : ''
-          }`}
+          className="plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pb-[calc(env(safe-area-inset-bottom,0px)+88px)] pt-[calc(env(safe-area-inset-top,0px)+52px)] sm:pb-14"
         >
           <article
             ref={readerContentRef}
@@ -2184,9 +2195,7 @@ export function ReaderView({
             onTouchEnd={handleReaderMouseUp}
             onClick={handleReadingSurfaceClick}
             style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
-            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-110px)] w-full py-4 sm:py-6 ${
-              hasMiniPlayer ? 'md:min-h-full' : ''
-            }`}
+            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-110px)] w-full py-4 sm:py-6`}
           >
             {/* Refined Silk Swallowtail Bookmark Ribbon (anchored cleanly at top-right with zero overlap) */}
             {hasCurrentChapterBookmark && (
@@ -2281,8 +2290,8 @@ export function ReaderView({
               showScanPdfHeader
                 ? 'pt-[calc(3rem+env(safe-area-inset-top,0px))]'
                 : inTauri
-                  ? 'pt-[max(env(safe-area-inset-top,0px),16px)] pointer-fine:pt-9 sm:pt-8'
-                  : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-6'
+                  ? 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)] pointer-fine:pt-9'
+                  : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)]'
             }`}
           >
             <div
@@ -2402,9 +2411,7 @@ export function ReaderView({
               </div>
 
               {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Chapter Remaining · Progress %) */}
-              <div className={`mt-2 sm:mt-3 flex shrink-0 items-center justify-between gap-2 pt-2 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
-                hasMiniPlayer ? 'md:pb-0' : ''
-              }`}>
+              <div className="mt-2 sm:mt-3 flex shrink-0 items-center justify-between gap-2 pt-2 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none">
                 <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                   <span className="font-mono shrink-0">{clockText}</span>
                   <span className="opacity-45 shrink-0">·</span>
@@ -2443,80 +2450,21 @@ export function ReaderView({
             </div>
           </div>
 
-          {/* Subtle Hover Edge Page Arrows on Desktop */}
+          {/* Subtle Hover Edge Page Arrows on Desktop (fine pointer only) */}
           <button
             onClick={() => prevPageOrChapter()}
             title={translate("上一页 (←)")}
-            className="hidden lg:flex absolute left-2.5 lg:left-3 top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
+            className="hidden pointer-fine:lg:flex absolute left-[max(0.625rem,env(safe-area-inset-left,0px))] lg:left-[max(0.75rem,env(safe-area-inset-left,0px))] top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
           <button
             onClick={() => nextPageOrChapter()}
             title={translate("下一页 (→)")}
-            className="hidden lg:flex absolute right-14 lg:right-15 top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
+            className="hidden pointer-fine:lg:flex absolute right-[max(3.5rem,calc(env(safe-area-inset-right,0px)+3.5rem))] lg:right-[max(3.75rem,calc(env(safe-area-inset-right,0px)+3.75rem))] top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
           >
             <ChevronRight className="h-5 w-5" />
           </button>
-        </div>
-      )}
-
-      {/* Desktop chapter control */}
-      {allChapters.length > 1 && (
-        <div
-          inert={!showBottomHud}
-          className={`plip-reader-chrome pointer-events-none hidden md:flex z-30 items-center justify-center px-6 ${
-            hasMiniPlayer ? 'relative shrink-0 pb-2' : 'absolute bottom-4 inset-x-0'
-          } ${showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'}`}
-        >
-          <div
-            className={`${
-              showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
-            } flex w-full max-w-xl items-center gap-3 rounded-full bg-[var(--plip-surface)]/92 px-5 py-2.5 text-[11px] text-[var(--plip-ink-muted)] shadow-[0_10px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl`}
-          >
-            <button
-              onClick={() => goToChapter(chapterIndex - 1)}
-              disabled={chapterIndex <= 0}
-              className="shrink-0 hover:text-[var(--plip-ink)] disabled:opacity-35 cursor-pointer"
-            >
-              {translate("上一章")}
-            </button>
-            <div className="relative flex-1 flex items-center">
-              {scrubPreviewChapter !== null && (
-                <div className="absolute -top-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--plip-popover-bg)] px-3 py-1 text-[11px] text-[var(--plip-popover-text)] shadow-lg">
-                  {book.toc[scrubPreviewChapter]?.title ?? translate("第 {value1} 章", { value1: scrubPreviewChapter + 1 })}（
-                  {scrubPreviewChapter + 1}/{allChapters.length}）
-                </div>
-              )}
-              <input
-                type="range"
-                min={0}
-                max={allChapters.length - 1}
-                value={scrubPreviewChapter ?? chapterIndex}
-                onChange={(e) => setScrubPreviewChapter(Number(e.target.value))}
-                onMouseUp={() => {
-                  if (scrubPreviewChapter !== null) {
-                    goToChapter(scrubPreviewChapter, { recordUndo: true });
-                    setScrubPreviewChapter(null);
-                  }
-                }}
-                onTouchEnd={() => {
-                  if (scrubPreviewChapter !== null) {
-                    goToChapter(scrubPreviewChapter, { recordUndo: true });
-                    setScrubPreviewChapter(null);
-                  }
-                }}
-                className="w-full accent-[var(--plip-accent)] cursor-pointer h-1"
-              />
-            </div>
-            <button
-              onClick={() => goToChapter(chapterIndex + 1)}
-              disabled={chapterIndex >= allChapters.length - 1}
-              className="shrink-0 hover:text-[var(--plip-ink)] disabled:opacity-35 cursor-pointer"
-            >
-              {translate("下一章")}
-            </button>
-          </div>
         </div>
       )}
 
@@ -2526,13 +2474,13 @@ export function ReaderView({
         audioChapterIndex === chapterIndex &&
         !undoJumpTarget && (
           <div
-            className={`absolute left-1/2 z-30 -translate-x-1/2 max-w-[calc(100%-24px)] transition-all duration-200 ${
+            className={`plip-safe-x pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3 transition-all duration-200 ${
               showHud ? 'bottom-16' : 'bottom-12'
             }`}
           >
             <button
               onClick={() => onToggleAudioPlay?.()}
-              className="truncate max-w-full rounded-full bg-[#5c6169]/82 px-4 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-md hover:bg-[#494e56] transition cursor-pointer"
+              className="pointer-events-auto truncate max-w-full rounded-full bg-[#5c6169]/82 px-4 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-md hover:bg-[#494e56] transition cursor-pointer"
             >
               {isAudioPlayingForThisBook
                 ? translate("暂停听书")
@@ -2544,7 +2492,7 @@ export function ReaderView({
       {/* Auto-Read Floating Controller Pill */}
       {autoScrollActive && (
         <div
-          className={`absolute right-3 md:right-18 z-30 flex max-w-[calc(100%-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-all duration-200 ${bottomPopoverPosition}`}
+          className={`absolute right-[max(0.75rem,calc(env(safe-area-inset-right,0px)+0.75rem))] pointer-fine:md:right-18 z-30 flex max-w-[calc(100%-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px)-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-all duration-200 ${bottomPopoverPosition}`}
         >
           <span className="font-semibold text-[var(--plip-accent)] shrink-0">{translate("自动阅读")}</span>
           <button
@@ -2582,9 +2530,9 @@ export function ReaderView({
       {/* Undo Jump Pill (返回跳转前位置) */}
       {undoJumpTarget && (
         <div
-          className={`absolute left-1/2 z-30 -translate-x-1/2 max-w-[calc(100%-24px)] transition-all duration-200 ${bottomPopoverPosition}`}
+          className={`plip-safe-x pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3 transition-all duration-200 ${bottomPopoverPosition}`}
         >
-          <div className="flex items-center gap-2 rounded-full bg-[var(--plip-popover-bg)] px-3.5 sm:px-4 py-2 text-xs text-[var(--plip-popover-text)] shadow-xl">
+          <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-[var(--plip-popover-bg)] px-3.5 sm:px-4 py-2 text-xs text-[var(--plip-popover-text)] shadow-xl">
             <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[#52aeff]" />
             <button
               onClick={() => {
@@ -2605,10 +2553,10 @@ export function ReaderView({
         </div>
       )}
 
-      {/* Desktop reader toolbar */}
+      {/* Desktop reader toolbar (fine pointer only; touch tablets / iPhone Duo use touch bottom HUD) */}
       <nav
         aria-label={translate("阅读工具栏")}
-        className={`hidden md:flex absolute right-3 lg:right-4 top-1/2 z-30 -translate-y-1/2 flex-col items-center plip-dock transition-opacity duration-200 ${
+        className={`hidden pointer-fine:md:flex absolute right-[max(0.75rem,env(safe-area-inset-right,0px))] lg:right-[max(1rem,env(safe-area-inset-right,0px))] top-1/2 z-30 -translate-y-1/2 flex-col items-center plip-dock transition-opacity duration-200 ${
           showHud || activePanel !== 'none' ? 'opacity-100' : 'opacity-25 hover:opacity-100'
         }`}
       >
@@ -2638,21 +2586,87 @@ export function ReaderView({
           );
         })}
       </nav>
-      </div>
 
-      {/* The mobile reader controls overlay the page so toggling them cannot repaginate it. */}
+      {/* Desktop floating bottom HUD: chapter/page scrubber + floating audiobook player (overlays page without repaginating; toggles with top bar) */}
+      {(navCount > 1 || (pdfOriginalOpen && navCount === 1) || hasMiniPlayer) && (
+        <div
+          inert={!showBottomHud}
+          aria-hidden={showBottomHud ? undefined : true}
+          className={`plip-reader-chrome plip-reader-chrome-bottom plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 hidden pointer-fine:md:flex flex-col items-center gap-2.5 px-6 pb-[max(16px,env(safe-area-inset-bottom,0px))] ${
+            showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-5 opacity-0 [&_*]:!pointer-events-none'
+          }`}
+        >
+          {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
+            <div
+              className={`${
+                showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
+              } flex w-full max-w-xl items-center gap-3 rounded-full bg-[var(--plip-surface)]/92 px-5 py-2.5 text-[11px] text-[var(--plip-ink-muted)] shadow-[0_10px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl`}
+            >
+              <button
+                onClick={() => stepNav(-1)}
+                disabled={navIndex <= 0}
+                className="shrink-0 hover:text-[var(--plip-ink)] disabled:opacity-35 cursor-pointer"
+              >
+                {translate(pdfOriginalOpen ? "上一页" : "上一章")}
+              </button>
+              <div className="relative flex-1 flex items-center">
+                {scrubPreviewChapter !== null && (
+                  <div className="absolute -top-10 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--plip-popover-bg)] px-3 py-1 text-[11px] text-[var(--plip-popover-text)] shadow-lg">
+                    {pdfOriginalOpen
+                      ? pdfPageLabel
+                      : `${book.toc[scrubPreviewChapter]?.title ?? translate("第 {value1} 章", { value1: scrubPreviewChapter + 1 })}（${scrubPreviewChapter + 1}/${allChapters.length}）`}
+                  </div>
+                )}
+                <input
+                  type="range"
+                  aria-label={pdfOriginalOpen ? pdfPageLabel : translate("章节")}
+                  min={0}
+                  max={Math.max(0, navCount - 1)}
+                  disabled={navCount <= 1}
+                  value={navPreview}
+                  onChange={(e) => setScrubPreviewChapter(Number(e.target.value))}
+                  onMouseUp={() => {
+                    if (scrubPreviewChapter !== null) {
+                      setNavIndex(scrubPreviewChapter, true);
+                      setScrubPreviewChapter(null);
+                    }
+                  }}
+                  onTouchEnd={() => {
+                    if (scrubPreviewChapter !== null) {
+                      setNavIndex(scrubPreviewChapter, true);
+                      setScrubPreviewChapter(null);
+                    }
+                  }}
+                  className="w-full accent-[var(--plip-accent)] cursor-pointer h-1"
+                />
+              </div>
+              <button
+                onClick={() => stepNav(1)}
+                disabled={navIndex >= navCount - 1}
+                className="shrink-0 hover:text-[var(--plip-ink)] disabled:opacity-35 cursor-pointer"
+              >
+                {translate(pdfOriginalOpen ? "下一页" : "下一章")}
+              </button>
+            </div>
+          )}
+          <MotionPresence>{floatingPlayer}</MotionPresence>
+        </div>
+      )}
+
+      {/* Touch & mobile reader controls overlay the page (including iPhone Duo outer & unfolded) so toggling them never repaginates. */}
         <div
           inert={!showHud}
-          className={`plip-reader-chrome pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col items-center px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
-            pdfOriginalOpen && navCount > 0 ? '' : 'md:hidden'
-          } ${showHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0'}`}
+          aria-hidden={showHud ? undefined : true}
+          className={`plip-reader-chrome plip-reader-chrome-bottom plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 flex pointer-fine:md:hidden flex-col items-center gap-2 px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
+            showHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0 [&_*]:!pointer-events-none'
+          }`}
         >
-          <MotionPresence>{mobilePlayer}</MotionPresence>
+          <MotionPresence>{floatingPlayer}</MotionPresence>
           <nav
             aria-label={translate("移动端阅读工具栏")}
             className={`${
               showHud ? 'pointer-events-auto' : 'pointer-events-none'
-            } plip-reader-toolbar relative w-full max-w-[430px] rounded-2xl backdrop-blur-xl`}
+            } plip-reader-toolbar relative w-full max-w-[430px] md:max-w-[520px] rounded-2xl backdrop-blur-xl`}
           >
             {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
               <div className="relative grid grid-cols-[minmax(3.25rem,1fr)_minmax(0,3.6fr)_minmax(3.25rem,1fr)] items-center gap-x-3 px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-[var(--plip-border)]/70">
@@ -2706,7 +2720,7 @@ export function ReaderView({
                 </button>
               </div>
             )}
-            <div className="plip-reader-tool-actions grid grid-cols-5 px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)] md:hidden">
+            <div className="plip-reader-tool-actions grid grid-cols-5 px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
               <button
                 onClick={() => setActivePanel('toc')}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
@@ -2750,18 +2764,22 @@ export function ReaderView({
           </nav>
         </div>
 
-      {/* Inline footnote popover, constrained to the viewport */}
+      {/* Inline footnote popover, constrained to the safe viewport */}
       <PopoverPresence>{activeFootnote && (() => {
-        const popW = Math.min(320, window.innerWidth - 24);
+        const safe = readSafeAreaInsets();
+        const minLeft = safe.left + 12;
+        const maxWidth = Math.max(180, window.innerWidth - safe.left - safe.right - 24);
+        const popW = Math.min(320, maxWidth);
+        const maxLeft = Math.max(minLeft, window.innerWidth - safe.right - popW - 12);
         return (
           <div
             onClick={(e) => e.stopPropagation()}
             style={{
               width: `${popW}px`,
-              left: `${Math.max(12, Math.min(window.innerWidth - popW - 12, activeFootnote.rect.left - 80))}px`,
+              left: `${Math.max(minLeft, Math.min(maxLeft, activeFootnote.rect.left - 80))}px`,
               top: `${
-                activeFootnote.rect.bottom + 140 > window.innerHeight
-                  ? Math.max(12, activeFootnote.rect.top - 130)
+                activeFootnote.rect.bottom + 140 > window.innerHeight - safe.bottom
+                  ? Math.max(safe.top + 12, activeFootnote.rect.top - 130)
                   : activeFootnote.rect.bottom + 8
               }px`,
             }}

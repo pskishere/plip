@@ -1,5 +1,6 @@
 import { PopoverPresence } from '../common/MotionPresence';
 import { isIosDevice } from '../../lib/iosKeyboard';
+import { useFoldableViewport } from '../../lib/foldable';
 import { chatModelName, missingChatField } from '../../lib/ai/modelSettings';
 import { formatDate, useLocale, translate } from '../../lib/i18n';
 import { createPortal } from 'react-dom';
@@ -193,16 +194,28 @@ export function PlipAgentDrawer({
   const [windowBounds, setWindowBounds] = useState<AgentWindowBounds | null>(() =>
     readAgentWindowBounds()
   );
+  const foldable = useFoldableViewport();
 
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
   const embedded = Boolean(embeddedHost);
+  // Touch devices (iPhone Duo outer/unfolded, iPad) always get the clean full-screen sheet
+  // instead of a mouse-draggable floating window.
   const compactWindow =
-    !embedded && (viewport.width <= 760 || (viewport.width <= 1024 && viewport.height <= 480));
+    !embedded &&
+    (foldable.isTouchDevice ||
+      viewport.width <= 760 ||
+      (viewport.width <= 1024 && viewport.height <= 480));
   const shortWindow = viewport.height < 520;
 
   const computedStyle = useMemo<React.CSSProperties>(() => {
@@ -1168,7 +1181,7 @@ export function PlipAgentDrawer({
           ? 'relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)] select-text'
           : `fixed z-[65] flex flex-col overflow-hidden bg-[var(--plip-surface)]/96 backdrop-blur-2xl text-[var(--plip-ink)] select-text ${
               compactWindow
-                ? 'plip-agent-compact-window rounded-none border-0 shadow-none'
+                ? 'plip-agent-compact-window plip-safe-x rounded-none border-0 shadow-none'
                 : 'rounded-2xl shadow-[0_20px_56px_rgba(15,23,42,0.16),0_4px_14px_rgba(15,23,42,0.06)]'
             }`
       }
@@ -1234,9 +1247,9 @@ export function PlipAgentDrawer({
               onClick={handleToggleExpand}
               aria-label={expanded ? translate("收起宽屏对话") : translate("展开宽屏对话")}
               title={expanded ? translate("收起宽屏") : translate("宽屏展开")}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
             >
-              {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             </button>
           )}
 
@@ -1246,9 +1259,9 @@ export function PlipAgentDrawer({
               onClick={onClose}
               aria-label={translate("收起 AI 对话框")}
               title={translate("收起对话框 (Esc)")}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
             >
-              <X className="h-4.5 w-4.5" />
+              <X className="size-3.5" />
             </button>
           )}
         </div>
@@ -1315,9 +1328,9 @@ export function PlipAgentDrawer({
                   onClick={() => handleCloseTab(tab.key)}
                   aria-label={translate("关闭对话标签 {title}", { title })}
                   title={translate("关闭标签（保留历史记录）")}
-                  className="mr-1 rounded p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
+                  className="mr-1 rounded p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer plip-close-button"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="size-3.5" />
                 </button>
               </div>
             );
@@ -1385,9 +1398,9 @@ export function PlipAgentDrawer({
             <button
               type="button"
               onClick={() => setErrorBanner('')}
-              className="rounded p-0.5 hover:bg-red-500/15 cursor-pointer"
+              className="rounded p-0.5 hover:bg-red-500/15 cursor-pointer plip-close-button"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="size-3.5" />
             </button>
           </div>
         )}
@@ -1563,9 +1576,9 @@ export function PlipAgentDrawer({
                                     pendingQueue: t.pendingQueue.filter((q) => q.id !== item.id),
                                   }))
                                 }
-                                className="rounded p-0.5 text-[var(--plip-ink-muted)] hover:text-red-500 cursor-pointer"
+                                className="rounded p-0.5 text-[var(--plip-ink-muted)] hover:text-red-500 cursor-pointer plip-close-button"
                               >
-                                <X className="h-3 w-3" />
+                                <X className="size-3.5" />
                               </button>
                             </li>
                           ))}
@@ -1644,9 +1657,9 @@ export function PlipAgentDrawer({
                               <button
                                 type="button"
                                 onClick={() => setAttachedQuote(null)}
-                                className="shrink-0 hover:text-red-500 cursor-pointer"
+                                className="shrink-0 hover:text-red-500 cursor-pointer plip-close-button"
                               >
-                                <X className="h-3 w-3" />
+                                <X className="size-3.5" />
                               </button>
                             </span>
                           )}
@@ -1703,9 +1716,9 @@ export function PlipAgentDrawer({
                           <button
                             type="button"
                             onClick={handleCancelEdit}
-                            className="flex shrink-0 items-center gap-0.5 hover:underline cursor-pointer"
+                            className="flex shrink-0 items-center gap-0.5 hover:underline cursor-pointer plip-close-button"
                           >
-                            <X className="h-3 w-3" />
+                            <X className="size-3.5" />
                             <span>{translate("取消")}</span>
                           </button>
                         </div>

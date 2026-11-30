@@ -116,7 +116,7 @@ export function NotesCenterView({
       {/* Unified Compact Header */}
       <header
         data-tauri-drag-region
-        className="plip-page-gutter shrink-0 pt-2.5 pb-3 @[520px]/page:pt-4 @[820px]/page:pt-5"
+        className="plip-page-gutter shrink-0 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-3 @[520px]/page:pt-4 @[820px]/page:pt-5"
       >
         <div className="flex flex-col gap-2.5">
           <div className={`flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between ${annotations.length ? '' : 'page-desktop:hidden'}`}>
@@ -135,9 +135,9 @@ export function NotesCenterView({
                   type="button"
                   onClick={() => patchFilters({ query: '' })}
                   aria-label={translate("清空搜索")}
-                  className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-full text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer"
+                  className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer plip-close-button"
                 >
-                  <X className="size-4" />
+                  <X className="size-3.5" />
                 </button>
               )}
             </label>

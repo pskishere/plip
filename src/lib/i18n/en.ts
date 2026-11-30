@@ -1407,12 +1407,18 @@ export const english = {
   "使用你的 Google Cloud 项目": "Use your Google Cloud project",
   "使用 Google 授权": "Authorize with Google",
   "此版本尚未配置 Gemini 项目。": "This build has no Gemini project configured.",
+  "请在 Plip App 中连接 ChatGPT。": "Connect ChatGPT in the Plip app.",
+  "设备授权码": "Device enrollment code",
+  "此版本尚未开通 Claude Console 授权。": "Claude Console authorization has not been enabled in this build.",
+  "此服务的移动端连接需要 API Key。": "This service uses an API key on mobile.",
+  "请让 Claude Console 管理员开通此设备的授权。": "Ask your Claude Console administrator to enroll this device.",
   "已取消 Gemini 授权。": "Gemini authorization was cancelled.",
   "请重新连接 Gemini。": "Reconnect Gemini to continue.",
   "这个 Google 账号无法访问 Gemini 项目。": "This Google account cannot access the Gemini project.",
   "本机已断开连接。请在 Google 账号中撤销授权。": "Disconnected on this device. Revoke access in your Google account.",
   "Gemini 用量已达上限。": "You’ve reached your Gemini usage limit.",
   "暂时无法连接 Gemini，请重试。": "Couldn’t connect to Gemini. Try again.",
+  "请在 Plip App 中连接此账号。": "Connect this account in the Plip app.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

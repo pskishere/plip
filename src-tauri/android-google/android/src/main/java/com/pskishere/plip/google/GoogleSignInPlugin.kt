@@ -1,17 +1,26 @@
 package com.pskishere.plip.google
 
+import android.accounts.Account
 import android.app.Activity
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.common.api.Scope
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.CoroutineScope
@@ -24,9 +33,147 @@ internal class SignInArgs {
     lateinit var nonce: String
 }
 
+@InvokeArg
+internal class CloudAuthorizationArgs {
+    var email: String? = null
+    var interactive: Boolean = false
+}
+
 @TauriPlugin
 class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
+    private class CloudPrompt(val invoke: Invoke) {
+        var launched = false
+        var cancelled = false
+    }
+
     private val manager = CredentialManager.create(host)
+    private val cloudScope = Scope("https://www.googleapis.com/auth/cloud-platform")
+    private var cloudPrompt: CloudPrompt? = null
+
+    @Command
+    fun authorizeCloud(invoke: Invoke) {
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val args = invoke.parseArgs(CloudAuthorizationArgs::class.java)
+                val client = Identity.getAuthorizationClient(host)
+                val request = AuthorizationRequest.builder().setOptOutIncludingGrantedScopes(true)
+                val prompt = if (args.interactive) CloudPrompt(invoke) else null
+                if (args.interactive) {
+                    if (cloudPrompt != null) {
+                        invoke.resolve(JSObject().put("busy", true))
+                        return@launch
+                    }
+                    request.setRequestedScopes(listOf(
+                        cloudScope, Scope("openid"), Scope("https://www.googleapis.com/auth/userinfo.email")
+                    ))
+                    request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
+                } else {
+                    val email = args.email
+                    if (email.isNullOrEmpty()) {
+                        invoke.reject("geminiReconnect")
+                        return@launch
+                    }
+                    request.setRequestedScopes(listOf(cloudScope))
+                    request.setAccount(Account(email, "com.google"))
+                }
+                if (prompt != null) cloudPrompt = prompt
+                client.authorize(request.build())
+                    .addOnSuccessListener { result ->
+                        if (prompt != null && cloudPrompt !== prompt) return@addOnSuccessListener
+                        val resolution = result.pendingIntent
+                        if (resolution == null) {
+                            if (prompt != null) cloudPrompt = null
+                            completeCloud(invoke, result)
+                        } else if (prompt != null) {
+                            try {
+                                prompt.launched = true
+                                startIntentSenderForResult(
+                                    invoke, IntentSenderRequest.Builder(resolution).build(), "onCloudAuthorization"
+                                )
+                            } catch (_: Exception) {
+                                rejectCloud(invoke)
+                            }
+                        } else {
+                            invoke.resolve(JSObject().put("reconnect", true))
+                        }
+                    }
+                    .addOnFailureListener {
+                        if (prompt == null || cloudPrompt === prompt) rejectCloud(invoke)
+                    }
+            } catch (_: Exception) {
+                rejectCloud(invoke)
+            }
+        }
+    }
+
+    @Command
+    fun cancelCloud(invoke: Invoke) {
+        CoroutineScope(Dispatchers.Main).launch {
+            cloudPrompt?.let { prompt ->
+                if (prompt.launched) {
+                    prompt.cancelled = true
+                } else {
+                    cloudPrompt = null
+                    prompt.invoke.resolve(JSObject().put("cancelled", true))
+                }
+            }
+            invoke.resolve()
+        }
+    }
+
+    @ActivityCallback
+    fun onCloudAuthorization(invoke: Invoke, result: ActivityResult) {
+        val prompt = cloudPrompt ?: return
+        if (prompt.invoke !== invoke) return
+        cloudPrompt = null
+        if (prompt.cancelled || result.resultCode == Activity.RESULT_CANCELED) {
+            invoke.resolve(JSObject().put("cancelled", true))
+            return
+        }
+        try {
+            val authorization = Identity.getAuthorizationClient(host).getAuthorizationResultFromIntent(result.data)
+            completeCloud(invoke, authorization)
+        } catch (_: Exception) {
+            invoke.reject("geminiUnavailable")
+        }
+    }
+
+    private fun completeCloud(invoke: Invoke, result: AuthorizationResult) {
+        val token = result.accessToken
+        val scopeGranted = result.grantedScopes.orEmpty().contains(cloudScope.scopeUri)
+        if (!scopeGranted || token.isNullOrEmpty()) {
+            invoke.resolve(JSObject().put("reconnect", true))
+            return
+        }
+        invoke.resolve(JSObject().put("token", token))
+    }
+
+    private fun rejectCloud(invoke: Invoke) {
+        if (cloudPrompt?.invoke === invoke) cloudPrompt = null
+        invoke.reject("geminiUnavailable")
+    }
+
+    @Command
+    fun revokeCloud(invoke: Invoke) {
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val email = invoke.parseArgs(CloudAuthorizationArgs::class.java).email
+                if (email.isNullOrEmpty()) {
+                    invoke.reject("geminiRevocationUnconfirmed")
+                    return@launch
+                }
+                val request = RevokeAccessRequest.builder()
+                    .setAccount(Account(email, "com.google"))
+                    .setScopes(listOf(cloudScope))
+                    .build()
+                Identity.getAuthorizationClient(host).revokeAccess(request)
+                    .addOnSuccessListener { invoke.resolve() }
+                    .addOnFailureListener { invoke.reject("geminiRevocationUnconfirmed") }
+            } catch (_: Exception) {
+                invoke.reject("geminiRevocationUnconfirmed")
+            }
+        }
+    }
 
     @Command
     fun signIn(invoke: Invoke) {

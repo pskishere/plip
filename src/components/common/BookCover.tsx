@@ -42,7 +42,7 @@ export function BookCover({ book, size = 'md', className = '' }: BookCoverProps)
         style={{ background: palette.accent }}
       />
       <div
-        className="pointer-events-none absolute left-3 top-0 bottom-0 w-px"
+        className="pointer-events-none absolute left-2 @[96px]/cover:left-3 top-0 bottom-0 w-px"
         style={{ background: palette.stripe }}
       />
 
@@ -54,10 +54,10 @@ export function BookCover({ book, size = 'md', className = '' }: BookCoverProps)
           <div className="text-[7px] uppercase opacity-70">{book.format}</div>
         </div>
       ) : (
-        <div className="relative z-[1] flex h-full flex-col justify-between p-4 pl-5">
+        <div className="relative z-[1] flex h-full flex-col justify-between p-2.5 pl-3.5 @[96px]/cover:p-3.5 @[96px]/cover:pl-4.5">
           <div className="flex items-center justify-between">
             <span
-              className="rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider"
+              className="rounded px-1 py-0.5 text-[8px] @[96px]/cover:px-1.5 @[96px]/cover:text-[9.5px] font-medium uppercase tracking-wider"
               style={{
                 background: palette.stripe,
                 color: palette.text,
@@ -65,22 +65,22 @@ export function BookCover({ book, size = 'md', className = '' }: BookCoverProps)
             >
               {book.format}
             </span>
-            <span className="h-1.5 w-1.5 rounded-full opacity-60" style={{ background: palette.accent }} />
+            <span className="h-1 w-1 @[96px]/cover:h-1.5 @[96px]/cover:w-1.5 rounded-full opacity-60" style={{ background: palette.accent }} />
           </div>
 
-          <div className="my-auto py-2">
+          <div className="my-auto py-1 @[96px]/cover:py-2">
             <div
-              className="mb-2.5 h-[2px] w-6 rounded-full opacity-70"
+              className="mb-1.5 @[96px]/cover:mb-2.5 h-[1.5px] @[96px]/cover:h-[2px] w-4 @[96px]/cover:w-6 rounded-full opacity-70"
               style={{ background: palette.accent }}
             />
-            <h3 className="plip-font-serif line-clamp-3 text-[15px] sm:text-[16px] font-bold leading-snug tracking-wide">
+            <h3 className="plip-font-serif line-clamp-3 text-[11px] @[96px]/cover:text-[14px] @[120px]/cover:text-[15.5px] font-bold leading-snug tracking-wide">
               {book.title}
             </h3>
           </div>
 
-          <div className="pt-2 border-t" style={{ borderColor: palette.stripe }}>
+          <div className="pt-1.5 @[96px]/cover:pt-2 border-t" style={{ borderColor: palette.stripe }}>
             <p
-              className="truncate text-[11px] font-medium"
+              className="truncate text-[9px] @[96px]/cover:text-[10.5px] font-medium"
               style={{ color: palette.subtext }}
             >
               {formatBookAuthor(book.author)}

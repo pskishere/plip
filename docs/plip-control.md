@@ -23,6 +23,14 @@ The public `/api/auth/providers` endpoint reports which providers are configured
 
 Windows, Linux, Android, and separately distributed macOS builds use the hosted Apple broker. Override its HTTPS origin with the `PLIP_APPLE_AUTH_ORIGIN` build environment variable when self-hosting. Apple store builds use native Apple login. For a web app on a separate origin, build with `VITE_PLIP_APPLE_AUTH_ORIGIN` and list its exact origin in the server's comma-separated `PLIP_WEB_ORIGINS` setting.
 
+## Mobile model accounts
+
+Model authorization lives in **My → Conversation model**. It has separate credentials from Plip sign-in and cloud sync. The API-key connection is still available for each provider.
+
+- ChatGPT uses Sign in with ChatGPT for eligible subscriptions. The system browser returns to an HTTP listener bound to the device's loopback address. The native app stores the provider credential in the OS credential store.
+- Gemini requires the build variable `PLIP_GEMINI_PROJECT` and a Google Cloud project with billing and the Vertex AI API enabled. Configure the OAuth consent screen for the Cloud Platform scope and grant each intended user `aiplatform.endpoints.predict` and `serviceusage.services.use` in the project. Use the existing native iOS OAuth client and URL scheme. For Android, register the package and signing certificate fingerprint with an Android OAuth client and use a device with Google Play services.
+- Claude uses Anthropic Console Linked Billing. Register an Anthropic OAuth app and workload identity for client assertions. Register `https://plip.ycheung.cn/api/claude-linked/callback` as its redirect URI. Set `PLIP_CLAUDE_CLIENT_ID`, `PLIP_CLAUDE_ASSERTION_AUDIENCE`, `PLIP_CLAUDE_ASSERTION_FILE` (a current assertion at an absolute path), and `PLIP_CLAUDE_STORAGE_KEY` (a stable secret of at least 32 bytes). Set `PLIP_CLAUDE_PROFILES_FILE` to a private JSON object file mapping each device enrollment code shown in Plip to a pre-enrolled Anthropic `uprof_...` identifier. Keep the assertion rotated and enroll one device per linked organization. Console admins approve the billing relationship in the browser. Users can authorize again when the vendor token expires.
+
 ## Web library sync
 
 Google Drive uses the existing Google Identity Services web client. Enable the Drive API for that client's project, include `https://www.googleapis.com/auth/drive.appdata` in its consent-screen configuration, and register the reader's origin for the web client. Use `VITE_GOOGLE_WEB_CLIENT_ID` when building for a different project.

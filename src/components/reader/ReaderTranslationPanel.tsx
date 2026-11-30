@@ -10,7 +10,7 @@ const languageOptions = (Object.keys(translationLanguages) as TranslationLanguag
 }));
 const settingRow = 'flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1';
 const settingLabel = 'plip-settings-module-title plip-settings-row-label min-w-0';
-const actionButton = 'plip-settings-action min-h-8 rounded-lg px-2.5 text-xs font-medium enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-10';
+const actionButton = 'plip-settings-action min-h-[1.875rem] rounded-lg px-2.5 text-xs font-medium enabled:cursor-pointer disabled:opacity-50';
 const problems = {
   same: '原文已是所选语言，请选择其他目标语言。',
   unknown: '无法识别原文语言。',

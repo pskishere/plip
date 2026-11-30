@@ -123,9 +123,9 @@ export function WordLookupDrawer({
         <button
           onClick={onClose}
           aria-label={translate("关闭查词")}
-          className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] transition cursor-pointer"
+          className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] transition cursor-pointer plip-close-button"
         >
-          <X className="h-4 w-4" />
+          <X className="size-3.5" />
         </button>
       </div>
 

@@ -249,18 +249,22 @@ export function AiCompanionDrawer({
       data-motion-state={closing ? 'closing' : 'open'}
       inert={closing}
       aria-hidden={closing || undefined}
-      className="plip-motion-overlay fixed inset-0 z-40 flex justify-end bg-black/30 backdrop-blur-[1px]"
+      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-end bg-black/30 backdrop-blur-[1px] ${
+        isTauriApp() ? 'pointer-fine:sm:pt-9' : ''
+      }`}
       onClick={onClose}
     >
       <aside
         data-ios-back-reader-panel={closing ? undefined : ''}
         onClick={(e) => e.stopPropagation()}
-        className="plip-motion-panel plip-motion-panel-right flex h-full w-full max-w-[440px] flex-col border-l border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)] plip-safe-top plip-safe-bottom"
+        className="plip-motion-panel plip-motion-panel-right flex h-full w-full max-w-[440px] flex-col overflow-hidden sm:rounded-2xl border-l sm:border border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)] plip-safe-bottom"
       >
         {/* Header */}
         <div
           className={`flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 pb-3.5 ${
-            isTauriApp() ? 'pt-9 sm:pt-3.5' : 'pt-3.5'
+            isTauriApp()
+              ? 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] pointer-fine:pt-9 sm:pt-3.5 sm:pointer-fine:pt-3.5'
+              : 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] sm:pt-3.5'
           }`}
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -286,16 +290,16 @@ export function AiCompanionDrawer({
               <button
                 onClick={() => onUpdateMessages([])}
                 title={translate("清空对话")}
-                className="rounded-full p-1.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-red-500 cursor-pointer"
+                className="rounded-full p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-red-500 cursor-pointer"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
             )}
             <button
               onClick={onClose}
-              className="rounded-full p-1.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+              className="rounded-full p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
             >
-              <X className="h-4 w-4" />
+              <X className="size-3.5" />
             </button>
           </div>
         </div>
