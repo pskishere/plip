@@ -258,6 +258,7 @@ export function PlipAgentDrawer({
   const wideHistory = embedded && viewport.width >= 1024 && panelView === 'history';
   const [contextOpen, setContextOpen] = useState(false);
   const [composeExpanded, setComposeExpanded] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [commandIndex, setCommandIndex] = useState(0);
   const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
@@ -1770,7 +1771,9 @@ export function PlipAgentDrawer({
                             handleSubmit();
                           }
                         }}
-                        rows={composeExpanded ? 5 : 2}
+                        onFocus={() => setComposerFocused(true)}
+                        onBlur={() => setComposerFocused(false)}
+                        rows={composeExpanded ? 5 : (composerFocused || activeTab.draft.includes('\n')) ? 2 : 1}
                         aria-label={translate("向 AI输入任务")}
                         placeholder={
                           activeTab.editingMessageId

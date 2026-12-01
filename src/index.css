@@ -602,7 +602,7 @@ html[data-ios-keyboard] body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.125rem;
-  padding-block-start: 1rem;
+  padding-block-start: 0.625rem;
 }
 
 .plip-settings-account {
@@ -1212,10 +1212,21 @@ html[data-ios-keyboard] body {
 
 /* CJK Typography Perfection */
 .plip-content {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   line-break: strict;
   hanging-punctuation: allow-end;
   font-kerning: normal;
   text-rendering: optimizeLegibility;
+}
+
+.plip-content img,
+.plip-content figure,
+.plip-content pre,
+.plip-content table {
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .plip-font-sans {

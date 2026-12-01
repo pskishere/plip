@@ -83,7 +83,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 1.0.2
-        CFBundleVersion: "35"
+        CFBundleVersion: "36"
         ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: plip_iOS/plip_iOS.entitlements

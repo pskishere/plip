@@ -205,7 +205,7 @@ const AdjacentChapterSection = React.memo(function AdjacentChapterSection({
       data-page-width={settings.pageWidth}
       onClick={onClickSurface}
       style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
-      className={`plip-content plip-reading-width ${fontClass} relative mx-auto w-full py-4 sm:py-6 ${
+      className={`plip-content plip-reading-width ${fontClass} relative mx-auto w-full max-w-full min-w-0 overflow-x-clip py-4 sm:py-6 ${
         isNext ? 'mt-8 border-t border-[var(--plip-border)]/45 pt-8 sm:mt-10 sm:pt-10' : 'mb-8 border-b border-[var(--plip-border)]/45 pb-8 sm:mb-10 sm:pb-10'
       }`}
     >
@@ -3156,10 +3156,10 @@ export const ReaderView = React.memo(function ReaderView({
             paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + ${scrollBottomPad}px)`,
             overflowAnchor: 'none',
           }}
-          className="plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)]"
+          className="plip-page-gutter plip-gutter w-full max-w-full min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-none touch-pan-y pt-[calc(env(safe-area-inset-top,0px)+52px)]"
         >
           {prevScrollChapter && (
-            <section ref={prevChapterElRef} data-scroll-chapter={chapterIndex - 1} aria-label={prevScrollChapter.title}>
+            <section ref={prevChapterElRef} data-scroll-chapter={chapterIndex - 1} aria-label={prevScrollChapter.title} className="w-full max-w-full overflow-x-hidden">
               <AdjacentChapterSection
                 chapter={prevScrollChapter}
                 chapterIndex={chapterIndex - 1}
@@ -3183,7 +3183,7 @@ export const ReaderView = React.memo(function ReaderView({
             onTouchEnd={handleReaderMouseUp}
             onClick={handleReadingSurfaceClick}
             style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
-            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-260px)] w-full py-4 sm:py-6`}
+            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-260px)] w-full max-w-full min-w-0 overflow-x-clip py-4 sm:py-6`}
           >
             {/* Refined Silk Swallowtail Bookmark Ribbon (anchored cleanly at top-right with zero overlap) */}
             {hasCurrentChapterBookmark && (
@@ -3257,7 +3257,7 @@ export const ReaderView = React.memo(function ReaderView({
           </article>
 
           {nextScrollChapter && (
-            <section ref={nextChapterElRef} data-scroll-chapter={chapterIndex + 1} aria-label={nextScrollChapter.title}>
+            <section ref={nextChapterElRef} data-scroll-chapter={chapterIndex + 1} aria-label={nextScrollChapter.title} className="w-full max-w-full overflow-x-hidden">
               <AdjacentChapterSection
                 chapter={nextScrollChapter}
                 chapterIndex={chapterIndex + 1}

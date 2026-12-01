@@ -275,7 +275,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
         data-block-idx={blockIndex}
         data-plain-text={displayBlockText}
         style={hasTranslation ? { marginBottom: '.4em' } : undefined}
-        className={`${headingClass} ${extraStateClasses}`}
+        className={`min-w-0 break-words ${headingClass} ${extraStateClasses}`}
       >
         {renderSegments()}
       </h2>
@@ -288,7 +288,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
         data-block-idx={blockIndex}
         data-plain-text={displayBlockText}
         style={spacingStyle}
-        className={`rounded-lg bg-[var(--plip-quote-bg)] px-4 py-3 text-[0.94em] text-[var(--plip-ink-soft)] ${extraStateClasses}`}
+        className={`min-w-0 break-words rounded-lg bg-[var(--plip-quote-bg)] px-4 py-3 text-[0.94em] text-[var(--plip-ink-soft)] ${extraStateClasses}`}
       >
         {renderSegments()}
       </blockquote>
@@ -301,7 +301,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
         data-block-idx={blockIndex}
         data-plain-text={rawBlockText}
         style={spacingStyle}
-        className={`plip-font-mono overflow-x-auto rounded-xl bg-[var(--plip-code-bg)] p-4 text-[0.82em] leading-relaxed ${extraStateClasses}`}
+        className={`plip-font-mono max-w-full overflow-x-auto rounded-xl bg-[var(--plip-code-bg)] p-4 text-[0.82em] leading-relaxed ${extraStateClasses}`}
       >
         <code>{renderSearchHighlights(block.text, 0, searchRanges)}</code>
       </pre>
@@ -314,7 +314,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
         data-block-idx={blockIndex}
         data-plain-text={displayBlockText}
         style={spacingStyle}
-        className={`flex gap-2.5 pl-2 ${extraStateClasses}`}
+        className={`flex min-w-0 gap-2.5 pl-2 ${extraStateClasses}`}
       >
         <span
           data-ignore-offset="true"
@@ -322,7 +322,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
         >
           {block.ordered ? block.marker || '•' : '•'}
         </span>
-        <span className="flex-1">{renderSegments()}</span>
+        <span className="min-w-0 flex-1 break-words">{renderSegments()}</span>
       </div>
     );
   }

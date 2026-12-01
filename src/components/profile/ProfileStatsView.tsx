@@ -493,7 +493,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
             key="stats"
             data-ios-back-reveal={retainStats ? '' : undefined}
             inert={retainStats}
-            className={`plip-motion-page plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-4 @[820px]/page:pt-5 ${retainStats ? 'plip-ios-back-retained absolute inset-0' : ''}`}
+            className={`plip-motion-page plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2.5 @[820px]/page:pt-4 ${retainStats ? 'plip-ios-back-retained absolute inset-0' : ''}`}
           >
             <div className="plip-stats grid w-full gap-3 @[720px]/page:gap-4">
               <div className="grid grid-cols-2 gap-3 @[720px]/page:grid-cols-3 @[720px]/page:gap-4">

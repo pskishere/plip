@@ -213,11 +213,11 @@ export const NotesCenterView = memo(function NotesCenterView({
               </div>
             )}
           </div>
-          <div className={`items-center justify-between gap-2.5 page-desktop:order-first ${annotations.length ? 'flex' : 'sr-only page-desktop:not-sr-only page-desktop:flex'}`}>
+          <div className="order-first flex items-center justify-between gap-2.5">
             <div className="flex min-w-0 items-baseline gap-2">
               <h1
                 id="notes-center-title"
-                className="sr-only page-desktop:not-sr-only text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)] shrink-0"
+                className="text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)] shrink-0"
               >
                 {translate("笔记")}
               </h1>
