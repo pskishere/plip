@@ -684,7 +684,7 @@ export const BookshelfView = memo(function BookshelfView({
                 </section>
               )}
 
-              <div className="mb-2 flex items-center justify-between gap-3 px-1 page-desktop:mb-3 page-desktop:gap-2 page-desktop:px-0">
+              <div className="mb-2 flex items-center justify-between gap-3 page-desktop:mb-3 page-desktop:gap-2">
                 <div
                   className="plip-shelf-filters plip-no-scrollbar flex min-w-0 flex-1 items-center gap-3 overflow-x-auto overscroll-x-contain py-0.5 pr-3 page-desktop:gap-1.5 page-desktop:pr-0"
                   onClick={event => {
@@ -810,9 +810,9 @@ export const BookshelfView = memo(function BookshelfView({
                     type="button"
                     onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
                     aria-label={viewMode === 'grid' ? translate("切换列表视图") : translate("切换网格视图")}
-                    className="group grid size-8 cursor-pointer place-items-center rounded-lg text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] pointer-coarse:size-11 page-desktop:hidden"
+                    className="group flex h-8 w-7 cursor-pointer items-center justify-end rounded-lg text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] page-desktop:hidden"
                   >
-                    <span className="grid size-7 place-items-center rounded-lg transition-colors group-hover:bg-[var(--plip-surface-muted)] group-active:bg-[var(--plip-surface-hover)]">
+                    <span className="flex h-7 w-7 items-center justify-end rounded-lg transition-colors group-hover:bg-[var(--plip-surface-muted)] group-active:bg-[var(--plip-surface-hover)]">
                       {viewMode === 'grid' ? (
                         <List viewBox="104 104 816 816" className="size-3.5" />
                       ) : (

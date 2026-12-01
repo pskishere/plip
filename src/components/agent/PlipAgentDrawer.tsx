@@ -1207,13 +1207,21 @@ export function PlipAgentDrawer({
           <h2
             className={
               embedded
-                ? 'text-[18.5px] leading-7 font-bold tracking-tight truncate'
-                : 'text-[15px] font-semibold tracking-tight truncate'
+                ? 'shrink-0 text-[18.5px] leading-7 font-bold tracking-tight'
+                : 'shrink-0 text-[15px] font-semibold tracking-tight'
             }
           >
             {embedded && <span className="page-desktop:hidden">AI</span>}
             <span className={embedded ? 'hidden page-desktop:inline' : undefined}>{translate("AI")}</span>
           </h2>
+          <button
+            type="button"
+            onClick={() => onOpenAiSettings()}
+            title={translate("AI 设置")}
+            className="max-w-[155px] min-w-0 cursor-pointer truncate rounded-full bg-[var(--plip-surface-muted)]/85 px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-accent-soft)] hover:text-[var(--plip-accent)]"
+          >
+            {chatReady ? chatModelName(aiSettings) : translate("配置对话模型")}
+          </button>
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -1341,53 +1349,10 @@ export function PlipAgentDrawer({
 
       {/* ==================== 3. Main Body ==================== */}
       <div
-        className={`plip-agent-body flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-2.5 pb-3 ${
+        className={`plip-agent-body flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-2 pb-3 ${
           embedded ? 'plip-page-gutter w-full' : 'px-4 sm:px-5'
         }`}
       >
-        {/* Live Context Bar (UniApp-personal .agent-context) */}
-        {!shortWindow && (
-          <div className="flex shrink-0 items-center gap-2 px-2.5 py-1 text-[11.5px] select-none">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[var(--plip-ink-soft)]">
-              <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--plip-accent)]" />
-              <span className="truncate" title={pageContext.label}>
-                {pageContext.label}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onOpenAiSettings()}
-              title={translate("AI 设置")}
-              className="max-w-[150px] shrink-0 cursor-pointer truncate rounded-md px-1.5 py-1 text-[11px] text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
-            >
-              {chatReady ? chatModelName(aiSettings) : translate("配置对话模型")}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenAiSettings('knowledge')}
-              aria-label={translate("切换 RAG 知识库")}
-              className="flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent-soft)] cursor-pointer"
-            >
-              <Database className="h-3 w-3" />
-              <span>{translate("知识库")}</span>
-            </button>
-
-            {!compactWindow && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={translate("收起 AI 查看当前页面")}
-                className="hidden sm:flex shrink-0 items-center gap-0.5 text-[11px] text-[var(--plip-ink-muted)] hover:text-[var(--plip-accent)] cursor-pointer"
-              >
-                <span>{translate("当前页面")}</span>
-                <ArrowUpRight className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Error Banner */}
         {errorBanner && (
           <div
