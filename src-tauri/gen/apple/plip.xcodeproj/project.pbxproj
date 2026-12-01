@@ -296,14 +296,14 @@
 			path = bindings;
 			sourceTree = "<group>";
 		};
-		"TEMP_64E88BAF-7337-4671-BDCF-E7F4898ED65C" /* arm64 */ = {
+		"TEMP_172710BE-EE32-4ED7-B517-FCF68641DCB4" /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = arm64;
 			sourceTree = "<group>";
 		};
-		"TEMP_F544E738-7DDC-4192-841F-C290547F3147" /* x86_64 */ = {
+		"TEMP_C6BA53B8-7191-4CDE-BDD7-B63D5BE88619" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);

@@ -719,7 +719,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                           type="button"
                           disabled={localMtStatus.installing}
                           onClick={() => void handleInstallLocalMt()}
-                          className="h-8 shrink-0 rounded-lg bg-[var(--plip-accent)] px-3 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
+                          className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
                         >
                           {localMtStatus.installing ? translate("正在下载…") : translate("下载混元翻译模型")}
                         </button>
