@@ -6,6 +6,7 @@ pub struct AppleAccountStatus {
     supported: bool,
     reading_stats_key: Option<String>,
     google_supported: bool,
+    dropbox_supported: bool,
     provider: Option<&'static str>,
     icloud_supported: bool,
     icloud_enabled: bool,
@@ -174,6 +175,7 @@ mod native {
             supported: true,
             reading_stats_key: Some(stats),
             google_supported: false,
+            dropbox_supported: false,
             provider: Some("apple"),
             icloud_supported: true,
             icloud_enabled: cloud_user.is_some(),
@@ -195,13 +197,15 @@ pub async fn apple_account_action(
             desktop::execute(action, &db, &_app).await?;
             let mut status = native::execute("status".into(), &db).await?;
             status.google_supported = desktop::google_configured();
+            status.dropbox_supported = desktop::dropbox_configured();
             return Ok(status);
         }
-        if action == "signInGoogle" || desktop::has_session() {
+        if matches!(action.as_str(), "signInGoogle" | "signInDropbox") || desktop::has_session() {
             return desktop::execute(action, &db, &_app).await;
         }
         let mut status = native::execute(action, &db).await?;
         status.google_supported = desktop::google_configured();
+        status.dropbox_supported = desktop::dropbox_configured();
         return Ok(status);
     }
     #[cfg(any(
@@ -213,17 +217,21 @@ pub async fn apple_account_action(
 
     #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
     {
-        if action == "signInGoogle" || (action != "signOut" && ios_google::has_session()) {
+        if matches!(action.as_str(), "signInGoogle" | "signInDropbox")
+            || (action != "signOut" && ios_google::has_session())
+        {
             return ios_google::execute(&action, &db, &_app).await;
         }
         if action == "signOut" && ios_google::has_session() {
             ios_google::execute(&action, &db, &_app).await?;
             let mut status = native::execute("status".into(), &db).await?;
             status.google_supported = true;
+            status.dropbox_supported = hosted::origin().is_some();
             return Ok(status);
         }
         let mut status = native::execute(action, &db).await?;
         status.google_supported = true;
+        status.dropbox_supported = hosted::origin().is_some();
         return Ok(status);
     }
 

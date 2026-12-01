@@ -1,5 +1,5 @@
 import { MotionPresence, PopoverPresence, useMotionClosing } from '../common/MotionPresence';
-import { formatDate, translate } from '../../lib/i18n';
+import { formatDate, translate, useLocale } from '../../lib/i18n';
 import { IMAGE_BOOK_FORMATS } from '../../lib/parsers/bookFormats';
 import { Drawer, DrawerCloseButton } from '../common/Drawer';
 import React, { lazy, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -50,6 +50,8 @@ import {
   deleteAnnotation,
   deleteBookmark,
   formatNotesAsMarkdown,
+  getAllChaptersForBook,
+  getBookChapter,
   getOriginalPdf,
   saveAiChat,
   saveAnnotation,
@@ -66,7 +68,7 @@ import {
 } from '../../lib/text/annotatedText';
 import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
 import { BlockRenderer, ReaderImage } from './BlockRenderer';
-import { beginMobilePaperDrag, beginPaperTurn, finishPaperTurn, paperContentBounds } from './paperTurn';
+import { beginPaperDrag, beginPaperSlide, beginPaperTurn, bouncePaperBoundary, cancelPaperSlide, finishPaperTurn, paperContentBounds, type PaperDragController } from './paperTurn';
 import { PdfPageSpread, type PdfScanPage } from './PdfPageSpread';
 import { useBookTranslation } from '../../hooks/useBookTranslation';
 import { ReaderTranslationPanel } from './ReaderTranslationPanel';
@@ -109,6 +111,8 @@ export interface ReaderViewHandle {
 
 export interface ReaderInitialData {
   chapters: ChapterData[];
+  loadedChapterIndices?: number[];
+  chaptersFullyLoaded?: boolean;
   annotations: Annotation[];
   bookmarks: Bookmark[];
   chat: AiChatMessage[];
@@ -147,7 +151,11 @@ interface ReaderViewProps {
   onToast: (message: string) => void;
 }
 
-function getScrollRatio(element: HTMLElement) {
+function getScrollRatio(element: HTMLElement, article?: HTMLElement | null) {
+  if (article) {
+    const scrollRange = Math.max(1, article.offsetHeight - element.clientHeight);
+    return Math.min(1, Math.max(0, (element.scrollTop - article.offsetTop) / scrollRange));
+  }
   const scrollRange = Math.max(1, element.scrollHeight - element.clientHeight);
   return Math.min(1, Math.max(0, element.scrollTop / scrollRange));
 }
@@ -165,6 +173,106 @@ type ActivePanel =
 
 type ReaderJump = { blockIndex: number; textOffset?: number };
 
+const EMPTY_ANNOTATIONS: Annotation[] = [];
+const NOOP_ANNOTATION = () => {};
+const NOOP_FOOTNOTE = () => {};
+
+const AdjacentChapterSection = React.memo(function AdjacentChapterSection({
+  chapter,
+  chapterIndex,
+  totalChapters,
+  settings,
+  fontClass,
+  isNext,
+  translations,
+  translationLanguage,
+  onClickImage,
+  onClickSurface,
+}: {
+  chapter: ChapterData;
+  chapterIndex: number;
+  totalChapters: number;
+  settings: ReaderSettings;
+  fontClass: string;
+  isNext: boolean;
+  translations?: Record<number, string>;
+  translationLanguage?: TranslationLanguage;
+  onClickImage: (src: string, caption?: string) => void;
+  onClickSurface: (e: React.MouseEvent<HTMLDivElement>) => void;
+}) {
+  return (
+    <div
+      data-page-width={settings.pageWidth}
+      onClick={onClickSurface}
+      style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
+      className={`plip-content plip-reading-width ${fontClass} relative mx-auto w-full py-4 sm:py-6 ${
+        isNext ? 'mt-8 border-t border-[var(--plip-border)]/45 pt-8 sm:mt-10 sm:pt-10' : 'mb-8 border-b border-[var(--plip-border)]/45 pb-8 sm:mb-10 sm:pb-10'
+      }`}
+    >
+      <div className="mb-5 flex items-center justify-between gap-2 text-[11px] text-[var(--plip-ink-muted)] font-sans">
+        <span className="truncate">{chapter.title}</span>
+        <span className="shrink-0 tabular-nums">
+          {chapterIndex + 1} / {totalChapters}
+        </span>
+      </div>
+      {chapter.blocks.map((block, bIdx) =>
+        block.type === 'image' ? (
+          <ReaderImage
+            key={`${chapterIndex}-${bIdx}`}
+            block={block}
+            blockIndex={bIdx}
+            isFlashing={false}
+            onClickImage={onClickImage}
+          />
+        ) : (
+          <React.Fragment key={`${chapterIndex}-${bIdx}`}>
+            <BlockRenderer
+              block={block}
+              blockIndex={bIdx}
+              annotations={EMPTY_ANNOTATIONS}
+              settings={settings}
+              isTtsActive={false}
+              ttsActiveSentenceText={null}
+              isFlashing={false}
+              hasTranslation={Boolean(translations?.[bIdx])}
+              searchHighlight=""
+              onClickAnnotation={NOOP_ANNOTATION}
+              onOpenThought={NOOP_ANNOTATION}
+              onClickFootnote={NOOP_FOOTNOTE}
+            />
+            {translations?.[bIdx] && (
+              <p
+                lang={translationLanguage}
+                dir="auto"
+                data-translation-for={bIdx}
+                data-ignore-offset="true"
+                className="plip-paragraph-translation"
+                style={{ marginBottom: `${settings.paragraphSpacing}em` }}
+              >
+                {translations[bIdx]}
+              </p>
+            )}
+          </React.Fragment>
+        )
+      )}
+    </div>
+  );
+});
+
+const ReaderClock = React.memo(function ReaderClock() {
+  useLocale();
+  const [clockTime, setClockTime] = useState(Date.now);
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTime(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <span className="font-mono shrink-0">
+      {formatDate(clockTime, { hour: '2-digit', minute: '2-digit' })}
+    </span>
+  );
+});
+
 function isAtScrollStart(container: HTMLDivElement | null): boolean {
   return !!container && container.scrollTop <= 2;
 }
@@ -173,7 +281,7 @@ function isAtScrollEnd(container: HTMLDivElement | null): boolean {
   return !!container && container.scrollHeight - container.clientHeight - container.scrollTop <= 2;
 }
 
-export function ReaderView({
+export const ReaderView = React.memo(function ReaderView({
   ref,
   book,
   destination,
@@ -202,7 +310,59 @@ export function ReaderView({
   const leavingScreen = useMotionClosing();
   const { chapterIndex: initialChapterIndex, blockIndex: initialBlockIndex, textOffset: initialTextOffset } = destination ?? {};
   const lastDestination = useRef(destination);
-  const allChapters = initialData.chapters;
+  const [allChapters, setAllChapters] = useState<ChapterData[]>(() => initialData.chapters);
+  const [loadedChapters, setLoadedChapters] = useState<Set<number>>(
+    () => new Set(initialData.loadedChapterIndices ?? initialData.chapters.map((_, idx) => idx))
+  );
+  const loadedChaptersRef = useRef<Set<number>>(loadedChapters);
+  loadedChaptersRef.current = loadedChapters;
+  const chaptersFullyLoadedRef = useRef<boolean>(initialData.chaptersFullyLoaded ?? true);
+  const chapterLoadsRef = useRef<Map<number, Promise<void>>>(new Map());
+  const fullChaptersLoadRef = useRef<Promise<void> | null>(null);
+
+  const ensureChapterLoaded = useCallback((idx: number) => {
+    if (chaptersFullyLoadedRef.current || idx < 0 || idx >= allChapters.length) return;
+    if (loadedChaptersRef.current.has(idx)) return;
+    if (chapterLoadsRef.current.has(idx)) return;
+    const targetBookId = book.id;
+    const task = getBookChapter(targetBookId, idx)
+      .then((loaded) => {
+        if (!loaded || bookRef.current.id !== targetBookId) return;
+        setAllChapters((prev) => {
+          if (idx < 0 || idx >= prev.length || prev[idx] === loaded) return prev;
+          const next = prev.slice();
+          next[idx] = loaded;
+          return next;
+        });
+        setLoadedChapters((prev) => {
+          if (prev.has(idx)) return prev;
+          const next = new Set(prev);
+          next.add(idx);
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        chapterLoadsRef.current.delete(idx);
+      });
+    chapterLoadsRef.current.set(idx, task);
+  }, [allChapters.length, book.id]);
+
+  const ensureAllChaptersLoaded = useCallback(() => {
+    if (chaptersFullyLoadedRef.current || fullChaptersLoadRef.current) return;
+    const targetBookId = book.id;
+    fullChaptersLoadRef.current = getAllChaptersForBook(targetBookId)
+      .then((full) => {
+        if (!full.length || bookRef.current.id !== targetBookId) return;
+        chaptersFullyLoadedRef.current = true;
+        setAllChapters(full);
+        setLoadedChapters(new Set(full.map((_, idx) => idx)));
+      })
+      .catch(() => {})
+      .finally(() => {
+        fullChaptersLoadRef.current = null;
+      });
+  }, [book.id]);
   const [pdfOriginalOpen, setPdfOriginalOpen] = useState(() => startsWithOriginalPdf(book, destination));
   const OriginalPdfView = initialData.pdfOriginal?.View ?? PdfOriginalView;
   const resumeOriginalOnOpen = useRef(pdfOriginalOpen);
@@ -222,7 +382,7 @@ export function ReaderView({
   const [aiMessages, setAiMessages] = useState(initialData.chat);
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
 
-  const [selectionState, setSelectionState] = useState<SelectionExtraction | null>(null);
+  const [selectionState, setSelectionState] = useState<(SelectionExtraction & { chapterIndex?: number }) | null>(null);
   const [editingAnnotation, setEditingAnnotation] = useState<{
     annotation: Annotation;
     rect: DOMRect;
@@ -261,10 +421,6 @@ export function ReaderView({
     chapterIndex: number;
     chapterTitle: string;
   } | null>(null);
-
-  // Live minimalist clock on book footer
-  const [clockTime, setClockTime] = useState(Date.now);
-  const clockText = formatDate(clockTime, { hour: "2-digit", minute: "2-digit" });
 
   // Pull-down to Bookmark gesture indicator
   const [pullDownPx, setPullDownPx] = useState(0);
@@ -306,7 +462,17 @@ export function ReaderView({
   );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const prevChapterElRef = useRef<HTMLElement>(null);
+  const nextChapterElRef = useRef<HTMLElement>(null);
+  const scrollAnchorRef = useRef<{ chapterIndex: number; offsetFromViewportTop: number } | null>(null);
+  const lastActiveChapterTopRef = useRef<{ chapterIndex: number; offsetTop: number } | null>(null);
+  const promotingChapterRef = useRef<number | null>(null);
+  const desktopBottomHudRef = useRef<HTMLDivElement>(null);
+  const mobileBottomHudRef = useRef<HTMLDivElement>(null);
+  const desktopChapterScrubbingRef = useRef(false);
+  const [scrollBottomPad, setScrollBottomPad] = useState(88);
   const readerContentRef = useRef<HTMLDivElement>(null);
+  const pagedSheetRef = useRef<HTMLDivElement>(null);
   const pagedViewportRef = useRef<HTMLDivElement>(null);
   const paperTurnHostRef = useRef<HTMLDivElement>(null);
   const pagedTrackRef = useRef<HTMLDivElement>(null);
@@ -319,12 +485,45 @@ export function ReaderView({
     atScrollEnd: boolean;
     axis?: 'horizontal' | 'vertical';
     direction?: 'next' | 'prev';
-    paper?: ReturnType<typeof beginMobilePaperDrag>;
+    paper?: PaperDragController;
+  } | null>(null);
+  const pointerDragRef = useRef<{
+    x: number;
+    y: number;
+    lastX: number;
+    lastTime: number;
+    velocity: number;
+    id: number;
+    time: number;
+    sheetWidth: number;
+    axis?: 'horizontal' | 'vertical';
+    direction?: 'next' | 'prev';
+    paper?: PaperDragController;
+    cleanup?: () => void;
   } | null>(null);
   const swipeClickUntil = useRef(0);
+  const audioFollowActiveRef = useRef(true);
+  const lastAutoFollowScrollAtRef = useRef(0);
+  const lastFollowedAudioPageRef = useRef<number | null>(null);
+  const prevAudioChapterRef = useRef<number | null>(null);
+  const prevAudioPlayingRef = useRef(false);
   const pendingScrollSaveRef = useRef<{ timer: number; save: () => void } | null>(null);
   const scrollWheelRef = useRef({ lastAt: 0, direction: 0, delta: 0, turned: false });
-  const pagedWheelRef = useRef({ lastAt: 0, delta: 0, turnedDirection: 0 });
+  const pagedWheelRef = useRef({
+    lastAt: 0,
+    delta: 0,
+    turnedDirection: 0,
+    rawX: 0,
+    signedDelta: 0,
+    peakVelocity: 0,
+    lastStepAbs: 0,
+    lastSignedStep: 0,
+    decelCount: 0,
+    clientY: 0,
+    dir: 'next' as 'next' | 'prev',
+    paper: undefined as PaperDragController | undefined,
+    idleTimer: 0,
+  });
   const pullWheelAccumRef = useRef<number>(0);
   const pullResetTimerRef = useRef<number | null>(null);
   const bookRef = useRef(book);
@@ -335,11 +534,28 @@ export function ReaderView({
   const isPaginatedMode = settings.readingMode === 'dual' || settings.readingMode === 'paged';
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setClockTime(Date.now());
-    }, 30000);
-    return () => window.clearInterval(id);
-  }, []);
+    if (isPaginatedMode) return;
+    const measure = () => {
+      let hudHeight = 0;
+      if (showHud && mobileBottomHudRef.current) {
+        hudHeight = Math.max(hudHeight, mobileBottomHudRef.current.getBoundingClientRect().height);
+      }
+      if (showBottomHud && desktopBottomHudRef.current) {
+        hudHeight = Math.max(hudHeight, desktopBottomHudRef.current.getBoundingClientRect().height);
+      }
+      setScrollBottomPad(hudHeight > 0 ? Math.ceil(hudHeight) + 28 : 48);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    if (mobileBottomHudRef.current) observer.observe(mobileBottomHudRef.current);
+    if (desktopBottomHudRef.current) observer.observe(desktopBottomHudRef.current);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [isPaginatedMode, showHud, showBottomHud, hasMiniPlayer, pdfOriginalOpen, allChapters.length]);
 
   const finishScrollSave = useCallback((save = false) => {
     const pending = pendingScrollSaveRef.current;
@@ -348,6 +564,8 @@ export function ReaderView({
     window.clearTimeout(pending.timer);
     if (save) pending.save();
   }, []);
+
+  useEffect(() => () => finishScrollSave(true), [finishScrollSave]);
 
   const returnToBookshelf = useCallback(() => {
     finishScrollSave(true);
@@ -377,23 +595,64 @@ export function ReaderView({
   }, [finishScrollSave, onUpdateBook]);
 
   const currentChapter: ChapterData | undefined = allChapters[chapterIndex];
+  const isCurrentChapterLoaded = chaptersFullyLoadedRef.current || loadedChapters.has(chapterIndex);
+  const prevScrollChapter = !isPaginatedMode && chapterIndex > 0 && (chaptersFullyLoadedRef.current || loadedChapters.has(chapterIndex - 1))
+    ? allChapters[chapterIndex - 1]
+    : undefined;
+  const nextScrollChapter = !isPaginatedMode && chapterIndex < allChapters.length - 1 && (chaptersFullyLoadedRef.current || loadedChapters.has(chapterIndex + 1))
+    ? allChapters[chapterIndex + 1]
+    : undefined;
+  const prevScrollChapterReady = Boolean(prevScrollChapter);
+
+  // Immediately load the active chapter and seamlessly prefetch adjacent chapters (±1 immediately in scroll mode, ±2 in background).
+  useEffect(() => {
+    if (chaptersFullyLoadedRef.current) return;
+    ensureChapterLoaded(chapterIndex);
+    if (!isPaginatedMode) {
+      if (chapterIndex + 1 < allChapters.length) ensureChapterLoaded(chapterIndex + 1);
+      if (chapterIndex - 1 >= 0) ensureChapterLoaded(chapterIndex - 1);
+      const timer = window.setTimeout(() => {
+        if (chapterIndex + 2 < allChapters.length) ensureChapterLoaded(chapterIndex + 2);
+        if (chapterIndex - 2 >= 0) ensureChapterLoaded(chapterIndex - 2);
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(() => {
+      if (chapterIndex + 1 < allChapters.length) ensureChapterLoaded(chapterIndex + 1);
+      if (chapterIndex - 1 >= 0) ensureChapterLoaded(chapterIndex - 1);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [allChapters.length, chapterIndex, ensureChapterLoaded, isPaginatedMode]);
+
+  // Lazily hydrate all chapters only when a full-book feature (Search, MindMap, AI Companion) is opened.
+  useEffect(() => {
+    if (chaptersFullyLoadedRef.current) return;
+    if (activePanel === 'search' || activePanel === 'mindmap' || activePanel === 'ai') {
+      ensureAllChaptersLoaded();
+    }
+  }, [activePanel, ensureAllChaptersLoaded]);
   const [translationViewport, setTranslationViewport] = useState<{ chapterId: string; indices: number[] } | null>(null);
   const [inlineTranslation, setInlineTranslation] = useState<{ chapterId: string; paragraphs: Record<number, string> } | null>(null);
   const inlineParagraphs = inlineTranslation?.chapterId === currentChapter?.id ? inlineTranslation?.paragraphs : undefined;
   const lastTranslationChapter = useRef<string | undefined>(undefined);
   const translationAnchor = useRef<{ chapterId: string; blockIndex: number; offset: number; textOffset?: number } | null>(null);
   const isImageBookFormat = IMAGE_BOOK_FORMATS.has(book.format);
+  const isNonPdfImageBook = isImageBookFormat && book.format !== 'pdf';
   const canReflowPdf = useMemo(() => book.format === 'pdf' && allChapters.some(chapter =>
     chapter.blocks.some((block, index) => 'text' in block &&
       (index > 0 || block.type !== 'heading' || block.text !== chapter.title)) ||
     chapter.blocks.every(block => block.type !== 'image'),
   ), [book.format, allChapters]);
   const showScanPdfHeader = book.format === 'pdf' && !canReflowPdf;
-  const canTranslate = useMemo(() => !isImageBookFormat && (!pdfOriginalOpen && (book.format !== 'pdf' || canReflowPdf)) &&
+  const canTranslateBook = useMemo(() => !isNonPdfImageBook && (book.format !== 'pdf' || canReflowPdf) &&
     allChapters.some(chapter => chapter.blocks.some(block => 'text' in block && block.type !== 'code' && block.text.trim())),
-  [allChapters, book.format, canReflowPdf, isImageBookFormat, pdfOriginalOpen]);
+  [allChapters, book.format, canReflowPdf, isNonPdfImageBook]);
+  const canTranslate = !pdfOriginalOpen && canTranslateBook;
   const translation = useBookTranslation(book.id, allChapters, currentChapter, book.language,
-    translationViewport?.chapterId === currentChapter?.id ? translationViewport?.indices : undefined, canTranslate);
+    translationViewport?.chapterId === currentChapter?.id ? translationViewport?.indices : undefined, canTranslate, aiSettings, {
+      bookTitle: book.title,
+      bookAuthor: book.author,
+    });
   const showTopHeader = showScanPdfHeader || showHud;
   const pdfScanPages = useMemo(() => {
     if (!isPaginatedMode || !isImageBookFormat || !currentChapter) return null;
@@ -479,43 +738,103 @@ export function ReaderView({
     : 32;
   const pageStepPx = viewportMetrics.width + pageColumnGap;
   const pagesPerSpread = isTwoColumnSpread ? 2 : 1;
-  const animatePageTrack = settings.pageFlipStyle === 'slide' && !isViewportResizing && (
-    book.format !== 'pdf' ||
-    (pageTurn?.chapterIndex === chapterIndex && pageTurn.targetPage === pageIndex)
-  );
+  const animatePageTrack = false;
   const scanPageTurn = !isViewportResizing && pageTurn?.chapterIndex === chapterIndex &&
     (pageTurn.targetPage === undefined || pageTurn.targetPage === pageIndex) ? pageTurn : null;
 
   const triggerPageTurn = useCallback(
     (dir: 'next' | 'prev', targetPage?: number, targetChapter = chapterIndex, clientY?: number, useDrag = false) => {
       const host = paperTurnHostRef.current;
+      const sheet = pagedSheetRef.current;
       const viewport = pagedViewportRef.current;
-      if (!useDrag && host && viewport && (settings.pageFlipStyle ?? 'curl') === 'curl' && !isViewportResizing &&
+      if (!useDrag && host && sheet && viewport && !isViewportResizing &&
         !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        beginPaperTurn(host, viewport, dir, isTwoColumnSpread, clientY,
-          document.documentElement.hasAttribute('data-ios') || window.matchMedia('(pointer: coarse)').matches);
+        if ((settings.pageFlipStyle ?? 'curl') === 'slide') {
+          beginPaperSlide(host, sheet, viewport, dir);
+        } else {
+          beginPaperTurn(host, sheet, viewport, dir, isTwoColumnSpread, clientY,
+            document.documentElement.hasAttribute('data-ios') || window.matchMedia('(pointer: coarse)').matches);
+        }
       }
       setPageTurn({ dir, seq: ++pageTurnSequence.current, chapterIndex: targetChapter, targetPage });
     },
     [chapterIndex, settings.pageFlipStyle, isViewportResizing, isTwoColumnSpread]
   );
 
+  const cancelAllPageDrags = useCallback(() => {
+    touchStartRef.current?.paper?.release(false);
+    touchStartRef.current = null;
+    pointerDragRef.current?.cleanup?.();
+    pointerDragRef.current?.paper?.release(false);
+    pointerDragRef.current = null;
+    document.documentElement.classList.remove('plip-paper-dragging');
+    const wheel = pagedWheelRef.current;
+    if (wheel.idleTimer) {
+      window.clearTimeout(wheel.idleTimer);
+      wheel.idleTimer = 0;
+    }
+    wheel.paper?.release(false);
+    wheel.paper = undefined;
+    wheel.rawX = 0;
+    wheel.signedDelta = 0;
+  }, []);
+
+  const startInteractivePageDrag = useCallback(
+    (dir: 'next' | 'prev', clientY: number): PaperDragController | undefined => {
+      const host = paperTurnHostRef.current;
+      const sheet = pagedSheetRef.current;
+      const viewport = pagedViewportRef.current;
+      const hasSameChapterPage = dir === 'next' ? pageIndex < totalPages - 1 : pageIndex > 0;
+      const hasAdjacentChapter = dir === 'next' ? chapterIndex < allChapters.length - 1 : chapterIndex > 0;
+      if (
+        !host || !sheet || !viewport || (!hasSameChapterPage && !hasAdjacentChapter) || pdfScanPages || isViewportResizing ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      ) {
+        return undefined;
+      }
+      const isCoarse = document.documentElement.hasAttribute('data-ios') ||
+        window.matchMedia('(pointer: coarse)').matches;
+      const targetAdjacent = dir === 'next' ? allChapters[chapterIndex + 1] : allChapters[chapterIndex - 1];
+      const chapterHint = !hasSameChapterPage && targetAdjacent
+        ? {
+            label: translate(dir === 'next' ? '下一章' : '上一章'),
+            title: targetAdjacent.title,
+          }
+        : undefined;
+      return beginPaperDrag(host, sheet, viewport, dir, {
+        style: settings.pageFlipStyle ?? 'curl',
+        dual: isTwoColumnSpread,
+        mobile: isCoarse,
+        clientY,
+        pageStep: hasSameChapterPage ? pageStepPx : undefined,
+        chapterHint,
+      });
+    },
+    [allChapters, chapterIndex, isTwoColumnSpread, isViewportResizing, pageIndex, pageStepPx, pdfScanPages, settings.pageFlipStyle, totalPages]
+  );
+
   useLayoutEffect(() => {
     const host = paperTurnHostRef.current;
+    const sheet = pagedSheetRef.current;
     return () => {
-      touchStartRef.current?.paper?.release(false);
-      touchStartRef.current = null;
+      cancelAllPageDrags();
+      cancelPaperSlide(sheet);
       host?.replaceChildren();
     };
-  }, [viewportMetrics, settings, isPaginatedMode]);
+  }, [cancelAllPageDrags, viewportMetrics, settings, isPaginatedMode]);
 
   useLayoutEffect(() => {
     const viewport = pagedViewportRef.current;
     if (!viewport || !isTwoColumnSpread) return;
-    const alignSpine = () => {
+    let rafId = 0;
+    const measureSpine = () => {
+      rafId = 0;
       const extent = paperContentBounds(viewport);
       viewport.style.setProperty('--plip-spine-top', extent ? `${extent.top}px` : '100%');
       viewport.style.setProperty('--plip-spine-height', extent ? `${extent.bottom - extent.top}px` : '0px');
+    };
+    const alignSpine = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(measureSpine);
     };
     alignSpine();
     viewport.addEventListener('load', alignSpine, true);
@@ -525,6 +844,7 @@ export function ReaderView({
     const observer = scans ? new MutationObserver(alignSpine) : null;
     if (scans) observer?.observe(scans, { subtree: true, attributes: true, attributeFilter: ['data-pdf-active-spread'] });
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       viewport.removeEventListener('load', alignSpine, true);
       viewport.removeEventListener('transitionend', alignSpine);
       document.fonts.removeEventListener('loadingdone', alignSpine);
@@ -534,9 +854,11 @@ export function ReaderView({
 
   useLayoutEffect(() => {
     const host = paperTurnHostRef.current;
+    const sheet = pagedSheetRef.current;
     const viewport = pagedViewportRef.current;
-    if (!host?.firstElementChild || !viewport) return;
+    if (!host?.firstElementChild || !sheet || !viewport) return;
     if (!scanPageTurn) {
+      cancelPaperSlide(sheet);
       host.replaceChildren();
       return;
     }
@@ -544,7 +866,7 @@ export function ReaderView({
     const expected = pdfScanPages ? `${currentChapter?.id}:${pagesPerSpread}:${Math.min(pageIndex, Math.ceil(pdfScanPages.length / pagesPerSpread) - 1)}` : null;
     const play = () => {
       if (expected && viewport.querySelector<HTMLElement>('[data-pdf-active-spread]')?.dataset.pdfSpread !== expected) return;
-      finishPaperTurn(host, viewport);
+      finishPaperTurn(host, sheet, viewport);
       observer?.disconnect();
     };
     const observer = expected ? new MutationObserver(play) : null;
@@ -585,7 +907,7 @@ export function ReaderView({
   const goToChapter = useCallback(
     (
       nextIndex: number,
-      options?: { openLastPage?: boolean; jumpBlock?: number; jumpTextOffset?: number; recordUndo?: boolean }
+      options?: { openLastPage?: boolean; jumpBlock?: number; jumpTextOffset?: number; recordUndo?: boolean; keepPageDrag?: boolean }
     ) => {
       const clamped = Math.max(0, Math.min(allChapters.length - 1, nextIndex));
       if (options?.recordUndo && clamped !== chapterIndex && currentChapter) {
@@ -619,8 +941,10 @@ export function ReaderView({
       }
 
       finishScrollSave();
-      touchStartRef.current?.paper?.release(false);
-      touchStartRef.current = null;
+      if (!options?.keepPageDrag) cancelAllPageDrags();
+      scrollAnchorRef.current = null;
+      promotingChapterRef.current = null;
+      ensureChapterLoaded(clamped);
       scrollWheelRef.current.delta = 0;
       setChapterIndex(clamped);
       setPageIndex(0);
@@ -642,6 +966,148 @@ export function ReaderView({
       totalPages,
     ]
   );
+
+  const promoteScrollChapter = useCallback(
+    (nextIndex: number) => {
+      if (nextIndex < 0 || nextIndex >= allChapters.length || nextIndex === chapterIndex) return;
+      if (promotingChapterRef.current === nextIndex) return;
+      promotingChapterRef.current = nextIndex;
+      finishScrollSave();
+      setActiveFootnote(null);
+      ensureChapterLoaded(nextIndex);
+      if (nextIndex + 1 < allChapters.length) ensureChapterLoaded(nextIndex + 1);
+      if (nextIndex - 1 >= 0) ensureChapterLoaded(nextIndex - 1);
+      setChapterIndex(nextIndex);
+      persistProgress(nextIndex, nextIndex > chapterIndex ? 0 : 1, 0, undefined);
+    },
+    [allChapters.length, chapterIndex, ensureChapterLoaded, finishScrollSave, persistProgress]
+  );
+
+  // Auto-follow audiobook narration when reading on the current page (scroll mode keeps highlight clear of bottom HUD;
+  // paged/dual mode turns the page automatically; auto-advances chapter when actively following).
+  useEffect(() => {
+    const justStarted = isAudioPlayingForThisBook && !prevAudioPlayingRef.current;
+    prevAudioPlayingRef.current = isAudioPlayingForThisBook;
+    if (justStarted) {
+      audioFollowActiveRef.current = true;
+      lastFollowedAudioPageRef.current = null;
+    }
+
+    const prevAudioCh = prevAudioChapterRef.current;
+    prevAudioChapterRef.current = isAudioPlayingForThisBook ? audioChapterIndex : null;
+
+    if (!isAudioPlayingForThisBook || audioChapterIndex === null) return;
+
+    if (pdfOriginalOpen) {
+      if (pdfPageInfo && pdfPageInfo.count > 0 && audioActiveBlockIndex !== null) {
+        const targetPage = pdfPageForPosition(allChapters, pdfPageInfo.count, audioChapterIndex, audioActiveBlockIndex);
+        if (targetPage !== pdfPageInfo.page) {
+          setPdfPageRequest(() => () => targetPage);
+        }
+      }
+      return;
+    }
+
+    // Follow chapter auto-advance if the user was actively following along on the previous chapter.
+    if (
+      audioChapterIndex !== chapterIndex &&
+      prevAudioCh === chapterIndex &&
+      audioFollowActiveRef.current &&
+      audioChapterIndex >= 0 &&
+      audioChapterIndex < allChapters.length
+    ) {
+      lastFollowedAudioPageRef.current = 0;
+      goToChapter(audioChapterIndex);
+      return;
+    }
+
+    if (audioChapterIndex !== chapterIndex || audioActiveBlockIndex === null) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const root = readerContentRef.current;
+      if (!root) return;
+      const highlight = root.querySelector<HTMLElement>('[data-tts-highlight="true"]');
+      const translatedBlock = audioTranslationLanguage === translation.language
+        ? root.querySelector<HTMLElement>(`[data-translation-for="${audioActiveBlockIndex}"]`)
+        : null;
+      const sourceBlock = root.querySelector<HTMLElement>(`[data-block-idx="${audioActiveBlockIndex}"]`);
+      const targetEl = highlight ?? translatedBlock ?? sourceBlock;
+      if (!targetEl) return;
+
+      if (!isPaginatedMode) {
+        const viewport = scrollContainerRef.current;
+        if (!viewport) return;
+        const vpRect = viewport.getBoundingClientRect();
+        if (!vpRect.height) return;
+        const elRect = targetEl.getBoundingClientRect();
+        const nearViewport =
+          elRect.bottom >= vpRect.top - vpRect.height * 0.45 &&
+          elRect.top <= vpRect.bottom + vpRect.height * 0.65;
+        if (!nearViewport && !audioFollowActiveRef.current) return;
+        audioFollowActiveRef.current = true;
+
+        const topSafe = vpRect.top + (showHud ? 68 : 24);
+        const bottomClearance = Math.max(scrollBottomPad, hasMiniPlayer ? 152 : 56);
+        const bottomSafe = vpRect.bottom - bottomClearance;
+        if (elRect.top < topSafe || elRect.bottom > bottomSafe) {
+          const usableHeight = Math.max(120, bottomSafe - topSafe);
+          const desiredTop = topSafe + usableHeight * 0.28;
+          const nextTop = Math.max(0, viewport.scrollTop + (elRect.top - desiredTop));
+          if (Math.abs(nextTop - viewport.scrollTop) > 4) {
+            lastAutoFollowScrollAtRef.current = performance.now();
+            viewport.scrollTo({ top: nextTop, behavior: 'smooth' });
+          }
+        }
+        return;
+      }
+
+      // Paginated / dual-column mode: turn to the page holding the narrated sentence if user is following on the current page.
+      const track = pagedTrackRef.current;
+      if (!track || !pageStepPx) return;
+      const rects = targetEl.getClientRects();
+      const firstRect = rects[0] ?? targetEl.getBoundingClientRect();
+      const trackRect = track.getBoundingClientRect();
+      const targetPage = Math.max(0, Math.min(totalPages - 1, Math.floor((firstRect.left - trackRect.left) / pageStepPx)));
+      if (targetPage === pageIndex) {
+        audioFollowActiveRef.current = true;
+        lastFollowedAudioPageRef.current = targetPage;
+        return;
+      }
+      if (
+        audioFollowActiveRef.current &&
+        (lastFollowedAudioPageRef.current === null || pageIndex === lastFollowedAudioPageRef.current)
+      ) {
+        lastFollowedAudioPageRef.current = targetPage;
+        const dir: 'next' | 'prev' = targetPage > pageIndex ? 'next' : 'prev';
+        triggerPageTurn(dir, targetPage, chapterIndex);
+        setPageIndex(targetPage);
+      } else {
+        audioFollowActiveRef.current = false;
+      }
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    allChapters,
+    audioActiveBlockIndex,
+    audioChapterIndex,
+    audioSentenceText,
+    audioTranslationLanguage,
+    chapterIndex,
+    goToChapter,
+    hasMiniPlayer,
+    isAudioPlayingForThisBook,
+    isPaginatedMode,
+    pageIndex,
+    pageStepPx,
+    pdfOriginalOpen,
+    pdfPageInfo,
+    scrollBottomPad,
+    showHud,
+    totalPages,
+    translation.language,
+    triggerPageTurn,
+  ]);
 
   const getInitialPdfPage = (pageCount: number) => {
     if (resumeOriginalOnOpen.current) {
@@ -766,12 +1232,70 @@ export function ReaderView({
   }));
 
   useLayoutEffect(() => {
-    // Position the new chapter after it renders so the scroll event saves its progress.
     const container = scrollContainerRef.current;
-    if (!container) return;
-    container.scrollTop = pendingOpenLastPageRef.current ? container.scrollHeight : 0;
-    pendingOpenLastPageRef.current = false;
-  }, [chapterIndex]);
+    const article = readerContentRef.current;
+    if (isPaginatedMode || !container || !article) return;
+
+    promotingChapterRef.current = null;
+
+    // 1. Seamless natural scroll promotion: preserve exact sub-pixel viewport position with zero jump.
+    const anchor = scrollAnchorRef.current;
+    if (anchor && anchor.chapterIndex === chapterIndex) {
+      scrollAnchorRef.current = null;
+      const newTop = article.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTop += newTop - anchor.offsetFromViewportTop;
+      lastActiveChapterTopRef.current = { chapterIndex, offsetTop: article.offsetTop };
+      return;
+    }
+
+    // 2. Restore saved scroll ratio on initial open or paged -> scroll switch.
+    const restore = pendingPositionRef.current;
+    if (restore && isCurrentChapterLoaded) {
+      pendingPositionRef.current = null;
+      const maxInChapter = Math.max(0, article.offsetHeight - container.clientHeight);
+      container.scrollTop = article.offsetTop + maxInChapter * restore.scrollRatio;
+      lastActiveChapterTopRef.current = { chapterIndex, offsetTop: article.offsetTop };
+      return;
+    }
+
+    // 3. Same chapter while prevChapter asynchronously mounted/resized above: compensate offsetTop delta.
+    if (lastActiveChapterTopRef.current && lastActiveChapterTopRef.current.chapterIndex === chapterIndex) {
+      const delta = article.offsetTop - lastActiveChapterTopRef.current.offsetTop;
+      if (delta !== 0) {
+        container.scrollTop += delta;
+      }
+      lastActiveChapterTopRef.current = { chapterIndex, offsetTop: article.offsetTop };
+      return;
+    }
+
+    // 4. Explicit chapter jump (TOC, scrubber, search, bookmark, audiobook): align to the active chapter.
+    if (pendingOpenLastPageRef.current) {
+      pendingOpenLastPageRef.current = false;
+      container.scrollTop = Math.max(article.offsetTop, article.offsetTop + article.offsetHeight - container.clientHeight);
+    } else {
+      container.scrollTop = article.offsetTop;
+    }
+    lastActiveChapterTopRef.current = { chapterIndex, offsetTop: article.offsetTop };
+  }, [chapterIndex, currentChapter, isCurrentChapterLoaded, isPaginatedMode, prevScrollChapterReady]);
+
+  // Keep viewport pixel-locked if prevScrollChapter changes height above us (e.g. images decoding or pre-translation inserting paragraphs).
+  useEffect(() => {
+    const prevEl = prevChapterElRef.current;
+    if (isPaginatedMode || !prevEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const container = scrollContainerRef.current;
+      const article = readerContentRef.current;
+      if (!container || !article || !lastActiveChapterTopRef.current) return;
+      if (lastActiveChapterTopRef.current.chapterIndex !== chapterIndex) return;
+      const delta = article.offsetTop - lastActiveChapterTopRef.current.offsetTop;
+      if (delta !== 0) {
+        container.scrollTop += delta;
+        lastActiveChapterTopRef.current = { chapterIndex, offsetTop: article.offsetTop };
+      }
+    });
+    observer.observe(prevEl);
+    return () => observer.disconnect();
+  }, [chapterIndex, isPaginatedMode, prevScrollChapterReady]);
 
   useEffect(() => {
     if (!destination || lastDestination.current === destination) return;
@@ -798,14 +1322,6 @@ export function ReaderView({
     return () => window.clearTimeout(id);
   }, [undoJumpTarget]);
 
-  useLayoutEffect(() => {
-    const container = scrollContainerRef.current;
-    const restore = pendingPositionRef.current;
-    if (isPaginatedMode || !currentChapter || !container || !restore) return;
-    pendingPositionRef.current = null;
-    container.scrollTop = (container.scrollHeight - container.clientHeight) * restore.scrollRatio;
-  }, [isPaginatedMode, currentChapter]);
-
   // Auto-Scroll (uses floating-point sub-pixel carry accumulator so speeds 1 & 2 glide smoothly even on 120Hz ProMotion!)
   useEffect(() => {
     if (!autoScrollActive || autoScrollPaused || isPaginatedMode) return;
@@ -827,8 +1343,10 @@ export function ReaderView({
           el.scrollTop += step;
         }
         if (el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
-          if (chapterIndex < allChapters.length - 1) goToChapter(chapterIndex + 1);
-          else {
+          if (chapterIndex < allChapters.length - 1) {
+            // Next chapter is normally already mounted below; fall back only if not yet loaded.
+            if (!nextChapterElRef.current) goToChapter(chapterIndex + 1);
+          } else {
             setAutoScrollActive(false);
             onToast(translate("已自动阅读至全书末尾"));
             return;
@@ -851,7 +1369,7 @@ export function ReaderView({
   ]);
 
   const recalculatePages = useCallback(() => {
-    if (!isPaginatedMode) return;
+    if (!isPaginatedMode || !isCurrentChapterLoaded) return;
     const vp = pagedViewportRef.current;
     const track = pagedTrackRef.current;
     if (!vp || (!track && !pdfScanPages)) return;
@@ -927,7 +1445,7 @@ export function ReaderView({
     }
 
     setPageIndex((prev) => Math.min(prev, pages - 1));
-  }, [isPaginatedMode, settings.readingMode, pdfScanPages, pageForBlock, currentChapter?.id]);
+  }, [isCurrentChapterLoaded, isPaginatedMode, settings.readingMode, pdfScanPages, pageForBlock, currentChapter?.id]);
 
   useLayoutEffect(() => {
     const previousChapter = lastTranslationChapter.current;
@@ -969,11 +1487,39 @@ export function ReaderView({
     let timer: number;
     const measure = () => {
       const bounds = viewport.getBoundingClientRect();
-      const indices = Array.from(root.querySelectorAll<HTMLElement>('[data-block-idx][data-plain-text]'))
-        .filter(element => Array.from(element.getClientRects()).some(rect =>
-          Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left) > 2 &&
-          Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) > 6,
-        )).map(element => Number(element.dataset.blockIdx));
+      const elements = Array.from(root.querySelectorAll<HTMLElement>('[data-block-idx][data-plain-text]'));
+      const indices: number[] = [];
+      if (elements.length > 0) {
+        // Binary search to the first block intersecting or after the viewport edge (O(log N + visible) instead of O(N)).
+        let lo = 0;
+        let hi = elements.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          const rects = elements[mid].getClientRects();
+          if (!rects.length) break;
+          const last = rects[rects.length - 1];
+          const before = isPaginatedMode ? last.right <= bounds.left + 2 : last.bottom <= bounds.top + 6;
+          if (before) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let i = Math.max(0, lo - 1); i < elements.length; i++) {
+          const element = elements[i];
+          const rects = element.getClientRects();
+          if (!rects.length) continue;
+          const first = rects[0];
+          if (isPaginatedMode ? first.left >= bounds.right - 2 : first.top >= bounds.bottom - 6) break;
+          for (let r = 0; r < rects.length; r++) {
+            const rect = rects[r];
+            if (
+              Math.min(rect.right, bounds.right) - Math.max(rect.left, bounds.left) > 2 &&
+              Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) > 6
+            ) {
+              indices.push(Number(element.dataset.blockIdx));
+              break;
+            }
+          }
+        }
+      }
       setTranslationViewport(previous => previous?.chapterId === currentChapter.id &&
         previous.indices.length === indices.length && previous.indices.every((index, i) => index === indices[i])
         ? previous : { chapterId: currentChapter.id, indices });
@@ -1006,19 +1552,25 @@ export function ReaderView({
     setViewportMetrics((previous) =>
       previous.width === width && previous.height === height ? previous : { width, height }
     );
+    let resizeRaf = 0;
     const ro = new ResizeObserver(() => {
-      const nextWidth = vp.clientWidth;
-      const nextHeight = vp.clientHeight;
-      if (nextWidth === width && nextHeight === height) return;
-      width = nextWidth;
-      height = nextHeight;
-      setIsViewportResizing(true);
-      if (resizeTimerRef.current) window.clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = window.setTimeout(() => setIsViewportResizing(false), 160);
-      setViewportMetrics({ width, height });
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        const nextWidth = vp.clientWidth;
+        const nextHeight = vp.clientHeight;
+        if (nextWidth === width && nextHeight === height) return;
+        width = nextWidth;
+        height = nextHeight;
+        setIsViewportResizing(true);
+        if (resizeTimerRef.current) window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = window.setTimeout(() => setIsViewportResizing(false), 160);
+        setViewportMetrics({ width, height });
+      });
     });
     ro.observe(vp);
     return () => {
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       ro.disconnect();
       if (resizeTimerRef.current) {
         window.clearTimeout(resizeTimerRef.current);
@@ -1075,7 +1627,16 @@ export function ReaderView({
     if (!isPaginatedMode || pendingPositionRef.current || pageIndex >= totalPages) return;
     const ratio = totalPages <= 1 ? 0 : pageIndex / (totalPages - 1);
     pageRatioRef.current = ratio;
-    persistProgress(chapterIndex, totalPages <= 1 ? 1 : ratio, 0, pageIndex);
+    const saveRatio = totalPages <= 1 ? 1 : ratio;
+    const targetChapter = chapterIndex;
+    const targetPage = pageIndex;
+    finishScrollSave();
+    // Defer persistence until after the 540ms page-turn animation completes so
+    // DB writes and App-level book updates never drop frames mid-curl.
+    pendingScrollSaveRef.current = {
+      timer: window.setTimeout(() => finishScrollSave(true), 620),
+      save: () => persistProgress(targetChapter, saveRatio, 0, targetPage),
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageIndex, totalPages, isPaginatedMode]);
 
@@ -1086,8 +1647,8 @@ export function ReaderView({
         triggerPageTurn('next', pageIndex + 1, chapterIndex, clientY, useDrag);
         setPageIndex((p) => p + 1);
       } else if (chapterIndex < allChapters.length - 1) {
-        goToChapter(chapterIndex + 1);
-        triggerPageTurn('next', undefined, chapterIndex + 1, clientY);
+        goToChapter(chapterIndex + 1, { keepPageDrag: useDrag });
+        triggerPageTurn('next', undefined, chapterIndex + 1, clientY, useDrag);
       } else {
         markBookFinished();
       }
@@ -1115,8 +1676,8 @@ export function ReaderView({
         triggerPageTurn('prev', pageIndex - 1, chapterIndex, clientY, useDrag);
         setPageIndex((p) => p - 1);
       } else if (chapterIndex > 0) {
-        goToChapter(chapterIndex - 1, { openLastPage: true });
-        triggerPageTurn('prev', undefined, chapterIndex - 1, clientY);
+        goToChapter(chapterIndex - 1, { openLastPage: true, keepPageDrag: useDrag });
+        triggerPageTurn('prev', undefined, chapterIndex - 1, clientY, useDrag);
       } else {
         onToast(translate("已经是第一页了"));
       }
@@ -1154,20 +1715,155 @@ export function ReaderView({
     }
   }, [book.id, bookmarks, chapterIndex, currentChapter, onToast]);
 
-  const handlePaginatedWheel = (e: React.WheelEvent) => {
+  const handlePaginatedWheelNative = useEffectEvent((e: WheelEvent) => {
     if (!isPaginatedMode || activePanel !== 'none' || e.ctrlKey) return;
+    const now = performance.now();
+    const gesture = pagedWheelRef.current;
+    const isHorizontalTrackpad = e.deltaMode === 0 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15;
+
+    // Interactive follow-hand two-finger horizontal trackpad swipe
+    if (isHorizontalTrackpad || gesture.paper) {
+      e.preventDefault();
+      const dx = e.deltaX;
+      if (dx === 0) return;
+
+      const finishWheelDrag = (commit: boolean, releaseVelocity = 0) => {
+        if (gesture.idleTimer) {
+          window.clearTimeout(gesture.idleTimer);
+          gesture.idleTimer = 0;
+        }
+        const ctrl = gesture.paper;
+        gesture.paper = undefined;
+        const dir = gesture.dir;
+        const clientY = gesture.clientY;
+        const useDrag = ctrl?.release(commit, releaseVelocity) ?? false;
+        gesture.rawX = 0;
+        gesture.signedDelta = 0;
+        gesture.peakVelocity = 0;
+        gesture.decelCount = 0;
+        gesture.lastStepAbs = 0;
+        gesture.lastSignedStep = 0;
+        if (commit) {
+          gesture.turnedDirection = dir === 'next' ? 1 : -1;
+          gesture.lastAt = performance.now();
+          if (dir === 'next') nextPageOrChapter(clientY, useDrag);
+          else prevPageOrChapter(clientY, useDrag);
+        } else {
+          gesture.turnedDirection = 0;
+        }
+      };
+
+      const dt = Math.max(4, now - gesture.lastAt);
+      if (!gesture.paper) {
+        if (now - gesture.lastAt > 180) {
+          gesture.rawX = 0;
+          gesture.turnedDirection = 0;
+        }
+        gesture.lastAt = now;
+        const direction = Math.sign(dx);
+        // Absorb the inertial tail of the gesture that just turned a page.
+        if (direction === gesture.turnedDirection) {
+          gesture.rawX = 0;
+          return;
+        }
+        if (Math.sign(gesture.rawX) !== direction) gesture.rawX = 0;
+        gesture.rawX += dx;
+        if (Math.abs(gesture.rawX) < 5) return;
+
+        const dir: 'next' | 'prev' = gesture.rawX > 0 ? 'next' : 'prev';
+        const atBookEdge =
+          (dir === 'prev' && chapterIndex === 0 && pageIndex === 0) ||
+          (dir === 'next' && chapterIndex >= allChapters.length - 1 && pageIndex >= totalPages - 1);
+        if (atBookEdge) {
+          if (Math.abs(gesture.rawX) >= 24) {
+            gesture.turnedDirection = direction;
+            gesture.rawX = 0;
+            bouncePaperBoundary(pagedSheetRef.current, dir);
+          }
+          return;
+        }
+
+        const paper = startInteractivePageDrag(dir, e.clientY);
+        if (paper) {
+          gesture.paper = paper;
+          gesture.dir = dir;
+          gesture.clientY = e.clientY;
+          gesture.signedDelta = Math.abs(gesture.rawX);
+          gesture.peakVelocity = Math.abs(dx) / dt;
+          gesture.lastStepAbs = Math.abs(dx);
+          gesture.lastSignedStep = Math.abs(dx);
+          gesture.decelCount = 0;
+        } else {
+          // Chapter boundary or scan PDF: fall back to crisp discrete turn.
+          if (Math.abs(gesture.rawX) < 34) return;
+          gesture.turnedDirection = direction;
+          gesture.rawX = 0;
+          if (dir === 'next') nextPageOrChapter(e.clientY);
+          else prevPageOrChapter(e.clientY);
+          return;
+        }
+      } else {
+        gesture.lastAt = now;
+        const signedStep = gesture.dir === 'next' ? dx : -dx;
+        const nextSigned = gesture.signedDelta + signedStep;
+        if (nextSigned <= 0 && signedStep < -3) {
+          // User pulled back past flat into the opposite direction — cancel cleanly so opposite peek can start.
+          finishWheelDrag(false);
+          gesture.rawX = dx;
+          return;
+        }
+        gesture.signedDelta = Math.max(0, nextSigned);
+        const stepAbs = Math.abs(dx);
+        const vel = signedStep / dt;
+        if (signedStep < -2) {
+          gesture.peakVelocity = 0;
+          gesture.decelCount = 0;
+        } else {
+          if (vel > gesture.peakVelocity) gesture.peakVelocity = vel;
+          if (signedStep > 0 && stepAbs < gesture.lastStepAbs * 0.9) {
+            gesture.decelCount += 1;
+          } else if (stepAbs > gesture.lastStepAbs * 1.05) {
+            gesture.decelCount = 0;
+          }
+        }
+        gesture.lastStepAbs = stepAbs;
+        gesture.lastSignedStep = signedStep;
+      }
+
+      const sheetWidth = viewportMetrics.width || pagedSheetRef.current?.clientWidth || 800;
+      const dragSpan = Math.max(220, Math.min(sheetWidth * 0.5, 440));
+      const progress = Math.min(0.95, gesture.signedDelta / dragSpan);
+      gesture.paper?.move(progress, e.clientY);
+
+      if (
+        progress >= 0.68 ||
+        (gesture.peakVelocity >= 0.52 && progress >= 0.14 && gesture.decelCount >= 2 && gesture.lastSignedStep > 0)
+      ) {
+        finishWheelDrag(true, gesture.peakVelocity);
+        return;
+      }
+
+      if (gesture.idleTimer) window.clearTimeout(gesture.idleTimer);
+      gesture.idleTimer = window.setTimeout(() => {
+        if (!gesture.paper) return;
+        const finalProgress = Math.max(progress, gesture.paper.progress());
+        const shouldCommit =
+          finalProgress >= 0.22 ||
+          (finalProgress >= 0.08 && gesture.peakVelocity >= 0.38 && gesture.lastSignedStep >= 0);
+        finishWheelDrag(shouldCommit, gesture.peakVelocity);
+      }, 85);
+      return;
+    }
+
+    // Discrete vertical wheel or mouse-wheel notches
     const primary = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
     if (primary === 0) return;
     const direction = Math.sign(primary);
-    const now = performance.now();
-    const gesture = pagedWheelRef.current;
     if (now - gesture.lastAt > 150) {
       gesture.delta = 0;
       gesture.turnedDirection = 0;
     }
     gesture.lastAt = now;
-    // An inertial tail belongs to the same turn. A deliberate swipe back
-    // can cross the threshold in the opposite direction without waiting.
     if (direction === gesture.turnedDirection) {
       gesture.delta = 0;
       return;
@@ -1178,44 +1874,23 @@ export function ReaderView({
     if (Math.abs(gesture.delta) < 32) return;
     gesture.turnedDirection = direction;
     gesture.delta = 0;
-    if (direction > 0) nextPageOrChapter();
-    else prevPageOrChapter();
-  };
+    if (direction > 0) nextPageOrChapter(e.clientY);
+    else prevPageOrChapter(e.clientY);
+  });
+
+  useEffect(() => {
+    const sheet = pagedSheetRef.current;
+    if (!isPaginatedMode || !sheet) return;
+    const onWheel = (event: WheelEvent) => handlePaginatedWheelNative(event);
+    sheet.addEventListener('wheel', onWheel, { passive: false });
+    return () => sheet.removeEventListener('wheel', onWheel);
+  }, [isPaginatedMode]);
 
   const handleScrollWheel = useEffectEvent((e: WheelEvent) => {
     const container = scrollContainerRef.current;
     if (!container || activePanel !== 'none' || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
 
-    const direction = e.deltaY > 0 ? 1 : -1;
-    const now = performance.now();
-    const gesture = scrollWheelRef.current;
-    if (now - gesture.lastAt > 150 || gesture.direction !== direction) {
-      gesture.delta = 0;
-      gesture.turned = false;
-    }
-    gesture.lastAt = now;
-    gesture.direction = direction;
-
-    // Keep the tail of the same trackpad gesture from scrolling into the new chapter.
-    if (gesture.turned) {
-      e.preventDefault();
-      return;
-    }
-
-    const targetChapter = chapterIndex + direction;
-    const atBoundary = direction > 0 ? isAtScrollEnd(container) : isAtScrollStart(container);
-    if (atBoundary && targetChapter >= 0 && targetChapter < allChapters.length) {
-      const units = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
-      gesture.delta += Math.abs(e.deltaY) * units;
-      if (gesture.delta >= 48) {
-        e.preventDefault();
-        gesture.turned = true;
-        goToChapter(targetChapter, { openLastPage: direction < 0 });
-      }
-      return;
-    }
-
-    gesture.delta = 0;
+    // Pull-down bookmark gesture at the very start of the book.
     if (chapterIndex === 0 && container.scrollTop <= 0 && e.deltaY < -8) {
       pullWheelAccumRef.current = Math.min(95, pullWheelAccumRef.current + Math.abs(e.deltaY) * 0.45);
       setPullDownPx(pullWheelAccumRef.current);
@@ -1234,7 +1909,7 @@ export function ReaderView({
     const container = scrollContainerRef.current;
     if (isPaginatedMode || !container) return;
     const onWheel = (event: WheelEvent) => handleScrollWheel(event);
-    container.addEventListener('wheel', onWheel, { passive: false });
+    container.addEventListener('wheel', onWheel, { passive: true });
     return () => container.removeEventListener('wheel', onWheel);
   }, [isPaginatedMode]);
 
@@ -1242,7 +1917,7 @@ export function ReaderView({
     if (patch.readingMode && patch.readingMode !== settings.readingMode && currentChapter) {
       const container = scrollContainerRef.current;
       pendingPositionRef.current = {
-        scrollRatio: container ? getScrollRatio(container) : pageRatioRef.current,
+        scrollRatio: container ? getScrollRatio(container, readerContentRef.current) : pageRatioRef.current,
       };
       finishScrollSave(true);
     }
@@ -1284,6 +1959,35 @@ export function ReaderView({
       }
     });
   }, []);
+
+  useEffect(() => {
+    if (pdfOriginalOpen || leavingScreen) return;
+    let timer = 0;
+    const onSelectionChange = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const root = readerContentRef.current;
+        if (!root) return;
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          setSelectionState((prev) => (prev ? null : prev));
+          return;
+        }
+        if (!root.contains(sel.getRangeAt(0).commonAncestorContainer)) return;
+        const extracted = extractSelectionFromReader(root);
+        if (extracted) {
+          setEditingAnnotation(null);
+          setActiveFootnote(null);
+          setSelectionState(extracted);
+        }
+      }, 140);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [leavingScreen, pdfOriginalOpen]);
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
@@ -1446,19 +2150,26 @@ export function ReaderView({
 
   const findSelectedMark = () => {
     if (!selectionState) return undefined;
-    return chapterAnnotationsByBlock.get(selectionState.blockIndex)?.find((item) =>
-      item.startOffset === selectionState.startOffset && item.endOffset === selectionState.endOffset
+    const targetChapter = selectionState.chapterIndex ?? chapterIndex;
+    return annotations.find((item) =>
+      item.chapterIndex === targetChapter &&
+      item.blockIndex === selectionState.blockIndex &&
+      item.startOffset === selectionState.startOffset &&
+      item.endOffset === selectionState.endOffset
     );
   };
 
   const createMarkFromSelection = (style: HighlightStyle, color: HighlightColor): Annotation | null => {
-    if (!selectionState || !currentChapter) return null;
+    if (!selectionState) return null;
+    const targetChapterIdx = selectionState.chapterIndex ?? chapterIndex;
+    const targetChapter = allChapters[targetChapterIdx] ?? currentChapter;
+    if (!targetChapter) return null;
     const now = Date.now();
     return {
       id: uid('anno'),
       bookId: book.id,
-      chapterIndex,
-      chapterTitle: currentChapter.title,
+      chapterIndex: targetChapterIdx,
+      chapterTitle: targetChapter.title,
       blockIndex: selectionState.blockIndex,
       startOffset: selectionState.startOffset,
       endOffset: selectionState.endOffset,
@@ -1603,11 +2314,70 @@ export function ReaderView({
     const container = scrollContainerRef.current;
     if (isPaginatedMode || !container) return;
     if (activeFootnote) setActiveFootnote(null);
-    const ratio = getScrollRatio(container);
+
+    // Seamless continuous chapter promotion as viewport naturally glides across chapter seams.
+    if (!pendingJumpRef.current && !pendingPositionRef.current && promotingChapterRef.current === null) {
+      const vpRect = container.getBoundingClientRect();
+      const article = readerContentRef.current;
+      const nextEl = nextChapterElRef.current;
+      const prevEl = prevChapterElRef.current;
+      if (nextEl && chapterIndex < allChapters.length - 1) {
+        const nextTop = nextEl.getBoundingClientRect().top;
+        if (
+          nextTop <= vpRect.top + vpRect.height * 0.35 ||
+          (isAtScrollEnd(container) && nextTop < vpRect.bottom - 120)
+        ) {
+          scrollAnchorRef.current = {
+            chapterIndex: chapterIndex + 1,
+            offsetFromViewportTop: nextTop - vpRect.top,
+          };
+          promoteScrollChapter(chapterIndex + 1);
+          return;
+        }
+      }
+      if (prevEl && article && chapterIndex > 0) {
+        const articleTop = article.getBoundingClientRect().top;
+        const prevRect = prevEl.getBoundingClientRect();
+        if (
+          (articleTop >= vpRect.top + vpRect.height * 0.65 && prevRect.bottom > vpRect.top) ||
+          isAtScrollStart(container)
+        ) {
+          scrollAnchorRef.current = {
+            chapterIndex: chapterIndex - 1,
+            offsetFromViewportTop: prevRect.top - vpRect.top,
+          };
+          promoteScrollChapter(chapterIndex - 1);
+          return;
+        }
+      }
+    }
+
     finishScrollSave();
+    const targetChapter = chapterIndex;
     pendingScrollSaveRef.current = {
       timer: window.setTimeout(() => finishScrollSave(true), 350),
-      save: () => persistProgress(chapterIndex, ratio),
+      save: () => {
+        const el = scrollContainerRef.current;
+        if (el) {
+          persistProgress(targetChapter, getScrollRatio(el, readerContentRef.current));
+          // Detect whether the user manually scrolled away from or back to the active narration highlight.
+          if (
+            isAudioPlayingForThisBook &&
+            audioChapterIndex === targetChapter &&
+            performance.now() - lastAutoFollowScrollAtRef.current > 850
+          ) {
+            const root = readerContentRef.current;
+            const mark = root?.querySelector<HTMLElement>('[data-tts-highlight="true"]') ??
+              (audioActiveBlockIndex !== null ? root?.querySelector<HTMLElement>(`[data-block-idx="${audioActiveBlockIndex}"]`) : null);
+            if (mark) {
+              const vpRect = el.getBoundingClientRect();
+              const mRect = mark.getBoundingClientRect();
+              const visible = mRect.bottom > vpRect.top - 80 && mRect.top < vpRect.bottom + 80;
+              audioFollowActiveRef.current = visible;
+            }
+          }
+        }
+      },
     };
   };
 
@@ -1635,6 +2405,190 @@ export function ReaderView({
     if (relX < 0.28) prevPageOrChapter(e.clientY);
     else if (relX > 0.72) nextPageOrChapter(e.clientY);
     else setShowHud((v) => !v);
+  };
+
+  const isPointOverTextGlyph = (clientX: number, clientY: number): boolean => {
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    };
+    let node: Node | null = null;
+    let offset = 0;
+    if (typeof doc.caretRangeFromPoint === 'function') {
+      const range = doc.caretRangeFromPoint(clientX, clientY);
+      if (range) {
+        node = range.startContainer;
+        offset = range.startOffset;
+      }
+    } else if (typeof doc.caretPositionFromPoint === 'function') {
+      const pos = doc.caretPositionFromPoint(clientX, clientY);
+      if (pos) {
+        node = pos.offsetNode;
+        offset = pos.offset;
+      }
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE) return false;
+    const text = node.textContent ?? '';
+    if (!text.trim()) return false;
+    const len = text.length;
+    const probes = [
+      Math.max(0, Math.min(len - 1, offset)),
+      Math.max(0, Math.min(len - 1, offset - 1)),
+    ];
+    for (const idx of probes) {
+      const charRange = document.createRange();
+      charRange.setStart(node, idx);
+      charRange.setEnd(node, Math.min(len, idx + 1));
+      const r = charRange.getBoundingClientRect();
+      if (
+        r.width > 0 &&
+        r.height > 0 &&
+        clientX >= r.left - 4 &&
+        clientX <= r.right + 4 &&
+        clientY >= r.top - 4 &&
+        clientY <= r.bottom + 4
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const shouldArmMousePageDrag = (clientX: number, clientY: number, target: HTMLElement, shiftKey: boolean) => {
+    if (!isPaginatedMode || activePanel !== 'none' || shiftKey) return false;
+    if (target.closest('button, a, input, select, textarea, [data-annotation-id], [data-footnote-idx], img')) return false;
+    if (isPointOverTextGlyph(clientX, clientY)) return false;
+    const sheet = pagedSheetRef.current;
+    if (!sheet) return false;
+    const rect = sheet.getBoundingClientRect();
+    if (!rect.width) return false;
+    const relX = (clientX - rect.left) / rect.width;
+    if (relX < 0.24 || relX > 0.76) return true;
+    if (isTwoColumnSpread && Math.abs(relX - 0.5) < 0.045) return true;
+    return true;
+  };
+
+  const cancelPointerDrag = () => {
+    pointerDragRef.current?.cleanup?.();
+    pointerDragRef.current?.paper?.release(false);
+    pointerDragRef.current = null;
+    document.documentElement.classList.remove('plip-paper-dragging');
+  };
+
+  const computePhysicalDragWidth = (sheetWidth: number) => Math.max(220, sheetWidth);
+
+  const handlePagedMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (shouldArmMousePageDrag(e.clientX, e.clientY, e.target as HTMLElement, e.shiftKey)) {
+      // Prevent WebKit/Chromium native text selection from hijacking page drag while keeping click events intact.
+      e.preventDefault();
+    }
+  };
+
+  const handlePagedPointerMoveNative = useEffectEvent((e: PointerEvent) => {
+    const start = pointerDragRef.current;
+    if (!start || e.pointerId !== start.id) return;
+    if (activePanel !== 'none' || !(e.buttons & 1)) {
+      cancelPointerDrag();
+      return;
+    }
+    const now = performance.now();
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    const horizontal = Math.abs(dx);
+    const vertical = Math.abs(dy);
+    if (!start.axis && Math.max(horizontal, vertical) >= 4) {
+      if (vertical > horizontal * 1.35) {
+        start.axis = 'vertical';
+        start.cleanup?.();
+        pointerDragRef.current = null;
+        return;
+      }
+      start.axis = 'horizontal';
+      start.direction = dx < 0 ? 'next' : 'prev';
+      document.documentElement.classList.add('plip-paper-dragging');
+      window.getSelection()?.removeAllRanges();
+      start.paper = startInteractivePageDrag(start.direction, e.clientY);
+    }
+    if (start.axis === 'horizontal') {
+      const dt = Math.max(4, now - start.lastTime);
+      const stepSigned = start.direction === 'next' ? -(e.clientX - start.lastX) : (e.clientX - start.lastX);
+      start.velocity = start.velocity * 0.45 + (stepSigned / dt) * 0.55;
+      start.lastX = e.clientX;
+      start.lastTime = now;
+      const dragWidth = computePhysicalDragWidth(start.sheetWidth);
+      const signed = start.direction === 'next' ? -dx : dx;
+      start.paper?.move(Math.max(0, signed / dragWidth), e.clientY);
+    }
+  });
+
+  const handlePagedPointerUpNative = useEffectEvent((e: PointerEvent) => {
+    const start = pointerDragRef.current;
+    if (!start || e.pointerId !== start.id) return;
+    start.cleanup?.();
+    pointerDragRef.current = null;
+    document.documentElement.classList.remove('plip-paper-dragging');
+    if (start.axis !== 'horizontal' || activePanel !== 'none') {
+      start.paper?.release(false);
+      return;
+    }
+    const dx = e.clientX - start.x;
+    const dir: 'next' | 'prev' = dx < 0 ? 'next' : 'prev';
+    const dragWidth = computePhysicalDragWidth(start.sheetWidth);
+    const progress = Math.max(0, (start.direction === 'next' ? -dx : dx) / dragWidth);
+    const releaseVel = Math.max(0, start.velocity);
+    const fastFlick = Math.abs(dx) >= 20 && (releaseVel > 0.32 || Math.abs(dx) / Math.max(1, performance.now() - start.time) > 0.42);
+    const commit = (!start.direction || start.direction === dir) && (progress >= 0.16 || (fastFlick && start.velocity >= -0.05));
+    start.paper?.move(start.direction === dir ? progress : 0, e.clientY);
+    const useDrag = start.paper?.release(commit, releaseVel) ?? false;
+    swipeClickUntil.current = performance.now() + 300;
+    if (commit) {
+      const atBookEdge =
+        (dir === 'prev' && chapterIndex === 0 && pageIndex === 0) ||
+        (dir === 'next' && chapterIndex >= allChapters.length - 1 && pageIndex >= totalPages - 1);
+      if (atBookEdge) {
+        bouncePaperBoundary(pagedSheetRef.current, dir);
+      } else if (dir === 'next') {
+        nextPageOrChapter(e.clientY, useDrag);
+      } else {
+        prevPageOrChapter(e.clientY, useDrag);
+      }
+    }
+  });
+
+  const handlePagedPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' || e.button !== 0) return;
+    const sheet = pagedSheetRef.current;
+    if (!sheet) return;
+    if (!shouldArmMousePageDrag(e.clientX, e.clientY, e.target as HTMLElement, e.shiftKey)) return;
+    const rect = sheet.getBoundingClientRect();
+    if (!rect.width) return;
+    cancelPointerDrag();
+    const now = performance.now();
+    const onMove = (ev: PointerEvent) => handlePagedPointerMoveNative(ev);
+    const onUp = (ev: PointerEvent) => handlePagedPointerUpNative(ev);
+    const onCancel = () => cancelPointerDrag();
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+    };
+    pointerDragRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      lastX: e.clientX,
+      lastTime: now,
+      velocity: 0,
+      id: e.pointerId,
+      time: now,
+      sheetWidth: rect.width,
+      cleanup,
+    };
   };
 
   const cancelTouch = () => {
@@ -1682,18 +2636,12 @@ export function ReaderView({
       else if (horizontal > vertical * 1.25) {
         start.axis = 'horizontal';
         start.direction = dx < 0 ? 'next' : 'prev';
-        const host = paperTurnHostRef.current;
-        const viewport = pagedViewportRef.current;
-        const adjacentPageExists = start.direction === 'next' ? pageIndex < totalPages - 1 : pageIndex > 0;
-        if (host && viewport && adjacentPageExists && !pdfScanPages && !isTwoColumnSpread && !isViewportResizing &&
-          (settings.pageFlipStyle ?? 'curl') === 'curl' &&
-          (document.documentElement.hasAttribute('data-ios') || window.matchMedia('(pointer: coarse)').matches) &&
-          !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          start.paper = beginMobilePaperDrag(host, viewport, start.direction, start.y, pageStepPx);
-        }
+        start.paper = startInteractivePageDrag(start.direction, start.y);
       }
     }
-    start.paper?.move((start.direction === 'next' ? -dx : dx) / viewportMetrics.width);
+    const sheetWidth = viewportMetrics.width || pagedSheetRef.current?.clientWidth || 400;
+    const dragWidth = computePhysicalDragWidth(sheetWidth);
+    start.paper?.move((start.direction === 'next' ? -dx : dx) / dragWidth, touch.clientY);
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
@@ -1710,18 +2658,6 @@ export function ReaderView({
     const container = scrollContainerRef.current;
 
     if (start.axis !== 'horizontal' && Math.abs(dy) > Math.abs(dx) * 1.6) {
-      if (!isPaginatedMode && activePanel === 'none' && Math.abs(dy) > 56) {
-        const goingBack = dy > 0;
-        const targetChapter = chapterIndex + (goingBack ? -1 : 1);
-        const atBoundary = goingBack
-          ? start.atScrollStart && isAtScrollStart(container)
-          : start.atScrollEnd && isAtScrollEnd(container);
-        if (atBoundary && targetChapter >= 0 && targetChapter < allChapters.length) {
-          goToChapter(targetChapter, { openLastPage: goingBack });
-          return;
-        }
-      }
-
       // In scroll mode, pull-to-bookmark is available at the beginning of the book.
       if (dy > 80 && (isPaginatedMode || (chapterIndex === 0 && isAtScrollStart(container)))) {
         handleToggleBookmark();
@@ -1734,14 +2670,21 @@ export function ReaderView({
     const commit = isPaginatedMode && start.axis !== 'vertical' && (!start.direction || start.direction === dir) &&
       (Math.abs(dx) > 36 || fastFlick) && Math.abs(dx) > Math.abs(dy) * 1.25 &&
       (window.getSelection()?.isCollapsed ?? true);
-    start.paper?.move(Math.abs(dx) / viewportMetrics.width * (start.direction === dir ? 1 : 0));
-    const useDrag = start.paper?.release(commit) ?? false;
+    const sheetWidth = viewportMetrics.width || pagedSheetRef.current?.clientWidth || 400;
+    const dragWidth = computePhysicalDragWidth(sheetWidth);
+    const touchVelocity = Math.abs(dx) / Math.max(1, performance.now() - start.time);
+    start.paper?.move(Math.abs(dx) / dragWidth * (start.direction === dir ? 1 : 0), touch.clientY);
+    const useDrag = start.paper?.release(commit, touchVelocity) ?? false;
     if (commit || start.axis === 'horizontal') {
       swipeClickUntil.current = performance.now() + 300;
     }
     if (commit) {
-      if (dir === 'next') nextPageOrChapter(start.y, useDrag);
-      else prevPageOrChapter(start.y, useDrag);
+      const atBookEdge =
+        (dir === 'prev' && chapterIndex === 0 && pageIndex === 0) ||
+        (dir === 'next' && chapterIndex >= allChapters.length - 1 && pageIndex >= totalPages - 1);
+      if (atBookEdge) bouncePaperBoundary(pagedSheetRef.current, dir);
+      else if (dir === 'next') nextPageOrChapter(touch.clientY, useDrag);
+      else prevPageOrChapter(touch.clientY, useDrag);
     }
   };
 
@@ -1794,6 +2737,24 @@ export function ReaderView({
     return null;
   }, [editingAnnotation, selectionState]);
 
+  const handleClickAnnotation = useCallback((anno: Annotation, rect: DOMRect) => {
+    setSelectionState(null);
+    setActiveFootnote(null);
+    setEditingAnnotation({ annotation: anno, rect });
+  }, []);
+
+  const handleOpenThought = useCallback((anno: Annotation) => {
+    setSelectionState(null);
+    setEditingAnnotation(null);
+    setThoughtDrawerAnnoId(anno.id);
+  }, []);
+
+  const handleClickFootnote = useCallback((note: InlineFootnote, rect: DOMRect) => {
+    setSelectionState(null);
+    setEditingAnnotation(null);
+    setActiveFootnote({ note, rect });
+  }, []);
+
   const renderedBlocks = useMemo(() => (
     currentChapter?.blocks.map((block, bIdx) => block.type === 'image' ? (
       <ReaderImage
@@ -1808,7 +2769,7 @@ export function ReaderView({
       <BlockRenderer
         block={block}
         blockIndex={bIdx}
-        annotations={chapterAnnotationsByBlock.get(bIdx) ?? []}
+        annotations={chapterAnnotationsByBlock.get(bIdx) ?? EMPTY_ANNOTATIONS}
         settings={settings}
         isTtsActive={
           !audioTranslationLanguage && (isAudioPlayingForThisBook || isAudioPausedForThisBook) &&
@@ -1825,21 +2786,9 @@ export function ReaderView({
         isFlashing={flashingBlock === bIdx}
         hasTranslation={Boolean(inlineParagraphs?.[bIdx])}
         searchHighlight={searchQuery}
-        onClickAnnotation={(anno, rect) => {
-          setSelectionState(null);
-          setActiveFootnote(null);
-          setEditingAnnotation({ annotation: anno, rect });
-        }}
-        onOpenThought={(anno) => {
-          setSelectionState(null);
-          setEditingAnnotation(null);
-          setThoughtDrawerAnnoId(anno.id);
-        }}
-        onClickFootnote={(note, rect) => {
-          setSelectionState(null);
-          setEditingAnnotation(null);
-          setActiveFootnote({ note, rect });
-        }}
+        onClickAnnotation={handleClickAnnotation}
+        onOpenThought={handleOpenThought}
+        onClickFootnote={handleClickFootnote}
       />
       {inlineParagraphs?.[bIdx] && (
         <p
@@ -1862,6 +2811,7 @@ export function ReaderView({
     currentChapter, chapterIndex, chapterAnnotationsByBlock, settings, flashingBlock, searchQuery,
     isAudioPlayingForThisBook, isAudioPausedForThisBook, audioChapterIndex, audioActiveBlockIndex,
     audioSentenceText, audioTranslationLanguage, openImagePreview, translation.language, inlineParagraphs,
+    handleClickAnnotation, handleOpenThought, handleClickFootnote,
   ]);
 
   const modeIcon =
@@ -1874,14 +2824,14 @@ export function ReaderView({
   const dockButtons = [
     {
       id: 'toc',
-      label: translate("目录与书签 (T)"),
+      label: translate("目录与书签"),
       icon: List,
       active: activePanel === 'toc',
       onClick: () => setActivePanel((p) => (p === 'toc' ? 'none' : 'toc')),
     },
     {
       id: 'notes',
-      label: translate("笔记与想法 ({length}) (N)", { length: annotations.length }),
+      label: translate("笔记与想法"),
       icon: Highlighter,
       badge: annotations.length > 0 ? annotations.length : undefined,
       active: activePanel === 'notes',
@@ -1889,14 +2839,14 @@ export function ReaderView({
     },
     {
       id: 'appearance',
-      label: translate("排版、亮度、翻页与繁简 (A)"),
+      label: translate("排版、亮度、翻页与繁简"),
       icon: Type,
       active: activePanel === 'appearance',
       onClick: () => setActivePanel((p) => (p === 'appearance' ? 'none' : 'appearance')),
     },
     {
       id: 'theme',
-      label: isDark ? translate("切换日间模式 (D)") : translate("切换深色模式 (D)"),
+      label: isDark ? translate("切换日间模式") : translate("切换深色模式"),
       icon: isDark ? Sun : Moon,
       active: false,
       onClick: () =>
@@ -1904,28 +2854,28 @@ export function ReaderView({
     },
     {
       id: 'mode',
-      label: translate("切换 单页 / 双栏 / 滚动 (M)"),
+      label: translate("切换 单页 / 双栏 / 滚动"),
       icon: modeIcon,
       active: settings.readingMode !== 'scroll',
       onClick: cycleReadingMode,
     },
     {
       id: 'autoscroll',
-      label: autoScrollActive ? translate("停止自动翻页 (G)") : translate("开启自动翻页 (G)"),
+      label: autoScrollActive ? translate("停止自动翻页") : translate("开启自动翻页"),
       icon: autoScrollActive ? Pause : AutoPageTurn,
       active: autoScrollActive,
       onClick: toggleAutoScroll,
     },
     {
       id: 'tts',
-      label: translate("AI 听书（原位边看边听）(R)"),
+      label: translate("AI 听书"),
       icon: Headphones,
       active: isAudioPlayingForThisBook,
       onClick: startAtReadingPosition,
     },
     {
       id: 'ai',
-      label: translate("AI 问书抽屉 (I)"),
+      label: translate("AI 问书抽屉"),
       icon: Sparkles,
       active: activePanel === 'ai',
       onClick: () => {
@@ -1938,35 +2888,35 @@ export function ReaderView({
     },
     {
       id: 'mindmap',
-      label: translate("全书大纲与思维导图 (O)"),
+      label: translate("全书大纲与思维导图"),
       icon: GitBranch,
       active: activePanel === 'mindmap',
       onClick: () => setActivePanel((p) => (p === 'mindmap' ? 'none' : 'mindmap')),
     },
     {
       id: 'search',
-      label: translate("全书搜索 (⌘F)"),
+      label: translate("全书搜索"),
       icon: Search,
       active: activePanel === 'search',
       onClick: () => setActivePanel((p) => (p === 'search' ? 'none' : 'search')),
     },
     {
       id: 'bookmark',
-      label: hasCurrentChapterBookmark ? translate("撕下本章书签 (B)") : translate("夹入本章书签 (B)"),
+      label: hasCurrentChapterBookmark ? translate("撕下本章书签") : translate("夹入本章书签"),
       icon: BookmarkIcon,
       active: hasCurrentChapterBookmark,
       onClick: handleToggleBookmark,
     },
     {
       id: 'fullscreen',
-      label: isFullscreen ? translate("退出全屏 (F)") : translate("沉浸全屏 (F)"),
+      label: isFullscreen ? translate("退出全屏") : translate("沉浸全屏"),
       icon: isFullscreen ? Minimize2 : Maximize2,
       active: isFullscreen,
       onClick: toggleFullscreen,
     },
     {
       id: 'shortcuts',
-      label: translate("快捷键说明 (?)"),
+      label: translate("快捷键说明"),
       icon: Keyboard,
       active: activePanel === 'shortcuts',
       onClick: () => setActivePanel((p) => (p === 'shortcuts' ? 'none' : 'shortcuts')),
@@ -2056,7 +3006,7 @@ export function ReaderView({
         data-tauri-drag-region
         inert={!showTopHeader}
         aria-hidden={showTopHeader ? undefined : true}
-        className={`plip-reader-chrome absolute top-0 left-0 right-0 z-30 border-b border-[var(--plip-border)]/75 bg-[var(--plip-paper)]/86 backdrop-blur-2xl backdrop-saturate-150 plip-safe-top plip-safe-x ${
+        className={`plip-reader-chrome absolute top-0 left-0 right-0 z-30 border-b border-[var(--plip-border)]/75 bg-[var(--plip-paper)]/88 backdrop-blur-xl backdrop-saturate-150 plip-safe-top plip-safe-x ${
           showTopHeader ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
         }`}
       >
@@ -2069,7 +3019,7 @@ export function ReaderView({
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
             <button
               onClick={returnToBookshelf}
-              title={translate("返回书架 (Esc)")}
+              title={translate("返回书架")}
               aria-label={translate("返回书架")}
               className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 sm:px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
             >
@@ -2102,12 +3052,12 @@ export function ReaderView({
                   ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                   : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'}`}
               >
-                {translate(pdfOriginalOpen ? canReflowPdf ? "电子书" : "阅读版" : "PDF 原文件")}
+                {pdfOriginalOpen ? translate(canReflowPdf ? "电子书" : "阅读版") : "PDF"}
               </button>
             )}
             <button
               onClick={() => setActivePanel((p) => (p === 'appearance' ? 'none' : 'appearance'))}
-              title={translate("字号、字体与背景色 (A)")}
+              title={translate("字号、字体与背景色")}
               aria-label={translate("调节字号与背景色")}
               className={`flex items-center gap-1 rounded-full px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
                 activePanel === 'appearance'
@@ -2119,13 +3069,13 @@ export function ReaderView({
               <span>Aa</span>
             </button>
 
-            {canTranslate && (
+            {canTranslateBook && (
               <button
                 type="button"
                 onClick={() => setActivePanel(panel => panel === 'translation' ? 'none' : 'translation')}
                 title={translate("阅读翻译")}
                 aria-label={translate("阅读翻译")}
-                className={`flex h-6 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold sm:text-xs ${
+                className={`flex h-6 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold sm:text-xs cursor-pointer ${
                   translation.visible || activePanel === 'translation'
                     ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                     : 'text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
@@ -2165,6 +3115,11 @@ export function ReaderView({
         <Suspense fallback={pdfLoading}>
           <OriginalPdfView
             book={book}
+            allChapters={allChapters}
+            annotations={annotations}
+            chapterTitle={currentChapter?.title}
+            showHud={showHud}
+            inTauri={inTauri}
             initialSource={resumeOriginalOnOpen.current ? initialData.pdfOriginal?.source : undefined}
             getInitialPage={getInitialPdfPage}
             requestedPage={pdfPageRequest}
@@ -2172,6 +3127,16 @@ export function ReaderView({
             onTurnPage={turnPdfPage}
             onToggleHud={() => setShowHud(value => !value)}
             onClearPage={() => setPdfPageInfo(null)}
+            onSelectQuote={(sel) => {
+              if (sel) {
+                setEditingAnnotation(null);
+                setActiveFootnote(null);
+                setSelectionState(sel);
+              } else {
+                setSelectionState(null);
+              }
+            }}
+            onClickAnnotation={handleClickAnnotation}
           />
         </Suspense>
       )}
@@ -2179,23 +3144,46 @@ export function ReaderView({
       <div className={pdfOriginalOpen ? 'invisible absolute inset-0 flex flex-col' : 'contents'} inert={pdfOriginalOpen}>
       {/* Main Reading Stage */}
       {!isPaginatedMode ? (
-        /* ==================== FULL-VIEWPORT ADAPTIVE SCROLL READING MODE ==================== */
+        <>
+        {/* ==================== FULL-VIEWPORT CONTINUOUS SEAMLESS SCROLL READING MODE ==================== */}
         <div
           ref={scrollContainerRef}
           onScroll={handleScrollContainerScroll}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={cancelTouch}
-          className="plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pb-[calc(env(safe-area-inset-bottom,0px)+88px)] pt-[calc(env(safe-area-inset-top,0px)+52px)] sm:pb-14"
+          style={{
+            paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + ${scrollBottomPad}px)`,
+            overflowAnchor: 'none',
+          }}
+          className="plip-page-gutter plip-gutter min-h-0 flex-1 overflow-y-auto overscroll-y-none pt-[calc(env(safe-area-inset-top,0px)+52px)]"
         >
+          {prevScrollChapter && (
+            <section ref={prevChapterElRef} data-scroll-chapter={chapterIndex - 1} aria-label={prevScrollChapter.title}>
+              <AdjacentChapterSection
+                chapter={prevScrollChapter}
+                chapterIndex={chapterIndex - 1}
+                totalChapters={allChapters.length}
+                settings={settings}
+                fontClass={fontClass}
+                isNext={false}
+                translations={translation.getChapterParagraphs(chapterIndex - 1)}
+                translationLanguage={translation.language}
+                onClickImage={openImagePreview}
+                onClickSurface={handleReadingSurfaceClick}
+              />
+            </section>
+          )}
+
           <article
             ref={readerContentRef}
+            data-scroll-chapter={chapterIndex}
             data-page-width={settings.pageWidth}
             onMouseUp={handleReaderMouseUp}
             onTouchEnd={handleReaderMouseUp}
             onClick={handleReadingSurfaceClick}
             style={{ fontSize: `${settings.fontSize}px`, lineHeight: settings.lineHeight }}
-            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-110px)] w-full py-4 sm:py-6`}
+            className={`plip-content plip-reading-width ${fontClass} relative mx-auto min-h-[calc(100dvh-260px)] w-full py-4 sm:py-6`}
           >
             {/* Refined Silk Swallowtail Bookmark Ribbon (anchored cleanly at top-right with zero overlap) */}
             {hasCurrentChapterBookmark && (
@@ -2267,12 +3255,43 @@ export function ReaderView({
               </button>
             )}
           </article>
+
+          {nextScrollChapter && (
+            <section ref={nextChapterElRef} data-scroll-chapter={chapterIndex + 1} aria-label={nextScrollChapter.title}>
+              <AdjacentChapterSection
+                chapter={nextScrollChapter}
+                chapterIndex={chapterIndex + 1}
+                totalChapters={allChapters.length}
+                settings={settings}
+                fontClass={fontClass}
+                isNext={true}
+                translations={translation.getChapterParagraphs(chapterIndex + 1)}
+                translationLanguage={translation.language}
+                onClickImage={openImagePreview}
+                onClickSurface={handleReadingSurfaceClick}
+              />
+            </section>
+          )}
         </div>
+        {!showHud && (
+          <div className="plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-t from-[var(--plip-paper)] via-[var(--plip-paper)]/88 to-transparent px-4 pt-3 pb-[max(8px,env(safe-area-inset-bottom,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:px-6">
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+              <ReaderClock />
+              <span className="shrink-0 opacity-45">·</span>
+              <span className="truncate">{currentChapter?.title}</span>
+            </div>
+            <span className="shrink-0 font-medium tabular-nums">
+              {Math.max(0, Math.min(100, book.progress.percent)).toFixed(1)}%
+            </span>
+          </div>
+        )}
+        </>
       ) : (
         /* ==================== FULL-VIEWPORT ADAPTIVE PAGED / DUAL-COLUMN PAPER MODE ==================== */
         <div
-          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pan-y_pinch-zoom] ${isImageBookFormat ? 'plip-pdf-viewport' : ''}`}
-          onWheel={handlePaginatedWheel}
+          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pan-y_pinch-zoom] ${pdfScanPages ? 'plip-pdf-viewport' : ''}`}
+          onMouseDown={handlePagedMouseDown}
+          onPointerDown={handlePagedPointerDown}
           onTouchStart={handleTouchStart}
           onTouchMove={handlePagedTouchMove}
           onTouchEnd={handleTouchEnd}
@@ -2285,183 +3304,201 @@ export function ReaderView({
           }}
         >
           <div
+            ref={pagedSheetRef}
             onClick={handleReadingSurfaceClick}
-            className={`plip-page-gutter plip-gutter plip-paged-gutter relative flex h-full w-full flex-col overflow-hidden pb-3 sm:pb-5 ${
-              showScanPdfHeader
-                ? 'pt-[calc(3rem+env(safe-area-inset-top,0px))]'
-                : inTauri
-                  ? 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)] pointer-fine:pt-9'
-                  : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)]'
-            }`}
+            className="relative flex h-full w-full flex-col overflow-hidden"
           >
             <div
-              data-page-width={settings.pageWidth}
-              className="plip-reading-width relative mx-auto flex h-full w-full flex-col overflow-hidden"
+              data-paper-live=""
+              className="plip-page-gutter plip-gutter plip-paged-gutter relative flex h-full w-full flex-col overflow-hidden"
             >
-              {/* Refined Silk Swallowtail Bookmark Ribbon */}
-              {hasCurrentChapterBookmark && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleToggleBookmark();
-                  }}
-                  aria-label={translate("撕下本章书签")}
-                  className="group absolute top-0 right-0 z-20 flex flex-col items-end cursor-pointer transition-transform duration-200 hover:translate-y-0.5 focus:outline-none"
-                >
-                  <svg
-                    width="20"
-                    height="32"
-                    viewBox="0 0 20 34"
-                    fill="none"
-                    aria-hidden="true"
-                    className="drop-shadow-[0_3px_6px_rgba(189,39,33,0.32)]"
-                  >
-                    <defs>
-                      <linearGradient
-                        id="plip-silk-ribbon-paged"
-                        x1="0"
-                        y1="0"
-                        x2="20"
-                        y2="34"
-                        gradientUnits="userSpaceOnUse"
-                      >
-                        <stop offset="0%" stopColor="#F0564C" />
-                        <stop offset="58%" stopColor="#DC3A31" />
-                        <stop offset="100%" stopColor="#BA2620" />
-                      </linearGradient>
-                    </defs>
-                    <path d="M0 0 H20 V33 L10 25.5 L0 33 Z" fill="url(#plip-silk-ribbon-paged)" />
-                    <path
-                      d="M2.5 0 V30.2 M17.5 0 V30.2"
-                      stroke="rgba(255,255,255,0.26)"
-                      strokeWidth="0.9"
-                    />
-                    <path d="M10 0 V24.5" stroke="rgba(255,255,255,0.14)" strokeWidth="1.2" />
-                  </svg>
-                  <span className="pointer-events-none absolute top-full right-0 mt-1.5 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--plip-popover-text)] opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
-                    {translate("点击撕下书签")}
-                  </span>
-                </button>
-              )}
-
-              {/* Subtle Paper Running Header (safe truncation at all widths) */}
               <div
-                className={`mb-2 sm:mb-3 flex items-center justify-between gap-4 text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
-                  hasCurrentChapterBookmark ? 'pr-8' : ''
+                data-page-width={settings.pageWidth}
+                className={`plip-reading-width relative mx-auto flex h-full w-full flex-col pb-2.5 sm:pb-3.5 ${
+                  showScanPdfHeader
+                    ? 'pt-[calc(3rem+env(safe-area-inset-top,0px))]'
+                    : inTauri
+                      ? 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)] pointer-fine:pt-9'
+                      : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)]'
                 }`}
               >
-                <span className="min-w-0 flex-1 truncate">{currentChapter?.title}</span>
-                <span className="hidden sm:inline max-w-[44%] truncate opacity-75">
-                  {book.title}
-                </span>
-              </div>
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  {/* Refined Silk Swallowtail Bookmark Ribbon */}
+                  {hasCurrentChapterBookmark && (
+                    <button
+                      type="button"
+                      data-paper-chrome="bookmark"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleBookmark();
+                      }}
+                      aria-label={translate("撕下本章书签")}
+                      className="group absolute top-0 right-0 z-20 flex flex-col items-end cursor-pointer transition-transform duration-200 hover:translate-y-0.5 focus:outline-none"
+                    >
+                      <svg
+                        width="20"
+                        height="32"
+                        viewBox="0 0 20 34"
+                        fill="none"
+                        aria-hidden="true"
+                        className="drop-shadow-[0_3px_6px_rgba(189,39,33,0.32)]"
+                      >
+                        <defs>
+                          <linearGradient
+                            id="plip-silk-ribbon-paged"
+                            x1="0"
+                            y1="0"
+                            x2="20"
+                            y2="34"
+                            gradientUnits="userSpaceOnUse"
+                          >
+                            <stop offset="0%" stopColor="#F0564C" />
+                            <stop offset="58%" stopColor="#DC3A31" />
+                            <stop offset="100%" stopColor="#BA2620" />
+                          </linearGradient>
+                        </defs>
+                        <path d="M0 0 H20 V33 L10 25.5 L0 33 Z" fill="url(#plip-silk-ribbon-paged)" />
+                        <path
+                          d="M2.5 0 V30.2 M17.5 0 V30.2"
+                          stroke="rgba(255,255,255,0.26)"
+                          strokeWidth="0.9"
+                        />
+                        <path d="M10 0 V24.5" stroke="rgba(255,255,255,0.14)" strokeWidth="1.2" />
+                      </svg>
+                      <span className="pointer-events-none absolute top-full right-0 mt-1.5 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--plip-popover-text)] opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
+                        {translate("点击撕下书签")}
+                      </span>
+                    </button>
+                  )}
 
-              {/* Paginated Content Viewport */}
-              <div
-                ref={pagedViewportRef}
-                onLoadCapture={pdfScanPages ? undefined : (event) => {
-                  if (event.target instanceof HTMLImageElement && event.target.hasAttribute('data-sized-reader-image')) return;
-                  requestAnimationFrame(recalculatePages);
-                }}
-                style={{ '--plip-page-h': `${viewportMetrics.height}px` } as React.CSSProperties}
-                className="plip-dual-viewport flex-1 w-full min-h-0"
-              >
-                {pdfScanPages && currentChapter ? (
-                  <div ref={readerContentRef} className="plip-content h-full">
-                    <PdfPageSpread
-                      chapterId={currentChapter.id}
-                      pages={pdfScanPages}
-                      pageIndex={pageIndex}
-                      pagesPerSpread={pagesPerSpread}
-                      gap={pageColumnGap}
-                      turn={scanPageTurn}
-                      flipStyle={settings.pageFlipStyle ?? 'curl'}
-                      flashingBlock={flashingBlock}
-                      onPreview={openImagePreview}
-                    />
-                  </div>
-                ) : (
+                  {/* Subtle Paper Running Header (safe truncation at all widths) */}
                   <div
-                    ref={(node) => {
-                      pagedTrackRef.current = node;
-                      readerContentRef.current = node;
-                    }}
-                    onMouseUp={handleReaderMouseUp}
-                    onTouchEnd={handleReaderMouseUp}
-                    style={{
-                      fontSize: `${settings.fontSize}px`,
-                      lineHeight: settings.lineHeight,
-                      columnCount: isTwoColumnSpread ? 2 : 1,
-                      columnGap: `${pageColumnGap}px`,
-                      columnWidth: isTwoColumnSpread
-                        ? `${Math.max(200, (viewportMetrics.width - pageColumnGap) / 2)}px`
-                        : `${viewportMetrics.width}px`,
-                      transform: `translateX(-${pageIndex * pageStepPx}px)`,
-                    }}
-                    className={`plip-dual-track plip-content ${fontClass} ${
-                      animatePageTrack ? '' : 'plip-no-page-transition'
+                    data-paper-chrome="header"
+                    className={`mb-2 sm:mb-3 flex items-center justify-between gap-4 text-[11px] text-[var(--plip-ink-muted)]/85 select-none ${
+                      hasCurrentChapterBookmark ? 'pr-8' : ''
                     }`}
                   >
-                    {renderedBlocks}
+                    <span className="min-w-0 flex-1 truncate">{currentChapter?.title}</span>
+                    <span className="hidden sm:inline max-w-[44%] truncate opacity-75">
+                      {book.title}
+                    </span>
                   </div>
-                )}
-                {isTwoColumnSpread && <div className="plip-book-spine" aria-hidden="true" />}
-                <div ref={paperTurnHostRef} className="plip-paper-turn-host" aria-hidden="true" inert />
-              </div>
 
-              {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Chapter Remaining · Progress %) */}
-              <div className="mt-2 sm:mt-3 flex shrink-0 items-center justify-between gap-2 pt-2 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none">
-                <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                  <span className="font-mono shrink-0">{clockText}</span>
-                  <span className="opacity-45 shrink-0">·</span>
-                  <span className="shrink-0">
-                    {translate("第 {page}/{total} 页", { page: pageIndex + 1, total: totalPages })}
-                  </span>
-                  {currentChapter && (
-                    <>
-                      <span className="hidden md:inline opacity-45 shrink-0">·</span>
-                      <span className="hidden md:inline truncate">
-                        {translate("本章余约 {minutes} 分钟", { minutes: Math.max(
-                          1,
-                          Math.round(
-                            (currentChapter.charCount *
-                              Math.max(0.1, 1 - pageIndex / Math.max(1, totalPages))) /
-                              360
-                          )
-                        ) })}
+                  {/* Paginated Content Viewport */}
+                  <div
+                    ref={pagedViewportRef}
+                    onLoadCapture={pdfScanPages ? undefined : (event) => {
+                      if (event.target instanceof HTMLImageElement && event.target.hasAttribute('data-sized-reader-image')) return;
+                      requestAnimationFrame(recalculatePages);
+                    }}
+                    style={{ '--plip-page-h': `${viewportMetrics.height}px` } as React.CSSProperties}
+                    className="plip-dual-viewport flex-1 w-full min-h-0"
+                  >
+                    {pdfScanPages && currentChapter ? (
+                      <div ref={readerContentRef} className="plip-content h-full">
+                        <PdfPageSpread
+                          chapterId={currentChapter.id}
+                          pages={pdfScanPages}
+                          pageIndex={pageIndex}
+                          pagesPerSpread={pagesPerSpread}
+                          gap={pageColumnGap}
+                          turn={scanPageTurn}
+                          flipStyle="curl"
+                          flashingBlock={flashingBlock}
+                          onPreview={openImagePreview}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        ref={(node) => {
+                          pagedTrackRef.current = node;
+                          readerContentRef.current = node;
+                        }}
+                        onMouseUp={handleReaderMouseUp}
+                        onTouchEnd={handleReaderMouseUp}
+                        style={{
+                          fontSize: `${settings.fontSize}px`,
+                          lineHeight: settings.lineHeight,
+                          columnCount: isTwoColumnSpread ? 2 : 1,
+                          columnGap: `${pageColumnGap}px`,
+                          columnWidth: isTwoColumnSpread
+                            ? `${Math.max(200, (viewportMetrics.width - pageColumnGap) / 2)}px`
+                            : `${viewportMetrics.width}px`,
+                          transform: `translateX(-${pageIndex * pageStepPx}px)`,
+                        }}
+                        className={`plip-dual-track plip-content ${fontClass} ${
+                          animatePageTrack ? '' : 'plip-no-page-transition'
+                        }`}
+                      >
+                        {renderedBlocks}
+                      </div>
+                    )}
+                    {isTwoColumnSpread && <div className="plip-book-spine" aria-hidden="true" />}
+                  </div>
+
+                  {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Chapter Remaining · Progress %) */}
+                  <div
+                    data-paper-chrome="footer"
+                    className="mt-1.5 sm:mt-2 flex shrink-0 items-center justify-between gap-2 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                      <ReaderClock />
+                      <span className="opacity-45 shrink-0">·</span>
+                      <span className="shrink-0">
+                        {translate("第 {page}/{total} 页", { page: pageIndex + 1, total: totalPages })}
                       </span>
-                    </>
-                  )}
+                      {currentChapter && (
+                        <>
+                          <span className="hidden md:inline opacity-45 shrink-0">·</span>
+                          <span className="hidden md:inline truncate">
+                            {translate("本章余约 {minutes} 分钟", { minutes: Math.max(
+                              1,
+                              Math.round(
+                                (currentChapter.charCount *
+                                  Math.max(0.1, 1 - pageIndex / Math.max(1, totalPages))) /
+                                  360
+                              )
+                            ) })}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowHud((v) => !v);
+                      }}
+                      className="hidden sm:inline shrink-0 text-[10.5px] opacity-60 hover:opacity-100 hover:text-[var(--plip-accent)] cursor-pointer"
+                    >
+                      {showHud ? translate("隐藏菜单") : translate("点击页面中央呼出菜单")}
+                    </button>
+
+                    <span className="shrink-0 font-medium">
+                      {computeOverallPercent(
+                        chapterIndex,
+                        totalPages <= 1 ? 1 : pageIndex / (totalPages - 1)
+                      ).toFixed(1)}%
+                    </span>
+                  </div>
                 </div>
-
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowHud((v) => !v);
-                  }}
-                  className="hidden sm:inline shrink-0 text-[10.5px] opacity-60 hover:opacity-100 hover:text-[var(--plip-accent)] cursor-pointer"
-                >
-                  {showHud ? translate("隐藏菜单 (H)") : translate("点击页面中央呼出菜单")}
-                </button>
-
-                <span className="shrink-0 font-medium">{book.progress.percent.toFixed(1)}%</span>
               </div>
             </div>
+            <div ref={paperTurnHostRef} className="plip-paper-turn-host" aria-hidden="true" inert />
           </div>
 
           {/* Subtle Hover Edge Page Arrows on Desktop (fine pointer only) */}
           <button
             onClick={() => prevPageOrChapter()}
-            title={translate("上一页 (←)")}
-            className="hidden pointer-fine:lg:flex absolute left-[max(0.625rem,env(safe-area-inset-left,0px))] lg:left-[max(0.75rem,env(safe-area-inset-left,0px))] top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
+            title={translate("上一页")}
+            className="hidden pointer-fine:lg:flex absolute left-[max(0.625rem,env(safe-area-inset-left,0px))] lg:left-[max(0.75rem,env(safe-area-inset-left,0px))] top-1/2 z-30 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
           <button
             onClick={() => nextPageOrChapter()}
-            title={translate("下一页 (→)")}
-            className="hidden pointer-fine:lg:flex absolute right-[max(3.5rem,calc(env(safe-area-inset-right,0px)+3.5rem))] lg:right-[max(3.75rem,calc(env(safe-area-inset-right,0px)+3.75rem))] top-1/2 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
+            title={translate("下一页")}
+            className="hidden pointer-fine:lg:flex absolute right-[max(3.5rem,calc(env(safe-area-inset-right,0px)+3.5rem))] lg:right-[max(3.75rem,calc(env(safe-area-inset-right,0px)+3.75rem))] top-1/2 z-30 -translate-y-1/2 h-10 w-10 items-center justify-center rounded-full bg-[var(--plip-surface)]/80 text-[var(--plip-ink-soft)] opacity-25 hover:opacity-100 shadow-[var(--plip-shadow)] transition hover:scale-105 hover:text-[var(--plip-accent)] cursor-pointer"
           >
             <ChevronRight className="h-5 w-5" />
           </button>
@@ -2474,7 +3511,7 @@ export function ReaderView({
         audioChapterIndex === chapterIndex &&
         !undoJumpTarget && (
           <div
-            className={`plip-safe-x pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3 transition-all duration-200 ${
+            className={`plip-safe-x pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3 transition-[bottom,opacity,transform] duration-200 ${
               showHud ? 'bottom-16' : 'bottom-12'
             }`}
           >
@@ -2492,7 +3529,7 @@ export function ReaderView({
       {/* Auto-Read Floating Controller Pill */}
       {autoScrollActive && (
         <div
-          className={`absolute right-[max(0.75rem,calc(env(safe-area-inset-right,0px)+0.75rem))] pointer-fine:md:right-18 z-30 flex max-w-[calc(100%-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px)-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-all duration-200 ${bottomPopoverPosition}`}
+          className={`absolute right-[max(0.75rem,calc(env(safe-area-inset-right,0px)+0.75rem))] pointer-fine:md:right-18 z-30 flex max-w-[calc(100%-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px)-24px)] items-center gap-1.5 sm:gap-2 rounded-full bg-[var(--plip-surface)]/95 px-3 sm:px-3.5 py-2 text-xs shadow-xl backdrop-blur-md transition-[bottom,opacity,transform] duration-200 ${bottomPopoverPosition}`}
         >
           <span className="font-semibold text-[var(--plip-accent)] shrink-0">{translate("自动阅读")}</span>
           <button
@@ -2530,7 +3567,7 @@ export function ReaderView({
       {/* Undo Jump Pill (返回跳转前位置) */}
       {undoJumpTarget && (
         <div
-          className={`plip-safe-x pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3 transition-all duration-200 ${bottomPopoverPosition}`}
+          className={`plip-safe-x pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3 transition-[bottom,opacity,transform] duration-200 ${bottomPopoverPosition}`}
         >
           <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-[var(--plip-popover-bg)] px-3.5 sm:px-4 py-2 text-xs text-[var(--plip-popover-text)] shadow-xl">
             <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[#52aeff]" />
@@ -2579,7 +3616,7 @@ export function ReaderView({
                   {btn.badge > 99 ? '99+' : btn.badge}
                 </span>
               )}
-              <span className="pointer-events-none absolute right-11 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--plip-popover-text)] opacity-0 translate-x-1 shadow-lg transition-all duration-150 group-hover:opacity-100 group-hover:translate-x-0">
+              <span className="pointer-events-none absolute right-11 whitespace-nowrap rounded-lg bg-[var(--plip-popover-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--plip-popover-text)] opacity-0 translate-x-1 shadow-lg transition-[opacity,transform] duration-150 group-hover:opacity-100 group-hover:translate-x-0">
                 {btn.label}
               </span>
             </button>
@@ -2590,6 +3627,7 @@ export function ReaderView({
       {/* Desktop floating bottom HUD: chapter/page scrubber + floating audiobook player (overlays page without repaginating; toggles with top bar) */}
       {(navCount > 1 || (pdfOriginalOpen && navCount === 1) || hasMiniPlayer) && (
         <div
+          ref={desktopBottomHudRef}
           inert={!showBottomHud}
           aria-hidden={showBottomHud ? undefined : true}
           className={`plip-reader-chrome plip-reader-chrome-bottom plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 hidden pointer-fine:md:flex flex-col items-center gap-2.5 px-6 pb-[max(16px,env(safe-area-inset-bottom,0px))] ${
@@ -2600,7 +3638,7 @@ export function ReaderView({
             <div
               className={`${
                 showBottomHud ? 'pointer-events-auto' : 'pointer-events-none'
-              } flex w-full max-w-xl items-center gap-3 rounded-full bg-[var(--plip-surface)]/92 px-5 py-2.5 text-[11px] text-[var(--plip-ink-muted)] shadow-[0_10px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl`}
+              } relative z-30 flex w-full max-w-xl items-center gap-3 rounded-full bg-[var(--plip-surface)]/92 px-5 py-2.5 text-[11px] text-[var(--plip-ink-muted)] shadow-[0_10px_28px_rgba(15,23,42,0.12)] backdrop-blur-xl`}
             >
               <button
                 onClick={() => stepNav(-1)}
@@ -2624,18 +3662,21 @@ export function ReaderView({
                   max={Math.max(0, navCount - 1)}
                   disabled={navCount <= 1}
                   value={navPreview}
-                  onChange={(e) => setScrubPreviewChapter(Number(e.target.value))}
-                  onMouseUp={() => {
-                    if (scrubPreviewChapter !== null) {
-                      setNavIndex(scrubPreviewChapter, true);
-                      setScrubPreviewChapter(null);
-                    }
+                  onPointerDown={() => { desktopChapterScrubbingRef.current = true; }}
+                  onChange={(e) => {
+                    const next = e.currentTarget.valueAsNumber;
+                    if (desktopChapterScrubbingRef.current) setScrubPreviewChapter(next);
+                    else if (next !== navIndex) setNavIndex(next, true);
                   }}
-                  onTouchEnd={() => {
-                    if (scrubPreviewChapter !== null) {
-                      setNavIndex(scrubPreviewChapter, true);
-                      setScrubPreviewChapter(null);
-                    }
+                  onPointerUp={(e) => {
+                    desktopChapterScrubbingRef.current = false;
+                    const next = e.currentTarget.valueAsNumber;
+                    setScrubPreviewChapter(null);
+                    if (next !== navIndex) setNavIndex(next, true);
+                  }}
+                  onPointerCancel={() => {
+                    desktopChapterScrubbingRef.current = false;
+                    setScrubPreviewChapter(null);
                   }}
                   className="w-full accent-[var(--plip-accent)] cursor-pointer h-1"
                 />
@@ -2655,6 +3696,7 @@ export function ReaderView({
 
       {/* Touch & mobile reader controls overlay the page (including iPhone Duo outer & unfolded) so toggling them never repaginates. */}
         <div
+          ref={mobileBottomHudRef}
           inert={!showHud}
           aria-hidden={showHud ? undefined : true}
           className={`plip-reader-chrome plip-reader-chrome-bottom plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 flex pointer-fine:md:hidden flex-col items-center gap-2 px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
@@ -2666,7 +3708,7 @@ export function ReaderView({
             aria-label={translate("移动端阅读工具栏")}
             className={`${
               showHud ? 'pointer-events-auto' : 'pointer-events-none'
-            } plip-reader-toolbar relative w-full max-w-[430px] md:max-w-[520px] rounded-2xl backdrop-blur-xl`}
+            } plip-reader-toolbar relative z-30 w-full max-w-[430px] md:max-w-[520px] rounded-2xl backdrop-blur-xl backdrop-saturate-150`}
           >
             {(navCount > 1 || (pdfOriginalOpen && navCount === 1)) && (
               <div className="relative grid grid-cols-[minmax(3.25rem,1fr)_minmax(0,3.6fr)_minmax(3.25rem,1fr)] items-center gap-x-3 px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-[var(--plip-border)]/70">
@@ -2883,11 +3925,12 @@ export function ReaderView({
             }
           }}
           onSpeakHere={() => {
-            onStartListening(chapterIndex, activeBlockIndexForSelection);
+            const targetChapter = selectionState?.chapterIndex ?? editingAnnotation?.annotation.chapterIndex ?? chapterIndex;
+            onStartListening(targetChapter, activeBlockIndexForSelection);
             setSelectionState(null);
             setEditingAnnotation(null);
             window.getSelection()?.removeAllRanges();
-            onToast(translate("已原位开启 AI 神经语音朗读"));
+            onToast(translate("已原位开启 AI 语音朗读"));
           }}
           onDelete={
             editingAnnotation
@@ -2960,10 +4003,22 @@ export function ReaderView({
 
       {activePanel === 'translation' && (
         <ReaderTranslationPanel
-          translation={translation}
+          translation={pdfOriginalOpen ? {
+            ...translation,
+            setVisible: (next: boolean) => {
+              if (next) {
+                closePdfOriginal();
+                onToast(translate("已切换至电子书模式以显示对照译文"));
+              }
+              translation.setVisible(next);
+            },
+          } : translation}
           narrationLanguage={audioChapterIndex === null ? undefined : audioTranslationLanguage ?? null}
           canListenToTranslation={translation.hasChapterTranslation || (audioChapterIndex !== null && audioChapterIndex !== chapterIndex)}
-          onListen={chooseNarrationLanguage}
+          onListen={(lang) => {
+            if (pdfOriginalOpen && lang) closePdfOriginal();
+            chooseNarrationLanguage(lang);
+          }}
           onClose={() => setActivePanel('none')}
         />
       )}
@@ -3074,4 +4129,4 @@ export function ReaderView({
       )}</MotionPresence>
     </div>
   );
-}
+});

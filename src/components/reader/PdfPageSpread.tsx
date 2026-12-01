@@ -143,8 +143,8 @@ export const PdfPageSpread = memo(function PdfPageSpread({
                   src={image.src}
                   alt={image.alt ?? image.caption ?? ''}
                   decoding="async"
-                  title={translate("打开插图预览")}
-                  onClick={(event) => {
+                  title={translate("双击查看或保存图片")}
+                  onDoubleClick={(event) => {
                     event.stopPropagation();
                     onPreview(image.src, image.caption || image.alt);
                   }}

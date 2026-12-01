@@ -436,9 +436,11 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
   const selectedProvider = accountEntry ? accountEntry[0] as keyof typeof accountModes : apiProvider;
   const availableAccount = selectedProvider && Object.hasOwn(accountModes, selectedProvider)
     ? accountModes[selectedProvider as keyof typeof accountModes] : null;
-  const canAuthorize = availableAccount === 'gemini'
-    ? nativeApp && geminiReady
-    : Boolean(availableAccount && (nativeApp || (availableAccount && webConnectionFor(availableAccount))));
+  const canAuthorizeAccount = (account: keyof typeof loginProviders | null) =>
+    account === 'gemini'
+      ? nativeApp && geminiReady
+      : Boolean(account && (nativeApp || webConnectionFor(account)));
+  const canAuthorize = canAuthorizeAccount(availableAccount);
   const authorizationUnavailable = availableAccount ? loginProviders[availableAccount].unavailable
     : '此服务的移动端连接需要 API Key。';
   const showAuthorization = mobileDevice
@@ -452,11 +454,11 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
   }
 
   useEffect(() => {
-    if (!nativeApp || availableAccount !== 'gemini') return;
+    if (!nativeApp) return;
     let active = true;
     void isGeminiConfigured().then(ready => { if (active) setGeminiReady(ready); }).catch(() => {});
     return () => { active = false; };
-  }, [availableAccount, nativeApp]);
+  }, [nativeApp]);
   const [lookup, setLookup] = useState<ModelLookup>();
   const modelRequest = useRef<AbortController | null>(null);
   const currentLookup = lookup?.baseUrl === baseUrl && lookup.apiKey === apiKey && lookup.apiProvider === apiProvider ? lookup : undefined;
@@ -470,6 +472,17 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
     modelRequest.current?.abort();
     setLookup(undefined);
     onChange({ chatProvider });
+  }
+
+  function selectService(option: ProviderOption) {
+    if (option === 'compatible') {
+      selectProvider('compatible');
+      return;
+    }
+    const account = Object.hasOwn(accountModes, option)
+      ? accountModes[option as keyof typeof accountModes]
+      : null;
+    selectProvider(account && canAuthorizeAccount(account) ? account : option);
   }
 
   function updateEndpoint(patch: Partial<ModelEndpoint>) {
@@ -514,7 +527,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
             label={translate('模型服务')}
             value={selectedProvider ?? 'compatible'}
             options={providerOptions}
-            onChange={selectProvider}
+            onChange={selectService}
             className={`plip-chat-select w-44 ${selectedProvider ? `plip-provider-select plip-brand-${chatProviderBrands[selectedProvider]}` : ''}`}
           />
           {selectedProvider && showAuthorization && (
@@ -526,7 +539,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
               </button>
               <button type="button" aria-pressed={!provider}
                 onClick={() => selectProvider(selectedProvider)}>
-                {translate('API Key')}
+                {translate('API')}
               </button>
             </div>
           )}

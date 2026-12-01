@@ -75,7 +75,13 @@ pub(crate) async fn gemini_token(refresh: Option<&str>) -> Result<GeminiToken, &
 
 #[cfg(not(target_abi = "sim"))]
 pub(super) fn has_session() -> bool {
-    local::credential("ios-google")
+    let has_google = local::credential("ios-google")
+        .and_then(|entry| local::read(&entry))
+        .is_ok_and(|value| value.is_some());
+    if has_google {
+        return true;
+    }
+    local::credential("ios-dropbox")
         .and_then(|entry| local::read(&entry))
         .is_ok_and(|value| value.is_some())
 }
@@ -86,9 +92,19 @@ pub(super) async fn execute(
     app: &AppHandle,
 ) -> Result<AppleAccountStatus, String> {
     let _guard = local::LOCK.lock().await;
-    let credential = local::credential("ios-google")?;
-    let subject = match action {
-        "status" | "verify" => local::read(&credential)?,
+    let google_cred = local::credential("ios-google")?;
+    let dropbox_cred = local::credential("ios-dropbox")?;
+    let dropbox_supported = hosted::origin().is_some();
+    let session: Option<(&'static str, String)> = match action {
+        "status" | "verify" => {
+            if let Some(sub) = local::read(&google_cred)? {
+                Some(("google", sub))
+            } else if let Some(sub) = local::read(&dropbox_cred)? {
+                Some(("dropbox", sub))
+            } else {
+                None
+            }
+        }
         "signInGoogle" => {
             let (sender, mut receiver) = channel::<Result<String, String>>(1);
             unsafe { plip_ios_google_sign_in(Box::into_raw(Box::new(sender)).cast(), complete) };
@@ -100,26 +116,44 @@ pub(super) async fn execute(
                     hosted::sign_in(hosted::Provider::Google, origin, app).await?
                 }
             };
-            Some(subject)
+            Some(("google", subject))
+        }
+        "signInDropbox" => {
+            let origin = hosted::origin().ok_or("dropboxNotConfigured")?;
+            let subject = hosted::sign_in(hosted::Provider::Dropbox, origin, app).await?;
+            Some(("dropbox", subject))
         }
         "signOut" => {
-            local::clear(&credential)?;
+            local::clear(&google_cred)?;
+            local::clear(&dropbox_cred)?;
             None
         }
         _ => return Err("appleUnsupported".into()),
     };
     let mut status = AppleAccountStatus {
         google_supported: true,
+        dropbox_supported,
         ..Default::default()
     };
-    if let Some(subject) = subject {
+    if let Some((provider, subject)) = session {
         if subject.is_empty() || subject.len() > 255 {
-            return Err("googleSignInFailed".into());
+            return Err(if provider == "dropbox" {
+                "dropboxSignInFailed"
+            } else {
+                "googleSignInFailed"
+            }
+            .into());
         }
-        status.provider = Some("google");
-        status.reading_stats_key = Some(local::stats_key("google", &subject, db)?);
+        status.provider = Some(provider);
+        status.reading_stats_key = Some(local::stats_key(provider, &subject, db)?);
         if action == "signInGoogle" {
-            credential
+            local::clear(&dropbox_cred)?;
+            google_cred
+                .set_password(&subject)
+                .map_err(|_| "appleKeychain")?;
+        } else if action == "signInDropbox" {
+            local::clear(&google_cred)?;
+            dropbox_cred
                 .set_password(&subject)
                 .map_err(|_| "appleKeychain")?;
         }

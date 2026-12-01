@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
 import type { BookMeta } from '../../types/book';
 import { getCoverPalette } from '../../lib/parsers/coverGenerator';
@@ -8,7 +9,7 @@ interface BookCoverProps {
   className?: string;
 }
 
-export function BookCover({ book, size = 'md', className = '' }: BookCoverProps) {
+export const BookCover = memo(function BookCover({ book, size = 'md', className = '' }: BookCoverProps) {
   const palette = getCoverPalette(book.coverTheme);
 
   const sizeClasses =
@@ -26,6 +27,7 @@ export function BookCover({ book, size = 'md', className = '' }: BookCoverProps)
           alt={book.title}
           className="h-full w-full object-cover select-none"
           loading="lazy"
+          decoding="async"
         />
       </div>
     );
@@ -36,10 +38,10 @@ export function BookCover({ book, size = 'md', className = '' }: BookCoverProps)
       className={`plip-book-cover select-none flex flex-col justify-between ${sizeClasses} ${className}`}
       style={{ background: palette.bg, color: palette.text }}
     >
-      {/* Subtle geometric editorial accent */}
+      {/* Subtle geometric editorial accent (radial gradient avoids GPU blur layer per card) */}
       <div
-        className="pointer-events-none absolute top-0 right-0 h-24 w-24 rounded-full blur-2xl opacity-25"
-        style={{ background: palette.accent }}
+        className="pointer-events-none absolute -top-6 -right-6 h-32 w-32 rounded-full opacity-25"
+        style={{ background: `radial-gradient(circle, ${palette.accent} 0%, transparent 70%)` }}
       />
       <div
         className="pointer-events-none absolute left-2 @[96px]/cover:left-3 top-0 bottom-0 w-px"
@@ -90,4 +92,4 @@ export function BookCover({ book, size = 'md', className = '' }: BookCoverProps)
       )}
     </div>
   );
-}
+});

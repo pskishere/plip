@@ -6,13 +6,20 @@ import type {
   BookMeta,
   ChapterData,
   EdgeTtsStatus,
+  LocalTtsProgress,
+  LocalTtsStatus,
   TtsSettings,
 } from '../types/book';
 import { getBookChapter, getChapterTranslation } from '../lib/storage/db';
 import { chapterSignature, chapterSource, type TranslationLanguage } from '../lib/ai/bookTranslation';
 import {
   getEdgeTtsStatus,
+  getLocalTtsStatus,
+  installLocalTts,
+  pickAndImportLocalVoicePrompt,
+  subscribeLocalTtsProgress,
   synthesizeEdgeAudio,
+  synthesizeLocalAudio,
 } from '../lib/native/tauriBridge';
 import { ambientEngine } from '../lib/audio/ambientNoise';
 import { narrationVoice } from '../lib/audio/edgeVoices';
@@ -128,8 +135,18 @@ export function useAudiobook({
   const [translationLanguage, setTranslationLanguage] = useState<TranslationLanguage | null>(null);
   const [edgeStatus, setEdgeStatus] = useState<EdgeTtsStatus>({
     ready: false,
-    message: "正在检测微软神经语音引擎...",
+    message: "正在检测微软在线语音引擎...",
   });
+  const [localTtsStatus, setLocalTtsStatus] = useState<LocalTtsStatus>({
+    supported: false,
+    ready: false,
+    installing: false,
+    runtimeReady: false,
+    modelReady: false,
+    customPromptReady: false,
+    message: "",
+  });
+  const [localTtsProgress, setLocalTtsProgress] = useState<LocalTtsProgress | null>(null);
   const [sleepTimer, setSleepTimerState] = useState<SleepTimerOption>(0);
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
   const [clock] = useState(() => new PlaybackClock());
@@ -146,6 +163,7 @@ export function useAudiobook({
   const sleepTimerRef = useRef<SleepTimerOption>(0);
   const runTokenRef = useRef<number>(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const currentAudioSynthRateRef = useRef<number>(1.0);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchCacheRef = useRef<Map<string, Promise<string>>>(new Map());
   const nativeSession = useRef<number | null>(null);
@@ -213,7 +231,7 @@ export function useAudiobook({
       if (snapshot.error) {
         onToast(snapshot.error === 'translation' ? translate("本章译文尚未准备好")
           : snapshot.error === 'chapter' ? translate("无法加载书籍正文。")
-            : translate("微软神经语音播放失败，已暂停"));
+            : translate("微软在线语音播放失败，已暂停"));
       }
       if (snapshot.notice === 'finished') onToast(translate("全书已听完"));
       if (snapshot.notice === 'sleep') onToast(translate("睡前定时已到，已柔声停止听书"));
@@ -278,6 +296,16 @@ export function useAudiobook({
     getEdgeTtsStatus().then((st) => {
       setEdgeStatus(st);
     });
+    getLocalTtsStatus().then((st) => {
+      setLocalTtsStatus(st);
+    }).catch(() => {});
+  }, []);
+
+  const applyLivePlaybackRate = useCallback((audio: HTMLAudioElement, targetRate: number, synthRate: number) => {
+    const ratio = Math.max(0.5, Math.min(2.5, targetRate / Math.max(0.5, synthRate)));
+    if ('preservesPitch' in audio) audio.preservesPitch = true;
+    audio.defaultPlaybackRate = ratio;
+    audio.playbackRate = ratio;
   }, []);
 
   const stopAllAudioHardware = useCallback(() => {
@@ -294,8 +322,10 @@ export function useAudiobook({
       audioElRef.current.src = '';
     }
     if (previewAudioRef.current) {
+      previewAudioRef.current.onplaying = null;
       previewAudioRef.current.pause();
       previewAudioRef.current.src = '';
+      previewAudioRef.current = null;
     }
   }, [clock]);
 
@@ -340,6 +370,24 @@ export function useAudiobook({
       const synthesisRate = Math.max(0.5, Math.min(2.2, rate));
       const key = `edge|${voice}|${Math.round(synthesisRate * 100)}|${text}`;
       return cacheAudioPromise(key, () => synthesizeEdgeAudio(text, voice, synthesisRate));
+    },
+    [cacheAudioPromise]
+  );
+
+  const resolveLocalPromptText = useCallback((cfg: TtsSettings, voiceId: string): string | undefined => {
+    if (voiceId.startsWith('custom_')) {
+      return cfg.customLocalVoices?.find((v) => v.id === voiceId)?.promptText ?? '';
+    }
+    if (voiceId === 'custom') return cfg.localPromptText;
+    return undefined;
+  }, []);
+
+  const fetchLocalUrl = useCallback(
+    (text: string, voice: string, _rate: number, promptText?: string): Promise<string> => {
+      // Always synthesize ZipVoice at 1.0x for natural duration & prosody; apply playbackRate on Audio element.
+      const promptKey = voice === 'custom' ? (promptText ?? '').trim() : '';
+      const key = `local|${voice}|${promptKey}|${text}`;
+      return cacheAudioPromise(key, () => synthesizeLocalAudio(text, voice, 1.0, promptText));
     },
     [cacheAudioPromise]
   );
@@ -470,64 +518,87 @@ export function useAudiobook({
         } catch (err) {
           if (nativeSession.current !== session) return interrupted;
           nativeSession.current = null;
-          const error = localizeNativeError(err) || translate("微软神经语音播放失败，已暂停");
+          const error = localizeNativeError(err) || translate("微软在线语音播放失败，已暂停");
           pauseWithError(error);
           return { error };
         }
       }
 
+      const useLocalZipVoice = cfg.engine === 'local_zipvoice';
+      const synthRate = useLocalZipVoice ? 1.0 : Math.max(0.5, Math.min(2.2, cfg.rate));
+
       setStatus('loading');
       try {
-        const audioUrl = await fetchEdgeUrl(item.text, voiceId, cfg.rate);
+        const audioUrl = useLocalZipVoice
+          ? await fetchLocalUrl(item.text, cfg.localVoice, synthRate, resolveLocalPromptText(cfg, cfg.localVoice))
+          : await fetchEdgeUrl(item.text, voiceId, synthRate);
         if (runTokenRef.current !== token) return interrupted;
 
-        // Prefetch the next two sentences for continuous playback.
+        // Always read the latest desired rate in case the user adjusted speed while loading.
+        const liveRate = Math.min(settingsRef.current.rate, maxAudiobookRate);
+        const liveCfg = settingsRef.current;
+
+        // Prefetch upcoming sentences for continuous playback using the latest rate.
         const next1 = list[item.index + 1];
         const next2 = list[item.index + 2];
         if (next1) {
-          fetchEdgeUrl(next1.text, voiceId, cfg.rate)
-            .then(() => {
-              if (next2 && runTokenRef.current === token) {
-                fetchEdgeUrl(next2.text, voiceId, cfg.rate).catch(() => {});
-              }
-            })
-            .catch(() => {});
+          if (useLocalZipVoice) {
+            fetchLocalUrl(next1.text, liveCfg.localVoice, liveRate, resolveLocalPromptText(liveCfg, liveCfg.localVoice)).catch(() => {});
+          } else {
+            fetchEdgeUrl(next1.text, voiceId, liveRate)
+              .then(() => {
+                if (next2 && runTokenRef.current === token) {
+                  fetchEdgeUrl(next2.text, voiceId, settingsRef.current.rate).catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
         }
 
         if (!audioElRef.current) audioElRef.current = new Audio();
         const audio = audioElRef.current;
+        currentAudioSynthRateRef.current = synthRate;
         audio.src = audioUrl;
+        applyLivePlaybackRate(audio, liveRate, synthRate);
         audio.onplaying = () => {
-          if (runTokenRef.current === token) clock.start();
+          if (runTokenRef.current === token) {
+            applyLivePlaybackRate(audio, Math.min(settingsRef.current.rate, maxAudiobookRate), synthRate);
+            clock.start();
+          }
         };
         audio.onwaiting = audio.onpause = () => {
           if (runTokenRef.current === token) clock.pause();
         };
         audio.volume = clock.volume;
-        // Edge handles up to 2.2× in synthesis.
-        audio.playbackRate = Math.max(1, cfg.rate / 2.2);
         audio.onended = () => {
           if (runTokenRef.current !== token) return;
           void speak(targetBook, { chapterIndex: chIdx, sentenceIndex: item.index + 1 });
         };
         audio.onerror = () => {
-          pauseWithError(translate("微软神经语音播放失败，已暂停"));
+          pauseWithError(useLocalZipVoice
+            ? translate("本地离线语音播放失败，已暂停")
+            : translate("微软在线语音播放失败，已暂停"));
         };
         await audio.play();
         if (runTokenRef.current !== token) return interrupted;
+        applyLivePlaybackRate(audio, Math.min(settingsRef.current.rate, maxAudiobookRate), synthRate);
         setStatus('playing');
         return { status: 'playing' };
       } catch (err) {
         if (runTokenRef.current !== token) return interrupted;
-        const error = translate("微软神经语音暂不可用，已暂停：{value1}", { value1: localizeNativeError(err).slice(0, 100) });
+        const error = useLocalZipVoice
+          ? translate("本地离线语音暂不可用，已暂停：{value1}", { value1: localizeNativeError(err).slice(0, 100) })
+          : translate("微软在线语音暂不可用，已暂停：{value1}", { value1: localizeNativeError(err).slice(0, 100) });
         pauseWithError(error);
         return { error };
       }
     },
     [
+      applyLivePlaybackRate,
       clock,
       closeNative,
       fetchEdgeUrl,
+      fetchLocalUrl,
       onToast,
       onUpdateBookProgress,
       setStatus,
@@ -776,9 +847,26 @@ export function useAudiobook({
       const clamped = Math.max(0.5, Math.min(maxAudiobookRate, Number(newRate.toFixed(2))));
       onUpdateTtsSettings({ rate: clamped });
       settingsRef.current = { ...settingsRef.current, rate: clamped };
-      if (!sendNative('rate', { rate: clamped }) && statusRef.current === 'playing') void play();
+      if (sendNative('rate', { rate: clamped })) return;
+      if (statusRef.current === 'playing' && audioElRef.current && audioElRef.current.src) {
+        // Instantly adjust the currently playing sentence without stalling or restarting it.
+        applyLivePlaybackRate(audioElRef.current, clamped, currentAudioSynthRateRef.current);
+        const list = loadedRef.current?.sentences;
+        const curIdx = targetRef.current.sentenceIndex;
+        if (list && typeof curIdx === 'number' && list[curIdx + 1]) {
+          const cfg = settingsRef.current;
+          if (cfg.engine === 'local_zipvoice') {
+            fetchLocalUrl(list[curIdx + 1].text, cfg.localVoice, clamped, resolveLocalPromptText(cfg, cfg.localVoice)).catch(() => {});
+          } else {
+            const voiceId = narrationVoice(cfg.edgeVoice, translationLanguageRef.current);
+            fetchEdgeUrl(list[curIdx + 1].text, voiceId, clamped).catch(() => {});
+          }
+        }
+      } else if (statusRef.current === 'loading') {
+        void play();
+      }
     },
-    [onUpdateTtsSettings, play, sendNative]
+    [applyLivePlaybackRate, fetchEdgeUrl, fetchLocalUrl, onUpdateTtsSettings, play, sendNative]
   );
 
   const setEdgeVoice = useCallback(
@@ -804,18 +892,103 @@ export function useAudiobook({
           : '真正的阅读是一场跨越时间与空间的深度对话，欢迎使用 Plip。';
       try {
         onToast(translate("正在播放主播试听..."));
-        const url = await fetchEdgeUrl(sample, voiceId, settingsRef.current.rate);
+        const synthRate = Math.max(0.5, Math.min(2.2, settingsRef.current.rate));
+        const url = await fetchEdgeUrl(sample, voiceId, synthRate);
         if (runTokenRef.current !== token) return;
-        if (!previewAudioRef.current) previewAudioRef.current = new Audio();
-        previewAudioRef.current.src = url;
-        previewAudioRef.current.playbackRate = Math.max(1, settingsRef.current.rate / 2.2);
-        await previewAudioRef.current.play();
+        const preview = new Audio();
+        previewAudioRef.current = preview;
+        preview.src = url;
+        applyLivePlaybackRate(preview, settingsRef.current.rate, synthRate);
+        preview.onplaying = () => {
+          if (runTokenRef.current === token) {
+            applyLivePlaybackRate(preview, settingsRef.current.rate, synthRate);
+          }
+        };
+        await preview.play();
+        if (runTokenRef.current !== token) return;
+        applyLivePlaybackRate(preview, settingsRef.current.rate, synthRate);
       } catch (err) {
         if (runTokenRef.current !== token) return;
         onToast(translate("试听失败：{message}", { message: localizeNativeError(err) }));
       }
     },
     [fetchEdgeUrl, onToast, sendNative, setStatus, stopAllAudioHardware, stopForSleepTimer, syncListeningClock]
+  );
+
+  const installLocalVoicePack = useCallback(async () => {
+    setLocalTtsStatus((prev) => ({ ...prev, installing: true }));
+    setLocalTtsProgress({ stage: 'runtime', progress: 0.02, message: translate("正在准备下载离线语音包…") });
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await subscribeLocalTtsProgress((p) => setLocalTtsProgress(p));
+      const next = await installLocalTts();
+      setLocalTtsStatus(next);
+      onToast(translate("本机 ZipVoice 离线语音已安装完成"));
+    } catch (err) {
+      const next = await getLocalTtsStatus().catch(() => null);
+      if (next) setLocalTtsStatus(next);
+      else setLocalTtsStatus((prev) => ({ ...prev, installing: false }));
+      onToast(translate("离线语音包下载失败：{message}", { message: localizeNativeError(err) }));
+    } finally {
+      unlisten?.();
+      setLocalTtsProgress(null);
+    }
+  }, [onToast]);
+
+  const importLocalVoicePrompt = useCallback(async () => {
+    try {
+      const fileName = await pickAndImportLocalVoicePrompt();
+      if (!fileName) return;
+      onUpdateTtsSettings({ localVoice: 'custom', localPromptName: fileName });
+      settingsRef.current = { ...settingsRef.current, localVoice: 'custom', localPromptName: fileName };
+      const next = await getLocalTtsStatus().catch(() => null);
+      if (next) setLocalTtsStatus(next);
+      onToast(translate("已导入参考音频：{name}", { name: fileName }));
+    } catch (err) {
+      onToast(translate("导入参考音频失败：{message}", { message: localizeNativeError(err) }));
+    }
+  }, [onToast, onUpdateTtsSettings]);
+
+  const previewLocalVoice = useCallback(
+    async (voiceId: string, lang: 'zh' | 'en' = 'zh') => {
+      stopAllAudioHardware();
+      sendNative('pause');
+      ambientEngine.stop();
+      if (syncListeningClock(true)) stopForSleepTimer();
+      const token = runTokenRef.current;
+      if (statusRef.current === 'playing' || statusRef.current === 'loading') setStatus('paused');
+      const sample =
+        lang === 'en'
+          ? 'Reading deeply opens a quiet door into another world of ideas and calm reflection.'
+          : '真正的阅读是一场跨越时间与空间的深度对话，欢迎使用 Plip 本地离线语音。';
+      try {
+        onToast(translate("正在本机合成离线试听..."));
+        const synthRate = 1.0;
+        const url = await fetchLocalUrl(
+          sample,
+          voiceId,
+          synthRate,
+          resolveLocalPromptText(settingsRef.current, voiceId),
+        );
+        if (runTokenRef.current !== token) return;
+        const preview = new Audio();
+        previewAudioRef.current = preview;
+        preview.src = url;
+        applyLivePlaybackRate(preview, settingsRef.current.rate, synthRate);
+        preview.onplaying = () => {
+          if (runTokenRef.current === token) {
+            applyLivePlaybackRate(preview, settingsRef.current.rate, synthRate);
+          }
+        };
+        await preview.play();
+        if (runTokenRef.current !== token) return;
+        applyLivePlaybackRate(preview, settingsRef.current.rate, synthRate);
+      } catch (err) {
+        if (runTokenRef.current !== token) return;
+        onToast(translate("试听失败：{message}", { message: localizeNativeError(err) }));
+      }
+    },
+    [fetchLocalUrl, onToast, sendNative, setStatus, stopAllAudioHardware, stopForSleepTimer, syncListeningClock]
   );
 
   const setAmbient = useCallback(
@@ -854,6 +1027,8 @@ export function useAudiobook({
     totalChapterSec,
     status,
     edgeStatus,
+    localTtsStatus,
+    localTtsProgress,
     sleepTimer,
     sleepRemainingSec,
     openBookForListening,
@@ -870,6 +1045,9 @@ export function useAudiobook({
     setRate,
     setEdgeVoice,
     previewEdgeVoice,
+    installLocalVoicePack,
+    importLocalVoicePrompt,
+    previewLocalVoice,
     setAmbient,
     setSleepTimer,
   };

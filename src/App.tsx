@@ -42,7 +42,9 @@ import {
   getAllBooks,
   getAllChaptersForBook,
   getAnnotationsForBook,
+  getBookChapter,
   getBookmarksForBook,
+  getCachedAllChaptersForBook,
   getDailyStats,
   addTodayReadingSeconds,
   getReaderSettings,
@@ -78,6 +80,7 @@ import {
   parseBookFile,
 } from './lib/parsers';
 import { getEdgeVoiceById } from './lib/audio/edgeVoices';
+import { getLocalVoiceById } from './lib/audio/localVoices';
 import { translationLanguages } from './lib/ai/bookTranslation';
 import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
 import { downloadTextFile } from './lib/utils';
@@ -161,12 +164,13 @@ export function App() {
   const [allAnnotations, setAllAnnotations] = useState<Annotation[]>([]);
   const inTauri = isTauriApp();
   const nativeIosBack = inTauri && isIosDevice();
+  const nativePrivateAuth = inTauri && (isIosDevice() || navigator.userAgent.includes('Macintosh'));
   const [privateShelfOpen, setPrivateShelfOpen] = useState(false);
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
   const [privateAuthPending, setPrivateAuthPending] = useState(false);
   const [privateLockRevision, setPrivateLockRevision] = useState(0);
   const privateAuthAttempt = useRef<symbol | null>(null);
-  const canReadPrivate = !nativeIosBack || privateUnlocked;
+  const canReadPrivate = !nativePrivateAuth || privateUnlocked;
   const publicBooks = useMemo(() => books.filter((book) => !book.isPrivate), [books]);
   const publicAnnotations = useMemo(() => {
     const publicIds = new Set(publicBooks.map((book) => book.id));
@@ -291,23 +295,73 @@ export function App() {
 
     const attempt = { bookId: book.id };
     readerOpenAttempt.current = attempt;
-    setOpeningBook(true);
+    // Avoid flashing "读取中…" for fast (<120ms) single-chapter opens.
+    const loadingTimer = window.setTimeout(() => {
+      if (readerOpenAttempt.current === attempt) setOpeningBook(true);
+    }, 120);
     try {
-      const [{ View, pdfOriginal }, chapters, annotations, bookmarks, chat] = await Promise.all([
+      const totalEstimate = Math.max(book.totalChapters, book.toc.length);
+      const targetIndex = Math.min(
+        Math.max(0, destination?.chapterIndex ?? book.progress.chapterIndex ?? 0),
+        Math.max(0, totalEstimate - 1),
+      );
+      const cachedFull = getCachedAllChaptersForBook(book.id);
+      const useFastSingleChapter = !cachedFull && book.format !== 'pdf' && totalEstimate > 1;
+
+      const [{ View, pdfOriginal }, chapterResult, annotations, bookmarks, chat] = await Promise.all([
         loadReaderView().then(async ({ ReaderView: View, prepareOriginalPdf }) => ({
           View, pdfOriginal: await prepareOriginalPdf(book, destination),
         })),
-        getAllChaptersForBook(book.id),
+        cachedFull
+          ? Promise.resolve({ chapters: cachedFull, loadedIndices: undefined as number[] | undefined, fullyLoaded: true })
+          : useFastSingleChapter
+            ? getBookChapter(book.id, targetIndex).then(async (single) => {
+                if (!single) {
+                  const full = await getAllChaptersForBook(book.id);
+                  return { chapters: full, loadedIndices: undefined, fullyLoaded: true };
+                }
+                const count = Math.max(totalEstimate, targetIndex + 1);
+                const chapters: ChapterData[] = Array.from({ length: count }, (_, idx) => {
+                  if (idx === targetIndex) return single;
+                  const tocItem = book.toc[idx];
+                  return {
+                    id: `${book.id}:${idx}`,
+                    bookId: book.id,
+                    index: idx,
+                    title: tocItem?.title ?? `第 ${idx + 1} 章`,
+                    level: tocItem?.level ?? 0,
+                    charCount: tocItem?.charCount ?? 0,
+                    blocks: [],
+                  };
+                });
+                return { chapters, loadedIndices: [targetIndex], fullyLoaded: count <= 1 };
+              })
+            : getAllChaptersForBook(book.id).then((full) => ({
+                chapters: full, loadedIndices: undefined, fullyLoaded: true,
+              })),
         getAnnotationsForBook(book.id),
         getBookmarksForBook(book.id),
         getAiChat(book.id),
       ]);
       if (readerOpenAttempt.current !== attempt) return false;
-      if (!chapters.length) {
+      if (!chapterResult.chapters.length) {
         showToast(translate("无法加载书籍正文。"));
         return false;
       }
-      setActiveReader({ bookId: book.id, View, initialData: { chapters, annotations, bookmarks, chat, pdfOriginal }, ...destination });
+      setActiveReader({
+        bookId: book.id,
+        View,
+        initialData: {
+          chapters: chapterResult.chapters,
+          loadedChapterIndices: chapterResult.loadedIndices,
+          chaptersFullyLoaded: chapterResult.fullyLoaded,
+          annotations,
+          bookmarks,
+          chat,
+          pdfOriginal,
+        },
+        ...destination,
+      });
       return true;
     } catch (error) {
       if (readerOpenAttempt.current === attempt) {
@@ -316,6 +370,7 @@ export function App() {
       }
       return false;
     } finally {
+      window.clearTimeout(loadingTimer);
       if (readerOpenAttempt.current === attempt) cancelOpenBook();
     }
   }, [activeReader, canReadPrivate, cancelOpenBook, showToast]);
@@ -590,7 +645,7 @@ export function App() {
     privateAuthAttempt.current = null;
     setPrivateAuthPending(false);
     setPrivateShelfOpen(false);
-    if (!nativeIosBack || (!privateUnlocked && !attempting)) return;
+    if (!nativePrivateAuth || (!privateUnlocked && !attempting)) return;
     cancelOpenBook(books.filter(book => book.isPrivate).map(book => book.id));
     setPrivateUnlocked(false);
     setPrivateLockRevision((revision) => revision + 1);
@@ -603,11 +658,11 @@ export function App() {
 
   const relockPrivateShelf = useEffectEvent(() => flushSync(lockPrivateShelf));
   useEffect(() => {
-    if (!nativeIosBack) return;
+    if (!nativePrivateAuth) return;
     const onLock = () => relockPrivateShelf();
     window.addEventListener('plip:lock-private-shelf', onLock);
     return () => window.removeEventListener('plip:lock-private-shelf', onLock);
-  }, [nativeIosBack]);
+  }, [nativePrivateAuth]);
 
   const leavePrivateShelf = useEffectEvent(() => lockPrivateShelf());
   useLayoutEffect(() => {
@@ -619,7 +674,7 @@ export function App() {
       lockPrivateShelf();
       return;
     }
-    if (!nativeIosBack) {
+    if (!nativePrivateAuth) {
       setPrivateShelfOpen(true);
       return;
     }
@@ -1059,40 +1114,139 @@ export function App() {
   }, []);
 
   const showMiniPlayer = Boolean(audiobook.book && (canReadPrivate || !audiobook.book.isPrivate));
-  const goToNarration = () => {
+  const showTabMiniPlayer = showMiniPlayer && activeTab !== 'agent';
+
+  // Warm the ReaderView chunk during idle time so opening a book from the shelf feels instantaneous.
+  useEffect(() => {
+    if (libraryStatus !== 'ready') return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => { void loadReaderView(); }, { timeout: 1500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => { void loadReaderView(); }, 900);
+    return () => window.clearTimeout(timer);
+  }, [libraryStatus]);
+
+  const goToNarration = useCallback(() => {
     if (!audiobook.book) return;
     openBook(audiobook.book, {
       chapterIndex: audiobook.chapterIndex,
       blockIndex: audiobook.currentSentence?.blockIndex,
     });
-  };
+  }, [audiobook.book, audiobook.chapterIndex, audiobook.currentSentence?.blockIndex, openBook]);
 
   const activeVoiceName = useMemo(
     () => audiobook.translationLanguage ? translationLanguages[audiobook.translationLanguage]
-      : localizeLabel(getEdgeVoiceById(ttsSettings.edgeVoice).name),
-    [audiobook.translationLanguage, locale, ttsSettings.edgeVoice],
+      : ttsSettings.engine === 'local_zipvoice'
+        ? `${translate("本机")} · ${localizeLabel(getLocalVoiceById(ttsSettings.localVoice, ttsSettings.customLocalVoices).name)}`
+        : localizeLabel(getEdgeVoiceById(ttsSettings.edgeVoice).name),
+    [audiobook.translationLanguage, locale, ttsSettings.customLocalVoices, ttsSettings.edgeVoice, ttsSettings.engine, ttsSettings.localVoice],
   );
 
-  const readerFloatingPlayer = showMiniPlayer && audiobook.book ? (
-    <MiniPlayerBar
-      book={audiobook.book}
-      chapterTitle={audiobook.currentChapter?.title ?? ''}
-      currentSentence={audiobook.currentSentence}
-      voiceName={activeVoiceName}
-      sleepTimer={audiobook.sleepTimer}
-      sleepRemainingSec={audiobook.sleepRemainingSec}
-      status={audiobook.status}
-      rate={audiobook.rate}
-      inReader
-      inReaderToolbar
-      onExpand={goToNarration}
-      onTogglePlay={audiobook.togglePlay}
-      onSkipSeconds={audiobook.skipSeconds}
-      onCycleRate={handleCycleMiniRate}
-      onCycleSleep={handleCycleMiniSleep}
-      onStop={audiobook.stop}
-    />
-  ) : null;
+  const readerFloatingPlayer = useMemo(() => (
+    showMiniPlayer && audiobook.book ? (
+      <MiniPlayerBar
+        book={audiobook.book}
+        chapterTitle={audiobook.currentChapter?.title ?? ''}
+        currentSentence={audiobook.currentSentence}
+        voiceName={activeVoiceName}
+        sleepTimer={audiobook.sleepTimer}
+        sleepRemainingSec={audiobook.sleepRemainingSec}
+        status={audiobook.status}
+        rate={audiobook.rate}
+        inReader
+        inReaderToolbar
+        onExpand={goToNarration}
+        onTogglePlay={audiobook.togglePlay}
+        onSkipSeconds={audiobook.skipSeconds}
+        onCycleRate={handleCycleMiniRate}
+        onCycleSleep={handleCycleMiniSleep}
+        onStop={audiobook.stop}
+      />
+    ) : null
+  ), [
+    showMiniPlayer,
+    audiobook.book,
+    audiobook.currentChapter?.title,
+    audiobook.currentSentence,
+    activeVoiceName,
+    audiobook.sleepTimer,
+    audiobook.sleepRemainingSec,
+    audiobook.status,
+    audiobook.rate,
+    goToNarration,
+    audiobook.togglePlay,
+    audiobook.skipSeconds,
+    handleCycleMiniRate,
+    handleCycleMiniSleep,
+    audiobook.stop,
+  ]);
+
+  const handleOpenDefaultAiSettings = useCallback(() => openAiSettings(), [openAiSettings]);
+
+  const handleStartReaderListening = useCallback(
+    (chIdx: number, blockIdx?: number, translationLanguage?: keyof typeof translationLanguages | null) => {
+      if (!activeBookForReader) return;
+      audiobook.openBookForListening(activeBookForReader, {
+        chapterIndex: chIdx,
+        blockIndex: blockIdx,
+        translationLanguage: translationLanguage === undefined && audiobook.book?.id === activeBookForReader.id
+          ? audiobook.translationLanguage : translationLanguage,
+        autoPlay: true,
+      });
+    },
+    [activeBookForReader, audiobook],
+  );
+
+  const handleOpenOnlineSearch = useCallback((query: string) => {
+    setOnlineSearchQuery(query);
+    setActiveTab('search');
+  }, [setActiveTab]);
+
+  const handleListenBookFromShelf = useCallback(async (book: BookMeta) => {
+    if (!(await openBook(book, {
+      chapterIndex: book.progress.chapterIndex,
+      blockIndex: book.progress.blockIndex,
+    }))) return;
+    audiobook.openBookForListening(book, { autoPlay: true });
+  }, [audiobook, openBook]);
+
+  const handleUpdateBookFromShelf = useCallback((bookId: string, update: BookMetaUpdate) => {
+    if (nativePrivateAuth && update.isPrivate && audiobook.book?.id === bookId) audiobook.stop();
+    handleUpdateBook(bookId, update);
+  }, [audiobook, handleUpdateBook, nativePrivateAuth]);
+
+  const handleOpenStatsProfile = useCallback(() => setActiveTab('profile', 'stats'), [setActiveTab]);
+
+  const handleAskAiAboutNote = useCallback((book: BookMeta, annotation: Annotation) => {
+    const opened = openAgentDrawer({
+      bookId: book.id,
+      quote: annotation.quote,
+      prompt: translate("请结合上下文与全书 RAG 依据，深度解读这句话的含义与启发。"),
+      autoSend: true,
+    });
+    if (opened) openAnnotation(book, annotation);
+  }, [openAgentDrawer, openAnnotation]);
+
+  const handleUpdateAnnotationFromNotes = useCallback(async (updated: Annotation) => {
+    await saveAnnotation(updated);
+    setAllAnnotations((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
+  }, []);
+
+  const handleDeleteAnnotationFromNotes = useCallback(async (id: string) => {
+    await deleteAnnotation(id);
+    setAllAnnotations((current) => current.filter((item) => item.id !== id));
+    showToast(translate("已删除该条笔记"));
+  }, [showToast]);
+
+  const handleProfileSectionChange = useCallback(
+    (section: 'stats' | 'settings') => setActiveTab('profile', section),
+    [setActiveTab],
+  );
 
   return (
     <div
@@ -1167,7 +1321,7 @@ export function App() {
                 settings={settings}
                 onReadingActivity={recordReadingTime}
                 aiSettings={aiSettings}
-                onOpenAiSettings={() => openAiSettings()}
+                onOpenAiSettings={handleOpenDefaultAiSettings}
                 audioChapterIndex={
                   audiobook.book?.id === activeBookForReader.id ? audiobook.chapterIndex : null
                 }
@@ -1184,15 +1338,7 @@ export function App() {
                 hasMiniPlayer={showMiniPlayer && Boolean(audiobook.book)}
                 floatingPlayer={readerFloatingPlayer}
                 onBack={returnToBookshelf}
-                onStartListening={(chIdx, blockIdx, translationLanguage) => {
-                  audiobook.openBookForListening(activeBookForReader, {
-                    chapterIndex: chIdx,
-                    blockIndex: blockIdx,
-                    translationLanguage: translationLanguage === undefined && audiobook.book?.id === activeBookForReader.id
-                      ? audiobook.translationLanguage : translationLanguage,
-                    autoPlay: true,
-                  });
-                }}
+                onStartListening={handleStartReaderListening}
                 onSwitchListeningLanguage={audiobook.switchNarrationLanguage}
                 onToggleAudioPlay={audiobook.togglePlay}
                 onUpdateBook={handleUpdateBook}
@@ -1285,10 +1431,7 @@ export function App() {
                   showPrivateShelf={privateShelfOpen && canReadPrivate}
                   privateAuthPending={privateAuthPending}
                   onTogglePrivateShelf={togglePrivateShelf}
-                  onOpenOnlineSearch={ZLIBRARY_ENABLED ? (query) => {
-                    setOnlineSearchQuery(query);
-                    setActiveTab('search');
-                  } : undefined}
+                  onOpenOnlineSearch={ZLIBRARY_ENABLED ? handleOpenOnlineSearch : undefined}
                   books={books}
                   libraryRevision={libraryRevision}
                   libraryStatus={libraryStatus}
@@ -1301,20 +1444,11 @@ export function App() {
                   onImportPastedArticle={handleImportPastedArticle}
                   onOpenBook={openBook}
                   onOpenMindMap={handleOpenMindMapFromShelf}
-                  onListenBook={async (book) => {
-                    if (!(await openBook(book, {
-                      chapterIndex: book.progress.chapterIndex,
-                      blockIndex: book.progress.blockIndex,
-                    }))) return;
-                    audiobook.openBookForListening(book, { autoPlay: true });
-                  }}
+                  onListenBook={handleListenBookFromShelf}
                   onDeleteBooks={handleDeleteBooks}
-                  onUpdateBook={(bookId, update) => {
-                    if (nativeIosBack && update.isPrivate && audiobook.book?.id === bookId) audiobook.stop();
-                    handleUpdateBook(bookId, update);
-                  }}
+                  onUpdateBook={handleUpdateBookFromShelf}
                   onExportBookNotes={handleExportBookNotes}
-                  onOpenStatsProfile={() => setActiveTab('profile', 'stats')}
+                  onOpenStatsProfile={handleOpenStatsProfile}
                 />
               )}
 
@@ -1341,24 +1475,9 @@ export function App() {
                   filters={notesFilters}
                   onFiltersChange={setNotesFilters}
                   onOpenBookAt={openAnnotation}
-                  onAskAiAboutNote={(book, annotation) => {
-                    const opened = openAgentDrawer({
-                      bookId: book.id,
-                      quote: annotation.quote,
-                      prompt: translate("请结合上下文与全书 RAG 依据，深度解读这句话的含义与启发。"),
-                      autoSend: true,
-                    });
-                    if (opened) openAnnotation(book, annotation);
-                  }}
-                  onUpdateAnnotation={async (updated) => {
-                    await saveAnnotation(updated);
-                    setAllAnnotations((current) => [updated, ...current.filter((item) => item.id !== updated.id)]);
-                  }}
-                  onDeleteAnnotation={async (id) => {
-                    await deleteAnnotation(id);
-                    setAllAnnotations((current) => current.filter((item) => item.id !== id));
-                    showToast(translate("已删除该条笔记"));
-                  }}
+                  onAskAiAboutNote={handleAskAiAboutNote}
+                  onUpdateAnnotation={handleUpdateAnnotationFromNotes}
+                  onDeleteAnnotation={handleDeleteAnnotationFromNotes}
                   onExportBookNotes={handleExportBookNotes}
                 />
               )}
@@ -1370,16 +1489,21 @@ export function App() {
                   cloudSync={cloudSync}
                   section={profileSection}
                   requestedAiPanel={aiSettingsPanel}
-                  onSectionChange={(section) => setActiveTab('profile', section)}
+                  onSectionChange={handleProfileSectionChange}
                   books={accessibleBooks}
                   annotations={accessibleAnnotations}
                   dailyStats={dailyStats}
                   ttsSettings={ttsSettings}
                   aiSettings={aiSettings}
                   edgeStatus={audiobook.edgeStatus}
+                  localTtsStatus={audiobook.localTtsStatus}
+                  localTtsProgress={audiobook.localTtsProgress}
                   onUpdateTtsSettings={handleUpdateTtsSettings}
                   onUpdateAiSettings={handleUpdateAiSettings}
                   onPreviewEdgeVoice={audiobook.previewEdgeVoice}
+                  onInstallLocalTts={audiobook.installLocalVoicePack}
+                  onImportLocalVoicePrompt={audiobook.importLocalVoicePrompt}
+                  onPreviewLocalVoice={audiobook.previewLocalVoice}
                   importSupport={importSupport}
                   onImportCloudBook={handleImportCloudBook}
                 />
@@ -1389,9 +1513,9 @@ export function App() {
             {!zlibLoginPageOpen && (
               <div
                 ref={bindBottomChrome}
-                className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 ${showMiniPlayer ? 'sm:pb-4' : ''}`}
+                className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 ${showTabMiniPlayer ? 'sm:pb-4' : ''}`}
               >
-                <MotionPresence key={privateLockRevision}>{showMiniPlayer && audiobook.book && (
+                <MotionPresence key={privateLockRevision}>{showTabMiniPlayer && audiobook.book && (
                   <MiniPlayerBar
                     book={audiobook.book}
                     chapterTitle={audiobook.currentChapter?.title ?? ''}
@@ -1418,11 +1542,11 @@ export function App() {
                   />
                 )}</MotionPresence>
 
-                <div className="flex justify-center sm:hidden px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))]">
+                <div className="relative z-30 flex justify-center sm:hidden px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))]">
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
-                    className={`plip-mobile-navigation pointer-events-auto relative grid w-full max-w-[390px] ${ZLIBRARY_ENABLED ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-0.5 rounded-[26px] p-1 backdrop-blur-2xl backdrop-saturate-150`}
+                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-full max-w-[390px] ${ZLIBRARY_ENABLED ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-0.5 rounded-[26px] p-1 backdrop-blur-2xl backdrop-saturate-150`}
                   >
                     <span aria-hidden="true" className="pointer-events-none absolute inset-1">
                       <span className="plip-tab-highlight" />

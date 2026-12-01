@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import type { EdgeTtsStatus } from '../../types/book';
+import type { EdgeTtsStatus, LocalMtProgress, LocalMtStatus, LocalTtsProgress, LocalTtsStatus } from '../../types/book';
 import { SUPPORTED_EXTENSIONS } from '../parsers/bookFormats';
 
 export function isTauriApp(): boolean {
@@ -137,7 +137,7 @@ export async function saveNativePngDataUrl(
 
 export async function getEdgeTtsStatus(): Promise<EdgeTtsStatus> {
   if (!isTauriApp()) {
-    return { ready: false, message: "请在原生客户端中使用微软神经语音" };
+    return { ready: false, message: "请在原生客户端中使用微软在线语音" };
   }
   return invoke<EdgeTtsStatus>('edge_tts_status');
 }
@@ -147,6 +147,110 @@ export async function synthesizeEdgeAudio(
   voice: string,
   rate: number,
 ): Promise<string> {
-  if (!isTauriApp()) throw new Error(translate("请在原生客户端中使用微软神经语音"));
+  if (!isTauriApp()) throw new Error(translate("请在原生客户端中使用微软在线语音"));
   return invoke<string>('edge_tts_synthesize', { text, voice, rate });
+}
+
+export async function getLocalTtsStatus(): Promise<LocalTtsStatus> {
+  if (!isTauriApp()) {
+    return {
+      supported: false,
+      ready: false,
+      installing: false,
+      runtimeReady: false,
+      modelReady: false,
+      customPromptReady: false,
+      message: "仅 macOS 桌面客户端支持本机 ZipVoice 离线语音",
+    };
+  }
+  return invoke<LocalTtsStatus>('local_tts_status');
+}
+
+export async function installLocalTts(): Promise<LocalTtsStatus> {
+  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持本机 ZipVoice 离线语音"));
+  return invoke<LocalTtsStatus>('local_tts_install');
+}
+
+export function subscribeLocalTtsProgress(
+  onProgress: (progress: LocalTtsProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriApp()) return Promise.resolve(() => {});
+  return listen<LocalTtsProgress>('local-tts-download-progress', (event) => onProgress(event.payload));
+}
+
+export async function pickAndImportLocalVoicePrompt(voiceId?: string): Promise<string | null> {
+  if (!isTauriApp()) return null;
+  const selected = await open({
+    title: translate("选择参考人声音频"),
+    multiple: false,
+    filters: [{ name: translate("音频文件"), extensions: ['wav', 'm4a', 'mp3', 'aac', 'flac', 'aiff'] }],
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return invoke<string>('local_tts_import_prompt', {
+    sourcePath: selected,
+    voiceId: voiceId ?? null,
+  });
+}
+
+export async function saveRecordedLocalVoicePrompt(
+  voiceId: string,
+  wavBase64: string,
+): Promise<string> {
+  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持本机 ZipVoice 离线语音"));
+  return invoke<string>('local_tts_save_recorded_prompt', { voiceId, wavBase64 });
+}
+
+export async function deleteLocalVoicePrompt(voiceId: string): Promise<void> {
+  if (!isTauriApp()) return;
+  await invoke('local_tts_delete_prompt', { voiceId });
+}
+
+export async function synthesizeLocalAudio(
+  text: string,
+  voice: string,
+  rate: number,
+  customPromptText?: string,
+): Promise<string> {
+  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持本机 ZipVoice 离线语音"));
+  return invoke<string>('local_tts_synthesize', {
+    text,
+    voice,
+    rate,
+    customPromptText: customPromptText?.trim() || null,
+  });
+}
+
+export async function getLocalMtStatus(): Promise<LocalMtStatus> {
+  if (!isTauriApp()) {
+    return {
+      supported: false,
+      ready: false,
+      installing: false,
+      runtimeReady: false,
+      modelReady: false,
+      modelName: 'Hy-MT3-1.8B',
+      message: '仅 macOS 桌面客户端支持混元本地翻译模型',
+    };
+  }
+  return invoke<LocalMtStatus>('local_mt_status');
+}
+
+export async function installLocalMt(): Promise<LocalMtStatus> {
+  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持混元本地翻译模型"));
+  return invoke<LocalMtStatus>('local_mt_install');
+}
+
+export function subscribeLocalMtProgress(
+  onProgress: (progress: LocalMtProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriApp()) return Promise.resolve(() => {});
+  return listen<LocalMtProgress>('local-mt-download-progress', (event) => onProgress(event.payload));
+}
+
+export async function translateWithLocalMt(
+  texts: string[],
+  targetLanguage: string,
+): Promise<string[]> {
+  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持混元本地翻译模型"));
+  return invoke<string[]>('local_mt_translate', { texts, targetLanguage });
 }

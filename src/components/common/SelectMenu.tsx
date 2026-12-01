@@ -191,7 +191,7 @@ export function SelectMenu<Value extends string>({
           role="listbox"
           aria-label={label}
           style={position}
-          className={`fixed z-[65] overflow-y-auto overscroll-contain rounded-xl bg-[var(--plip-surface)] text-xs text-[var(--plip-ink)] shadow-[var(--plip-shadow-lg)] ${comfortable ? 'grid gap-1 p-1.5' : 'p-1'}`}
+          className={`fixed z-[75] overflow-y-auto overscroll-contain rounded-xl bg-[var(--plip-surface)] text-xs text-[var(--plip-ink)] shadow-[var(--plip-shadow-lg)] ${comfortable ? 'grid gap-1 p-1.5' : 'p-1'}`}
         >
           {options.map((option, index) => (
             <li

@@ -78,8 +78,16 @@ export async function requestWebGoogleAccess(scope: string) {
   });
 }
 
+let lastDriveSession: { provider: 'drive'; token: string; account: string } | null = null;
+
+export function takeWebGoogleDriveSession() {
+  const session = lastDriveSession;
+  lastDriveSession = null;
+  return session;
+}
+
 export async function signInWebGoogle() {
-  const token = await requestWebGoogleAccess('openid profile');
+  const token = await requestWebGoogleAccess('openid profile https://www.googleapis.com/auth/drive.appdata');
   const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
     headers: { Authorization: 'Bearer ' + token },
     redirect: 'error',
@@ -90,10 +98,12 @@ export async function signInWebGoogle() {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(user.sub));
   const key = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
   localStorage.setItem(STORAGE_KEY, 'daily_stats:google:' + key);
+  lastDriveSession = { provider: 'drive', token, account: user.sub };
   return webGoogleStatus();
 }
 
 export function signOutWebGoogle() {
+  lastDriveSession = null;
   localStorage.removeItem(STORAGE_KEY);
   return webGoogleStatus();
 }

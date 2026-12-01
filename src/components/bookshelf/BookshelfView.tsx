@@ -2,7 +2,7 @@ import { MotionPresence, PopoverPresence } from '../common/MotionPresence';
 import { formatBookAuthor, formatShelfGroup } from '../../lib/i18n/libraryLabels';
 import { useLocale, translate } from '../../lib/i18n';
 import { Drawer, DrawerCloseButton, DrawerHeader } from '../common/Drawer';
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -85,7 +85,7 @@ function revealShelfFilter(button: HTMLButtonElement | null) {
   }
 }
 
-export function BookshelfView({
+export const BookshelfView = memo(function BookshelfView({
   books,
   showPrivateShelf,
   privateAuthPending,
@@ -871,7 +871,7 @@ export function BookshelfView({
                 </div>
               ) : viewMode === 'grid' ? (
                 <div key="grid" ref={resultsMotionRef} className="plip-motion-page plip-shelf-grid pb-10">
-                  {filteredBooks.map((book) => {
+                  {filteredBooks.map((book, idx) => {
                     const selected = selectedIds.has(book.id);
                     const pct = Math.round(book.progress.percent);
                     const isFinished = book.finished || pct >= 99;
@@ -897,7 +897,7 @@ export function BookshelfView({
                             else onOpenBook(book);
                           }
                         }}
-                        className="group relative flex flex-col"
+                        className={`group relative flex flex-col ${idx >= 12 ? 'plip-deferred-card' : ''}`}
                         onClick={() => {
                           if (manageMode) toggleSelect(book.id);
                           else onOpenBook(book);
@@ -922,7 +922,7 @@ export function BookshelfView({
                           )}
 
                           {!manageMode && isFinished && (
-                            <div className="absolute bottom-1.5 left-1.5 @[480px]/shelf:bottom-2 @[480px]/shelf:left-2 z-[3] inline-flex items-center gap-0.5 rounded-md bg-emerald-600/85 px-1 py-0.5 text-[8.5px] @[480px]/shelf:px-1.5 @[480px]/shelf:text-[9.5px] font-semibold text-white backdrop-blur-xs">
+                            <div className="absolute bottom-1.5 left-1.5 @[480px]/shelf:bottom-2 @[480px]/shelf:left-2 z-[3] inline-flex items-center gap-0.5 rounded-md bg-emerald-600/92 px-1 py-0.5 text-[8.5px] @[480px]/shelf:px-1.5 @[480px]/shelf:text-[9.5px] font-semibold text-white">
                               <Check className="h-2.5 w-2.5" />
                               <span>{translate("已读完")}</span>
                             </div>
@@ -953,7 +953,7 @@ export function BookshelfView({
                               title={translate("更多操作")}
                               className="group/book-menu absolute top-1 right-1 z-[4] grid size-7 cursor-pointer place-items-center rounded-full text-white opacity-90 transition sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 pointer-coarse:-top-1 pointer-coarse:-right-1 pointer-coarse:size-11"
                             >
-                              <span className="grid size-4.5 @[480px]/shelf:size-5 place-items-center rounded-full bg-black/42 backdrop-blur-xs transition-colors group-hover/book-menu:bg-black/68" aria-hidden="true">
+                              <span className="grid size-4.5 @[480px]/shelf:size-5 place-items-center rounded-full bg-black/52 transition-colors group-hover/book-menu:bg-black/72" aria-hidden="true">
                                 <MoreHorizontal className="size-2.5 @[480px]/shelf:size-3" />
                               </span>
                             </button>
@@ -1504,4 +1504,4 @@ export function BookshelfView({
       )}</MotionPresence>
     </div>
   );
-}
+});

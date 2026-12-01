@@ -24,7 +24,14 @@ fn client_id() -> Option<&'static str> {
 }
 
 pub(super) fn configured() -> bool {
-    client_id().is_some() && client_secret().is_some()
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        client_id().is_some() && client_secret().is_some()
+    }
 }
 
 fn client_secret() -> Option<&'static str> {
@@ -187,7 +194,41 @@ pub(crate) async fn authorize(
         .map_err(|_| FAILED)
 }
 
+#[cfg(target_os = "macos")]
+async fn sign_in_macos_native() -> Result<String, &'static str> {
+    use std::ffi::{c_char, c_void, CStr};
+    use tauri::async_runtime::{channel, Sender};
+
+    extern "C" {
+        fn plip_mac_google_sign_in(
+            context: *mut c_void,
+            callback: extern "C" fn(*mut c_void, i32, *const c_char),
+        );
+    }
+
+    extern "C" fn complete(context: *mut c_void, status: i32, message: *const c_char) {
+        let sender = unsafe { Box::from_raw(context.cast::<Sender<Result<String, String>>>()) };
+        let value = unsafe { CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned();
+        let _ = sender.try_send(if status == 0 { Ok(value) } else { Err(value) });
+    }
+
+    let (sender, mut receiver) = channel::<Result<String, String>>(1);
+    unsafe { plip_mac_google_sign_in(Box::into_raw(Box::new(sender)).cast(), complete) };
+    match receiver.recv().await.ok_or(FAILED)? {
+        Ok(subject) if !subject.is_empty() && subject.len() <= 255 => Ok(subject),
+        Err(reason) if reason == "cancelled" => Err("cancelled"),
+        _ => Err(FAILED),
+    }
+}
+
 pub(super) async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
+    #[cfg(target_os = "macos")]
+    if client_secret().is_none() {
+        return sign_in_macos_native().await;
+    }
+
     let token = authorize(
         app,
         client_id().ok_or(FAILED)?,

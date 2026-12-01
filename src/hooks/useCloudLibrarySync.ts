@@ -81,5 +81,10 @@ export function useCloudLibrarySync(googleReady: boolean, onLibraryChanged: () =
     setError('');
   }
 
-  return { web, supported, available, connected, pending, lastSync, error, connect, sync, disconnect };
+  function attachSession(authorization: CloudSession) {
+    remember(authorization);
+    setError('');
+  }
+
+  return { web, supported, available, connected, pending, lastSync, error, connect, sync, disconnect, attachSession };
 }

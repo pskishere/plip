@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { translate } from '../../lib/i18n';
 import {
   Clock,
@@ -40,7 +41,7 @@ interface MiniPlayerBarProps {
   onStop: () => void;
 }
 
-export function MiniPlayerBar({
+export const MiniPlayerBar = memo(function MiniPlayerBar({
   book,
   chapterTitle,
   currentSentence,
@@ -81,7 +82,7 @@ export function MiniPlayerBar({
           : ''
       }`}
     >
-      <div data-motion-state={closing ? 'closing' : 'open'} className="plip-motion-popover pointer-events-auto relative w-full max-w-[760px] overflow-hidden rounded-3xl bg-[var(--plip-surface)]/86 shadow-[0_14px_38px_rgba(15,23,42,0.13),0_2px_8px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-150">
+      <div data-motion-state={closing ? 'closing' : 'open'} className="plip-motion-popover pointer-events-auto relative w-full max-w-[760px] overflow-hidden rounded-2xl bg-[var(--plip-surface)]/88 shadow-[0_14px_38px_rgba(15,23,42,0.13),0_2px_8px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.45)] backdrop-blur-xl backdrop-saturate-150">
         <div className="flex items-center justify-between gap-1.5 px-3 py-2 sm:gap-3.5 sm:px-4 sm:py-2.5">
           <button
             onClick={onExpand}
@@ -206,4 +207,4 @@ export function MiniPlayerBar({
       </div>
     </div>
   );
-}
+});

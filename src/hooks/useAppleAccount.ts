@@ -7,7 +7,8 @@ import { signInWebApple, signOutWebApple, webAppleStatus } from '../lib/appleWeb
 interface AppleAccountStatus {
   supported: boolean;
   googleSupported: boolean;
-  provider: 'apple' | 'google' | null;
+  dropboxSupported: boolean;
+  provider: 'apple' | 'google' | 'dropbox' | null;
   readingStatsKey: string | null;
   icloudSupported: boolean;
   icloudEnabled: boolean;
@@ -15,9 +16,9 @@ interface AppleAccountStatus {
   libraryChanged?: boolean;
 }
 
-type AccountAction = 'signIn' | 'signInGoogle' | 'signOut' | 'enableICloud' | 'disableICloud' | 'syncICloud';
+type AccountAction = 'signIn' | 'signInGoogle' | 'signInDropbox' | 'signOut' | 'enableICloud' | 'disableICloud' | 'syncICloud';
 const guest: AppleAccountStatus = {
-  supported: false, googleSupported: false, provider: null,
+  supported: false, googleSupported: false, dropboxSupported: false, provider: null,
   readingStatsKey: null, icloudSupported: false, icloudEnabled: false,
 };
 const readAccount = (action: 'status' | 'verify' | AccountAction) =>
@@ -29,6 +30,7 @@ function webAccountStatus(): AppleAccountStatus {
   return {
     ...google,
     supported: apple.supported,
+    dropboxSupported: false,
     provider: apple.readingStatsKey ? 'apple' : google.provider,
     readingStatsKey: apple.readingStatsKey ?? google.readingStatsKey,
   };

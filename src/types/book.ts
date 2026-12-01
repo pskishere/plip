@@ -250,16 +250,34 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
 };
 
 export type AmbientSoundType = 'none' | 'rain' | 'fireplace' | 'breeze' | 'night' | 'cafe';
+export type TtsEngine = 'edge' | 'local_zipvoice';
+
+export interface CustomLocalVoice {
+  id: string;
+  name: string;
+  promptText: string;
+  fileName: string;
+  createdAt: number;
+}
 
 export interface TtsSettings {
+  engine: TtsEngine;
   edgeVoice: string;
+  localVoice: string;
+  localPromptText: string;
+  localPromptName: string;
+  customLocalVoices?: CustomLocalVoice[];
   rate: number;
   ambientType: AmbientSoundType;
   ambientVolume: number;
 }
 
 export const DEFAULT_TTS_SETTINGS: TtsSettings = {
+  engine: 'edge',
   edgeVoice: 'en-US-AvaMultilingualNeural',
+  localVoice: 'news-female-2',
+  localPromptText: '',
+  localPromptName: '',
   rate: 1.0,
   ambientType: 'none',
   ambientVolume: 0.22,
@@ -276,6 +294,38 @@ export interface EdgeVoiceProfile {
 
 export interface EdgeTtsStatus {
   ready: boolean;
+  message: string;
+}
+
+export interface LocalTtsStatus {
+  supported: boolean;
+  ready: boolean;
+  installing: boolean;
+  runtimeReady: boolean;
+  modelReady: boolean;
+  customPromptReady: boolean;
+  message: string;
+}
+
+export interface LocalTtsProgress {
+  stage: string;
+  progress: number;
+  message: string;
+}
+
+export interface LocalMtStatus {
+  supported: boolean;
+  ready: boolean;
+  installing: boolean;
+  runtimeReady: boolean;
+  modelReady: boolean;
+  modelName: string;
+  message: string;
+}
+
+export interface LocalMtProgress {
+  stage: string;
+  progress: number;
   message: string;
 }
 

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAppleSignIn } from './apple-sign-in.mjs';
+import { createDropboxSignIn } from './dropbox-sign-in.mjs';
 import { createGoogleSignIn } from './google-sign-in.mjs';
 import { createClaudeLinkedBilling } from './plip-claude-linked-billing.mjs';
 import { form, json, reply } from './plip-oauth.mjs';
@@ -125,7 +126,7 @@ function accountStore(directory, secret) {
   };
 }
 
-export function createPlipControl({ origin, directory, adminPassword, identityKey, apple, google, claude, webOrigins = [], readerDirectory }) {
+export function createPlipControl({ origin, directory, adminPassword, identityKey, apple, google, dropbox, claude, webOrigins = [], readerDirectory }) {
   if (new URL(origin).origin !== origin || !origin.startsWith('https://')
     || !adminPassword || adminPassword.length < 24 || !identityKey || identityKey.length < 32) {
     throw new Error('Configure the public HTTPS origin, admin password, and identity key');
@@ -140,6 +141,9 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     }),
     google: google && createGoogleSignIn({
       ...google, callbackUrl: origin + '/api/google/callback', onSignIn: identities.signIn,
+    }),
+    dropbox: dropbox && createDropboxSignIn({
+      ...dropbox, callbackUrl: origin + '/api/dropbox/callback', onSignIn: identities.signIn,
     }),
   };
 
@@ -157,6 +161,7 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
     <div class="grid"><section><h2>账号登录</h2><dl>
     <dt>Apple</dt><dd>${oauth.apple ? '已配置' : '待配置'} · ${counts.apple ?? 0} 个账号</dd>
     <dt>Google</dt><dd>${oauth.google ? '已配置' : '待配置'} · ${counts.google ?? 0} 个账号</dd>
+    <dt>Dropbox</dt><dd>${oauth.dropbox ? '已配置' : '待配置'} · ${counts.dropbox ?? 0} 个账号</dd>
     </dl></section><section><h2>当前发布</h2><dl>
     <dt>版本</dt><dd>${htmlEscape(latest?.version ?? '尚未发布')}</dd>
     <dt>桌面更新包</dt><dd>${Object.keys(latest?.platforms ?? {}).length} 个</dd>
@@ -215,10 +220,10 @@ export function createPlipControl({ origin, directory, adminPassword, identityKe
       return update ? json(res, 200, update) : reply(res, 204, '');
     }
     if (req.method === 'GET' && route === '/api/auth/providers') {
-      return json(res, 200, { apple: Boolean(oauth.apple), google: Boolean(oauth.google) });
+      return json(res, 200, { apple: Boolean(oauth.apple), google: Boolean(oauth.google), dropbox: Boolean(oauth.dropbox) });
     }
     if (route.startsWith('/api/claude-linked/')) return claudeLinked.handle(req, res);
-    const provider = /^\/api\/(apple|google)\/(start|status|callback)$/.exec(route)?.[1];
+    const provider = /^\/api\/(apple|google|dropbox)\/(start|status|callback)$/.exec(route)?.[1];
     if (provider && !route.endsWith('/callback') && req.headers.origin && webOrigins.includes(req.headers.origin)) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
       res.setHeader('Vary', 'Origin');
@@ -273,6 +278,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       privateKey: readFileSync(env.APPLE_PRIVATE_KEY_FILE) } : undefined;
   const google = env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
     ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : undefined;
+  const dropbox = env.DROPBOX_CLIENT_ID
+    ? { clientId: env.DROPBOX_CLIENT_ID, clientSecret: env.DROPBOX_CLIENT_SECRET || undefined } : undefined;
   const claudeProfiles = env.PLIP_CLAUDE_PROFILES_FILE;
   const claude = claudeProfiles && isAbsolute(claudeProfiles) ? {
     storageKey: env.PLIP_CLAUDE_STORAGE_KEY,
@@ -286,7 +293,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } : undefined;
   const handler = createPlipControl({
     origin: env.PLIP_ORIGIN, directory: env.STATE_DIRECTORY, adminPassword: env.PLIP_ADMIN_PASSWORD,
-    identityKey: env.PLIP_IDENTITY_KEY, apple, google, claude,
+    identityKey: env.PLIP_IDENTITY_KEY, apple, google, dropbox, claude,
     webOrigins: (env.PLIP_WEB_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean),
     readerDirectory: env.PLIP_READER_DIR || '/var/www/plip-reader/current',
   });

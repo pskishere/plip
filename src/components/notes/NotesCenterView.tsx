@@ -1,6 +1,6 @@
 import { MotionPresence } from '../common/MotionPresence';
 import { formatDate, localizeLabel, translate } from '../../lib/i18n';
-import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { memo, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import {
   BookOpen,
   Download,
@@ -47,7 +47,7 @@ function formatShortDate(ts: number): string {
   return formatDate(d);
 }
 
-export function NotesCenterView({
+export const NotesCenterView = memo(function NotesCenterView({
   books,
   annotations,
   filters,
@@ -243,21 +243,21 @@ export function NotesCenterView({
           </div>
         </div>
 
-        {/* Row 3: Sleek Horizontal Book Filter Pills */}
+        {/* Row 3: Sleek Horizontal Book Filter Chips */}
         {booksWithNotes.length > 0 && (
-          <div className="plip-no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="plip-no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto py-0.5">
             <button
               type="button"
               aria-pressed={selectedBookId === 'all'}
               onClick={() => patchFilters({ bookId: 'all' })}
-              className={`plip-press-control inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+              className={`plip-press-control inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                 selectedBookId === 'all'
-                  ? 'bg-[var(--plip-ink)] text-[var(--plip-surface)] font-semibold'
-                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                  ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
+                  : 'bg-[var(--plip-surface-muted)]/65 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]'
               }`}
             >
               <span>{translate("全部书籍")}</span>
-              <span className="tabular-nums opacity-70">{annotations.length}</span>
+              <span className="text-[11px] tabular-nums opacity-70">{annotations.length}</span>
             </button>
 
             {booksWithNotes.map((book) => {
@@ -268,19 +268,19 @@ export function NotesCenterView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => patchFilters({ bookId: book.id })}
-                  className={`plip-press-control inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full pl-1.5 pr-2.5 text-[11.5px] font-medium whitespace-nowrap transition cursor-pointer ${
+                  className={`plip-press-control inline-flex h-8 max-w-[220px] shrink-0 items-center gap-2 rounded-xl pl-1.5 pr-2.5 text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                     active
-                      ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] ring-1 ring-[var(--plip-accent)]/35 font-semibold'
-                      : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                      ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
+                      : 'bg-[var(--plip-surface-muted)]/65 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]'
                   }`}
                 >
                   <BookCover
                     book={book}
                     size="sm"
-                    className="!h-5 !w-3.5 shrink-0 !rounded-[2px_3px_3px_2px]"
+                    className="!h-5 !w-3.5 shrink-0 !rounded-[3px]"
                   />
-                  <span className="truncate">{book.title}</span>
-                  <span className="tabular-nums text-[10.5px] opacity-70">
+                  <span className="min-w-0 truncate">{book.title}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums opacity-70">
                     {bookNoteCounts.get(book.id)}
                   </span>
                 </button>
@@ -319,14 +319,14 @@ export function NotesCenterView({
           </div>
         ) : (
           <div ref={resultsMotionRef} className="grid grid-cols-1 gap-3 @[760px]/page:grid-cols-2 @[1180px]/page:grid-cols-3">
-            {filtered.map((note) => {
+            {filtered.map((note, idx) => {
               const book = bookMap.get(note.bookId);
               const accentHex =
                 HIGHLIGHT_COLORS.find((item) => item.id === note.color)?.hex ?? 'var(--plip-accent)';
               return (
                 <article
                   key={note.id}
-                  className="group flex min-w-0 flex-col rounded-2xl bg-[var(--plip-surface)] p-4 transition hover:bg-[var(--plip-surface-hover)] hover:shadow-[var(--plip-shadow)]"
+                  className={`group flex min-w-0 flex-col rounded-2xl bg-[var(--plip-surface)] p-4 transition hover:bg-[var(--plip-surface-muted)]/45 hover:shadow-[var(--plip-shadow)] ${idx >= 8 ? 'plip-deferred-note' : ''}`}
                 >
                   {/* Card Top: Book Cover + Title + Chapter + Date */}
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -442,4 +442,4 @@ export function NotesCenterView({
       )}</MotionPresence>
     </section>
   );
-}
+});

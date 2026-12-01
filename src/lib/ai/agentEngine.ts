@@ -511,7 +511,7 @@ function buildLangChainTools(
     },
     {
       name: 'control_audiobook',
-      description: translate("控制 AI 神经语音听书：播放指定书籍与章节、暂停/继续、切微软主播、调倍速、设睡前定时。"),
+      description: translate("控制 AI 语音听书：播放指定书籍与章节、暂停/继续、切微软主播、调倍速、设睡前定时。"),
       schema: z.object({
         action: z.enum(['play', 'toggle_pause', 'configure']),
         book_id: z.string().optional(),

@@ -1,15 +1,26 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import type { BookMeta } from '../../types/book';
+import type { Annotation, BookMeta, ChapterData } from '../../types/book';
 import { translate } from '../../lib/i18n';
 import { isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
 import { openPdfDocument } from '../../lib/parsers/pdfDocument';
 import { getOriginalPdf, saveOriginalPdf } from '../../lib/storage/db';
+import type { SelectionExtraction } from '../../lib/text/annotatedText';
 import { LoaderCircle } from '../icons/IconfontIcons';
+import { pdfPositionForPage } from './pdfPageLocations';
 import { createPdfPageRenderer } from './pdfPageRenderer';
+
+export interface PdfOriginalSelection extends SelectionExtraction {
+  chapterIndex: number;
+}
 
 interface PdfOriginalViewProps {
   book: BookMeta;
+  allChapters: ChapterData[];
+  annotations: Annotation[];
+  chapterTitle?: string;
+  showHud: boolean;
+  inTauri: boolean;
   initialSource?: { blob: Blob | undefined } | { error: true };
   getInitialPage: (pageCount: number) => number;
   requestedPage: ((pageCount: number) => number) | null;
@@ -17,10 +28,118 @@ interface PdfOriginalViewProps {
   onTurnPage: (step: number) => void;
   onToggleHud: () => void;
   onClearPage: () => void;
+  onSelectQuote: (selection: PdfOriginalSelection | null) => void;
+  onClickAnnotation: (annotation: Annotation, rect: DOMRect) => void;
+}
+
+function PdfRunningClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <span className="tabular-nums shrink-0">
+      {String(now.getHours()).padStart(2, '0')}:{String(now.getMinutes()).padStart(2, '0')}
+    </span>
+  );
+}
+
+function normalizeForMatch(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function findQuoteLocationInChapters(
+  allChapters: readonly ChapterData[],
+  pageCount: number,
+  page: number,
+  rawQuote: string,
+): { chapterIndex: number; blockIndex: number; startOffset: number; endOffset: number; fullBlockText: string } {
+  const fallbackPos = pdfPositionForPage(allChapters, pageCount, page) ?? { chapterIndex: 0, blockIndex: 0 };
+  const needle = normalizeForMatch(rawQuote);
+  if (!needle) {
+    const fallbackChapter = allChapters[fallbackPos.chapterIndex];
+    const fallbackBlock = fallbackChapter?.blocks[fallbackPos.blockIndex];
+    const fullText = fallbackBlock && 'text' in fallbackBlock ? fallbackBlock.text : rawQuote;
+    return {
+      chapterIndex: fallbackPos.chapterIndex,
+      blockIndex: fallbackPos.blockIndex,
+      startOffset: 0,
+      endOffset: Math.min(fullText.length, rawQuote.length),
+      fullBlockText: fullText,
+    };
+  }
+
+  const candidateChapters = [
+    fallbackPos.chapterIndex,
+    fallbackPos.chapterIndex - 1,
+    fallbackPos.chapterIndex + 1,
+  ].filter((idx) => idx >= 0 && idx < allChapters.length);
+
+  const probe = needle.slice(0, Math.min(needle.length, 40));
+  for (const chIdx of candidateChapters) {
+    const chapter = allChapters[chIdx];
+    const startIdx = chIdx === fallbackPos.chapterIndex ? fallbackPos.blockIndex : 0;
+    const order: number[] = [];
+    for (let i = startIdx; i < chapter.blocks.length; i++) order.push(i);
+    for (let i = startIdx - 1; i >= 0; i--) order.push(i);
+
+    for (const bIdx of order) {
+      const block = chapter.blocks[bIdx];
+      if (!('text' in block) || !block.text) continue;
+      const lower = block.text.toLowerCase();
+      let pos = lower.indexOf(needle);
+      let matchLen = rawQuote.length;
+      if (pos < 0) {
+        pos = lower.indexOf(probe);
+        if (pos < 0) {
+          const compactNeedle = probe.replace(/\s+/g, '');
+          if (compactNeedle.length >= 6) {
+            const compactBlock = lower.replace(/\s+/g, '');
+            const compactPos = compactBlock.indexOf(compactNeedle);
+            if (compactPos >= 0) {
+              // Map compact index back to original string index.
+              let seen = 0;
+              let origStart = 0;
+              for (let k = 0; k < block.text.length; k++) {
+                if (!/\s/.test(block.text[k])) {
+                  if (seen === compactPos) { origStart = k; break; }
+                  seen++;
+                }
+              }
+              pos = origStart;
+            }
+          }
+        }
+      }
+      if (pos >= 0) {
+        return {
+          chapterIndex: chIdx,
+          blockIndex: bIdx,
+          startOffset: pos,
+          endOffset: Math.min(block.text.length, pos + Math.max(1, matchLen)),
+          fullBlockText: block.text,
+        };
+      }
+    }
+  }
+
+  const fallbackChapter = allChapters[fallbackPos.chapterIndex];
+  const fallbackBlock = fallbackChapter?.blocks[fallbackPos.blockIndex];
+  const fullText = fallbackBlock && 'text' in fallbackBlock ? fallbackBlock.text : rawQuote;
+  return {
+    chapterIndex: fallbackPos.chapterIndex,
+    blockIndex: fallbackPos.blockIndex,
+    startOffset: 0,
+    endOffset: Math.min(fullText.length, rawQuote.length),
+    fullBlockText: fullText,
+  };
 }
 
 export default function PdfOriginalView({
-  book, initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
+  book, allChapters, annotations, chapterTitle, showHud, inTauri,
+  initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
+  onSelectQuote, onClickAnnotation,
 }: PdfOriginalViewProps) {
   const initialPage = useRef(getInitialPage);
   const sourceAtOpen = useRef(initialSource);
@@ -39,6 +158,7 @@ export default function PdfOriginalView({
   const surface = useRef<HTMLDivElement>(null);
   const touchStart = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const swiped = useRef(false);
+  const suppressNextClickRef = useRef(false);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const onDisplayPage = useEffectEvent(onPageChange);
   const resolveOpeningPage = useEffectEvent((pageCount: number) =>
@@ -110,6 +230,53 @@ export default function PdfOriginalView({
 
   useLayoutEffect(() => () => renderer?.dispose(), [renderer]);
 
+  const applyPageAnnotationHighlights = useCallback((textLayerEl: HTMLDivElement | null, currentPageNum: number) => {
+    if (!textLayerEl || !pdf) return;
+    const spans = Array.from(textLayerEl.querySelectorAll<HTMLSpanElement>('span'));
+    for (const span of spans) {
+      if (span.hasAttribute('data-pdf-anno-id')) {
+        span.removeAttribute('data-pdf-anno-id');
+        span.removeAttribute('data-pdf-anno-color');
+      }
+    }
+    if (annotations.length === 0 || spans.length === 0) return;
+    const pagePos = pdfPositionForPage(allChapters, pdf.numPages, currentPageNum);
+    const nearbyAnnos = pagePos
+      ? annotations.filter((a) => Math.abs(a.chapterIndex - pagePos.chapterIndex) <= 1)
+      : annotations;
+    if (nearbyAnnos.length === 0) return;
+
+    // Concatenate span texts with index mapping so multi-span quotes highlight cleanly.
+    const joinedParts: Array<{ span: HTMLSpanElement; start: number; end: number }> = [];
+    let cursor = 0;
+    let joined = '';
+    for (const span of spans) {
+      const text = span.textContent ?? '';
+      if (!text) continue;
+      const start = cursor;
+      joined += text;
+      cursor += text.length;
+      joinedParts.push({ span, start, end: cursor });
+      joined += ' ';
+      cursor += 1;
+    }
+    const lowerJoined = joined.toLowerCase();
+
+    for (const anno of nearbyAnnos) {
+      const q = normalizeForMatch(anno.quote);
+      if (q.length < 2) continue;
+      const matchIdx = lowerJoined.indexOf(q.slice(0, Math.min(q.length, 80)));
+      if (matchIdx < 0) continue;
+      const matchEnd = matchIdx + Math.min(q.length, lowerJoined.length - matchIdx);
+      for (const part of joinedParts) {
+        if (part.end > matchIdx && part.start < matchEnd) {
+          part.span.dataset.pdfAnnoId = anno.id;
+          part.span.dataset.pdfAnnoColor = anno.color;
+        }
+      }
+    }
+  }, [allChapters, annotations, pdf]);
+
   useLayoutEffect(() => {
     const target = surface.current;
     if (!pdf || !renderer || !target) return;
@@ -121,11 +288,12 @@ export default function PdfOriginalView({
     const present = () => {
       if (!active) return;
       const previous = displayedPageRef.current;
-      if (target.firstChild !== entry.canvas) target.replaceChildren(entry.canvas);
+      if (target.firstChild !== entry.element) target.replaceChildren(entry.element);
+      applyPageAnnotationHighlights(entry.textLayer, page);
       if (previous !== null && previous !== page) {
         if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          entry.canvas.getAnimations().forEach(animation => animation.cancel());
-          entry.canvas.animate(
+          entry.element.getAnimations().forEach(animation => animation.cancel());
+          entry.element.animate(
             [{ transform: `translateX(${page > previous ? 14 : -14}px)`, opacity: 0.88 }, { transform: 'translateX(0)', opacity: 1 }],
             { duration: 160, easing: 'cubic-bezier(0.22, 0.65, 0.3, 1)' },
           );
@@ -156,7 +324,70 @@ export default function PdfOriginalView({
       active = false;
       cancelAnimationFrame(warmFrame);
     };
-  }, [page, pdf, renderer]);
+  }, [applyPageAnnotationHighlights, page, pdf, renderer]);
+
+  // Re-apply highlights when annotations change without re-rendering the canvas.
+  useEffect(() => {
+    if (!displayedPage) return;
+    const textLayerEl = surface.current?.querySelector<HTMLDivElement>('.plip-pdf-text-layer') ?? null;
+    applyPageAnnotationHighlights(textLayerEl, displayedPage);
+  }, [annotations, applyPageAnnotationHighlights, displayedPage]);
+
+  const extractPdfSelection = useCallback(() => {
+    const host = surface.current;
+    if (!host || !pdf || displayedPage === null) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      onSelectQuote(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!host.contains(range.commonAncestorContainer)) return;
+    const rawQuote = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!rawQuote) {
+      onSelectQuote(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+
+    const loc = findQuoteLocationInChapters(allChapters, pdf.numPages, displayedPage, rawQuote);
+    suppressNextClickRef.current = true;
+    onSelectQuote({
+      chapterIndex: loc.chapterIndex,
+      blockIndex: loc.blockIndex,
+      startOffset: loc.startOffset,
+      endOffset: loc.endOffset,
+      quote: rawQuote,
+      fullBlockText: loc.fullBlockText,
+      rect,
+      spansBlocks: false,
+    });
+  }, [allChapters, displayedPage, onSelectQuote, pdf]);
+
+  useEffect(() => {
+    let timer = 0;
+    const onSelectionChange = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const host = surface.current;
+        if (!host) return;
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          onSelectQuote(null);
+          return;
+        }
+        if (host.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+          extractPdfSelection();
+        }
+      }, 140);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [extractPdfSelection, onSelectQuote]);
 
   const attach = (file: File) => {
     if (book.fileSize > 0 && file.size !== book.fileSize) {
@@ -201,31 +432,63 @@ export default function PdfOriginalView({
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
     swiped.current = Math.hypot(dx, dy) > 12;
-    if (Math.abs(dx) > 44 && Math.abs(dx) > 1.3 * Math.abs(dy)) {
+    const hasSelection = Boolean(window.getSelection()?.toString().trim());
+    if (!hasSelection && Math.abs(dx) > 44 && Math.abs(dx) > 1.3 * Math.abs(dy)) {
       setError('');
       onTurnPage(dx < 0 ? 1 : -1);
     }
   };
 
+  const totalPages = pdf?.numPages ?? 0;
   const visiblePageLabel = displayedPage === null ? undefined
-    : translate("第 {page} / {total} 页", { page: displayedPage, total: pdf?.numPages ?? 0 });
+    : translate("第 {page} / {total} 页", { page: displayedPage, total: totalPages });
+  const overallPercent = displayedPage !== null && totalPages > 0
+    ? ((displayedPage / totalPages) * 100).toFixed(1)
+    : '0.0';
 
   return (
     <section
-      className="plip-safe-x relative flex min-h-0 flex-1 flex-col pt-[max(1rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+      className={`plip-safe-x relative flex min-h-0 flex-1 flex-col pb-2.5 sm:pb-3.5 ${
+        inTauri
+          ? 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)] pointer-fine:pt-9'
+          : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)]'
+      }`}
       aria-label={translate("PDF 原文件")}
     >
+      {/* Subtle Paper Running Header (matches EPUB & PDF ebook mode) */}
+      <div className="mx-auto mb-1.5 flex w-full max-w-5xl shrink-0 items-center justify-between gap-4 px-3 text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:mb-2 sm:px-6">
+        <span className="min-w-0 flex-1 truncate">{chapterTitle || book.title}</span>
+        <span className="hidden max-w-[44%] truncate opacity-75 sm:inline">{book.title}</span>
+      </div>
+
       <div
         ref={viewport}
         className="relative mx-2 flex min-h-0 flex-1 touch-pan-y items-center justify-center sm:mx-6"
         onPointerDown={handleSwipeStart}
         onPointerUp={handleSwipeEnd}
         onPointerCancel={() => { touchStart.current = null; }}
-        onClick={() => {
+        onMouseUp={() => requestAnimationFrame(extractPdfSelection)}
+        onTouchEnd={() => requestAnimationFrame(extractPdfSelection)}
+        onClick={(event) => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            return;
+          }
+          const selText = window.getSelection()?.toString().trim();
+          if (selText) return;
+          const annoEl = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-pdf-anno-id]');
+          if (annoEl?.dataset.pdfAnnoId) {
+            const anno = annotations.find((item) => item.id === annoEl.dataset.pdfAnnoId);
+            if (anno) {
+              event.stopPropagation();
+              onClickAnnotation(anno, annoEl.getBoundingClientRect());
+              return;
+            }
+          }
           if (displayedPage !== null && !swiped.current) onToggleHud();
         }}
       >
-        <div ref={surface} role="img" aria-label={visiblePageLabel} hidden={displayedPage === null} />
+        <div ref={surface} aria-label={visiblePageLabel} hidden={displayedPage === null} />
         {!error && (source === undefined || (source && displayedPage === null)) && (
           <p role="status" className="flex items-center gap-2 text-sm text-[var(--plip-ink-soft)]">
             <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
@@ -250,6 +513,31 @@ export default function PdfOriginalView({
           </div>
         )}
       </div>
+
+      {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Progress %) */}
+      {displayedPage !== null && totalPages > 0 && (
+        <div className="mx-auto mt-1.5 flex w-full max-w-5xl shrink-0 items-center justify-between gap-2 px-3 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:mt-2 sm:px-6">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <PdfRunningClock />
+            <span className="shrink-0 opacity-45">·</span>
+            <span className="shrink-0 tabular-nums">
+              {translate("第 {page}/{total} 页", { page: displayedPage, total: totalPages })}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleHud();
+            }}
+            className="hidden shrink-0 cursor-pointer text-[10.5px] opacity-60 hover:text-[var(--plip-accent)] hover:opacity-100 sm:inline"
+          >
+            {showHud ? translate("隐藏菜单") : translate("点击页面中央呼出菜单")}
+          </button>
+          <span className="shrink-0 font-medium tabular-nums">{overallPercent}%</span>
+        </div>
+      )}
+
       <input ref={input} type="file" accept="application/pdf,.pdf" hidden onChange={(event) => {
         const file = event.target.files?.[0];
         event.target.value = '';

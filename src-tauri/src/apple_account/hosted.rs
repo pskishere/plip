@@ -51,6 +51,7 @@ pub(super) enum Provider {
     #[cfg(not(target_os = "ios"))]
     Apple,
     Google,
+    Dropbox,
 }
 
 impl Provider {
@@ -79,6 +80,13 @@ impl Provider {
                 "/o/oauth2/v2/auth",
                 "googleSignInFailed",
             ),
+            Self::Dropbox => (
+                "api/dropbox/start",
+                "api/dropbox/status",
+                "www.dropbox.com",
+                "/oauth2/authorize",
+                "dropboxSignInFailed",
+            ),
         }
     }
 }
@@ -88,13 +96,24 @@ pub(super) async fn sign_in(
     origin: Url,
     app: &AppHandle,
 ) -> Result<String, &'static str> {
+    let is_dropbox = matches!(provider, Provider::Dropbox);
     let (start, status, host, path, failed) = provider.endpoints();
     let http = http_client().map_err(|_| failed)?;
-    let attempt = http
+    let start_response = http
         .post(origin.join(start).map_err(|_| failed)?)
         .send()
         .await
-        .and_then(|response| response.error_for_status())
+        .map_err(|_| failed)?;
+    if is_dropbox
+        && matches!(
+            start_response.status(),
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        )
+    {
+        return Err("dropboxNotConfigured");
+    }
+    let attempt = start_response
+        .error_for_status()
         .map_err(|_| failed)?
         .json::<Attempt>()
         .await

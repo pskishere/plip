@@ -7,7 +7,11 @@
   },
   "bundle": {
     "createUpdaterArtifacts": false,
+    "iOS": {
+      "bundleVersion": "33"
+    },
     "macOS": {
+      "bundleVersion": "33",
       "entitlements": "Entitlements.mac-app-store.plist"
     }
   }

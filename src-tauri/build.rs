@@ -19,9 +19,11 @@ fn build_apple_bridges() {
             false,
         ),
         "ios" => ("iphoneos", format!("{arch}-apple-ios15.0"), true),
-        "macos" if env::var_os("CARGO_FEATURE_APP_STORE").is_some() => {
-            ("macosx", format!("{arch}-apple-macosx12.0"), true)
-        }
+        "macos" => (
+            "macosx",
+            format!("{arch}-apple-macosx12.0"),
+            env::var_os("CARGO_FEATURE_APP_STORE").is_some(),
+        ),
         _ => return,
     };
 
@@ -32,6 +34,9 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSPrivateShelf.swift");
         sources.push("apple-account/IOSGoogleSignIn.swift");
         sources.push("apple-account/IOSChatGptSignIn.swift");
+    } else if target_os == "macos" {
+        sources.push("apple-account/MacPrivateShelf.swift");
+        sources.push("apple-account/MacGoogleSignIn.swift");
     }
     if include_account {
         sources.extend([
@@ -107,8 +112,14 @@ fn build_apple_bridges() {
         println!("cargo:rustc-link-lib=framework=MediaPlayer");
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rustc-link-lib=framework=SafariServices");
+    } else if target_os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=LocalAuthentication");
+        println!("cargo:rustc-link-lib=framework=AuthenticationServices");
     }
-    if include_account || target_os == "ios" {
+    if target_os == "ios" {
         println!("cargo:rustc-link-lib=framework=AuthenticationServices");
     }
     if include_account {

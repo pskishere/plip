@@ -132,7 +132,7 @@ fn spawn_edge_worker(python_bin: &str, script_path: &Path) -> Result<EdgeWorkerP
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("启动微软神经语音引擎失败: {e}"))?;
+        .map_err(|e| format!("启动微软在线语音引擎失败: {e}"))?;
 
     let stdin = child
         .stdin
@@ -154,7 +154,7 @@ fn spawn_edge_worker(python_bin: &str, script_path: &Path) -> Result<EdgeWorkerP
         let _ = child.kill();
         return Err(init
             .error
-            .unwrap_or_else(|| "微软神经语音初始化失败".to_string()));
+            .unwrap_or_else(|| "微软在线语音初始化失败".to_string()));
     }
 
     Ok(EdgeWorkerProc {
@@ -178,7 +178,7 @@ pub async fn synthesize_native(text: &str, voice: &str, rate: f32) -> Result<Vec
     use edge_tts_rust::{EdgeTtsClient, SpeakOptions};
     use std::time::Duration;
 
-    const FAILED: &str = "微软神经语音播放失败，已暂停";
+    const FAILED: &str = "微软在线语音播放失败，已暂停";
     static CLIENT: OnceLock<Result<EdgeTtsClient, edge_tts_rust::Error>> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
@@ -216,7 +216,7 @@ pub async fn synthesize_native(text: &str, voice: &str, rate: f32) -> Result<Vec
 pub fn edge_tts_status(app: AppHandle) -> EdgeTtsStatus {
     let ready = USE_NATIVE_EDGE || find_python_with_edge_tts(&app).is_some();
     let message = if ready {
-        "微软神经语音"
+        "微软在线语音"
     } else {
         "未检测到 edge-tts 7.3+ 运行环境"
     };
@@ -284,7 +284,7 @@ pub async fn edge_tts_synthesize(
 
             let proc = guard
                 .as_mut()
-                .ok_or_else(|| "微软神经语音未就绪".to_string())?;
+                .ok_or_else(|| "微软在线语音未就绪".to_string())?;
             let payload = serde_json::json!({
                 "id": req_id,
                 "text": clean,
@@ -302,7 +302,7 @@ pub async fn edge_tts_synthesize(
 
             if resp_line.trim().is_empty() {
                 *guard = None;
-                return Err("微软神经语音进程意外关闭，请重试".to_string());
+                return Err("微软在线语音进程意外关闭，请重试".to_string());
             }
 
             let resp: WorkerSynthResp = serde_json::from_str(resp_line.trim())
@@ -310,7 +310,7 @@ pub async fn edge_tts_synthesize(
             if !resp.ok {
                 return Err(resp
                     .error
-                    .unwrap_or_else(|| "微软神经语音合成失败".to_string()));
+                    .unwrap_or_else(|| "微软在线语音合成失败".to_string()));
             }
         }
 

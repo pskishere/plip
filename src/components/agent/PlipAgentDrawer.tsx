@@ -358,6 +358,7 @@ export function PlipAgentDrawer({
     const previous = lastChatMessageRef.current;
     lastChatMessageRef.current = { conversationId, messageId: newestMessageId };
     if (previous?.conversationId !== conversationId) {
+      setFollowLatest(true);
       setHasUnreadBelow(false);
     } else if (!followLatest && newestMessageId && newestMessageId !== previous.messageId) {
       setHasUnreadBelow(true);
@@ -1258,7 +1259,7 @@ export function PlipAgentDrawer({
               type="button"
               onClick={onClose}
               aria-label={translate("收起 AI 对话框")}
-              title={translate("收起对话框 (Esc)")}
+              title={translate("收起对话框")}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
             >
               <X className="size-3.5" />
@@ -1495,8 +1496,8 @@ export function PlipAgentDrawer({
 
                           {/* Live Execution Progress */}
                           {activeTab.running && (
-                            <div className="flex items-start gap-2.5">
-                              <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]">
+                            <div className={`flex gap-2.5 ${activeTab.liveSteps.length > 0 ? 'items-start' : 'items-center'}`}>
+                              <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] ${activeTab.liveSteps.length > 0 ? 'mt-0.5' : ''}`}>
                                 <Bot className="h-4 w-4" />
                               </span>
                               <div className="min-w-0 flex-1 space-y-2">
@@ -1523,22 +1524,22 @@ export function PlipAgentDrawer({
                           )}
                         </div>
                       )}
-                      {!followLatest && messages.length > 0 && (
-                        <div className="pointer-events-none sticky bottom-2 z-10 flex h-0 items-end justify-center">
-                          <button
-                            type="button"
-                            onMouseDown={(event) => {
-                              if (document.activeElement === composerRef.current) event.preventDefault();
-                            }}
-                            onClick={() => scrollToBottom(true)}
-                            className="pointer-events-auto flex min-h-9 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--plip-ink)] shadow-md hover:text-[var(--plip-accent)] sm:min-h-0"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                            <span>{hasUnreadBelow ? translate("查看新消息") : translate("回到底部")}</span>
-                          </button>
-                        </div>
-                      )}
                     </div>
+                    {!followLatest && messages.length > 0 && (
+                      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+                        <button
+                          type="button"
+                          onMouseDown={(event) => {
+                            if (document.activeElement === composerRef.current) event.preventDefault();
+                          }}
+                          onClick={() => scrollToBottom(true)}
+                          className="pointer-events-auto flex min-h-9 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--plip-ink)] shadow-md hover:text-[var(--plip-accent)] sm:min-h-0"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                          <span>{hasUnreadBelow ? translate("查看新消息") : translate("回到底部")}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* ==================== Power Composer (UniApp-personal .agent-compose) ==================== */}

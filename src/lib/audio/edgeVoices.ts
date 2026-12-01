@@ -13,7 +13,17 @@ const translationVoices: Record<TranslationLanguage, string> = {
 };
 
 export function narrationVoice(voice: string, language?: TranslationLanguage | null): string {
-  return language ? translationVoices[language] : getEdgeVoiceById(voice).id;
+  const selected = getEdgeVoiceById(voice);
+  if (!language) return selected.id;
+  // Multilingual voices natively support every translation language.
+  if (selected.id.includes('Multilingual')) return selected.id;
+  if ((language === 'zh-CN' || language === 'zh-TW') && (selected.lang === 'zh' || selected.id.startsWith('zh-'))) {
+    return selected.id;
+  }
+  if (language === 'en' && (selected.lang === 'en' || selected.id.startsWith('en-'))) {
+    return selected.id;
+  }
+  return translationVoices[language];
 }
 
 /**

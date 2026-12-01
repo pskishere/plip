@@ -1,11 +1,30 @@
 export type PageCorner = 'top' | 'bottom';
+export interface PaperChapterHint {
+  label: string;
+  title: string;
+}
 type Direction = 'next' | 'prev';
-type Side = 'left' | 'right' | 'full';
 
 function layer(className: string) {
   const element = document.createElement('div');
   element.className = className;
   return element;
+}
+
+function createChapterHintFace(hint?: PaperChapterHint) {
+  const face = layer('plip-paper-face');
+  if (hint) {
+    const inner = layer('plip-paper-chapter-hint');
+    const label = document.createElement('div');
+    label.className = 'plip-paper-chapter-hint-label';
+    label.textContent = hint.label;
+    const title = document.createElement('div');
+    title.className = 'plip-paper-chapter-hint-title';
+    title.textContent = hint.title;
+    inner.append(label, title);
+    face.append(inner);
+  }
+  return face;
 }
 
 interface PageImage {
@@ -23,7 +42,7 @@ interface PageFace {
 }
 
 // Keep the browser's text layout and copy pixels only from images intersecting each strip.
-function copyContent(node: Node, page: PageFace, pageLeft: number): Node {
+function copyContent(node: Node, page: PageFace, faceLeft: number): Node {
   if (node instanceof HTMLImageElement) {
     if (page.copyImagesDirectly) {
       const image = node.cloneNode(false) as HTMLImageElement;
@@ -34,7 +53,7 @@ function copyContent(node: Node, page: PageFace, pageLeft: number): Node {
     const rect = node.getBoundingClientRect();
     const slot = document.createElement('span');
     slot.dataset.paperImage = String(page.images.length);
-    page.images.push({ source: node, left: rect.left - pageLeft, width: rect.width, height: rect.height });
+    page.images.push({ source: node, left: rect.left - faceLeft, width: rect.width, height: rect.height });
     slot.className = node.className;
     Object.assign(slot.style, {
       display: 'block', position: 'relative', overflow: 'hidden', width: `${rect.width}px`,
@@ -49,8 +68,16 @@ function copyContent(node: Node, page: PageFace, pageLeft: number): Node {
       if (attr.name.startsWith('data-')) copy.removeAttribute(attr.name);
     }
   }
-  for (const child of node.childNodes) copy.appendChild(copyContent(child, page, pageLeft));
+  for (const child of node.childNodes) copy.appendChild(copyContent(child, page, faceLeft));
   return copy;
+}
+
+function sanitizeClonedNode(node: Element) {
+  node.removeAttribute('id');
+  for (const attr of Array.from(node.attributes)) {
+    if (attr.name.startsWith('data-')) node.removeAttribute(attr.name);
+  }
+  for (const child of node.children) sanitizeClonedNode(child);
 }
 
 // Column fragments are ordered horizontally, even when one paragraph spans pages.
@@ -106,43 +133,124 @@ export function paperContentBounds(viewport: HTMLElement) {
   } : null;
 }
 
-function pageFace(viewport: HTMLElement, side: Side, copyImagesDirectly = false, offset = 0) {
-  const face = layer('plip-paper-face');
-  const bounds = viewport.getBoundingClientRect();
-  const left = bounds.left + (side === 'right' ? bounds.width / 2 : 0) + offset;
-  const right = left + bounds.width / (side === 'full' ? 1 : 2);
-  const page: PageFace = { layout: face, width: right - left, images: [], copyImagesDirectly };
-  const intersects = (rect: DOMRect) => rect.right > left && rect.left < right &&
-    rect.bottom > bounds.top && rect.top < bounds.bottom;
+interface ChromeSnapshot {
+  source: HTMLElement;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
 
+interface LayoutSnapshot {
+  sheetBounds: DOMRect;
+  vpBounds: DOMRect;
+  columnGap: string;
+  track: HTMLElement | null;
+  spread: HTMLElement | null;
+  chrome: ChromeSnapshot[];
+}
+
+function captureLayoutSnapshot(sheet: HTMLElement, viewport: HTMLElement): LayoutSnapshot {
+  const sheetBounds = sheet.getBoundingClientRect();
+  const vpBounds = viewport.getBoundingClientRect();
+  const live = sheet.querySelector<HTMLElement>('[data-paper-live]') ?? sheet;
+  const chrome: ChromeSnapshot[] = [];
+  for (const el of live.querySelectorAll<HTMLElement>('[data-paper-chrome]')) {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) continue;
+    chrome.push({ source: el, left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+  }
   const spread = viewport.querySelector<HTMLElement>('[data-pdf-active-spread]');
+  const track = spread ? null : viewport.querySelector<HTMLElement>('.plip-dual-track');
+  const columnGap = track ? getComputedStyle(track).columnGap : '0px';
+  return { sheetBounds, vpBounds, columnGap, track, spread, chrome };
+}
+
+function appendPaperChrome(face: HTMLElement, snap: LayoutSnapshot, faceLeft: number) {
+  for (const item of snap.chrome) {
+    const copy = item.source.cloneNode(true) as HTMLElement;
+    sanitizeClonedNode(copy);
+    Object.assign(copy.style, {
+      position: 'absolute',
+      left: `${item.left - faceLeft}px`,
+      top: `${item.top - snap.sheetBounds.top}px`,
+      width: `${item.width}px`,
+      height: `${item.height}px`,
+      margin: '0',
+      pointerEvents: 'none',
+    });
+    face.append(copy);
+  }
+}
+
+function pageFaceSlice(
+  sheet: HTMLElement,
+  viewport: HTMLElement,
+  faceLeft: number,
+  faceWidth: number,
+  copyImagesDirectly = false,
+  offset = 0,
+  snapshot?: LayoutSnapshot,
+) {
+  const snap = snapshot ?? captureLayoutSnapshot(sheet, viewport);
+  const { sheetBounds, vpBounds } = snap;
+  const face = layer('plip-paper-face');
+  const page: PageFace = { layout: face, width: faceWidth, images: [], copyImagesDirectly };
+
+  appendPaperChrome(face, snap, faceLeft);
+
+  const clipLeft = Math.max(vpBounds.left, faceLeft);
+  const clipRight = Math.min(vpBounds.right, faceLeft + faceWidth);
+  if (clipRight <= clipLeft) return page;
+
+  const queryLeft = clipLeft + offset;
+  const queryRight = clipRight + offset;
+  const imageOrigin = faceLeft + offset;
+  const intersects = (rect: DOMRect) => rect.right > queryLeft && rect.left < queryRight &&
+    rect.bottom > vpBounds.top && rect.top < vpBounds.bottom;
+
+  const contentLayer = layer('plip-paper-viewport');
+  Object.assign(contentLayer.style, {
+    position: 'absolute',
+    left: `${clipLeft - faceLeft}px`,
+    width: `${clipRight - clipLeft}px`,
+    top: `${vpBounds.top - sheetBounds.top}px`,
+    height: `${vpBounds.height}px`,
+    overflow: 'hidden',
+  });
+
+  const spread = snap.spread;
   if (spread) {
     const grid = layer('plip-pdf-spread');
     grid.style.cssText = spread.style.cssText;
-    Object.assign(grid.style, { visibility: 'visible', left: `${bounds.left - left}px`, width: `${bounds.width}px` });
+    Object.assign(grid.style, { visibility: 'visible', left: `${vpBounds.left - queryLeft}px`, width: `${vpBounds.width}px` });
     for (const figure of spread.children) {
-      grid.append(intersects(figure.getBoundingClientRect()) ? copyContent(figure, page, left) : document.createElement('div'));
+      grid.append(intersects(figure.getBoundingClientRect()) ? copyContent(figure, page, imageOrigin) : document.createElement('div'));
     }
-    face.append(grid);
+    contentLayer.append(grid);
+    face.append(contentLayer);
     return page;
   }
 
-  const track = viewport.querySelector<HTMLElement>('.plip-dual-track');
-  if (!track) return page;
+  const track = snap.track;
+  if (!track) {
+    face.append(contentLayer);
+    return page;
+  }
   const text = track.cloneNode(false) as HTMLElement;
   Object.assign(text.style, {
     position: 'absolute', inset: '0', columnCount: 'auto', columnWidth: 'auto',
     transform: 'none', transition: 'none', willChange: 'auto',
   });
-  const gap = getComputedStyle(track).columnGap;
-  for (const { block, rects, visible } of visibleBlocks(track, left, right)) {
+  const gap = snap.columnGap;
+  for (const { block, rects, visible } of visibleBlocks(track, queryLeft, queryRight)) {
     const rect = rects[0];
     if (!visible.some(intersects)) continue;
-    const copy = copyContent(block, page, left) as HTMLElement;
+    const copy = copyContent(block, page, imageOrigin) as HTMLElement;
     copy.style.margin = '0';
     if (rects.length === 1) {
       Object.assign(copy.style, {
-        position: 'absolute', left: `${rect.left - left}px`, top: `${rect.top - bounds.top}px`,
+        position: 'absolute', left: `${rect.left - queryLeft}px`, top: `${rect.top - vpBounds.top}px`,
         width: `${rect.width}px`,
       });
       text.append(copy);
@@ -150,16 +258,28 @@ function pageFace(viewport: HTMLElement, side: Side, copyImagesDirectly = false,
       // Start the paragraph at its original offset so widows and orphans break at the same lines.
       const columns = layer('plip-paper-columns');
       Object.assign(columns.style, {
-        left: `${rect.left - left}px`, width: `${rect.width}px`, columnGap: gap,
+        left: `${rect.left - queryLeft}px`, width: `${rect.width}px`, columnGap: gap,
       });
       const spacer = layer('');
-      spacer.style.height = `${Math.max(0, rect.top - bounds.top)}px`;
+      spacer.style.height = `${Math.max(0, rect.top - vpBounds.top)}px`;
       columns.append(spacer, copy);
       text.append(columns);
     }
   }
-  face.append(text);
+  contentLayer.append(text);
+  face.append(contentLayer);
   return page;
+}
+
+function fullPageFace(
+  sheet: HTMLElement,
+  viewport: HTMLElement,
+  copyImagesDirectly = false,
+  offset = 0,
+  snapshot?: LayoutSnapshot,
+) {
+  const snap = snapshot ?? captureLayoutSnapshot(sheet, viewport);
+  return pageFaceSlice(sheet, viewport, snap.sheetBounds.left, snap.sheetBounds.width, copyImagesDirectly, offset, snap);
 }
 
 function paintStripImage(slot: HTMLElement, image: PageImage, start: number, end: number) {
@@ -202,26 +322,54 @@ function renderFace(page: PageFace, offset = 0, width = page.width, back = false
   return face;
 }
 
+export interface PaperDragController {
+  move(progress: number, clientY?: number): void;
+  release(complete: boolean, velocity?: number): boolean;
+  progress(): number;
+}
+
 interface Band {
   el: HTMLElement;
   start: number;
   end: number;
   offset: number;
   clipWidth: number;
+  lastTransform: string;
+  lastClip: string;
+  lastLight: string;
+  lastBack: boolean;
 }
 interface Sheet {
   bands: Band[];
   shadow: CanvasRenderingContext2D | null;
+  shadowHasInk: boolean;
+  isDarkPaper: boolean;
   width: number;
   height: number;
-  source: { top: number; bottom: number };
+  top: number;
   maxSweep: number;
   dual: boolean;
   next: boolean;
   corner: PageCorner;
+  cornerStrength: number;
+  spineX: number;
+  currentPhase: number;
+  releaseVelocity: number;
+  preview?: HTMLElement;
+  backAttached: boolean;
+}
+interface SlideSheet {
+  outgoing: HTMLElement;
+  incoming: HTMLElement;
+  dir: Direction;
+  width: number;
+  progress: number;
+  releaseVelocity: number;
 }
 const sheets = new WeakMap<HTMLElement, Sheet>();
+const slideSheets = new WeakMap<HTMLElement, SlideSheet>();
 const fastTurnUntil = new WeakMap<HTMLElement, number>();
+const liveSlideAnimations = new WeakMap<HTMLElement, Animation>();
 
 interface MobileSheet {
   mask: HTMLElement;
@@ -245,10 +393,18 @@ function mobileFace(sheet: MobileSheet, distance: number) {
   return `translate3d(${-distance}px,0,0) rotate(${-sheet.angle}rad)`;
 }
 
-function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Direction, clientY?: number, pageStep?: number) {
-  const { top, width, height } = viewport.getBoundingClientRect();
+function beginMobilePaperTurn(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  clientY?: number,
+  pageStep?: number,
+  chapterHint?: PaperChapterHint,
+) {
+  const { top, width, height } = sheetEl.getBoundingClientRect();
   if (!width || !height) return;
-  const { layout: face } = pageFace(viewport, 'full', true);
+  const { layout: face } = fullPageFace(sheetEl, viewport, true);
   const stage = layer('plip-mobile-paper-turn');
   const mask = layer('plip-mobile-paper-mask');
   const fold = layer('plip-mobile-paper-fold');
@@ -263,7 +419,7 @@ function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Dir
   const sheet: MobileSheet = { mask, face, fold, angle, normalX, normalY, extent, distance: extent };
 
   // Move a straight crease across the corner. The inverse transform keeps the
-  // outgoing text and illustrations stationary without repainting polygon clips.
+  // outgoing header, margins, text, illustrations and footer stationary without repainting polygon clips.
   const crease = mobileCrease(sheet, extent);
   Object.assign(mask.style, {
     left: `${width / 2 - 2 * extent}px`, top: `${height / 2 - halfHeight}px`,
@@ -279,7 +435,10 @@ function beginMobilePaperTurn(host: HTMLElement, viewport: HTMLElement, dir: Dir
   });
   mask.append(face);
   if (pageStep !== undefined) {
-    sheet.preview = pageFace(viewport, 'full', true, dir === 'next' ? pageStep : -pageStep).layout;
+    sheet.preview = fullPageFace(sheetEl, viewport, true, dir === 'next' ? pageStep : -pageStep).layout;
+    stage.append(sheet.preview);
+  } else if (chapterHint) {
+    sheet.preview = createChapterHintFace(chapterHint);
     stage.append(sheet.preview);
   }
   stage.append(mask, fold);
@@ -309,24 +468,41 @@ function finishMobilePaperTurn(stage: HTMLElement, complete = true) {
   void sweep.finished.then(() => stage.remove(), () => stage.remove());
 }
 
+function clearInterruptibleStage(host: HTMLElement): boolean {
+  const current = host.firstElementChild as HTMLElement | null;
+  if (!current) return true;
+  if (current.hasAttribute('data-retiring') || current.dataset.playing === 'true') {
+    host.replaceChildren();
+    return true;
+  }
+  return false;
+}
+
 export function beginMobilePaperDrag(
-  host: HTMLElement, viewport: HTMLElement, dir: Direction, clientY: number, pageStep: number,
-) {
-  if (host.firstElementChild) return;
-  const stage = beginMobilePaperTurn(host, viewport, dir, clientY, pageStep);
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  clientY: number,
+  pageStep?: number,
+  chapterHint?: PaperChapterHint,
+): PaperDragController | undefined {
+  if (!clearInterruptibleStage(host)) return;
+  const stage = beginMobilePaperTurn(host, sheetEl, viewport, dir, clientY, pageStep, chapterHint);
   if (!stage) return;
   const sheet = mobileSheets.get(stage)!;
   let frame = 0;
   let pending = 0;
+  let current = 0;
   const paint = () => {
     frame = 0;
     const { mask, face, fold, extent } = sheet;
     // Keep a little paper visible until release, even on long drags.
-    const progress = Math.min(0.9, Math.max(0, pending));
-    sheet.distance = extent * (1 - 2 * progress);
+    current = Math.min(0.94, Math.max(0, pending));
+    sheet.distance = extent * (1 - 2 * current);
     mask.style.transform = fold.style.transform = mobileCrease(sheet, sheet.distance);
     face.style.transform = mobileFace(sheet, sheet.distance);
-    fold.style.opacity = String(Math.min(progress * 6, 0.78));
+    fold.style.opacity = String(Math.min(current * 6, 0.78));
   };
   return {
     move(progress: number) {
@@ -340,19 +516,404 @@ export function beginMobilePaperDrag(
       if (!complete) finishMobilePaperTurn(stage, false);
       return complete;
     },
+    progress() {
+      return current;
+    },
   };
 }
 
-export function beginPaperTurn(
-  host: HTMLElement, viewport: HTMLElement, dir: Direction, dual: boolean, clientY?: number, mobile = false,
+function beginPaperSlideDrag(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  pageStep?: number,
+  chapterHint?: PaperChapterHint,
+): PaperDragController | undefined {
+  cancelPaperSlide(sheetEl);
+  if (!clearInterruptibleStage(host)) return;
+  const bounds = sheetEl.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const width = bounds.width;
+  const incoming = pageStep !== undefined
+    ? fullPageFace(sheetEl, viewport, true, dir === 'next' ? pageStep : -pageStep).layout
+    : createChapterHintFace(chapterHint);
+  const outgoing = fullPageFace(sheetEl, viewport, true, 0).layout;
+  const stage = layer('plip-paper-slide');
+  stage.dataset.direction = dir;
+  const outSign = dir === 'next' ? -1 : 1;
+  const inSign = dir === 'next' ? 1 : -1;
+  incoming.style.transform = `translate3d(${inSign * width}px,0,0)`;
+  outgoing.style.transform = 'translate3d(0,0,0)';
+  stage.append(incoming, outgoing);
+  const slide: SlideSheet = { outgoing, incoming, dir, width, progress: 0, releaseVelocity: 0 };
+  slideSheets.set(stage, slide);
+  host.replaceChildren(stage);
+
+  let frame = 0;
+  let pending = 0;
+  const paint = () => {
+    frame = 0;
+    const p = Math.min(0.98, Math.max(0, pending));
+    slide.progress = p;
+    outgoing.style.transform = `translate3d(${outSign * p * width}px,0,0)`;
+    incoming.style.transform = `translate3d(${inSign * (1 - p) * width}px,0,0)`;
+  };
+  return {
+    move(progress: number) {
+      pending = progress;
+      if (!frame) frame = requestAnimationFrame(paint);
+    },
+    release(complete: boolean, velocity = 0) {
+      cancelAnimationFrame(frame);
+      if (!stage.isConnected) return false;
+      paint();
+      slide.releaseVelocity = Math.max(0, velocity);
+      if (!complete) {
+        stage.dataset.playing = 'true';
+        const p = slide.progress;
+        const duration = Math.round(95 + p * 145);
+        const timing: KeyframeAnimationOptions = { duration, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' };
+        const a1 = outgoing.animate(
+          [{ transform: `translate3d(${outSign * p * width}px,0,0)` }, { transform: 'translate3d(0,0,0)' }],
+          timing,
+        );
+        const a2 = incoming.animate(
+          [{ transform: `translate3d(${inSign * (1 - p) * width}px,0,0)` }, { transform: `translate3d(${inSign * width}px,0,0)` }],
+          timing,
+        );
+        void Promise.allSettled([a1.finished, a2.finished]).then(() => stage.remove());
+        return false;
+      }
+      return true;
+    },
+    progress() {
+      return slide.progress;
+    },
+  };
+}
+
+function cornerMetrics(top: number, height: number, clientY?: number): { corner: PageCorner; strength: number } {
+  if (clientY === undefined || height <= 0) return { corner: 'bottom', strength: 0.78 };
+  const rel = clampUnit((clientY - top) / height);
+  const corner: PageCorner = rel < 0.5 ? 'top' : 'bottom';
+  // Pulling near the top/bottom corners creates a steeper diagonal curl; pulling near the middle rolls more squarely.
+  const distFromCenter = Math.abs(rel - 0.5) * 2;
+  const strength = 0.24 + 0.76 * Math.pow(distFromCenter, 0.75);
+  return { corner, strength };
+}
+
+function createCurlStage(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  dual: boolean,
+  clientY?: number,
+  pageStep?: number,
+  blankPreviewFallback = false,
+  chapterHint?: PaperChapterHint,
 ) {
+  const snap = captureLayoutSnapshot(sheetEl, viewport);
+  const bounds = snap.sheetBounds;
+  const vpBounds = snap.vpBounds;
+  const height = bounds.height;
+  const next = dir === 'next';
+  const spineX = dual ? vpBounds.left + vpBounds.width / 2 : bounds.left;
+  const leftWidth = dual ? Math.max(0, spineX - bounds.left) : bounds.width;
+  const rightWidth = dual ? Math.max(0, bounds.right - spineX) : bounds.width;
+  const width = dual ? (next ? rightWidth : leftWidth) : bounds.width;
+  if (!width || !height) return null;
+
+  const { corner, strength: cornerStrength } = cornerMetrics(bounds.top, height, clientY);
+  const stage = layer('plip-paper-stage');
+  stage.dataset.direction = dir;
+  stage.dataset.spread = dual ? 'dual' : 'single';
+
+  let preview: HTMLElement | undefined;
+  const signedStep = pageStep !== undefined ? (next ? pageStep : -pageStep) : undefined;
+  if (signedStep !== undefined) {
+    if (dual) {
+      const previewLeft = next ? spineX : bounds.left;
+      preview = pageFaceSlice(sheetEl, viewport, previewLeft, width, true, signedStep, snap).layout;
+      preview.style.left = `${previewLeft - bounds.left}px`;
+      preview.style.width = `${width}px`;
+    } else {
+      preview = fullPageFace(sheetEl, viewport, true, signedStep, snap).layout;
+    }
+    stage.append(preview);
+  } else if (blankPreviewFallback) {
+    preview = createChapterHintFace(chapterHint);
+    if (dual) {
+      const previewLeft = next ? spineX : bounds.left;
+      preview.style.left = `${previewLeft - bounds.left}px`;
+      preview.style.width = `${width}px`;
+    }
+    stage.append(preview);
+  }
+
+  const leaf = layer('plip-paper-leaf');
+  if (dual) {
+    const stationaryLeft = next ? bounds.left : spineX;
+    const stationaryWidth = next ? leftWidth : rightWidth;
+    const stationary = renderFace(pageFaceSlice(sheetEl, viewport, stationaryLeft, stationaryWidth, false, 0, snap));
+    stationary.style.left = `${stationaryLeft - bounds.left}px`;
+    stationary.style.width = `${stationaryWidth}px`;
+    stationary.classList.add('plip-paper-stationary');
+    stage.append(stationary);
+    leaf.style.left = `${next ? leftWidth : 0}px`;
+    leaf.style.width = `${width}px`;
+  }
+
+  const frontLeft = dual ? (next ? spineX : bounds.left) : bounds.left;
+  const front = pageFaceSlice(sheetEl, viewport, frontLeft, width, false, 0, snap);
+  const backPage = dual && signedStep !== undefined
+    ? pageFaceSlice(sheetEl, viewport, next ? spineX - width : spineX, width, false, signedStep, snap)
+    : null;
+
+  // The soft shadow needs only a low-resolution silhouette of the raised paper.
+  const shadowCanvas = document.createElement('canvas');
+  shadowCanvas.className = 'plip-paper-shadow';
+  shadowCanvas.width = Math.max(1, Math.ceil(2 * width / 6));
+  shadowCanvas.height = Math.max(1, Math.ceil(height / 6));
+  shadowCanvas.style.left = next ? '-100%' : '0';
+  const shadow = shadowCanvas.getContext('2d');
+  leaf.append(shadowCanvas);
+
+  const maxSweep = Math.min(width * 0.72, height * 0.82);
+  // 12..16 facets balance silky cylindrical curvature with minimal first-frame DOM cloning & GPU layers.
+  const count = Math.max(12, Math.min(16, Math.ceil(width / 52)));
+  const bands: Band[] = [];
+  for (let i = 0; i < count; i++) {
+    const start = Math.round(i * width / count);
+    const end = i === count - 1 ? width : Math.round((i + 1) * width / count);
+    // Bound the source pixels needed by this facet throughout the diagonal sweep.
+    const sourceStart = Math.max(0, start - 1);
+    const sourceEnd = Math.min(width, Math.ceil(end + maxSweep + 1));
+    const offset = next ? sourceStart : width - sourceEnd;
+    const clipWidth = sourceEnd - sourceStart;
+    const el = layer('plip-paper-band');
+    el.style.width = `${clipWidth}px`;
+    el.append(renderFace(front, offset, clipWidth));
+    if (backPage) {
+      el.append(renderFace(backPage, offset, clipWidth, true));
+    } else if (!dual) {
+      // Real book paper shows a faint reverse ink bleed-through on the back of a single leaf.
+      const bleed = renderFace(front, offset, clipWidth, true);
+      bleed.classList.add('plip-paper-back-bleed');
+      el.append(bleed);
+    }
+    leaf.append(el);
+    bands.push({
+      el, start, end, offset, clipWidth,
+      lastTransform: '', lastClip: '', lastLight: '', lastBack: false,
+    });
+  }
+  stage.append(leaf);
+  const isDarkPaper = document.documentElement.dataset.paper === 'dark' ||
+    Boolean(sheetEl.closest('[data-paper="dark"]'));
+  const sheet: Sheet = {
+    bands,
+    shadow,
+    shadowHasInk: false,
+    isDarkPaper,
+    width,
+    height,
+    top: bounds.top,
+    maxSweep,
+    dual,
+    next,
+    corner,
+    cornerStrength,
+    spineX,
+    currentPhase: 0,
+    releaseVelocity: 0,
+    preview,
+    backAttached: Boolean(backPage) || !dual,
+  };
+  sheets.set(stage, sheet);
+  bendSheet(sheet, 0);
+  host.replaceChildren(stage);
+  return { stage, sheet };
+}
+
+// Exact normalized travel (0..1) of the curling leaf's outer edge for a given bend phase.
+function outerEdgeTravelAtPhase(phase: number): number {
+  const span = 0.24 + 0.52 * Math.sin(Math.PI * phase);
+  const crease = (1 - phase) - phase * span;
+  const radius = span / Math.PI;
+  const shiftAt = (u: number) => {
+    const t = clampUnit((u - crease) / span);
+    const angle = Math.PI * t;
+    return radius * (Math.sin(angle) - angle) - 2 * Math.max(0, u - crease - span);
+  };
+  return clampUnit(-(shiftAt(1) - shiftAt(0)) / 2);
+}
+
+// Invert outerEdgeTravelAtPhase so dragging dx pixels moves the curled outer edge 1:1 under the pointer.
+function phaseForOuterTravel(travel: number): number {
+  const target = clampUnit(travel);
+  if (target <= 0) return 0;
+  if (target >= 1) return 1;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (outerEdgeTravelAtPhase(mid) < target) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) * 0.5;
+}
+
+function beginDesktopCurlDrag(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  dual: boolean,
+  clientY: number,
+  pageStep?: number,
+  chapterHint?: PaperChapterHint,
+): PaperDragController | undefined {
+  cancelPaperSlide(sheetEl);
+  if (!clearInterruptibleStage(host)) return;
+  const created = createCurlStage(host, sheetEl, viewport, dir, dual, clientY, pageStep, true, chapterHint);
+  if (!created) return;
+  const { stage, sheet } = created;
+  let frame = 0;
+  let pending = 0;
+  let currentVisual = 0;
+  let pendingY: number | undefined = clientY;
+  // Continuous signed vertical bias (-1 = top corner, 0 = flat center, +1 = bottom corner) for smooth cursor tracking.
+  let cornerBias = (sheet.corner === 'bottom' ? 1 : -1) * sheet.cornerStrength;
+  const paint = () => {
+    frame = 0;
+    if (pendingY !== undefined && sheet.height > 0) {
+      const relY = clampUnit((pendingY - sheet.top) / sheet.height);
+      const targetBias = (relY - 0.5) * 2;
+      cornerBias += (targetBias - cornerBias) * 0.35;
+      sheet.corner = cornerBias >= 0 ? 'bottom' : 'top';
+      sheet.cornerStrength = Math.abs(cornerBias);
+    }
+    currentVisual = clampUnit(pending);
+    // Dual leaf spans half the spread so 2*leafWidth = spreadWidth (1:1); single leaf spans full width so 2*leafWidth = 2*sheetWidth.
+    const edgeTravel = dual ? currentVisual : currentVisual * 0.5;
+    const p = Math.min(0.96, phaseForOuterTravel(edgeTravel));
+    bendSheet(sheet, p);
+  };
+  return {
+    move(progress: number, nextClientY?: number) {
+      pending = progress;
+      if (nextClientY !== undefined) pendingY = nextClientY;
+      if (!frame) frame = requestAnimationFrame(paint);
+    },
+    release(complete: boolean, velocity = 0) {
+      cancelAnimationFrame(frame);
+      if (!stage.isConnected) return false;
+      paint();
+      sheet.releaseVelocity = Math.max(0, velocity);
+      if (!complete) {
+        stage.dataset.playing = 'true';
+        const from = sheet.currentPhase;
+        if (from <= 0.005) {
+          stage.remove();
+          return false;
+        }
+        const duration = 95 + from * 195;
+        let start: number | undefined;
+        const step = (now: number) => {
+          if (!stage.isConnected || stage.hasAttribute('data-retiring')) return;
+          start ??= now;
+          const t = Math.min(1, (now - start) / duration);
+          if (t >= 1) {
+            stage.remove();
+            return;
+          }
+          const eased = 1 - Math.pow(1 - t, 2.5);
+          bendSheet(sheet, from * (1 - eased));
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        return false;
+      }
+      return true;
+    },
+    progress() {
+      return currentVisual;
+    },
+  };
+}
+
+export function beginPaperDrag(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  options: {
+    style: 'curl' | 'slide';
+    dual: boolean;
+    mobile: boolean;
+    clientY: number;
+    pageStep?: number;
+    chapterHint?: PaperChapterHint;
+  },
+): PaperDragController | undefined {
+  if (options.style === 'slide') {
+    return beginPaperSlideDrag(host, sheetEl, viewport, dir, options.pageStep, options.chapterHint);
+  }
+  if (options.mobile && !options.dual && (options.pageStep !== undefined || options.chapterHint)) {
+    return beginMobilePaperDrag(host, sheetEl, viewport, dir, options.clientY, options.pageStep, options.chapterHint);
+  }
+  return beginDesktopCurlDrag(host, sheetEl, viewport, dir, options.dual, options.clientY, options.pageStep, options.chapterHint);
+}
+
+export function cancelPaperSlide(sheetEl: HTMLElement | null) {
+  const live = sheetEl?.querySelector<HTMLElement>('[data-paper-live]');
+  if (!live) return;
+  const active = liveSlideAnimations.get(live);
+  if (active) {
+    active.cancel();
+    liveSlideAnimations.delete(live);
+  }
+}
+
+export function beginPaperSlide(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+) {
+  cancelPaperSlide(sheetEl);
+  host.replaceChildren();
+  const bounds = sheetEl.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const now = performance.now();
+  if (now < (fastTurnUntil.get(host) ?? 0)) return;
+  fastTurnUntil.set(host, now + 90);
+  const { layout: outgoing } = fullPageFace(sheetEl, viewport, true);
+  const stage = layer('plip-paper-slide');
+  stage.dataset.direction = dir;
+  stage.append(outgoing);
+  host.replaceChildren(stage);
+}
+
+export function beginPaperTurn(
+  host: HTMLElement,
+  sheetEl: HTMLElement,
+  viewport: HTMLElement,
+  dir: Direction,
+  dual: boolean,
+  clientY?: number,
+  mobile = false,
+) {
+  cancelPaperSlide(sheetEl);
   const current = host.firstElementChild as HTMLElement | null;
   const now = performance.now();
   if (mobile && !dual) {
     current?.remove();
     if (now < (fastTurnUntil.get(host) ?? 0)) return;
     fastTurnUntil.set(host, now + 80);
-    beginMobilePaperTurn(host, viewport, dir, clientY);
+    beginMobilePaperTurn(host, sheetEl, viewport, dir, clientY);
     return;
   }
   if (current || now < (fastTurnUntil.get(host) ?? 0)) {
@@ -366,71 +927,16 @@ export function beginPaperTurn(
     }
     return;
   }
-  const source = paperContentBounds(viewport);
-  if (!source) return;
-  const bounds = viewport.getBoundingClientRect();
-  const height = source.bottom - source.top;
-  const corner = clientY !== undefined && clientY - bounds.top < (source.top + source.bottom) / 2 ? 'top' : 'bottom';
-  const stage = layer('plip-paper-stage');
-  stage.dataset.direction = dir;
-  stage.dataset.spread = dual ? 'dual' : 'single';
-  const leaf = layer('plip-paper-leaf');
-  const next = dir === 'next';
-  if (dual) {
-    const stationary = renderFace(pageFace(viewport, next ? 'left' : 'right'));
-    stationary.style.removeProperty('left');
-    stationary.classList.add('plip-paper-stationary');
-    stage.append(stationary);
-  }
-  const front = pageFace(viewport, dual ? (next ? 'right' : 'left') : 'full');
-  const width = bounds.width / (dual ? 2 : 1);
-  if (!width || !height) return;
-  // The soft shadow needs only a low-resolution silhouette of the raised paper.
-  const shadowCanvas = document.createElement('canvas');
-  shadowCanvas.className = 'plip-paper-shadow';
-  shadowCanvas.width = Math.ceil(2 * width / 4);
-  shadowCanvas.height = Math.ceil(height / 4);
-  shadowCanvas.style.left = next ? '-100%' : '0';
-  const shadow = shadowCanvas.getContext('2d');
-  leaf.append(shadowCanvas);
-  // Allocate enough source pixels for the taller of the outgoing and incoming pages.
-  const maxSweep = Math.min(width * 0.72, bounds.height * 0.82);
-  const count = Math.max(14, Math.min(24, Math.ceil(width / 32)));
-  const bands: Band[] = [];
-  for (let i = 0; i < count; i++) {
-    const start = Math.round(i * width / count);
-    const end = i === count - 1 ? width : Math.round((i + 1) * width / count);
-    // Bound the source pixels needed by this facet throughout the diagonal sweep.
-    const sourceStart = Math.max(0, start - 1);
-    const sourceEnd = Math.min(width, Math.ceil(end + maxSweep + 1));
-    const offset = next ? sourceStart : width - sourceEnd;
-    const clipWidth = sourceEnd - sourceStart;
-    const el = layer('plip-paper-band');
-    el.style.width = `${clipWidth}px`;
-    el.append(renderFace(front, offset, clipWidth));
-    leaf.append(el);
-    bands.push({ el, start, end, offset, clipWidth });
-  }
-  stage.append(leaf);
-  const sheet: Sheet = { bands, shadow, width, height, source, maxSweep, dual, next, corner };
-  sheets.set(stage, sheet);
-  viewport.style.setProperty('--plip-turn-page-height', `${bounds.height}px`);
-  setTurnBounds(viewport, source.top, source.bottom);
-  bendSheet(sheet, 0);
-  host.replaceChildren(stage);
+  createCurlStage(host, sheetEl, viewport, dir, dual, clientY);
 }
 
 function clampUnit(value: number) {
   return Math.min(1, Math.max(0, value));
 }
 
-function setTurnBounds(viewport: HTMLElement, top: number, bottom: number) {
-  viewport.style.setProperty('--plip-turn-top', `${top}px`);
-  viewport.style.setProperty('--plip-turn-end', `${bottom}px`);
-}
-
 function bendSheet(sheet: Sheet, phase: number) {
-  const { bands, width, height, maxSweep, next, corner } = sheet;
+  sheet.currentPhase = phase;
+  const { bands, width, height, maxSweep, next, corner, cornerStrength } = sheet;
   const direction = next ? 1 : -1;
   const vertical = corner === 'bottom' ? 1 : -1;
   const hinge = next ? 0 : width;
@@ -439,12 +945,13 @@ function bendSheet(sheet: Sheet, phase: number) {
   // An oblique cylinder first touches only the chosen corner. Its axis
   // straightens as it reaches the binding, which stays pinned as the leaf lands.
   const straighten = clampUnit((phase - 0.24) / 0.31);
-  const sweep = Math.min(maxSweep, height * 0.82) * (1 - straighten * straighten * (3 - 2 * straighten));
+  const sweep = Math.min(maxSweep, height * 0.82) * cornerStrength * (1 - straighten * straighten * (3 - 2 * straighten));
   const tilt = vertical * sweep / height;
   const nx = 1 / Math.hypot(1, tilt);
-  const span = width * (0.25 + 0.55 * Math.sin(Math.PI * phase));
+  const span = width * (0.24 + 0.52 * Math.sin(Math.PI * phase));
   const crease = (1 - phase) * width - phase * span;
   const radius = span * nx / Math.PI;
+  const isDarkPaper = sheet.isDarkPaper;
   const edgeAt = (u: number) => {
     const angle = Math.PI * clampUnit((u - crease) / span);
     // Integrate the tangent around the cylinder, continuing flat on its back.
@@ -457,12 +964,12 @@ function bendSheet(sheet: Sheet, phase: number) {
     const shift = point.shift - root.shift;
     const depth = point.depth - root.depth;
     const dx = direction * nx * shift;
-    const dy = tilt * nx * shift - vertical * depth * 0.22;
+    const dy = tilt * nx * shift - vertical * depth * 0.2;
     const shadowX = hinge + direction * u + dx + direction * 0.27 * depth;
     const shadowY = cornerY + tilt * nx * shift + vertical * 0.06 * depth;
     const normal = point.angle;
-    const diffuse = 0.25 * Math.sin(normal) ** 2;
-    const glint = 0.27 * Math.exp(-(((normal - 2.19) / 0.31) ** 2)) * Math.sin(normal);
+    const diffuse = (isDarkPaper ? 0.32 : 0.23) * Math.sin(normal) ** 2;
+    const glint = (isDarkPaper ? 0.11 : 0.24) * Math.exp(-(((normal - 2.19) / 0.31) ** 2)) * Math.sin(normal);
     const light = glint - diffuse;
     const ink = light > 0 ? `rgb(255 255 255 / ${light})` : `rgb(0 0 0 / ${-light})`;
     return { dx, dy, depth, shadowX, shadowY, ink };
@@ -470,38 +977,56 @@ function bendSheet(sheet: Sheet, phase: number) {
   const gradientAngle = Math.atan2(direction, -tilt);
   let inner = edge(0);
   const shadow = sheet.shadow;
-  if (shadow) {
+  if (shadow && (phase > 0.002 || sheet.shadowHasInk)) {
     const sx = shadow.canvas.width / (2 * width);
     const sy = shadow.canvas.height / height;
     shadow.setTransform(sx, 0, 0, sy, next ? width * sx : 0, 0);
     shadow.clearRect(next ? -width : 0, 0, 2 * width, height);
+    sheet.shadowHasInk = false;
   }
   // v runs along each diagonal from the grabbed edge to the far edge.
   // Near the outer corner, that diagonal exits through the side of the page.
   const lengthAt = (u: number) => sweep ? height * Math.min(1, (width - u) / sweep) : height;
+  const topShift = direction * tilt * cornerY;
+  const bottomShift = direction * tilt * (cornerY - height);
   let peakDepth = 0;
-  for (const { el, start, end, offset, clipWidth } of bands) {
+  for (const band of bands) {
+    const { el, start, end, offset, clipWidth } = band;
     const outer = edge(end);
     // Displacement is constant along a ruling. Interpolating between two
-    // shared rulings gives an affine map, including the text and illustrations.
+    // shared rulings gives an affine map, including margins, header, text, illustrations and footer.
     const dx = (outer.dx - inner.dx) / (end - start);
     const dy = (outer.dy - inner.dy) / (end - start);
     const localU = direction * (offset - hinge) - tilt * cornerY - start;
     const a = 1 + direction * dx, b = direction * dy;
     const c = tilt * dx, d = 1 + tilt * dy;
-    el.style.transform = `matrix(${a},${b},${c},${d},${offset + inner.dx + dx * localU},${inner.dy + dy * localU})`;
-    el.toggleAttribute('data-back', a * d - b * c < 0);
+    const transformStr = `matrix(${a.toFixed(4)},${b.toFixed(4)},${c.toFixed(4)},${d.toFixed(4)},${(offset + inner.dx + dx * localU).toFixed(2)},${(inner.dy + dy * localU).toFixed(2)})`;
+    if (band.lastTransform !== transformStr) {
+      el.style.transform = transformStr;
+      band.lastTransform = transformStr;
+    }
+    const isBack = a * d - b * c < 0;
+    if (band.lastBack !== isBack) {
+      el.toggleAttribute('data-back', isBack);
+      band.lastBack = isBack;
+    }
 
     // Clip in original page coordinates. The first facet also holds the
     // untouched triangular area near the spine. A subpixel bleed seals joins.
     const x = (u: number) => hinge + direction * u - offset;
     const near = x(start - 0.55), far = x(end + 0.55);
-    const topShift = direction * tilt * cornerY;
-    const bottomShift = direction * tilt * (cornerY - height);
     const clippedNear = (shift: number) => start === 0 ? x(0) : near + shift;
-    el.style.clipPath = `polygon(${clippedNear(topShift)}px 0, ${far + topShift}px 0, ${far + bottomShift}px 100%, ${clippedNear(bottomShift)}px 100%)`;
+    const clipStr = `polygon(${(clippedNear(topShift)).toFixed(1)}px 0,${(far + topShift).toFixed(1)}px 0,${(far + bottomShift).toFixed(1)}px 100%,${(clippedNear(bottomShift)).toFixed(1)}px 100%)`;
+    if (band.lastClip !== clipStr) {
+      el.style.clipPath = clipStr;
+      band.lastClip = clipStr;
+    }
     const minU = (next ? offset : width - offset - clipWidth) - sweep;
-    el.style.setProperty('--plip-face-light', `linear-gradient(${gradientAngle}rad, ${inner.ink} ${(start - minU) * nx}px, ${outer.ink} ${(end - minU) * nx}px)`);
+    const lightStr = `linear-gradient(${gradientAngle.toFixed(3)}rad,${inner.ink} ${((start - minU) * nx).toFixed(1)}px,${outer.ink} ${((end - minU) * nx).toFixed(1)}px)`;
+    if (band.lastLight !== lightStr) {
+      el.style.setProperty('--plip-face-light', lightStr);
+      band.lastLight = lightStr;
+    }
     if (shadow && (outer.depth > 0.1 || inner.depth > 0.1)) {
       const plot = (u: number, v: number) => {
         const fraction = (u - start) / (end - start);
@@ -515,6 +1040,7 @@ function bendSheet(sheet: Sheet, phase: number) {
       if (start < width - sweep && width - sweep < end) plot(width - sweep, height);
       plot(start, lengthAt(start));
       shadow.fill();
+      sheet.shadowHasInk = true;
     }
     peakDepth = Math.max(peakDepth, outer.depth);
     inner = outer;
@@ -522,9 +1048,66 @@ function bendSheet(sheet: Sheet, phase: number) {
   if (shadow) shadow.canvas.style.opacity = String(0.24 * Math.min(1, peakDepth / (width * 0.35)));
 }
 
-export function finishPaperTurn(host: HTMLElement, viewport: HTMLElement) {
+export function finishPaperTurn(host: HTMLElement, sheetEl: HTMLElement, viewport: HTMLElement) {
   const stage = host.firstElementChild as HTMLElement | null;
   if (!stage || stage.dataset.playing || stage.hasAttribute('data-retiring')) return;
+  if (stage.classList.contains('plip-paper-slide')) {
+    stage.dataset.playing = 'true';
+    const dragSlide = slideSheets.get(stage);
+    if (dragSlide) {
+      const { outgoing, incoming, dir, width, progress, releaseVelocity } = dragSlide;
+      const outSign = dir === 'next' ? -1 : 1;
+      const inSign = dir === 'next' ? 1 : -1;
+      const remaining = Math.max(0, 1 - progress);
+      const speedFactor = 1 / (1 + Math.min(2.2, releaseVelocity * 0.85));
+      const duration = Math.round(Math.max(105, (105 + remaining * 185) * speedFactor));
+      const timing: KeyframeAnimationOptions = { duration, easing: 'cubic-bezier(0.2, 0.96, 0.32, 1)', fill: 'both' };
+      const outAnim = outgoing.animate(
+        [
+          { transform: `translate3d(${outSign * progress * width}px,0,0)` },
+          { transform: `translate3d(${outSign * width}px,0,0)` },
+        ],
+        timing,
+      );
+      const inAnim = incoming.animate(
+        [
+          { transform: `translate3d(${inSign * (1 - progress) * width}px,0,0)` },
+          { transform: 'translate3d(0,0,0)' },
+        ],
+        timing,
+      );
+      void Promise.allSettled([outAnim.finished, inAnim.finished]).then(() => stage.remove());
+      return;
+    }
+    const dir = (stage.dataset.direction as Direction) ?? 'next';
+    const outgoing = stage.firstElementChild as HTMLElement | null;
+    const live = sheetEl.querySelector<HTMLElement>('[data-paper-live]');
+    if (!outgoing || !live) {
+      stage.remove();
+      return;
+    }
+    const timing: KeyframeAnimationOptions = { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' };
+    const outX = dir === 'next' ? '-100%' : '100%';
+    const inX = dir === 'next' ? '100%' : '-100%';
+    const outAnim = outgoing.animate(
+      [{ transform: 'translate3d(0,0,0)' }, { transform: `translate3d(${outX},0,0)` }],
+      timing,
+    );
+    const inAnim = live.animate(
+      [{ transform: `translate3d(${inX},0,0)` }, { transform: 'translate3d(0,0,0)' }],
+      timing,
+    );
+    liveSlideAnimations.set(live, inAnim);
+    const cleanup = () => {
+      stage.remove();
+      if (liveSlideAnimations.get(live) === inAnim) {
+        inAnim.cancel();
+        liveSlideAnimations.delete(live);
+      }
+    };
+    void Promise.allSettled([outAnim.finished, inAnim.finished]).then(cleanup);
+    return;
+  }
   if (stage.classList.contains('plip-mobile-paper-turn')) {
     stage.dataset.playing = 'true';
     finishMobilePaperTurn(stage);
@@ -533,31 +1116,53 @@ export function finishPaperTurn(host: HTMLElement, viewport: HTMLElement) {
   const sheet = sheets.get(stage);
   if (!sheet) return;
   stage.dataset.playing = 'true';
-  const { dual, next } = sheet;
-  const source = sheet.source;
-  const target = paperContentBounds(viewport) ?? source;
-  if (dual) {
-    const page = pageFace(viewport, next ? 'left' : 'right');
+  sheet.preview?.remove();
+  sheet.preview = undefined;
+  const { dual, next, width, spineX } = sheet;
+  if (dual && !sheet.backAttached) {
+    // Align the mirrored back face directly against the book spine hinge.
+    const backLeft = next ? spineX - width : spineX;
+    const page = pageFaceSlice(sheetEl, viewport, backLeft, width);
     for (const band of sheet.bands) band.el.append(renderFace(page, band.offset, band.clipWidth, true));
+    sheet.backAttached = true;
   }
+  const fromPhase = sheet.currentPhase;
+  const fromDrag = fromPhase > 0.015;
+  const speedFactor = fromDrag ? 1 / (1 + Math.min(2.0, sheet.releaseVelocity * 0.75)) : 1;
+  const duration = fromDrag
+    ? Math.round(Math.max(125, (140 + (1 - fromPhase) * 290) * speedFactor))
+    : 430;
   let start: number | undefined;
   const frame = (now: number) => {
     if (!stage.isConnected || stage.hasAttribute('data-retiring')) return;
     start ??= now;
-    const time = Math.min(1, (now - start) / 540);
+    const time = Math.min(1, (now - start) / duration);
     if (time >= 1) {
       stage.remove();
       return;
     }
-    const progress = time * time * (3 - 2 * time);
-    if (source.top !== target.top || source.bottom !== target.bottom) {
-      const top = source.top + (target.top - source.top) * progress;
-      const bottom = source.bottom + (target.bottom - source.bottom) * progress;
-      sheet.height = bottom - top;
-      setTurnBounds(viewport, top, bottom);
-    }
-    bendSheet(sheet, progress);
+    const eased = fromDrag
+      ? 1 - Math.pow(1 - time, 2.35)
+      : time < 0.5
+        ? 2 * time * time
+        : 1 - Math.pow(-2 * time + 2, 2.4) / 2;
+    bendSheet(sheet, fromPhase + (1 - fromPhase) * eased);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+}
+
+/** Gentle rubber-band bounce when pulling past the first or last page of the book. */
+export function bouncePaperBoundary(sheetEl: HTMLElement | null, dir: Direction) {
+  const live = sheetEl?.querySelector<HTMLElement>('[data-paper-live]');
+  if (!live || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const shift = dir === 'next' ? -18 : 18;
+  live.animate(
+    [
+      { transform: 'translate3d(0,0,0)' },
+      { transform: `translate3d(${shift}px,0,0)`, offset: 0.34 },
+      { transform: 'translate3d(0,0,0)' },
+    ],
+    { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+  );
 }

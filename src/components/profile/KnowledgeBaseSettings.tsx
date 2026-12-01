@@ -5,7 +5,7 @@ import {
 } from '../../lib/ai/ragService';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import type { BookMeta, RagIndexStats } from '../../types/book';
-import { Database, RefreshCw } from '../icons/IconfontIcons';
+import { ChevronDown, Database, RefreshCw } from '../icons/IconfontIcons';
 import { SettingsModule } from './SettingsModule';
 
 export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: Ref<HTMLElement> }) {
@@ -14,6 +14,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
   const [error, setErrorBanner] = useState('');
   const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
   const [rebuilding, setRebuilding] = useState<'all' | { bookId: string } | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
   const indexedRows = ragStats?.books.filter(book => visibleBookIds.has(book.bookId)) ?? [];
   const indexedCount = indexedRows.filter(book => book.indexed).length;
   const totalChunks = indexedRows.reduce((sum, book) => sum + book.chunkCount, 0);
@@ -91,28 +92,46 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
       )}
       {indexedRows.length > 0 && (
         <div className="min-w-0 space-y-1.5">
-          <h3 id="profile-knowledge-books" className="text-xs font-semibold">{translate("书籍索引明细")}</h3>
-          <ul aria-labelledby="profile-knowledge-books" className="space-y-1.5">
-            {indexedRows.map(book => {
-              const isRebuilding = rebuilding !== null && rebuilding !== 'all' && rebuilding.bookId === book.bookId;
-              return (
-                <li key={book.bookId} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg bg-[var(--plip-surface-muted)]/45 px-2.5 py-1.5">
-                  <div className="min-w-0 space-y-0.5">
-                    <p title={book.bookTitle} className="line-clamp-2 wrap-anywhere text-xs font-medium">{book.bookTitle}</p>
-                    <p className="text-[11px] tabular-nums text-[var(--plip-ink-soft)]">
-                      {translate("{chunks} 切片", { chunks: formatNumber(book.chunkCount) })}
-                    </p>
-                  </div>
-                  <button type="button" onClick={() => handleReindexOneBook(book.bookId, book.bookTitle)}
-                    disabled={rebuilding !== null} aria-busy={isRebuilding || undefined}
-                    aria-label={translate("重建《{title}》索引", { title: book.bookTitle })}
-                    className={`${actionClass} text-[var(--plip-ink-soft)] enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-accent)]`}>
-                    {translate(isRebuilding ? "重建中…" : "重建")}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <button
+            type="button"
+            id="profile-knowledge-books"
+            aria-expanded={showDetails}
+            aria-controls="profile-knowledge-books-list"
+            onClick={() => setShowDetails((value) => !value)}
+            className="flex min-h-[1.875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-xs font-semibold text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)]/60 transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span>{translate("书籍索引明细")}</span>
+              <span className="font-normal tabular-nums text-[var(--plip-ink-muted)]">({formatNumber(indexedRows.length)})</span>
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className={`size-3.5 text-[var(--plip-ink-soft)] transition-transform motion-reduce:transition-none ${showDetails ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {showDetails && (
+            <ul id="profile-knowledge-books-list" aria-labelledby="profile-knowledge-books" className="space-y-1.5">
+              {indexedRows.map(book => {
+                const isRebuilding = rebuilding !== null && rebuilding !== 'all' && rebuilding.bookId === book.bookId;
+                return (
+                  <li key={book.bookId} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg bg-[var(--plip-surface-muted)]/45 px-2.5 py-1.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <p title={book.bookTitle} className="line-clamp-2 wrap-anywhere text-xs font-medium">{book.bookTitle}</p>
+                      <p className="text-[11px] tabular-nums text-[var(--plip-ink-soft)]">
+                        {translate("{chunks} 切片", { chunks: formatNumber(book.chunkCount) })}
+                      </p>
+                    </div>
+                    <button type="button" onClick={() => handleReindexOneBook(book.bookId, book.bookTitle)}
+                      disabled={rebuilding !== null} aria-busy={isRebuilding || undefined}
+                      aria-label={translate("重建《{title}》索引", { title: book.bookTitle })}
+                      className={`${actionClass} text-[var(--plip-ink-soft)] enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-accent)]`}>
+                      {translate(isRebuilding ? "重建中…" : "重建")}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
       )}
     </SettingsModule>

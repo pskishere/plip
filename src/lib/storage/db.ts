@@ -25,9 +25,10 @@ import {
 } from '../../types/book';
 import { isTauriApp } from '../native/tauriBridge';
 import { getEdgeVoiceById } from '../audio/edgeVoices';
+import { getLocalVoiceById } from '../audio/localVoices';
 import { findSearchMatch, foldSearchText } from '../text/librarySearch';
 import { getLocalDateKey } from '../utils';
-import type { BookTranslationPreferences, ChapterTranslation, TranslationLanguage } from '../ai/bookTranslation';
+import type { BookTranslationPreferences, ChapterTranslation, DefaultTranslationPreferences, TranslationLanguage } from '../ai/bookTranslation';
 import { recordKey, type LibraryChanges, type LibraryEntries, type LibraryRecord, type SyncBaseline, type SyncFingerprints } from './cloudLibrary';
 
 const DB_NAME = 'plip-db';
@@ -157,6 +158,7 @@ export async function saveOriginalPdf(bookId: string, original: Blob): Promise<v
 }
 
 export async function saveBookWithChapters(meta: BookMeta, chapters: ChapterData[], source?: File): Promise<void> {
+  invalidateBookChapterCache(meta.id);
   const original = meta.format === 'pdf' ? source : undefined;
   if (isTauriApp()) {
     const metadata = {
@@ -259,6 +261,7 @@ export async function updateBookMeta(bookId: string, update: BookMetaUpdate): Pr
 }
 
 export async function deleteBook(bookId: string): Promise<void> {
+  invalidateBookChapterCache(bookId);
   if (isTauriApp()) {
     await queueNativeLibraryOperation(() => invoke('db_delete_book', { bookId }));
     return;
@@ -400,31 +403,96 @@ export async function applyWebSyncLibrary(
   return true;
 }
 
+const CHAPTER_CACHE_MAX = 48;
+const chapterCache = new Map<string, ChapterData>();
+let fullChaptersCache: { bookId: string; chapters: ChapterData[] } | null = null;
+const utf8Decoder = new TextDecoder();
+
+function rememberChapter(bookId: string, chapter: ChapterData) {
+  const key = `${bookId}:${chapter.index}`;
+  if (chapterCache.has(key)) chapterCache.delete(key);
+  chapterCache.set(key, chapter);
+  if (chapterCache.size > CHAPTER_CACHE_MAX) {
+    const oldest = chapterCache.keys().next().value;
+    if (oldest !== undefined) chapterCache.delete(oldest);
+  }
+}
+
+export function invalidateBookChapterCache(bookId?: string) {
+  if (!bookId) {
+    chapterCache.clear();
+    fullChaptersCache = null;
+    return;
+  }
+  if (fullChaptersCache?.bookId === bookId) fullChaptersCache = null;
+  const prefix = `${bookId}:`;
+  for (const key of Array.from(chapterCache.keys())) {
+    if (key.startsWith(prefix)) chapterCache.delete(key);
+  }
+}
+
+export function getCachedAllChaptersForBook(bookId: string): ChapterData[] | null {
+  return fullChaptersCache?.bookId === bookId ? fullChaptersCache.chapters : null;
+}
+
 export async function getBookChapter(bookId: string, chapterIndex: number): Promise<ChapterData | undefined> {
+  const cachedFull = getCachedAllChaptersForBook(bookId);
+  if (cachedFull) {
+    const found = cachedFull[chapterIndex]?.index === chapterIndex
+      ? cachedFull[chapterIndex]
+      : cachedFull.find(item => item.index === chapterIndex);
+    if (found) return found;
+  }
+  const cacheKey = `${bookId}:${chapterIndex}`;
+  const cached = chapterCache.get(cacheKey);
+  if (cached) {
+    // Refresh LRU order.
+    chapterCache.delete(cacheKey);
+    chapterCache.set(cacheKey, cached);
+    return cached;
+  }
+
   if (isTauriApp()) {
     const row = await invoke<string | null>('db_get_chapter', { bookId, chapterIndex });
-    return row ? JSON.parse(row) as ChapterData : undefined;
+    const parsed = row ? JSON.parse(row) as ChapterData : undefined;
+    if (parsed) rememberChapter(bookId, parsed);
+    return parsed;
   }
   const db = await openDB();
   const store = db.transaction(STORES.CHAPTERS, 'readonly').objectStore(STORES.CHAPTERS);
   const chapter = await reqToPromise<ChapterData | undefined>(store.get(`${bookId}:${chapterIndex}`));
-  if (chapter?.bookId === bookId && chapter.index === chapterIndex) return chapter;
+  if (chapter?.bookId === bookId && chapter.index === chapterIndex) {
+    rememberChapter(bookId, chapter);
+    return chapter;
+  }
 
   // Older chapter records may use a different primary key.
   return (await getAllChaptersForBook(bookId)).find(item => item.index === chapterIndex);
 }
 
 export async function getAllChaptersForBook(bookId: string): Promise<ChapterData[]> {
-  if (isTauriApp()) {
-    const rows = await invoke<string[]>('db_get_chapters_for_book', { bookId });
-    return rows.map((s) => JSON.parse(s) as ChapterData).sort((a, b) => a.index - b.index);
-  }
+  const cached = getCachedAllChaptersForBook(bookId);
+  if (cached) return cached;
 
-  const db = await openDB();
-  const tx = db.transaction(STORES.CHAPTERS, 'readonly');
-  const index = tx.objectStore(STORES.CHAPTERS).index('bookId');
-  const chapters = await reqToPromise<ChapterData[]>(index.getAll(IDBKeyRange.only(bookId)));
-  return chapters.sort((a, b) => a.index - b.index);
+  let chapters: ChapterData[];
+  if (isTauriApp()) {
+    const raw = await invoke<ArrayBuffer | Uint8Array | string[]>('db_get_chapters_for_book', { bookId });
+    if (Array.isArray(raw)) {
+      chapters = raw.map((s) => JSON.parse(s) as ChapterData);
+    } else {
+      const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      chapters = JSON.parse(utf8Decoder.decode(bytes)) as ChapterData[];
+    }
+    chapters.sort((a, b) => a.index - b.index);
+  } else {
+    const db = await openDB();
+    const tx = db.transaction(STORES.CHAPTERS, 'readonly');
+    const index = tx.objectStore(STORES.CHAPTERS).index('bookId');
+    chapters = (await reqToPromise<ChapterData[]>(index.getAll(IDBKeyRange.only(bookId))))
+      .sort((a, b) => a.index - b.index);
+  }
+  fullChaptersCache = { bookId, chapters };
+  return chapters;
 }
 
 export async function getAnnotationsForBook(bookId: string): Promise<Annotation[]> {
@@ -614,6 +682,19 @@ async function setKV<T>(key: string, value: T): Promise<void> {
   await txDone(tx);
 }
 
+const DEFAULT_TRANSLATION_PREFERENCES_KEY = 'default_translation_preferences_v1';
+
+export function getDefaultTranslationPreferences() {
+  return getKV<DefaultTranslationPreferences>(DEFAULT_TRANSLATION_PREFERENCES_KEY);
+}
+
+export async function saveDefaultTranslationPreferences(preferences: DefaultTranslationPreferences) {
+  await setKV(DEFAULT_TRANSLATION_PREFERENCES_KEY, preferences);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('plip:translation-defaults-changed'));
+  }
+}
+
 function bookTranslationPrefix(bookId: string) {
   return `book_translation_v1:${Array.from(bookId).length}:${bookId}:`;
 }
@@ -678,7 +759,11 @@ export async function getTtsSettings(): Promise<TtsSettings> {
   const saved = await getKV<Partial<TtsSettings>>('tts_settings');
   const defaults = DEFAULT_TTS_SETTINGS;
   return {
+    engine: saved?.engine === 'local_zipvoice' ? 'local_zipvoice' : defaults.engine,
     edgeVoice: getEdgeVoiceById(saved?.edgeVoice ?? defaults.edgeVoice).id,
+    localVoice: getLocalVoiceById(saved?.localVoice ?? defaults.localVoice).id,
+    localPromptText: typeof saved?.localPromptText === 'string' ? saved.localPromptText : defaults.localPromptText,
+    localPromptName: typeof saved?.localPromptName === 'string' ? saved.localPromptName : defaults.localPromptName,
     rate: saved?.rate ?? defaults.rate,
     ambientType: saved?.ambientType ?? defaults.ambientType,
     ambientVolume: saved?.ambientVolume ?? defaults.ambientVolume,

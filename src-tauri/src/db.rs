@@ -17,6 +17,8 @@ pub fn init_db(app_dir: PathBuf) -> Result<Connection, String> {
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
+        PRAGMA cache_size = -32000;
+        PRAGMA mmap_size = 134217728;
 
         CREATE TABLE IF NOT EXISTS books (
             id TEXT PRIMARY KEY,
@@ -274,7 +276,7 @@ pub fn db_get_original_pdf(
 pub fn db_get_chapters_for_book(
     state: tauri::State<'_, DbState>,
     book_id: String,
-) -> Result<Vec<String>, String> {
+) -> Result<Response, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("SELECT data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index ASC")
@@ -282,11 +284,20 @@ pub fn db_get_chapters_for_book(
     let rows = stmt
         .query_map(params![book_id], |row| row.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
+    // Assemble a single raw UTF-8 JSON array to avoid double-escaping tens of megabytes across Tauri IPC.
+    let mut out = Vec::with_capacity(64 * 1024);
+    out.push(b'[');
+    let mut first = true;
     for r in rows {
-        out.push(r.map_err(|e| e.to_string())?);
+        let json = r.map_err(|e| e.to_string())?;
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.extend_from_slice(json.as_bytes());
     }
-    Ok(out)
+    out.push(b']');
+    Ok(Response::new(out))
 }
 
 #[tauri::command]

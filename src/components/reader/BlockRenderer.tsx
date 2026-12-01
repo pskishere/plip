@@ -107,12 +107,12 @@ export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, 
           '--plip-image-width': `${size.width}px`,
           '--plip-image-ratio': size.width / size.height,
         } as React.CSSProperties : undefined}
-        onClick={(e) => {
+        onDoubleClick={(e) => {
           e.stopPropagation();
           onClickImage(block.src, block.caption || block.alt);
         }}
-        title={translate("打开插图预览")}
-        className="max-h-[82dvh] max-w-full rounded-lg object-contain shadow-xs cursor-zoom-in"
+        title={translate("双击查看或保存图片")}
+        className="h-auto max-w-full rounded-lg object-contain shadow-xs cursor-zoom-in select-none"
         loading={size && blockIndex < 3 ? 'eager' : 'lazy'}
         decoding={size ? 'async' : undefined}
       />

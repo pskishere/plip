@@ -12,6 +12,8 @@ mod db;
 #[cfg(all(desktop, not(feature = "app-store")))]
 mod desktop_update;
 mod edge_tts;
+mod local_tts;
+mod local_mt;
 mod fs_bridge;
 #[cfg(target_os = "ios")]
 mod ios_audiobook;
@@ -20,7 +22,7 @@ mod ios_bars;
 #[cfg(target_os = "ios")]
 mod ios_import;
 mod ios_keyboard;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "macos"))]
 mod ios_private_shelf;
 mod macos_menu;
 mod rag;
@@ -34,6 +36,8 @@ mod zlib_sites;
 
 use db::{init_db, DbState};
 use edge_tts::EdgeTtsState;
+use local_tts::LocalTtsState;
+use local_mt::LocalMtState;
 use std::sync::Mutex;
 use tauri::Manager;
 
@@ -75,6 +79,8 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(EdgeTtsState::default())
+        .manage(LocalTtsState::default())
+        .manage(LocalMtState::default())
         .setup(|app| {
             #[cfg(target_os = "ios")]
             {
@@ -94,7 +100,7 @@ pub fn run() {
             if let Some(main_win) = app.get_webview_window("main") {
                 ios_bars::apply_ios_system_bars(&main_win, 255, 255, 255, false);
                 ios_keyboard::observe(&main_win);
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "macos"))]
                 ios_private_shelf::observe(&main_win);
             }
             Ok(())
@@ -102,6 +108,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 window.state::<EdgeTtsState>().shutdown();
+                window.state::<LocalTtsState>().shutdown();
+                window.state::<LocalMtState>().shutdown();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -150,9 +158,9 @@ pub fn run() {
             db::db_set_kv,
             db::db_search_all_chapters,
             ios_back_gesture::set_ios_back_gesture,
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
             ios_private_shelf::ios_unlock_private_shelf,
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
             ios_private_shelf::ios_lock_private_shelf,
             #[cfg(target_os = "ios")]
             ios_audiobook::ios_audiobook_command,
@@ -173,6 +181,15 @@ pub fn run() {
             rag::rag_source_texts,
             edge_tts::edge_tts_status,
             edge_tts::edge_tts_synthesize,
+            local_tts::local_tts_status,
+            local_tts::local_tts_install,
+            local_tts::local_tts_import_prompt,
+            local_tts::local_tts_save_recorded_prompt,
+            local_tts::local_tts_delete_prompt,
+            local_tts::local_tts_synthesize,
+            local_mt::local_mt_status,
+            local_mt::local_mt_install,
+            local_mt::local_mt_translate,
             fs_bridge::read_book_file,
             book_conversion::book_conversion_support,
             book_conversion::convert_book_file,

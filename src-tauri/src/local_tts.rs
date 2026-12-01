@@ -1,0 +1,1661 @@
+use serde::Serialize;
+use tauri::AppHandle;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTtsStatus {
+    pub supported: bool,
+    pub ready: bool,
+    pub installing: bool,
+    pub runtime_ready: bool,
+    pub model_ready: bool,
+    pub custom_prompt_ready: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTtsProgress {
+    pub stage: String,
+    pub progress: f32,
+    pub message: String,
+}
+
+#[cfg(target_os = "macos")]
+mod macos_impl {
+    use super::{LocalTtsProgress, LocalTtsStatus};
+    use base64::Engine;
+    use libloading::Library;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_float, c_void, CString};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tauri::{AppHandle, Emitter, Manager};
+
+    // Keep the loaded dynamic library resident for the lifetime of the process so
+    // macOS never dlcloses libonnxruntime/CoreML ObjC classes on app exit.
+    static LOADED_LIB: OnceLock<Library> = OnceLock::new();
+
+    const SHERPA_VERSION: &str = "v1.13.8";
+    const MODEL_DIR_NAME: &str = "sherpa-onnx-zipvoice-distill-int8-zh-en-emilia";
+    const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2";
+    const VOCODER_URL: &str =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx";
+
+    fn runtime_url() -> &'static str {
+        #[cfg(target_arch = "aarch64")]
+        {
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-arm64-shared-lib.tar.bz2"
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-x64-shared-lib.tar.bz2"
+        }
+    }
+
+    // ---- sherpa-onnx v1.13.8 C API structs ----
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsVitsModelConfig {
+        model: *const c_char,
+        lexicon: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        noise_scale: c_float,
+        noise_scale_w: c_float,
+        length_scale: c_float,
+        dict_dir: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsMatchaModelConfig {
+        acoustic_model: *const c_char,
+        vocoder: *const c_char,
+        lexicon: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        noise_scale: c_float,
+        length_scale: c_float,
+        dict_dir: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsKokoroModelConfig {
+        model: *const c_char,
+        voices: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        length_scale: c_float,
+        dict_dir: *const c_char,
+        lexicon: *const c_char,
+        lang: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsKittenModelConfig {
+        model: *const c_char,
+        voices: *const c_char,
+        tokens: *const c_char,
+        data_dir: *const c_char,
+        length_scale: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsZipvoiceModelConfig {
+        tokens: *const c_char,
+        encoder: *const c_char,
+        decoder: *const c_char,
+        vocoder: *const c_char,
+        data_dir: *const c_char,
+        lexicon: *const c_char,
+        feat_scale: c_float,
+        t_shift: c_float,
+        target_rms: c_float,
+        guidance_scale: c_float,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsPocketModelConfig {
+        lm_flow: *const c_char,
+        lm_main: *const c_char,
+        encoder: *const c_char,
+        decoder: *const c_char,
+        text_conditioner: *const c_char,
+        vocab_json: *const c_char,
+        token_scores_json: *const c_char,
+        voice_embedding_cache_capacity: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsSupertonicModelConfig {
+        duration_predictor: *const c_char,
+        text_encoder: *const c_char,
+        vector_estimator: *const c_char,
+        vocoder: *const c_char,
+        tts_json: *const c_char,
+        unicode_indexer: *const c_char,
+        voice_style: *const c_char,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsModelConfig {
+        vits: SherpaOnnxOfflineTtsVitsModelConfig,
+        num_threads: i32,
+        debug: i32,
+        provider: *const c_char,
+        matcha: SherpaOnnxOfflineTtsMatchaModelConfig,
+        kokoro: SherpaOnnxOfflineTtsKokoroModelConfig,
+        kitten: SherpaOnnxOfflineTtsKittenModelConfig,
+        zipvoice: SherpaOnnxOfflineTtsZipvoiceModelConfig,
+        pocket: SherpaOnnxOfflineTtsPocketModelConfig,
+        supertonic: SherpaOnnxOfflineTtsSupertonicModelConfig,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SherpaOnnxOfflineTtsConfig {
+        model: SherpaOnnxOfflineTtsModelConfig,
+        rule_fsts: *const c_char,
+        max_num_sentences: i32,
+        rule_fars: *const c_char,
+        silence_scale: c_float,
+    }
+
+    #[repr(C)]
+    struct SherpaOnnxWave {
+        samples: *const c_float,
+        sample_rate: i32,
+        num_samples: i32,
+    }
+
+    #[repr(C)]
+    struct SherpaOnnxGeneratedAudio {
+        samples: *const c_float,
+        n: i32,
+        sample_rate: i32,
+    }
+
+    #[repr(C)]
+    struct SherpaOnnxGenerationConfig {
+        silence_scale: c_float,
+        speed: c_float,
+        sid: i32,
+        reference_audio: *const c_float,
+        reference_audio_len: i32,
+        reference_sample_rate: i32,
+        reference_text: *const c_char,
+        num_steps: i32,
+        extra: *const c_char,
+    }
+
+    type FnCreateOfflineTts =
+        unsafe extern "C" fn(*const SherpaOnnxOfflineTtsConfig) -> *const c_void;
+    type FnDestroyOfflineTts = unsafe extern "C" fn(*const c_void);
+    type FnReadWave = unsafe extern "C" fn(*const c_char) -> *const SherpaOnnxWave;
+    type FnFreeWave = unsafe extern "C" fn(*const SherpaOnnxWave);
+    type FnGenerateWithConfig = unsafe extern "C" fn(
+        *const c_void,
+        *const c_char,
+        *const SherpaOnnxGenerationConfig,
+        *const c_void,
+        *const c_void,
+    ) -> *const SherpaOnnxGeneratedAudio;
+    type FnDestroyGeneratedAudio = unsafe extern "C" fn(*const SherpaOnnxGeneratedAudio);
+
+    struct CachedPromptWave {
+        samples: Vec<f32>,
+        sample_rate: i32,
+        modified_secs: u64,
+    }
+
+    struct LoadedZipVoice {
+        tts: *const c_void,
+        destroy_tts: FnDestroyOfflineTts,
+        read_wave: FnReadWave,
+        free_wave: FnFreeWave,
+        generate: FnGenerateWithConfig,
+        destroy_audio: FnDestroyGeneratedAudio,
+        prompt_cache: HashMap<PathBuf, CachedPromptWave>,
+    }
+
+    // SAFETY: LoadedZipVoice is always accessed under a Mutex, and sherpa-onnx handles
+    // are thread-safe to transfer across threads when serialized.
+    unsafe impl Send for LoadedZipVoice {}
+
+    impl Drop for LoadedZipVoice {
+        fn drop(&mut self) {
+            if !self.tts.is_null() {
+                unsafe { (self.destroy_tts)(self.tts) };
+                self.tts = std::ptr::null();
+            }
+        }
+    }
+
+    pub struct LocalTtsState {
+        engine: Arc<Mutex<Option<LoadedZipVoice>>>,
+        installing: Arc<AtomicBool>,
+    }
+
+    impl Default for LocalTtsState {
+        fn default() -> Self {
+            Self {
+                engine: Arc::new(Mutex::new(None)),
+                installing: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+
+    impl LocalTtsState {
+        pub fn shutdown(&self) {
+            if let Ok(mut guard) = self.engine.lock() {
+                *guard = None;
+            }
+        }
+    }
+
+    fn base_dir(app: &AppHandle) -> Result<PathBuf, String> {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("无法获取应用目录: {e}"))?
+            .join("local-tts");
+        Ok(dir)
+    }
+
+    fn runtime_dylib_path(base: &Path) -> PathBuf {
+        base.join("runtime/lib/libsherpa-onnx-c-api.dylib")
+    }
+
+    fn model_dir(base: &Path) -> PathBuf {
+        base.join("models").join(MODEL_DIR_NAME)
+    }
+
+    fn custom_prompt_path(base: &Path) -> PathBuf {
+        base.join("prompts/custom.wav")
+    }
+
+    fn is_runtime_ready(base: &Path) -> bool {
+        runtime_dylib_path(base).is_file()
+            && base.join("runtime/lib/libonnxruntime.dylib").is_file()
+    }
+
+    fn is_model_ready(base: &Path) -> bool {
+        let dir = model_dir(base);
+        dir.join("encoder.int8.onnx").is_file()
+            && dir.join("decoder.int8.onnx").is_file()
+            && dir.join("vocos_24khz.onnx").is_file()
+            && dir.join("tokens.txt").is_file()
+            && dir.join("lexicon.txt").is_file()
+            && dir.join("espeak-ng-data").is_dir()
+    }
+
+    const PROMPT_GENTLE_FEMALE: &[u8] =
+        include_bytes!("../resources/zipvoice_prompts/gentle-female.wav");
+    const PROMPT_CALM_MALE: &[u8] =
+        include_bytes!("../resources/zipvoice_prompts/calm-male.wav");
+    const PROMPT_DEEP_EN_MALE: &[u8] =
+        include_bytes!("../resources/zipvoice_prompts/deep-en-male.wav");
+    const PROMPT_BRITISH_FEMALE: &[u8] =
+        include_bytes!("../resources/zipvoice_prompts/british-female.wav");
+    const PROMPT_BRITISH_MALE: &[u8] =
+        include_bytes!("../resources/zipvoice_prompts/british-male.wav");
+    const PROMPT_WARM_EN_MALE: &[u8] =
+        include_bytes!("../resources/zipvoice_prompts/warm-en-male.wav");
+
+    fn ensure_embedded_prompt(base: &Path, filename: &str, bytes: &[u8]) -> Option<PathBuf> {
+        let dir = base.join("prompts");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(filename);
+        let up_to_date = std::fs::metadata(&path)
+            .map(|m| m.is_file() && m.len() == bytes.len() as u64)
+            .unwrap_or(false);
+        if !up_to_date {
+            let tmp = path.with_extension("wav.part");
+            std::fs::write(&tmp, bytes).ok()?;
+            std::fs::rename(&tmp, &path).ok()?;
+        }
+        Some(path)
+    }
+
+    fn preset_prompt(base: &Path, model_root: &Path, voice: &str) -> Option<(PathBuf, &'static str)> {
+        let wavs = model_root.join("test_wavs");
+        match voice {
+            "news-female-2" | "" => Some((
+                wavs.join("news-female-2.wav"),
+                "本台消息, 中共中央国务院, 近日印发关于构建数据基础制度, 更好发挥数据要素作用的意见.",
+            )),
+            "news-female" => Some((
+                wavs.join("news-female.wav"),
+                "各位村民, 大家新年好! 近期, 湖北省武汉市等多个地区",
+            )),
+            "gentle-female" => Some((
+                ensure_embedded_prompt(base, "gentle-female.wav", PROMPT_GENTLE_FEMALE)?,
+                "希望你以后能够做的比我还好哟。",
+            )),
+            "calm-male" => Some((
+                ensure_embedded_prompt(base, "calm-male.wav", PROMPT_CALM_MALE)?,
+                "在那之后完全收购那家公司，因此保持管理层的一致性。",
+            )),
+            "deep-en-male" => Some((
+                ensure_embedded_prompt(base, "deep-en-male.wav", PROMPT_DEEP_EN_MALE)?,
+                "Some call me nature, others call me mother nature.",
+            )),
+            "british-female" => Some((
+                ensure_embedded_prompt(base, "british-female.wav", PROMPT_BRITISH_FEMALE)?,
+                "Six spoons of fresh snow peas, five thick slabs of blue cheese, and maybe a snack for her brother Bob.",
+            )),
+            "british-male" => Some((
+                ensure_embedded_prompt(base, "british-male.wav", PROMPT_BRITISH_MALE)?,
+                "The difference in the rainbow depends considerably upon the size of the drops.",
+            )),
+            "warm-en-male" => Some((
+                ensure_embedded_prompt(base, "warm-en-male.wav", PROMPT_WARM_EN_MALE)?,
+                "Six spoons of fresh snow peas, five thick slabs of blue cheese, and maybe a snack for her brother Bob.",
+            )),
+            "leijun" => Some((
+                wavs.join("leijun-1.wav"),
+                "那还是三十六年前, 一九八七年. 我呢考上了武汉大学的计算机系.",
+            )),
+            _ => None,
+        }
+    }
+
+    fn encode_wav_16bit_mono(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+        let data_bytes = (samples.len() * 2) as u32;
+        let riff_size = 36u32.saturating_add(data_bytes);
+        let byte_rate = sample_rate * 2;
+        let mut out = Vec::with_capacity(44 + data_bytes as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+        out.extend_from_slice(&1u16.to_le_bytes()); // mono
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes()); // block align
+        out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        for &raw in samples {
+            let s = if raw.is_finite() { raw } else { 0.0 };
+            let clamped = s.clamp(-1.0, 1.0);
+            let pcm = (clamped * 32767.0).round() as i16;
+            out.extend_from_slice(&pcm.to_le_bytes());
+        }
+        out
+    }
+
+    fn clean_chunk_samples(samples: &[f32], sample_rate: u32) -> Vec<f32> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        // Remove DC offset and sanitize any non-finite samples.
+        let mut sum = 0.0f64;
+        for &s in samples {
+            if s.is_finite() {
+                sum += s as f64;
+            }
+        }
+        let mean = (sum / samples.len() as f64) as f32;
+        let mut out = Vec::with_capacity(samples.len());
+        for &raw in samples {
+            let mut s = if raw.is_finite() { raw - mean } else { 0.0 };
+            // Gentle soft-knee limiter above 0.85 to eliminate digital clipping / static crackle.
+            let abs = s.abs();
+            if abs > 0.85 {
+                let over = (abs - 0.85) / 0.15;
+                s = s.signum() * (0.85 + 0.13 * over.tanh());
+            }
+            out.push(s);
+        }
+        // 5ms cosine fade-in and fade-out to prevent inter-chunk clicks.
+        let fade = ((sample_rate as usize) / 200).min(out.len() / 2);
+        for i in 0..fade {
+            let gain = 0.5 * (1.0 - (std::f32::consts::PI * i as f32 / fade as f32).cos());
+            out[i] *= gain;
+            let tail = out.len() - 1 - i;
+            out[tail] *= gain;
+        }
+        out
+    }
+
+    fn has_cjk(text: &str) -> bool {
+        text.chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c))
+    }
+
+    fn digit_to_zh(d: char) -> &'static str {
+        match d {
+            '0' => "零",
+            '1' => "一",
+            '2' => "二",
+            '3' => "三",
+            '4' => "四",
+            '5' => "五",
+            '6' => "六",
+            '7' => "七",
+            '8' => "八",
+            '9' => "九",
+            _ => "",
+        }
+    }
+
+    fn digits_read_individually(s: &str) -> String {
+        let mut out = String::new();
+        for ch in s.chars() {
+            out.push_str(digit_to_zh(ch));
+        }
+        out
+    }
+
+    fn section_to_zh(mut n: u64) -> String {
+        const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+        const UNITS: [&str; 4] = ["", "十", "百", "千"];
+        let mut parts: Vec<String> = Vec::new();
+        let mut unit_idx = 0usize;
+        let mut need_zero = false;
+        while n > 0 && unit_idx < 4 {
+            let d = (n % 10) as usize;
+            if d == 0 {
+                if !parts.is_empty() {
+                    need_zero = true;
+                }
+            } else {
+                if need_zero {
+                    parts.push("零".to_string());
+                    need_zero = false;
+                }
+                parts.push(format!("{}{}", DIGITS[d], UNITS[unit_idx]));
+            }
+            n /= 10;
+            unit_idx += 1;
+        }
+        parts.reverse();
+        parts.concat()
+    }
+
+    fn integer_to_zh(raw: &str) -> String {
+        let trimmed = raw.trim_start_matches('0');
+        if trimmed.is_empty() {
+            return "零".to_string();
+        }
+        if raw.len() > 1 && raw.starts_with('0') {
+            return digits_read_individually(raw);
+        }
+        if trimmed.len() > 8 {
+            return digits_read_individually(trimmed);
+        }
+        let n: u64 = match trimmed.parse() {
+            Ok(v) => v,
+            Err(_) => return digits_read_individually(trimmed),
+        };
+        if n == 0 {
+            return "零".to_string();
+        }
+        let high = n / 10_000;
+        let low = n % 10_000;
+        let mut res = String::new();
+        if high > 0 {
+            let h_str = section_to_zh(high);
+            if high >= 10 && high < 20 {
+                res.push_str(h_str.trim_start_matches('一'));
+            } else {
+                res.push_str(&h_str);
+            }
+            res.push('万');
+            if low > 0 && low < 1000 {
+                res.push('零');
+            }
+        }
+        if low > 0 {
+            let l_str = section_to_zh(low);
+            if high == 0 && low >= 10 && low < 20 {
+                res.push_str(l_str.trim_start_matches('一'));
+            } else {
+                res.push_str(&l_str);
+            }
+        }
+        res
+    }
+
+    fn number_token_to_zh(int_part: &str, frac_part: Option<&str>, next_char: Option<char>) -> String {
+        // 4-digit year followed by '年' -> read digit-by-digit (e.g. 1987年 -> 一九八七年).
+        if frac_part.is_none()
+            && int_part.len() == 4
+            && matches!(next_char, Some('年'))
+            && (int_part.starts_with("18")
+                || int_part.starts_with("19")
+                || int_part.starts_with("20")
+                || int_part.starts_with("21"))
+        {
+            return digits_read_individually(int_part);
+        }
+        let mut out = integer_to_zh(int_part);
+        if let Some(frac) = frac_part {
+            out.push('点');
+            out.push_str(&digits_read_individually(frac));
+        }
+        out
+    }
+
+    /// Normalize Chinese numbers, percentages, years, ranges and OOV book punctuation
+    /// so ZipVoice never hands Arabic digits to English espeak-ng or stalls on rare symbols.
+    pub(crate) fn normalize_tts_text(input: &str) -> String {
+        let mut text = input.trim().to_string();
+        if text.is_empty() {
+            return text;
+        }
+
+        // Convert full-width ASCII digits to half-width first.
+        text = text
+            .chars()
+            .map(|c| match c {
+                '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap_or(c),
+                '％' => '%',
+                _ => c,
+            })
+            .collect();
+
+        // Replace punctuation that ZipVoice's lexicon treats as OOV (which causes timing/buzz artifacts).
+        let replacements = [
+            ("……", "，"),
+            ("...", "，"),
+            ("…", "，"),
+            ("——", "，"),
+            ("—", "，"),
+            ("『", ""),
+            ("』", ""),
+            ("「", ""),
+            ("」", ""),
+            ("《", ""),
+            ("》", ""),
+            ("【", ""),
+            ("】", ""),
+            ("（", "，"),
+            ("）", "，"),
+            ("“", ""),
+            ("”", ""),
+            ("‘", ""),
+            ("’", ""),
+            ("*", ""),
+        ];
+        for (from, to) in replacements {
+            text = text.replace(from, to);
+        }
+
+        if !has_cjk(&text) {
+            return text;
+        }
+
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len() + 32);
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c.is_ascii_digit() {
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let int_part: String = chars[start..i].iter().collect();
+
+                // Optional decimal part: e.g. 3.14 (not "4. 肌肉" list marker)
+                let mut frac_part: Option<String> = None;
+                if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                    let f_start = i + 1;
+                    let mut j = f_start;
+                    while j < chars.len() && chars[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    frac_part = Some(chars[f_start..j].iter().collect());
+                    i = j;
+                }
+
+                // Percentage: 35.5% -> 百分之三十五点五
+                if i < chars.len() && chars[i] == '%' {
+                    out.push_str("百分之");
+                    out.push_str(&number_token_to_zh(&int_part, frac_part.as_deref(), None));
+                    i += 1;
+                    continue;
+                }
+
+                // Range: 3-5 / 3～10 / 3~10 -> 三到五 / 三到十
+                if i + 1 < chars.len()
+                    && matches!(chars[i], '-' | '~' | '～' | '－')
+                    && chars[i + 1].is_ascii_digit()
+                {
+                    out.push_str(&number_token_to_zh(&int_part, frac_part.as_deref(), None));
+                    out.push('到');
+                    i += 1;
+                    continue;
+                }
+
+                let next_char = chars.get(i).copied();
+                out.push_str(&number_token_to_zh(&int_part, frac_part.as_deref(), next_char));
+                // Strip heading-numbering dot like "4.肌肉" -> "四，肌肉"
+                if next_char == Some('.') {
+                    out.push('，');
+                    i += 1;
+                }
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Split long sentences into short clauses (<= 38 chars) so ZipVoice's 4-6 step
+    /// flow-matching never drifts into electric buzz on long book sentences.
+    fn split_for_zipvoice(text: &str) -> Vec<(String, bool)> {
+        const MAX_CLAUSE_CHARS: usize = 38;
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= MAX_CLAUSE_CHARS {
+            return vec![(text.to_string(), true)];
+        }
+        let mut chunks: Vec<(String, bool)> = Vec::new();
+        let mut cur = String::new();
+        let mut cur_len = 0usize;
+
+        for ch in chars {
+            cur.push(ch);
+            cur_len += 1;
+            let is_major = matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';');
+            let is_minor = matches!(ch, '，' | ',' | '：' | ':' | '、');
+            if is_major || (is_minor && cur_len >= 18) || cur_len >= MAX_CLAUSE_CHARS {
+                let trimmed = cur.trim().to_string();
+                if trimmed.chars().any(|c| !c.is_ascii_punctuation() && !"，。！？；：、 ".contains(c)) {
+                    chunks.push((trimmed, is_major));
+                }
+                cur.clear();
+                cur_len = 0;
+            }
+        }
+        let rem = cur.trim().to_string();
+        if rem.chars().any(|c| !c.is_ascii_punctuation() && !"，。！？；：、 ".contains(c)) {
+            if let Some((last, _)) = chunks.last_mut() {
+                if rem.chars().count() <= 6 {
+                    last.push_str(&rem);
+                } else {
+                    chunks.push((rem, true));
+                }
+            } else {
+                chunks.push((rem, true));
+            }
+        }
+        if chunks.is_empty() {
+            vec![(text.to_string(), true)]
+        } else {
+            chunks
+        }
+    }
+
+    fn load_engine(base: &Path) -> Result<LoadedZipVoice, String> {
+        let lib_path = runtime_dylib_path(base);
+        let dir = model_dir(base);
+        if !lib_path.is_file() {
+            return Err("未安装本地语音运行时，请先下载离线语音包".to_string());
+        }
+        if !is_model_ready(base) {
+            return Err("未安装 ZipVoice 模型，请先下载离线语音包".to_string());
+        }
+
+        let lib: &Library = if let Some(existing) = LOADED_LIB.get() {
+            existing
+        } else {
+            let fresh = unsafe { Library::new(&lib_path) }
+                .map_err(|e| format!("加载 sherpa-onnx 运行库失败: {e}"))?;
+            let _ = LOADED_LIB.set(fresh);
+            LOADED_LIB
+                .get()
+                .ok_or_else(|| "缓存 sherpa-onnx 运行库失败".to_string())?
+        };
+
+        let (create_tts, destroy_tts, read_wave, free_wave, generate, destroy_audio) = unsafe {
+            let create_tts: FnCreateOfflineTts = *lib
+                .get(b"SherpaOnnxCreateOfflineTts\0")
+                .map_err(|e| format!("缺少符号 SherpaOnnxCreateOfflineTts: {e}"))?;
+            let destroy_tts: FnDestroyOfflineTts = *lib
+                .get(b"SherpaOnnxDestroyOfflineTts\0")
+                .map_err(|e| format!("缺少符号 SherpaOnnxDestroyOfflineTts: {e}"))?;
+            let read_wave: FnReadWave = *lib
+                .get(b"SherpaOnnxReadWave\0")
+                .map_err(|e| format!("缺少符号 SherpaOnnxReadWave: {e}"))?;
+            let free_wave: FnFreeWave = *lib
+                .get(b"SherpaOnnxFreeWave\0")
+                .map_err(|e| format!("缺少符号 SherpaOnnxFreeWave: {e}"))?;
+            let generate: FnGenerateWithConfig = *lib
+                .get(b"SherpaOnnxOfflineTtsGenerateWithConfig\0")
+                .map_err(|e| format!("缺少符号 SherpaOnnxOfflineTtsGenerateWithConfig: {e}"))?;
+            let destroy_audio: FnDestroyGeneratedAudio = *lib
+                .get(b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")
+                .map_err(|e| format!("缺少符号 SherpaOnnxDestroyOfflineTtsGeneratedAudio: {e}"))?;
+            (
+                create_tts,
+                destroy_tts,
+                read_wave,
+                free_wave,
+                generate,
+                destroy_audio,
+            )
+        };
+
+        let c_encoder = CString::new(dir.join("encoder.int8.onnx").to_string_lossy().as_ref())
+            .map_err(|e| e.to_string())?;
+        let c_decoder = CString::new(dir.join("decoder.int8.onnx").to_string_lossy().as_ref())
+            .map_err(|e| e.to_string())?;
+        let c_vocoder = CString::new(dir.join("vocos_24khz.onnx").to_string_lossy().as_ref())
+            .map_err(|e| e.to_string())?;
+        let c_tokens = CString::new(dir.join("tokens.txt").to_string_lossy().as_ref())
+            .map_err(|e| e.to_string())?;
+        let c_lexicon = CString::new(dir.join("lexicon.txt").to_string_lossy().as_ref())
+            .map_err(|e| e.to_string())?;
+        let c_data_dir = CString::new(dir.join("espeak-ng-data").to_string_lossy().as_ref())
+            .map_err(|e| e.to_string())?;
+        let c_provider = CString::new("cpu").map_err(|e| e.to_string())?;
+
+        let mut cfg: SherpaOnnxOfflineTtsConfig = unsafe { std::mem::zeroed() };
+        cfg.model.zipvoice.encoder = c_encoder.as_ptr();
+        cfg.model.zipvoice.decoder = c_decoder.as_ptr();
+        cfg.model.zipvoice.vocoder = c_vocoder.as_ptr();
+        cfg.model.zipvoice.tokens = c_tokens.as_ptr();
+        cfg.model.zipvoice.lexicon = c_lexicon.as_ptr();
+        cfg.model.zipvoice.data_dir = c_data_dir.as_ptr();
+        cfg.model.num_threads = 4;
+        cfg.model.debug = 0;
+        cfg.model.provider = c_provider.as_ptr();
+        cfg.max_num_sentences = 1;
+
+        let tts = unsafe { create_tts(&cfg) };
+        if tts.is_null() {
+            return Err("初始化 ZipVoice 本地语音引擎失败".to_string());
+        }
+
+        Ok(LoadedZipVoice {
+            tts,
+            destroy_tts,
+            read_wave,
+            free_wave,
+            generate,
+            destroy_audio,
+            prompt_cache: HashMap::new(),
+        })
+    }
+
+    fn load_prompt_wave<'a>(
+        engine: &'a mut LoadedZipVoice,
+        wav_path: &Path,
+    ) -> Result<(&'a [f32], i32), String> {
+        let modified_secs = std::fs::metadata(wav_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let needs_load = match engine.prompt_cache.get(wav_path) {
+            Some(cached) => cached.modified_secs != modified_secs,
+            None => true,
+        };
+
+        if needs_load {
+            let c_path =
+                CString::new(wav_path.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+            let wave_ptr = unsafe { (engine.read_wave)(c_path.as_ptr()) };
+            if wave_ptr.is_null() {
+                return Err(format!("无法读取参考音频: {}", wav_path.display()));
+            }
+            let (samples, sample_rate) = unsafe {
+                let wave = &*wave_ptr;
+                let slice = if wave.samples.is_null() || wave.num_samples <= 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(wave.samples, wave.num_samples as usize)
+                };
+                let vec = slice.to_vec();
+                let sr = wave.sample_rate;
+                (engine.free_wave)(wave_ptr);
+                (vec, sr)
+            };
+            if samples.is_empty() || sample_rate <= 0 {
+                return Err("参考音频内容为空或格式不受支持".to_string());
+            }
+            engine.prompt_cache.insert(
+                wav_path.to_path_buf(),
+                CachedPromptWave {
+                    samples,
+                    sample_rate,
+                    modified_secs,
+                },
+            );
+        }
+
+        let cached = engine
+            .prompt_cache
+            .get(wav_path)
+            .ok_or_else(|| "参考音频缓存缺失".to_string())?;
+        Ok((&cached.samples, cached.sample_rate))
+    }
+
+    fn emit_progress(app: &AppHandle, stage: &str, progress: f32, message: &str) {
+        let _ = app.emit(
+            "local-tts-download-progress",
+            LocalTtsProgress {
+                stage: stage.to_string(),
+                progress: progress.clamp(0.0, 1.0),
+                message: message.to_string(),
+            },
+        );
+    }
+
+    async fn download_file(
+        client: &reqwest::Client,
+        app: &AppHandle,
+        url: &str,
+        dest: &Path,
+        stage: &str,
+        base_pct: f32,
+        span_pct: f32,
+        label: &str,
+    ) -> Result<(), String> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = dest.with_extension("part");
+        let mut resp = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("下载 {label} 失败: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("下载 {label} 失败 (HTTP {})", resp.status()));
+        }
+        let total = resp.content_length().unwrap_or(0);
+        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut downloaded: u64 = 0;
+        let mut last_emit: u64 = 0;
+
+        emit_progress(app, stage, base_pct, &format!("正在下载 {label}…"));
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取 {label} 数据流失败: {e}"))?
+        {
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            downloaded += chunk.len() as u64;
+            if downloaded - last_emit >= 512 * 1024 || (total > 0 && downloaded >= total) {
+                last_emit = downloaded;
+                let frac = if total > 0 {
+                    (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                let mb = downloaded as f32 / (1024.0 * 1024.0);
+                let msg = if total > 0 {
+                    format!(
+                        "正在下载 {label} ({:.1} / {:.1} MB)…",
+                        mb,
+                        total as f32 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!("正在下载 {label} ({:.1} MB)…", mb)
+                };
+                emit_progress(app, stage, base_pct + span_pct * frac, &msg);
+            }
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn status(app: &AppHandle, state: &LocalTtsState) -> LocalTtsStatus {
+        let base = match base_dir(app) {
+            Ok(b) => b,
+            Err(e) => {
+                return LocalTtsStatus {
+                    supported: true,
+                    ready: false,
+                    installing: false,
+                    runtime_ready: false,
+                    model_ready: false,
+                    custom_prompt_ready: false,
+                    message: e,
+                };
+            }
+        };
+        let runtime_ready = is_runtime_ready(&base);
+        let model_ready = is_model_ready(&base);
+        let custom_prompt_ready = custom_prompt_path(&base).is_file();
+        let installing = state.installing.load(Ordering::SeqCst);
+        let ready = runtime_ready && model_ready;
+        let message = if installing {
+            "正在下载离线语音包…"
+        } else if ready {
+            "本机 ZipVoice 离线语音已就绪"
+        } else {
+            "需下载离线语音包（约 165 MB）"
+        };
+        LocalTtsStatus {
+            supported: true,
+            ready,
+            installing,
+            runtime_ready,
+            model_ready,
+            custom_prompt_ready,
+            message: message.to_string(),
+        }
+    }
+
+    pub async fn install(app: AppHandle, state: tauri::State<'_, LocalTtsState>) -> Result<LocalTtsStatus, String> {
+        if state
+            .installing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("离线语音包正在下载中，请稍候".to_string());
+        }
+
+        let installing_flag = Arc::clone(&state.installing);
+        let engine_arc = Arc::clone(&state.engine);
+
+        let result: Result<(), String> = async {
+            let base = base_dir(&app)?;
+            std::fs::create_dir_all(base.join("runtime")).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(base.join("models")).map_err(|e| e.to_string())?;
+
+            let client = reqwest::Client::builder()
+                .user_agent(format!("Plip-LocalTTS/{SHERPA_VERSION}"))
+                .build()
+                .map_err(|e| format!("创建网络客户端失败: {e}"))?;
+
+            if !is_runtime_ready(&base) {
+                let archive = base.join("runtime.tar.bz2");
+                download_file(
+                    &client,
+                    &app,
+                    runtime_url(),
+                    &archive,
+                    "runtime",
+                    0.0,
+                    0.12,
+                    "sherpa-onnx 运行库",
+                )
+                .await?;
+                emit_progress(&app, "runtime", 0.13, "正在解压运行库…");
+                let runtime_dir = base.join("runtime");
+                let archive_clone = archive.clone();
+                let runtime_clone = runtime_dir.clone();
+                tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                    let _ = std::fs::remove_dir_all(&runtime_clone);
+                    std::fs::create_dir_all(&runtime_clone).map_err(|e| e.to_string())?;
+                    let out = Command::new("/usr/bin/tar")
+                        .args(["-xjf"])
+                        .arg(&archive_clone)
+                        .arg("-C")
+                        .arg(&runtime_clone)
+                        .arg("--strip-components=1")
+                        .output()
+                        .map_err(|e| format!("解压运行库失败: {e}"))?;
+                    let _ = std::fs::remove_file(&archive_clone);
+                    if !out.status.success() {
+                        return Err(format!(
+                            "解压运行库失败: {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+            }
+
+            let mdir = model_dir(&base);
+            if !mdir.join("encoder.int8.onnx").is_file() || !mdir.join("espeak-ng-data").is_dir() {
+                let archive = base.join("zipvoice.tar.bz2");
+                download_file(
+                    &client,
+                    &app,
+                    MODEL_URL,
+                    &archive,
+                    "model",
+                    0.15,
+                    0.55,
+                    "ZipVoice 中英模型",
+                )
+                .await?;
+                emit_progress(&app, "model", 0.72, "正在解压 ZipVoice 模型…");
+                let models_dir = base.join("models");
+                let archive_clone = archive.clone();
+                tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+                    let out = Command::new("/usr/bin/tar")
+                        .args(["-xjf"])
+                        .arg(&archive_clone)
+                        .arg("-C")
+                        .arg(&models_dir)
+                        .output()
+                        .map_err(|e| format!("解压模型失败: {e}"))?;
+                    let _ = std::fs::remove_file(&archive_clone);
+                    if !out.status.success() {
+                        return Err(format!(
+                            "解压模型失败: {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+            }
+
+            let vocoder_path = mdir.join("vocos_24khz.onnx");
+            if !vocoder_path.is_file() {
+                download_file(
+                    &client,
+                    &app,
+                    VOCODER_URL,
+                    &vocoder_path,
+                    "vocoder",
+                    0.75,
+                    0.23,
+                    "Vocos 24kHz 声码器",
+                )
+                .await?;
+            }
+
+            // Reset any previously loaded handle so next synthesis picks up fresh files.
+            if let Ok(mut guard) = engine_arc.lock() {
+                *guard = None;
+            }
+            emit_progress(&app, "done", 1.0, "离线语音包安装完成");
+            Ok(())
+        }
+        .await;
+
+        installing_flag.store(false, Ordering::SeqCst);
+        result?;
+        Ok(status(&app, &state))
+    }
+
+    fn sanitize_custom_voice_id(voice_id: &str) -> Result<String, String> {
+        let trimmed = voice_id.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 64
+            || !trimmed.starts_with("custom_")
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err("无效的自定义音色 ID".to_string());
+        }
+        Ok(trimmed.to_string())
+    }
+
+    fn named_custom_prompt_path(base: &Path, voice_id: &str) -> Result<PathBuf, String> {
+        let safe = sanitize_custom_voice_id(voice_id)?;
+        Ok(base.join("prompts").join("custom").join(format!("{safe}.wav")))
+    }
+
+    fn convert_and_validate_prompt(src: &Path, dest: &Path) -> Result<(), String> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = dest.with_extension("wav.part");
+        // Convert any macOS-supported audio (m4a, mp3, wav, aac, flac, aiff) to 24kHz mono 16-bit PCM WAV.
+        let out = Command::new("/usr/bin/afconvert")
+            .args(["-f", "WAVE", "-d", "LEI16@24000", "-c", "1"])
+            .arg(src)
+            .arg(&tmp)
+            .output()
+            .map_err(|e| format!("转换参考音频失败: {e}"))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "转换参考音频失败，请使用常见音频格式 (wav/m4a/mp3): {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        // Reject empty or excessively long prompts (> 20s @ 24kHz 16-bit mono ≈ 960 KB).
+        let meta = std::fs::metadata(&tmp).map_err(|e| e.to_string())?;
+        if meta.len() < 4_800 {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("参考音频过短，请提供 3～10 秒清晰人声".to_string());
+        }
+        if meta.len() > 1_200_000 {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("参考音频过长（建议 3～10 秒，不超过 20 秒）".to_string());
+        }
+        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub async fn import_prompt(
+        app: AppHandle,
+        source_path: String,
+        voice_id: Option<String>,
+    ) -> Result<String, String> {
+        let src = PathBuf::from(source_path.trim());
+        if !src.is_file() {
+            return Err("找不到所选的参考音频文件".to_string());
+        }
+        let base = base_dir(&app)?;
+        let dest = match voice_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => named_custom_prompt_path(&base, id)?,
+            None => custom_prompt_path(&base),
+        };
+
+        let file_name = src
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "custom.wav".to_string());
+
+        let dest_clone = dest.clone();
+        tauri::async_runtime::spawn_blocking(move || convert_and_validate_prompt(&src, &dest_clone))
+            .await
+            .map_err(|e| e.to_string())??;
+
+        Ok(file_name)
+    }
+
+    pub async fn save_recorded_prompt(
+        app: AppHandle,
+        voice_id: String,
+        wav_base64: String,
+    ) -> Result<String, String> {
+        use base64::Engine as _;
+        let base = base_dir(&app)?;
+        let dest = named_custom_prompt_path(&base, &voice_id)?;
+        let raw_b64 = wav_base64
+            .split_once(",")
+            .map(|(_, rhs)| rhs)
+            .unwrap_or(wav_base64.as_str())
+            .trim();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| format!("解码录音数据失败: {e}"))?;
+        if bytes.len() < 4_800 {
+            return Err("录音时间过短，请录制 3～10 秒清晰人声".to_string());
+        }
+        if bytes.len() > 4_000_000 {
+            return Err("录音文件过大，请控制在 10 秒以内".to_string());
+        }
+        let dest_clone = dest.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            if let Some(parent) = dest_clone.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let tmp_in = dest_clone.with_extension("rec.wav");
+            std::fs::write(&tmp_in, &bytes).map_err(|e| format!("写入临时录音失败: {e}"))?;
+            let res = convert_and_validate_prompt(&tmp_in, &dest_clone);
+            let _ = std::fs::remove_file(&tmp_in);
+            res
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        Ok("麦克风录制.wav".to_string())
+    }
+
+    pub async fn delete_prompt(app: AppHandle, voice_id: String) -> Result<(), String> {
+        let base = base_dir(&app)?;
+        let path = named_custom_prompt_path(&base, &voice_id)?;
+        if path.is_file() {
+            std::fs::remove_file(&path).map_err(|e| format!("删除自定义音色文件失败: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub async fn synthesize(
+        app: AppHandle,
+        state: tauri::State<'_, LocalTtsState>,
+        text: String,
+        voice: String,
+        rate: f32,
+        custom_prompt_text: Option<String>,
+    ) -> Result<String, String> {
+        let clean = normalize_tts_text(&text);
+        if clean.is_empty() {
+            return Err("空文本无法合成".to_string());
+        }
+
+        let base = base_dir(&app)?;
+        let mdir = model_dir(&base);
+        let _ = rate; // ZipVoice duration predictor is unstable when speed != 1.0; speed is applied cleanly at playback.
+        let voice_id = if voice.trim().is_empty() {
+            "news-female-2".to_string()
+        } else {
+            voice.trim().to_string()
+        };
+
+        let (prompt_wav, prompt_text) = if voice_id == "custom" || voice_id.starts_with("custom_") {
+            let p = if voice_id == "custom" {
+                custom_prompt_path(&base)
+            } else {
+                named_custom_prompt_path(&base, &voice_id)?
+            };
+            if !p.is_file() {
+                return Err("请先导入或录制一段 3～10 秒的参考人声音频".to_string());
+            }
+            let raw_txt = custom_prompt_text
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("");
+            let txt = normalize_tts_text(raw_txt);
+            if txt.is_empty() {
+                return Err("请填写与参考音频完全一致的参考文本".to_string());
+            }
+            (p, txt)
+        } else {
+            let (p, txt) = preset_prompt(&base, &mdir, &voice_id)
+                .or_else(|| preset_prompt(&base, &mdir, "news-female-2"))
+                .ok_or_else(|| "未找到内置离线音色".to_string())?;
+            (p, txt.to_string())
+        };
+
+        let cache_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("tts_cache");
+        std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+
+        let prompt_mtime = std::fs::metadata(&prompt_wav)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let mut hasher = Sha256::new();
+        hasher.update(
+            format!("zipvoice_v3:{voice_id}:{prompt_mtime}:{prompt_text}:{clean}").as_bytes(),
+        );
+        let hash_hex = format!("{:x}", hasher.finalize());
+        let wav_cache_path = cache_dir.join(format!("zipvoice_{}.wav", &hash_hex[..24]));
+
+        let engine_arc = Arc::clone(&state.engine);
+
+        tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+            if wav_cache_path.is_file() {
+                let bytes =
+                    std::fs::read(&wav_cache_path).map_err(|e| format!("读取音频缓存失败: {e}"))?;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                return Ok(format!("data:audio/wav;base64,{b64}"));
+            }
+
+            let mut guard = engine_arc.lock().map_err(|e| e.to_string())?;
+            if guard.is_none() {
+                *guard = Some(load_engine(&base)?);
+            }
+            let engine = guard
+                .as_mut()
+                .ok_or_else(|| "本地离线语音引擎未就绪".to_string())?;
+
+            let c_prompt_text = CString::new(prompt_text.as_str()).map_err(|e| e.to_string())?;
+            let c_extra = CString::new(r#"{"min_char_in_sentence": 10}"#)
+                .map_err(|e| e.to_string())?;
+
+            let generate_fn = engine.generate;
+            let destroy_audio_fn = engine.destroy_audio;
+            let tts_ptr = engine.tts;
+
+            let (prompt_samples, prompt_sr) = load_prompt_wave(engine, &prompt_wav)?;
+
+            let gen_cfg = SherpaOnnxGenerationConfig {
+                silence_scale: 0.2,
+                speed: 1.0,
+                sid: 0,
+                reference_audio: prompt_samples.as_ptr(),
+                reference_audio_len: prompt_samples.len() as i32,
+                reference_sample_rate: prompt_sr,
+                reference_text: c_prompt_text.as_ptr(),
+                num_steps: 6,
+                extra: c_extra.as_ptr(),
+            };
+
+            let clauses = split_for_zipvoice(&clean);
+            let mut combined: Vec<f32> = Vec::new();
+            let mut out_sr = 24_000u32;
+
+            for (idx, (clause, major_pause)) in clauses.iter().enumerate() {
+                let c_clause = CString::new(clause.as_str()).map_err(|e| e.to_string())?;
+                let audio_ptr = unsafe {
+                    generate_fn(
+                        tts_ptr,
+                        c_clause.as_ptr(),
+                        &gen_cfg,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    )
+                };
+                if audio_ptr.is_null() {
+                    return Err("本地 ZipVoice 语音合成失败".to_string());
+                }
+                let cleaned_chunk = unsafe {
+                    let audio = &*audio_ptr;
+                    let samples = if audio.samples.is_null() || audio.n <= 0 {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(audio.samples, audio.n as usize)
+                    };
+                    if audio.sample_rate > 0 {
+                        out_sr = audio.sample_rate as u32;
+                    }
+                    let chunk = clean_chunk_samples(samples, out_sr);
+                    destroy_audio_fn(audio_ptr);
+                    chunk
+                };
+                combined.extend_from_slice(&cleaned_chunk);
+                if idx + 1 < clauses.len() && !cleaned_chunk.is_empty() {
+                    let gap_ms = if *major_pause { 160 } else { 85 };
+                    let gap_samples = (out_sr as usize) * gap_ms / 1000;
+                    combined.resize(combined.len() + gap_samples, 0.0);
+                }
+            }
+
+            if combined.is_empty() {
+                return Err("本地 ZipVoice 返回空音频".to_string());
+            }
+
+            let wav_bytes = encode_wav_16bit_mono(&combined, out_sr);
+
+            let _ = std::fs::write(&wav_cache_path, &wav_bytes);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+            Ok(format!("data:audio/wav;base64,{b64}"))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Instant;
+
+        #[test]
+        fn zh_number_and_symbol_normalization() {
+            assert_eq!(
+                normalize_tts_text("第12章：1987年，气温36.5度，增长25%，共3-5天。"),
+                "第十二章：一九八七年，气温三十六点五度，增长百分之二十五，共三到五天。"
+            );
+            assert_eq!(
+                normalize_tts_text("4.“肌肉解利”——一个『药罐子』……"),
+                "四，肌肉解利，一个药罐子，"
+            );
+            assert_eq!(
+                normalize_tts_text("共205页，10000字，10500人。"),
+                "共二百零五页，一万字，一万零五百人。"
+            );
+            // Pure English should keep English numbers untouched
+            assert_eq!(
+                normalize_tts_text("Chapter 12 in 1987 had 25% growth."),
+                "Chapter 12 in 1987 had 25% growth."
+            );
+        }
+
+        #[test]
+        fn rust_zipvoice_end_to_end_synthesis() {
+            let home = std::env::var("HOME").expect("HOME env");
+            let base = PathBuf::from(home)
+                .join("Library/Application Support/com.pskishere.plip/local-tts");
+            if !is_runtime_ready(&base) || !is_model_ready(&base) {
+                eprintln!("Skipping test: local-tts not installed yet");
+                return;
+            }
+            let t0 = Instant::now();
+            let mut engine = load_engine(&base).expect("load_engine");
+            let init_sec = t0.elapsed().as_secs_f32();
+
+            let mdir = model_dir(&base);
+            let (prompt_wav, prompt_txt) =
+                preset_prompt(&base, &mdir, "news-female-2").expect("preset prompt");
+            let raw = "第12章：1987年，黄帝曰：其气之盛衰，以至其死，可得闻乎？岐伯曰：人生10岁，五脏始定，血气已通，其气在下，故好走，约占35.5%。";
+            let clean = normalize_tts_text(raw);
+            let c_prompt = CString::new(prompt_txt).unwrap();
+            let c_extra = CString::new(r#"{"min_char_in_sentence": 10}"#).unwrap();
+
+            let generate_fn = engine.generate;
+            let destroy_audio_fn = engine.destroy_audio;
+            let tts_ptr = engine.tts;
+            let (samples, sr) = load_prompt_wave(&mut engine, &prompt_wav).expect("prompt wave");
+
+            let gen_cfg = SherpaOnnxGenerationConfig {
+                silence_scale: 0.2,
+                speed: 1.0,
+                sid: 0,
+                reference_audio: samples.as_ptr(),
+                reference_audio_len: samples.len() as i32,
+                reference_sample_rate: sr,
+                reference_text: c_prompt.as_ptr(),
+                num_steps: 6,
+                extra: c_extra.as_ptr(),
+            };
+
+            let t1 = Instant::now();
+            let clauses = split_for_zipvoice(&clean);
+            let mut combined: Vec<f32> = Vec::new();
+            let mut out_sr = 24_000u32;
+            for (idx, (clause, major_pause)) in clauses.iter().enumerate() {
+                let c_clause = CString::new(clause.as_str()).unwrap();
+                let audio_ptr = unsafe {
+                    generate_fn(
+                        tts_ptr,
+                        c_clause.as_ptr(),
+                        &gen_cfg,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    )
+                };
+                assert!(!audio_ptr.is_null());
+                let chunk = unsafe {
+                    let audio = &*audio_ptr;
+                    assert!(audio.n > 0 && !audio.samples.is_null());
+                    out_sr = audio.sample_rate as u32;
+                    let slice = std::slice::from_raw_parts(audio.samples, audio.n as usize);
+                    let cleaned = clean_chunk_samples(slice, out_sr);
+                    destroy_audio_fn(audio_ptr);
+                    cleaned
+                };
+                combined.extend_from_slice(&chunk);
+                if idx + 1 < clauses.len() {
+                    let gap_ms = if *major_pause { 160 } else { 85 };
+                    combined.resize(combined.len() + (out_sr as usize) * gap_ms / 1000, 0.0);
+                }
+            }
+            let synth_sec = t1.elapsed().as_secs_f32();
+            let dur_sec = combined.len() as f32 / out_sr as f32;
+            let wav_bytes = encode_wav_16bit_mono(&combined, out_sr);
+
+            assert_eq!(&wav_bytes[0..4], b"RIFF");
+            assert_eq!(&wav_bytes[8..12], b"WAVE");
+            assert!(dur_sec > 5.0, "expected >5s audio, got {dur_sec:.2}s");
+            let out_path = std::env::temp_dir().join("plip_zipvoice_e2e.wav");
+            std::fs::write(&out_path, &wav_bytes).expect("write wav");
+            println!(
+                "RUST_E2E_OK clauses={} init={init_sec:.2}s synth={synth_sec:.2}s dur={dur_sec:.2}s rtf={:.2} sr={out_sr} bytes={} out={}",
+                clauses.len(),
+                synth_sec / dur_sec,
+                wav_bytes.len(),
+                out_path.display()
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod fallback_impl {
+    use super::LocalTtsStatus;
+    use tauri::AppHandle;
+
+    #[derive(Default)]
+    pub struct LocalTtsState;
+
+    impl LocalTtsState {
+        pub fn shutdown(&self) {}
+    }
+
+    pub fn status(_app: &AppHandle, _state: &LocalTtsState) -> LocalTtsStatus {
+        LocalTtsStatus {
+            supported: false,
+            ready: false,
+            installing: false,
+            runtime_ready: false,
+            model_ready: false,
+            custom_prompt_ready: false,
+            message: "当前平台暂不支持本地 ZipVoice 离线语音".to_string(),
+        }
+    }
+
+    pub async fn install(
+        _app: AppHandle,
+        _state: tauri::State<'_, LocalTtsState>,
+    ) -> Result<LocalTtsStatus, String> {
+        Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
+    }
+
+    pub async fn import_prompt(
+        _app: AppHandle,
+        _source_path: String,
+        _voice_id: Option<String>,
+    ) -> Result<String, String> {
+        Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
+    }
+
+    pub async fn save_recorded_prompt(
+        _app: AppHandle,
+        _voice_id: String,
+        _wav_base64: String,
+    ) -> Result<String, String> {
+        Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
+    }
+
+    pub async fn delete_prompt(_app: AppHandle, _voice_id: String) -> Result<(), String> {
+        Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
+    }
+
+    pub async fn synthesize(
+        _app: AppHandle,
+        _state: tauri::State<'_, LocalTtsState>,
+        _text: String,
+        _voice: String,
+        _rate: f32,
+        _custom_prompt_text: Option<String>,
+    ) -> Result<String, String> {
+        Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use macos_impl::LocalTtsState;
+#[cfg(not(target_os = "macos"))]
+pub use fallback_impl::LocalTtsState;
+
+#[tauri::command]
+pub fn local_tts_status(
+    app: AppHandle,
+    state: tauri::State<'_, LocalTtsState>,
+) -> LocalTtsStatus {
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::status(&app, &state)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback_impl::status(&app, &state)
+    }
+}
+
+#[tauri::command]
+pub async fn local_tts_install(
+    app: AppHandle,
+    state: tauri::State<'_, LocalTtsState>,
+) -> Result<LocalTtsStatus, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::install(app, state).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback_impl::install(app, state).await
+    }
+}
+
+#[tauri::command]
+pub async fn local_tts_import_prompt(
+    app: AppHandle,
+    source_path: String,
+    voice_id: Option<String>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::import_prompt(app, source_path, voice_id).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback_impl::import_prompt(app, source_path, voice_id).await
+    }
+}
+
+#[tauri::command]
+pub async fn local_tts_save_recorded_prompt(
+    app: AppHandle,
+    voice_id: String,
+    wav_base64: String,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::save_recorded_prompt(app, voice_id, wav_base64).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback_impl::save_recorded_prompt(app, voice_id, wav_base64).await
+    }
+}
+
+#[tauri::command]
+pub async fn local_tts_delete_prompt(
+    app: AppHandle,
+    voice_id: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::delete_prompt(app, voice_id).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback_impl::delete_prompt(app, voice_id).await
+    }
+}
+
+#[tauri::command]
+pub async fn local_tts_synthesize(
+    app: AppHandle,
+    state: tauri::State<'_, LocalTtsState>,
+    text: String,
+    voice: String,
+    rate: f32,
+    custom_prompt_text: Option<String>,
+) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::synthesize(app, state, text, voice, rate, custom_prompt_text).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback_impl::synthesize(app, state, text, voice, rate, custom_prompt_text).await
+    }
+}
