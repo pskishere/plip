@@ -98,7 +98,7 @@ function SearchBookCover({ book }: { book: ZlibBook }) {
   const background = showImage ? 'bg-[var(--plip-surface-muted)]'
     : `bg-gradient-to-br ${formatCoverColors[format.toLowerCase()] ?? 'from-[#64748b] to-[#475569]'}`;
   return (
-    <div aria-hidden="true" className={`relative mt-0.5 flex h-[62px] w-[44px] shrink-0 items-center justify-center overflow-hidden rounded-[3px] text-white shadow-sm ${background}`}>
+    <div aria-hidden="true" className={`relative mt-0.5 flex h-[62px] w-[44px] shrink-0 items-center justify-center overflow-hidden rounded-none text-white shadow-sm ${background}`}>
       {showImage
         ? <img src={book.cover} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
             className="h-full w-full object-contain" onError={() => setFailed(true)} />

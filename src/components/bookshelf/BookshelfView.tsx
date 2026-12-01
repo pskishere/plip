@@ -629,7 +629,7 @@ export const BookshelfView = memo(function BookshelfView({
                     <BookCover
                       book={heroBook}
                       size="sm"
-                      className="!h-10 !w-7 shrink-0 !rounded-[3px_5px_5px_3px] @[640px]/shelf:!h-11 @[640px]/shelf:!w-8"
+                      className="!h-10 !w-7 shrink-0 @[640px]/shelf:!h-11 @[640px]/shelf:!w-8"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12.5px] font-semibold text-[var(--plip-ink)] transition-colors group-hover:text-[var(--plip-accent)] @[520px]/shelf:text-[13.5px]">

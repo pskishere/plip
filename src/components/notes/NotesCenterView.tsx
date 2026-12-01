@@ -277,7 +277,7 @@ export const NotesCenterView = memo(function NotesCenterView({
                   <BookCover
                     book={book}
                     size="sm"
-                    className="!h-5 !w-3.5 shrink-0 !rounded-[3px]"
+                    className="!h-5 !w-3.5 shrink-0"
                   />
                   <span className="min-w-0 truncate">{book.title}</span>
                   <span className="shrink-0 text-[11px] tabular-nums opacity-70">
@@ -334,7 +334,7 @@ export const NotesCenterView = memo(function NotesCenterView({
                       <BookCover
                         book={book}
                         size="sm"
-                        className="!h-7.5 !w-5.5 shrink-0 !rounded-[2px_4px_4px_2px]"
+                        className="!h-7.5 !w-5.5 shrink-0"
                       />
                     )}
                     <div className="min-w-0 flex-1">
