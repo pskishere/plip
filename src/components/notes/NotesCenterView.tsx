@@ -116,9 +116,9 @@ export const NotesCenterView = memo(function NotesCenterView({
       {/* Unified Compact Header */}
       <header
         data-tauri-drag-region
-        className="plip-page-gutter shrink-0 pt-0.5 pb-3 @[520px]/page:pt-4 @[820px]/page:pt-5"
+        className="plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5"
       >
-        <div className="flex flex-col gap-2.5">
+        <div className="flex flex-col gap-2">
           <div className={`flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between ${annotations.length ? '' : 'page-desktop:hidden'}`}>
             <label className="relative flex min-w-0 flex-1 page-desktop:max-w-sm items-center">
               <Search className="pointer-events-none absolute left-3 size-3.5 text-[var(--plip-ink-muted)]" />
@@ -213,11 +213,11 @@ export const NotesCenterView = memo(function NotesCenterView({
               </div>
             )}
           </div>
-          <div className="order-first flex items-center justify-between gap-2.5">
+          <div className="order-first flex min-h-7 items-center justify-between gap-2.5">
             <div className="flex min-w-0 items-baseline gap-2">
               <h1
                 id="notes-center-title"
-                className="text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)] shrink-0"
+                className="text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)] shrink-0"
               >
                 {translate("笔记")}
               </h1>

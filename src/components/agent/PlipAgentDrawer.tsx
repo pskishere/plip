@@ -1194,7 +1194,7 @@ export function PlipAgentDrawer({
         onPointerDown={embedded ? undefined : startDrag}
         className={`flex shrink-0 items-center gap-2 select-none ${
           embedded
-            ? 'plip-page-gutter pt-0.5 pb-2 @[520px]/page:pt-3.5 @[520px]/page:pb-3'
+            ? 'plip-page-gutter pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5'
             : compactWindow
             ? inTauri
               ? 'px-3.5 sm:px-5 pt-[max(12px,calc(env(safe-area-inset-top,0px)+6px))] pointer-fine:pt-9 pb-2.5'
@@ -1202,12 +1202,12 @@ export function PlipAgentDrawer({
             : 'px-3.5 sm:px-5 py-3 cursor-grab active:cursor-grabbing'
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-h-7 min-w-0 items-center gap-2">
           {!embedded && <Bot className="h-5 w-5 shrink-0 text-[var(--plip-accent)]" />}
           <h2
             className={
               embedded
-                ? 'text-[18.5px] font-bold tracking-tight truncate'
+                ? 'text-[18.5px] leading-7 font-bold tracking-tight truncate'
                 : 'text-[15px] font-semibold tracking-tight truncate'
             }
           >
@@ -1216,19 +1216,19 @@ export function PlipAgentDrawer({
           </h2>
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setPanelView((v) => (v === 'history' ? 'chat' : 'history'))}
             aria-label={translate("历史对话")}
             aria-expanded={panelView === 'history'}
-            className={`flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs transition cursor-pointer ${
+            className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition cursor-pointer ${
               panelView === 'history'
                 ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-medium'
                 : 'text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
             }`}
           >
-            <History className="size-5 shrink-0 sm:size-4" aria-hidden="true" />
+            <History className="size-4 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">{translate("历史记录")}</span>
           </button>
 
@@ -1236,10 +1236,9 @@ export function PlipAgentDrawer({
             type="button"
             onClick={handleNewTab}
             aria-label={translate("新对话")}
-            data-tone="soft"
-            className="plip-compact-action flex items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white cursor-pointer"
+            className="flex h-7 items-center gap-1 rounded-full bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white cursor-pointer"
           >
-            <Plus className="size-4" />
+            <Plus className="size-3.5" />
             <span>{translate("新对话")}</span>
           </button>
 

@@ -296,18 +296,18 @@
 			path = bindings;
 			sourceTree = "<group>";
 		};
-		"TEMP_0C9E31AF-0E7C-4EEB-A512-6B4158E2C320" /* arm64 */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = arm64;
-			sourceTree = "<group>";
-		};
-		"TEMP_666A08F6-C6FC-4693-AC85-DBC3DBC24374" /* x86_64 */ = {
+		"TEMP_43678F9C-4C69-42C8-9900-2730E74E8F29" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = x86_64;
+			sourceTree = "<group>";
+		};
+		"TEMP_60D22FEF-A141-4555-AB45-D473E063FEE3" /* arm64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = arm64;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -518,13 +518,12 @@
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))";
 				PLIP_ICLOUD_ENVIRONMENT = Development;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pskishere.plip;
-				PRODUCT_NAME = "Plip";
+				PRODUCT_NAME = Plip;
 				SDKROOT = iphoneos;
 				SIM_KEYCHAIN_LDFLAGS_NO = "-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker \"$(TARGET_TEMP_DIR)/simulator-keychain.xcent\"";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
-				DEVELOPMENT_TEAM = "2Q2LMV7BR6";
 			};
 			name = debug;
 		};
@@ -619,13 +618,12 @@
 				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))";
 				PLIP_ICLOUD_ENVIRONMENT = Production;
 				PRODUCT_BUNDLE_IDENTIFIER = com.pskishere.plip;
-				PRODUCT_NAME = "Plip";
+				PRODUCT_NAME = Plip;
 				SDKROOT = iphoneos;
 				SIM_KEYCHAIN_LDFLAGS_NO = "-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker \"$(TARGET_TEMP_DIR)/simulator-keychain.xcent\"";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
-				DEVELOPMENT_TEAM = "2Q2LMV7BR6";
 			};
 			name = release;
 		};

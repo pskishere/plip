@@ -345,12 +345,14 @@ export const BookshelfView = memo(function BookshelfView({
     >
       <header
         data-tauri-drag-region
-        className="plip-page-gutter relative z-10 shrink-0 pt-0.5 @[520px]/shelf:pt-4 page-desktop:pb-3 @[820px]/shelf:pt-5"
+        className="plip-page-gutter relative z-10 shrink-0 pt-0.5 page-desktop:pt-3 page-desktop:pb-2.5"
       >
         <div className="flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between page-desktop:gap-2.5">
-          <h1 className="shrink-0 text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">
-            {showPrivateShelf ? translate("私密书架") : translate("书架")}
-          </h1>
+          <div className="flex min-h-7 shrink-0 items-center">
+            <h1 className="shrink-0 text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
+              {showPrivateShelf ? translate("私密书架") : translate("书架")}
+            </h1>
+          </div>
           <div className="flex w-full min-w-0 items-center gap-2 page-desktop:gap-3">
             <LibrarySearchBar
               fluid
