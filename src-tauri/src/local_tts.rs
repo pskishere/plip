@@ -905,7 +905,13 @@ mod apple_impl {
         if needs_load {
             let c_path =
                 CString::new(wav_path.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
-            let wave_ptr = unsafe { (engine.read_wave)(c_path.as_ptr()) };
+            let mut wave_ptr = unsafe { (engine.read_wave)(c_path.as_ptr()) };
+            if wave_ptr.is_null() {
+                // Auto-heal legacy prompts whose container header wasn't a minimal 44-byte RIFF/WAVE PCM file.
+                if convert_and_validate_prompt(wav_path, wav_path).is_ok() {
+                    wave_ptr = unsafe { (engine.read_wave)(c_path.as_ptr()) };
+                }
+            }
             if wave_ptr.is_null() {
                 return Err(format!("无法读取参考音频: {}", wav_path.display()));
             }

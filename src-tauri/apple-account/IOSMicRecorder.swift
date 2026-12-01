@@ -150,8 +150,40 @@ public func plip_ios_mic_cancel() {
     IOSMicRecorderSession.shared.cancel()
 }
 
-/// Converts any iOS-supported audio file (wav/m4a/mp3/aac/flac/aiff/caf) into
-/// 24 kHz mono 16-bit signed linear PCM WAV without spawning subprocesses.
+private func encodePcm16MonoWav(samples: [Int16], sampleRate: UInt32) -> Data {
+    let dataSize = UInt32(samples.count * 2)
+    let riffSize = 36 &+ dataSize
+    let byteRate = sampleRate &* 2
+    var data = Data(capacity: 44 + Int(dataSize))
+    func appendLE32(_ v: UInt32) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+    func appendLE16(_ v: UInt16) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+    data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+    appendLE32(riffSize)
+    data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+    data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+    appendLE32(16) // PCM fmt chunk size
+    appendLE16(1)  // AudioFormat = PCM
+    appendLE16(1)  // NumChannels = Mono
+    appendLE32(sampleRate)
+    appendLE32(byteRate)
+    appendLE16(2)  // BlockAlign
+    appendLE16(16) // BitsPerSample
+    data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+    appendLE32(dataSize)
+    samples.withUnsafeBytes { raw in
+        data.append(contentsOf: raw)
+    }
+    return data
+}
+
+/// Converts any iOS-supported audio file (wav/m4a/mp3/aac/flac/aiff/caf) into a
+/// clean standard 44-byte RIFF/WAVE 24 kHz mono 16-bit PCM file without spawning subprocesses.
 @_cdecl("plip_ios_convert_audio_to_wav")
 public func plip_ios_convert_audio_to_wav(
     _ srcPtr: UnsafePointer<UInt8>?,
@@ -178,21 +210,6 @@ public func plip_ios_convert_audio_to_wav(
     do {
         try? FileManager.default.removeItem(at: dstURL)
         let inputFile = try AVAudioFile(forReading: srcURL)
-        let fileFmt = inputFile.fileFormat
-        let asbd = fileFmt.streamDescription.pointee
-        let isAlready24kMonoPcm16Wav =
-            srcURL.pathExtension.lowercased() == "wav" &&
-            asbd.mFormatID == kAudioFormatLinearPCM &&
-            abs(fileFmt.sampleRate - 24000.0) < 1.0 &&
-            fileFmt.channelCount == 1 &&
-            asbd.mBitsPerChannel == 16 &&
-            (asbd.mFormatFlags & kLinearPCMFormatFlagIsFloat) == 0 &&
-            (asbd.mFormatFlags & kLinearPCMFormatFlagIsBigEndian) == 0
-        if isAlready24kMonoPcm16Wav {
-            try FileManager.default.copyItem(at: srcURL, to: dstURL)
-            return 0
-        }
-
         let inputFormat = inputFile.processingFormat
         guard let outputFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -202,21 +219,6 @@ public func plip_ios_convert_audio_to_wav(
         ) else {
             return 2
         }
-
-        let wavSettings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: 24000.0,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ]
-        let outputFile = try AVAudioFile(
-            forWriting: dstURL,
-            settings: wavSettings,
-            commonFormat: .pcmFormatFloat32,
-            interleaved: false
-        )
 
         guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
             return 3
@@ -234,11 +236,12 @@ public func plip_ios_convert_audio_to_wav(
         }
 
         var reachedEOF = false
-        var totalOutputFrames: AVAudioFramePosition = 0
         // Cap conversion at 25 seconds (600,000 samples @ 24kHz); Rust validates the 20s limit.
-        let maxOutputFrames: AVAudioFramePosition = 24000 * 25
+        let maxOutputFrames = 24000 * 25
+        var pcmSamples: [Int16] = []
+        pcmSamples.reserveCapacity(min(maxOutputFrames, 24000 * 10))
 
-        while totalOutputFrames < maxOutputFrames {
+        while pcmSamples.count < maxOutputFrames {
             outputBuffer.frameLength = 0
             var convertError: NSError?
             let status = converter.convert(to: outputBuffer, error: &convertError) { packetCount, outStatus in
@@ -273,16 +276,25 @@ public func plip_ios_convert_audio_to_wav(
             if convertError != nil {
                 return 5
             }
-            if outputBuffer.frameLength > 0 {
-                try outputFile.write(from: outputBuffer)
-                totalOutputFrames += AVAudioFramePosition(outputBuffer.frameLength)
+            let n = Int(outputBuffer.frameLength)
+            if n > 0, let channel = outputBuffer.floatChannelData?[0] {
+                let take = min(n, maxOutputFrames - pcmSamples.count)
+                for i in 0..<take {
+                    let v = channel[i]
+                    let clamped = v.isFinite ? max(-1.0, min(1.0, v)) : 0.0
+                    let sample = Int16((clamped * 32767.0).rounded())
+                    pcmSamples.append(sample.littleEndian)
+                }
             }
             if status == .endOfStream || status == .error {
                 break
             }
         }
 
-        return totalOutputFrames > 0 ? 0 : 6
+        guard !pcmSamples.isEmpty else { return 6 }
+        let wavData = encodePcm16MonoWav(samples: pcmSamples, sampleRate: 24000)
+        try wavData.write(to: dstURL, options: .atomic)
+        return 0
     } catch {
         try? FileManager.default.removeItem(at: dstURL)
         return 7
