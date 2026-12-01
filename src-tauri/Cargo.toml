@@ -67,3 +67,6 @@ bzip2-rs = "0.1"
 
 [profile.release]
 strip = "debuginfo"
+
+[profile.release.build-override]
+strip = "none"

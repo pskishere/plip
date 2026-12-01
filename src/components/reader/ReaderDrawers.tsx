@@ -485,10 +485,10 @@ const SPACING_CONTROLS = [
   { key: 'paragraphSpacing', label: '段距', unit: 'em', min: 0.5, max: 2, step: 0.15 },
 ] as const;
 
-const APPEARANCE_SECTION = 'space-y-3 px-4 py-3.5 sm:px-5';
+const APPEARANCE_SECTION = 'space-y-2.5 px-4 py-3 sm:px-5';
 const APPEARANCE_SECTION_TITLE = 'flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[var(--plip-ink-muted)]';
-const STEPPER_BUTTON = 'grid size-7 shrink-0 place-items-center rounded-lg text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30 pointer-coarse:h-10 pointer-coarse:w-8';
-const APPEARANCE_SWITCH = 'flex min-h-8 cursor-pointer items-center justify-between gap-3 text-xs text-[var(--plip-ink-soft)] pointer-coarse:min-h-11';
+const STEPPER_BUTTON = 'grid size-7 shrink-0 place-items-center rounded-lg text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30';
+const APPEARANCE_SWITCH = 'flex min-h-8 cursor-pointer items-center justify-between gap-3 text-xs text-[var(--plip-ink-soft)]';
 
 function AppearanceChoices<Value extends string>({ label, value, options, columns, onChange, hideLegend = false }: {
   label: string;
@@ -501,10 +501,10 @@ function AppearanceChoices<Value extends string>({ label, value, options, column
   return (
     <fieldset className="min-w-0">
       <legend className={hideLegend ? 'sr-only' : 'mb-1.5 text-xs font-medium text-[var(--plip-ink-soft)]'}>{label}</legend>
-      <div className={`grid gap-1 rounded-xl bg-[var(--plip-surface-muted)]/85 p-1 ${columns}`}>
+      <div className={`grid gap-0.5 rounded-lg bg-[var(--plip-surface-muted)]/85 p-0.5 ${columns}`}>
         {options.map(({ value: option, label, icon: Icon, sampleClass = '' }) => (
           <button key={option} type="button" aria-pressed={value === option} onClick={() => onChange(option)}
-            className={`flex min-h-7.5 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-center text-xs leading-tight text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:bg-[var(--plip-surface)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)] aria-pressed:shadow-[0_1px_3px_rgba(15,23,42,0.08)] pointer-coarse:min-h-10 ${sampleClass}`}>
+            className={`flex min-h-7.5 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-center text-xs leading-tight text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:bg-[var(--plip-surface)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)] aria-pressed:shadow-[0_1px_3px_rgba(15,23,42,0.08)] ${sampleClass}`}>
             {Icon && <Icon className="size-3.5 shrink-0" aria-hidden="true" />}
             <span className="min-w-0 truncate">{label}</span>
           </button>
@@ -612,7 +612,7 @@ export function AppearancePanel({ settings, onChange, onClose, toggleKey, fixedL
                         type="button"
                         aria-pressed={selected}
                         onClick={() => onChange({ fontFamily: font.value })}
-                        className={`flex min-h-9.5 min-w-0 cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left transition focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-coarse:min-h-11 ${
+                        className={`flex min-h-8.5 min-w-0 cursor-pointer items-center gap-2 rounded-lg border px-2 py-1 text-left transition focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] ${
                           selected
                             ? 'border-[var(--plip-accent)]/45 bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                             : 'border-transparent bg-[var(--plip-surface-muted)]/75 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]'
@@ -620,7 +620,7 @@ export function AppearancePanel({ settings, onChange, onClose, toggleKey, fixedL
                       >
                         <span
                           aria-hidden="true"
-                          className={`grid size-6 shrink-0 place-items-center rounded-md text-xs font-semibold ${font.sampleClass} ${
+                          className={`grid size-5.5 shrink-0 place-items-center rounded-md text-[11px] font-semibold ${font.sampleClass} ${
                             selected
                               ? 'bg-[var(--plip-surface)]/85 text-[var(--plip-accent)]'
                               : 'bg-[var(--plip-surface)]/75 text-[var(--plip-ink)]'
@@ -647,7 +647,7 @@ export function AppearancePanel({ settings, onChange, onClose, toggleKey, fixedL
                     onChange({ [key]: Math.min(max, Math.max(min, next)) });
                   };
                   return (
-                    <div key={key} className="flex min-w-0 items-center justify-between rounded-xl bg-[var(--plip-surface-muted)]/70 px-2 py-1.5 @[300px]/appearance:flex-col @[300px]/appearance:gap-0.5 @[300px]/appearance:px-1">
+                    <div key={key} className="flex min-w-0 items-center justify-between rounded-lg bg-[var(--plip-surface-muted)]/70 px-2 py-1 @[300px]/appearance:flex-col @[300px]/appearance:gap-0.5 @[300px]/appearance:px-1">
                       <span className="text-[11px] font-medium leading-tight text-[var(--plip-ink-muted)]">{displayLabel}</span>
                       <div className="flex shrink-0 items-center justify-center">
                         <button type="button" aria-label={translate("减小{label}", { label: displayLabel })}
@@ -686,7 +686,7 @@ export function AppearancePanel({ settings, onChange, onClose, toggleKey, fixedL
                 ] as const).map(({ key, label }) => (
                   <button key={key} type="button" aria-pressed={settings[key]}
                     onClick={() => onChange({ [key]: !settings[key] })}
-                    className="flex min-h-8 cursor-pointer items-center justify-center rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/75 px-1.5 text-center text-[11px] font-medium leading-tight text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:border-[var(--plip-accent)]/35 aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-10">
+                    className="flex min-h-8 cursor-pointer items-center justify-center rounded-lg border border-transparent bg-[var(--plip-surface-muted)]/75 px-1.5 text-center text-[11px] font-medium leading-tight text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:border-[var(--plip-accent)]/35 aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)]">
                     <span className="truncate">{label}</span>
                   </button>
                 ))}
