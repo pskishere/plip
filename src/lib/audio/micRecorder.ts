@@ -1,3 +1,7 @@
+import { invoke } from '@tauri-apps/api/core';
+import { isIosDevice } from '../iosKeyboard';
+import { isTauriApp } from '../native/tauriBridge';
+
 export interface ActiveMicRecording {
   stop: () => Promise<{ wavBase64: string; durationSec: number }>;
   cancel: () => void;
@@ -46,17 +50,54 @@ function encodeMonoWavBase64(chunks: Float32Array[], sampleRate: number): { wavB
 }
 
 export async function startMicWavRecording(onElapsed?: (seconds: number) => void): Promise<ActiveMicRecording> {
+  // On macOS Tauri desktop, record natively via AVFoundation so macOS displays the
+  // system TCC Microphone permission prompt and avoids WKWebView getUserMedia constraint errors.
+  const isMacDesktop =
+    isTauriApp() &&
+    !isIosDevice() &&
+    !/Android/i.test(navigator.userAgent) &&
+    /Mac/i.test(navigator.platform || navigator.userAgent);
+
+  if (isMacDesktop) {
+    await invoke<void>('local_tts_mic_start');
+    const startedAt = performance.now();
+    let stopped = false;
+    const timer = onElapsed
+      ? window.setInterval(() => {
+          if (!stopped) onElapsed((performance.now() - startedAt) / 1000);
+        }, 100)
+      : 0;
+    const stopTimer = () => {
+      stopped = true;
+      if (timer) window.clearInterval(timer);
+    };
+    return {
+      async stop() {
+        stopTimer();
+        return invoke<{ wavBase64: string; durationSec: number }>('local_tts_mic_stop');
+      },
+      cancel() {
+        stopTimer();
+        void invoke<void>('local_tts_mic_cancel').catch(() => {});
+      },
+    };
+  }
+
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('当前环境不支持麦克风录音');
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      channelCount: 1,
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-  });
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  }
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
   const source = ctx.createMediaStreamSource(stream);

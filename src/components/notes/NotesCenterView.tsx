@@ -116,7 +116,7 @@ export const NotesCenterView = memo(function NotesCenterView({
       {/* Unified Compact Header */}
       <header
         data-tauri-drag-region
-        className="plip-page-gutter shrink-0 pt-2.5 pb-3 @[520px]/page:pt-4 @[820px]/page:pt-5"
+        className="plip-page-gutter shrink-0 pt-0.5 pb-3 @[520px]/page:pt-4 @[820px]/page:pt-5"
       >
         <div className="flex flex-col gap-2.5">
           <div className={`flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between ${annotations.length ? '' : 'page-desktop:hidden'}`}>

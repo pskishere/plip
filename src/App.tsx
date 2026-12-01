@@ -1354,7 +1354,11 @@ export function App() {
           key="workspace"
           data-ios-back-reveal={nativeIosBack && workspaceBehindReader ? '' : undefined}
           inert={workspaceBehindReader}
-          className={`plip-safe-top plip-safe-x flex flex-1 overflow-hidden bg-[var(--plip-surface)] ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : ''}`}
+          className={`plip-safe-top plip-safe-x flex flex-1 overflow-hidden ${
+            activeTab === 'profile' && (!readingStatsKey || profileSection === 'settings')
+              ? 'plip-settings-stage'
+              : 'bg-[var(--plip-surface)]'
+          } ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : ''}`}
         >
           {/* 3-Tier Adaptive Navigation Rail: Bottom Bar (<640px) -> Compact Icon Rail (640-1023px) -> Slim macOS Sidebar (>=1024px) */}
           <aside className="plip-workspace-rail plip-no-scrollbar hidden shrink-0 flex-col overflow-y-auto sm:flex sm:w-[70px] lg:w-[178px]">

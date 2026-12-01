@@ -1194,7 +1194,7 @@ export function PlipAgentDrawer({
         onPointerDown={embedded ? undefined : startDrag}
         className={`flex shrink-0 items-center gap-2 select-none ${
           embedded
-            ? 'plip-page-gutter pt-2.5 pb-2.5 @[520px]/page:pt-3.5 @[520px]/page:pb-3'
+            ? 'plip-page-gutter pt-0.5 pb-2 @[520px]/page:pt-3.5 @[520px]/page:pb-3'
             : compactWindow
             ? inTauri
               ? 'px-3.5 sm:px-5 pt-[max(12px,calc(env(safe-area-inset-top,0px)+6px))] pointer-fine:pt-9 pb-2.5'
@@ -1207,7 +1207,7 @@ export function PlipAgentDrawer({
           <h2
             className={
               embedded
-                ? 'text-[20px] @[640px]/page:text-[18.5px] font-bold tracking-tight truncate'
+                ? 'text-[18.5px] font-bold tracking-tight truncate'
                 : 'text-[15px] font-semibold tracking-tight truncate'
             }
           >

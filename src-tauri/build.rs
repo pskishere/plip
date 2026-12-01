@@ -37,6 +37,7 @@ fn build_apple_bridges() {
     } else if target_os == "macos" {
         sources.push("apple-account/MacPrivateShelf.swift");
         sources.push("apple-account/MacGoogleSignIn.swift");
+        sources.push("apple-account/MacMicRecorder.swift");
     }
     if include_account {
         sources.extend([

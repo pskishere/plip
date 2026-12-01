@@ -449,7 +449,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]">
-      <div className={`plip-page-gutter shrink-0 pt-2.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5 ${section === 'settings' ? 'plip-settings-stage' : ''}`}>
+      <div className={`plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5 ${section === 'settings' ? 'plip-settings-stage' : ''}`}>
         <div className="flex items-center gap-3">
           <h1 className="text-[18.5px] font-bold tracking-tight text-[var(--plip-ink)]">
             {translate("我的")}
