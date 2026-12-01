@@ -959,25 +959,29 @@ html[data-ios-keyboard] body {
 }
 
 .plip-chat-config {
-  --plip-chat-face-height: 1.875rem;
+  --plip-chat-face-height: 1.75rem;
   --plip-chat-control-inset: 0px;
   --plip-chat-control-height: calc(var(--plip-chat-face-height) + 2 * var(--plip-chat-control-inset));
 }
 
 .plip-chat-connection-modes {
   display: inline-flex;
+  align-items: center;
+  height: var(--plip-chat-control-height);
   gap: 0.125rem;
   padding: 0.125rem;
-  border-radius: 0.625rem;
+  border-radius: 0.5rem;
   background: var(--plip-surface-muted);
 }
 
 .plip-chat-connection-modes > button {
-  padding-inline: 0.625rem;
-  min-height: calc(var(--plip-chat-face-height) - 0.25rem);
-  border-radius: 0.5rem;
+  padding-inline: 0.5rem;
+  height: calc(var(--plip-chat-face-height) - 0.25rem);
+  min-height: 0;
+  border-radius: 0.375rem;
   color: var(--plip-ink-soft);
   font-size: 0.75rem;
+  line-height: 1;
 }
 
 .plip-chat-connection-modes > button:enabled {
@@ -996,11 +1000,20 @@ html[data-ios-keyboard] body {
 }
 
 .plip-chat-config :is(.plip-chat-select, .plip-profile-input, .plip-settings-action, .plip-provider-sign-in) {
+  height: var(--plip-chat-control-height);
   min-height: var(--plip-chat-control-height);
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
 }
 
-.plip-chat-config :is(.plip-chat-select, .plip-profile-input) {
-  height: var(--plip-chat-control-height);
+.plip-chat-config .plip-chat-select {
+  gap: 0.375rem;
+  padding-inline: 0.5rem;
+}
+
+.plip-chat-config .plip-chat-select > .plip-provider-logo {
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
 }
 
 .plip-chat-config .plip-provider-sign-in {
@@ -1020,9 +1033,10 @@ html[data-ios-keyboard] body {
 
 @media (pointer: coarse), (max-width: 639px) {
   .plip-settings-service .plip-settings-action {
-    min-width: 2.75rem;
-    min-height: 1.875rem;
-    padding: 0.25rem 0.625rem;
+    min-width: 2.5rem;
+    height: 1.75rem;
+    min-height: 1.75rem;
+    padding: 0 0.625rem;
   }
 }
 

@@ -160,14 +160,14 @@ export async function getLocalTtsStatus(): Promise<LocalTtsStatus> {
       runtimeReady: false,
       modelReady: false,
       customPromptReady: false,
-      message: "仅 macOS 桌面客户端支持本机 ZipVoice 离线语音",
+      message: "请在 macOS 或 iOS 客户端中使用本机 ZipVoice 离线语音",
     };
   }
   return invoke<LocalTtsStatus>('local_tts_status');
 }
 
 export async function installLocalTts(): Promise<LocalTtsStatus> {
-  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持本机 ZipVoice 离线语音"));
+  if (!isTauriApp()) throw new Error(translate("请在 macOS 或 iOS 客户端中使用本机 ZipVoice 离线语音"));
   return invoke<LocalTtsStatus>('local_tts_install');
 }
 

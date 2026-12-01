@@ -126,9 +126,14 @@ fn is_javascript_whitespace(c: char) -> bool {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SpeechRequest {
     voice: String,
     text: String,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    custom_prompt_text: Option<String>,
 }
 
 #[no_mangle]
@@ -141,10 +146,32 @@ unsafe extern "C" fn plip_ios_audiobook_speech(
     let context = context as usize;
     tauri::async_runtime::spawn(async move {
         let audio = match input {
-            Some(SpeechRequest { voice, text }) => {
-                crate::edge_tts::synthesize_native(&text, &voice, 1.0)
-                    .await
-                    .ok()
+            Some(SpeechRequest {
+                voice,
+                text,
+                engine,
+                custom_prompt_text,
+            }) => {
+                if engine.as_deref() == Some("local_zipvoice") {
+                    if let Some(app) = APP.get() {
+                        let state = app.state::<crate::local_tts::LocalTtsState>();
+                        crate::local_tts::synthesize_wav_bytes(
+                            app,
+                            &state,
+                            &text,
+                            &voice,
+                            custom_prompt_text.as_deref(),
+                        )
+                        .await
+                        .ok()
+                    } else {
+                        None
+                    }
+                } else {
+                    crate::edge_tts::synthesize_native(&text, &voice, 1.0)
+                        .await
+                        .ok()
+                }
             }
             None => None,
         };

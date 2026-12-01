@@ -28,16 +28,18 @@ pub struct LocalTtsProgress {
     pub message: String,
 }
 
-#[cfg(target_os = "macos")]
-mod macos_impl {
+#[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
+mod apple_impl {
     use super::{LocalTtsProgress, LocalTtsStatus};
     use base64::Engine;
+    #[cfg(target_os = "macos")]
     use libloading::Library;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::ffi::{c_char, c_float, c_void, CString};
     use std::io::Write;
     use std::path::{Path, PathBuf};
+    #[cfg(target_os = "macos")]
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -45,6 +47,7 @@ mod macos_impl {
 
     // Keep the loaded dynamic library resident for the lifetime of the process so
     // macOS never dlcloses libonnxruntime/CoreML ObjC classes on app exit.
+    #[cfg(target_os = "macos")]
     static LOADED_LIB: OnceLock<Library> = OnceLock::new();
 
     const SHERPA_VERSION: &str = "v1.13.8";
@@ -53,6 +56,7 @@ mod macos_impl {
     const VOCODER_URL: &str =
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx";
 
+    #[cfg(target_os = "macos")]
     fn runtime_url() -> &'static str {
         #[cfg(target_arch = "aarch64")]
         {
@@ -221,6 +225,22 @@ mod macos_impl {
     ) -> *const SherpaOnnxGeneratedAudio;
     type FnDestroyGeneratedAudio = unsafe extern "C" fn(*const SherpaOnnxGeneratedAudio);
 
+    #[cfg(plip_ios_sherpa_static)]
+    extern "C" {
+        fn SherpaOnnxCreateOfflineTts(config: *const SherpaOnnxOfflineTtsConfig) -> *const c_void;
+        fn SherpaOnnxDestroyOfflineTts(tts: *const c_void);
+        fn SherpaOnnxReadWave(filename: *const c_char) -> *const SherpaOnnxWave;
+        fn SherpaOnnxFreeWave(wave: *const SherpaOnnxWave);
+        fn SherpaOnnxOfflineTtsGenerateWithConfig(
+            tts: *const c_void,
+            text: *const c_char,
+            config: *const SherpaOnnxGenerationConfig,
+            callback: *const c_void,
+            arg: *const c_void,
+        ) -> *const SherpaOnnxGeneratedAudio;
+        fn SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio: *const SherpaOnnxGeneratedAudio);
+    }
+
     struct CachedPromptWave {
         samples: Vec<f32>,
         sample_rate: i32,
@@ -281,6 +301,7 @@ mod macos_impl {
         Ok(dir)
     }
 
+    #[cfg(target_os = "macos")]
     fn runtime_dylib_path(base: &Path) -> PathBuf {
         base.join("runtime/lib/libsherpa-onnx-c-api.dylib")
     }
@@ -294,8 +315,16 @@ mod macos_impl {
     }
 
     fn is_runtime_ready(base: &Path) -> bool {
-        runtime_dylib_path(base).is_file()
-            && base.join("runtime/lib/libonnxruntime.dylib").is_file()
+        #[cfg(target_os = "macos")]
+        {
+            runtime_dylib_path(base).is_file()
+                && base.join("runtime/lib/libonnxruntime.dylib").is_file()
+        }
+        #[cfg(plip_ios_sherpa_static)]
+        {
+            let _ = base;
+            true
+        }
     }
 
     fn is_model_ready(base: &Path) -> bool {
@@ -712,54 +741,74 @@ mod macos_impl {
     }
 
     fn load_engine(base: &Path) -> Result<LoadedZipVoice, String> {
-        let lib_path = runtime_dylib_path(base);
         let dir = model_dir(base);
-        if !lib_path.is_file() {
-            return Err("未安装本地语音运行时，请先下载离线语音包".to_string());
-        }
         if !is_model_ready(base) {
             return Err("未安装 ZipVoice 模型，请先下载离线语音包".to_string());
         }
 
-        let lib: &Library = if let Some(existing) = LOADED_LIB.get() {
-            existing
-        } else {
-            let fresh = unsafe { Library::new(&lib_path) }
-                .map_err(|e| format!("加载 sherpa-onnx 运行库失败: {e}"))?;
-            let _ = LOADED_LIB.set(fresh);
-            LOADED_LIB
-                .get()
-                .ok_or_else(|| "缓存 sherpa-onnx 运行库失败".to_string())?
+        #[cfg(target_os = "macos")]
+        let (create_tts, destroy_tts, read_wave, free_wave, generate, destroy_audio) = {
+            let lib_path = runtime_dylib_path(base);
+            if !lib_path.is_file() {
+                return Err("未安装本地语音运行时，请先下载离线语音包".to_string());
+            }
+            let lib: &Library = if let Some(existing) = LOADED_LIB.get() {
+                existing
+            } else {
+                let fresh = unsafe { Library::new(&lib_path) }
+                    .map_err(|e| format!("加载 sherpa-onnx 运行库失败: {e}"))?;
+                let _ = LOADED_LIB.set(fresh);
+                LOADED_LIB
+                    .get()
+                    .ok_or_else(|| "缓存 sherpa-onnx 运行库失败".to_string())?
+            };
+
+            unsafe {
+                let create_tts: FnCreateOfflineTts = *lib
+                    .get(b"SherpaOnnxCreateOfflineTts\0")
+                    .map_err(|e| format!("缺少符号 SherpaOnnxCreateOfflineTts: {e}"))?;
+                let destroy_tts: FnDestroyOfflineTts = *lib
+                    .get(b"SherpaOnnxDestroyOfflineTts\0")
+                    .map_err(|e| format!("缺少符号 SherpaOnnxDestroyOfflineTts: {e}"))?;
+                let read_wave: FnReadWave = *lib
+                    .get(b"SherpaOnnxReadWave\0")
+                    .map_err(|e| format!("缺少符号 SherpaOnnxReadWave: {e}"))?;
+                let free_wave: FnFreeWave = *lib
+                    .get(b"SherpaOnnxFreeWave\0")
+                    .map_err(|e| format!("缺少符号 SherpaOnnxFreeWave: {e}"))?;
+                let generate: FnGenerateWithConfig = *lib
+                    .get(b"SherpaOnnxOfflineTtsGenerateWithConfig\0")
+                    .map_err(|e| format!("缺少符号 SherpaOnnxOfflineTtsGenerateWithConfig: {e}"))?;
+                let destroy_audio: FnDestroyGeneratedAudio = *lib
+                    .get(b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")
+                    .map_err(|e| format!("缺少符号 SherpaOnnxDestroyOfflineTtsGeneratedAudio: {e}"))?;
+                (
+                    create_tts,
+                    destroy_tts,
+                    read_wave,
+                    free_wave,
+                    generate,
+                    destroy_audio,
+                )
+            }
         };
 
-        let (create_tts, destroy_tts, read_wave, free_wave, generate, destroy_audio) = unsafe {
-            let create_tts: FnCreateOfflineTts = *lib
-                .get(b"SherpaOnnxCreateOfflineTts\0")
-                .map_err(|e| format!("缺少符号 SherpaOnnxCreateOfflineTts: {e}"))?;
-            let destroy_tts: FnDestroyOfflineTts = *lib
-                .get(b"SherpaOnnxDestroyOfflineTts\0")
-                .map_err(|e| format!("缺少符号 SherpaOnnxDestroyOfflineTts: {e}"))?;
-            let read_wave: FnReadWave = *lib
-                .get(b"SherpaOnnxReadWave\0")
-                .map_err(|e| format!("缺少符号 SherpaOnnxReadWave: {e}"))?;
-            let free_wave: FnFreeWave = *lib
-                .get(b"SherpaOnnxFreeWave\0")
-                .map_err(|e| format!("缺少符号 SherpaOnnxFreeWave: {e}"))?;
-            let generate: FnGenerateWithConfig = *lib
-                .get(b"SherpaOnnxOfflineTtsGenerateWithConfig\0")
-                .map_err(|e| format!("缺少符号 SherpaOnnxOfflineTtsGenerateWithConfig: {e}"))?;
-            let destroy_audio: FnDestroyGeneratedAudio = *lib
-                .get(b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")
-                .map_err(|e| format!("缺少符号 SherpaOnnxDestroyOfflineTtsGeneratedAudio: {e}"))?;
-            (
-                create_tts,
-                destroy_tts,
-                read_wave,
-                free_wave,
-                generate,
-                destroy_audio,
-            )
-        };
+        #[cfg(plip_ios_sherpa_static)]
+        let (create_tts, destroy_tts, read_wave, free_wave, generate, destroy_audio): (
+            FnCreateOfflineTts,
+            FnDestroyOfflineTts,
+            FnReadWave,
+            FnFreeWave,
+            FnGenerateWithConfig,
+            FnDestroyGeneratedAudio,
+        ) = (
+            SherpaOnnxCreateOfflineTts,
+            SherpaOnnxDestroyOfflineTts,
+            SherpaOnnxReadWave,
+            SherpaOnnxFreeWave,
+            SherpaOnnxOfflineTtsGenerateWithConfig,
+            SherpaOnnxDestroyOfflineTtsGeneratedAudio,
+        );
 
         let c_encoder = CString::new(dir.join("encoder.int8.onnx").to_string_lossy().as_ref())
             .map_err(|e| e.to_string())?;
@@ -782,7 +831,7 @@ mod macos_impl {
         cfg.model.zipvoice.tokens = c_tokens.as_ptr();
         cfg.model.zipvoice.lexicon = c_lexicon.as_ptr();
         cfg.model.zipvoice.data_dir = c_data_dir.as_ptr();
-        cfg.model.num_threads = 4;
+        cfg.model.num_threads = if cfg!(target_os = "ios") { 2 } else { 4 };
         cfg.model.debug = 0;
         cfg.model.provider = c_provider.as_ptr();
         cfg.max_num_sentences = 1;
@@ -954,6 +1003,8 @@ mod macos_impl {
             "正在下载离线语音包…"
         } else if ready {
             "本机 ZipVoice 离线语音已就绪"
+        } else if cfg!(plip_ios_sherpa_static) {
+            "需下载离线语音模型（约 155 MB）"
         } else {
             "需下载离线语音包（约 165 MB）"
         };
@@ -990,6 +1041,7 @@ mod macos_impl {
                 .build()
                 .map_err(|e| format!("创建网络客户端失败: {e}"))?;
 
+            #[cfg(target_os = "macos")]
             if !is_runtime_ready(&base) {
                 let archive = base.join("runtime.tar.bz2");
                 download_file(
@@ -1034,14 +1086,19 @@ mod macos_impl {
             let mdir = model_dir(&base);
             if !mdir.join("encoder.int8.onnx").is_file() || !mdir.join("espeak-ng-data").is_dir() {
                 let archive = base.join("zipvoice.tar.bz2");
+                let (model_base, model_span) = if cfg!(plip_ios_sherpa_static) {
+                    (0.0, 0.68)
+                } else {
+                    (0.15, 0.55)
+                };
                 download_file(
                     &client,
                     &app,
                     MODEL_URL,
                     &archive,
                     "model",
-                    0.15,
-                    0.55,
+                    model_base,
+                    model_span,
                     "ZipVoice 中英模型",
                 )
                 .await?;
@@ -1049,21 +1106,40 @@ mod macos_impl {
                 let models_dir = base.join("models");
                 let archive_clone = archive.clone();
                 tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-                    let out = Command::new("/usr/bin/tar")
-                        .args(["-xjf"])
-                        .arg(&archive_clone)
-                        .arg("-C")
-                        .arg(&models_dir)
-                        .output()
-                        .map_err(|e| format!("解压模型失败: {e}"))?;
-                    let _ = std::fs::remove_file(&archive_clone);
-                    if !out.status.success() {
-                        return Err(format!(
-                            "解压模型失败: {}",
-                            String::from_utf8_lossy(&out.stderr)
-                        ));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let out = Command::new("/usr/bin/tar")
+                            .args(["-xjf"])
+                            .arg(&archive_clone)
+                            .arg("-C")
+                            .arg(&models_dir)
+                            .output()
+                            .map_err(|e| format!("解压模型失败: {e}"))?;
+                        let _ = std::fs::remove_file(&archive_clone);
+                        if !out.status.success() {
+                            return Err(format!(
+                                "解压模型失败: {}",
+                                String::from_utf8_lossy(&out.stderr)
+                            ));
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                    #[cfg(plip_ios_sherpa_static)]
+                    {
+                        let res: Result<(), String> = (|| {
+                            let file = std::fs::File::open(&archive_clone)
+                                .map_err(|e| format!("打开模型压缩包失败: {e}"))?;
+                            let reader = std::io::BufReader::new(file);
+                            let decoder = bzip2_rs::DecoderReader::new(reader);
+                            let mut tar_archive = tar::Archive::new(decoder);
+                            tar_archive
+                                .unpack(&models_dir)
+                                .map_err(|e| format!("解压模型失败: {e}"))?;
+                            Ok(())
+                        })();
+                        let _ = std::fs::remove_file(&archive_clone);
+                        res
+                    }
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -1122,19 +1198,41 @@ mod macos_impl {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let tmp = dest.with_extension("wav.part");
-        // Convert any macOS-supported audio (m4a, mp3, wav, aac, flac, aiff) to 24kHz mono 16-bit PCM WAV.
-        let out = Command::new("/usr/bin/afconvert")
-            .args(["-f", "WAVE", "-d", "LEI16@24000", "-c", "1"])
-            .arg(src)
-            .arg(&tmp)
-            .output()
-            .map_err(|e| format!("转换参考音频失败: {e}"))?;
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!(
-                "转换参考音频失败，请使用常见音频格式 (wav/m4a/mp3): {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+        #[cfg(target_os = "macos")]
+        {
+            // Convert any macOS-supported audio (m4a, mp3, wav, aac, flac, aiff) to 24kHz mono 16-bit PCM WAV.
+            let out = Command::new("/usr/bin/afconvert")
+                .args(["-f", "WAVE", "-d", "LEI16@24000", "-c", "1"])
+                .arg(src)
+                .arg(&tmp)
+                .output()
+                .map_err(|e| format!("转换参考音频失败: {e}"))?;
+            if !out.status.success() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!(
+                    "转换参考音频失败，请使用常见音频格式 (wav/m4a/mp3): {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
+        #[cfg(plip_ios_sherpa_static)]
+        {
+            let src_str = src.to_string_lossy();
+            let tmp_str = tmp.to_string_lossy();
+            let code = unsafe {
+                plip_ios_convert_audio_to_wav(
+                    src_str.as_ptr(),
+                    src_str.len(),
+                    tmp_str.as_ptr(),
+                    tmp_str.len(),
+                )
+            };
+            if code != 0 {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!(
+                    "转换参考音频失败，请使用常见音频格式 (wav/m4a/mp3) [code={code}]"
+                ));
+            }
         }
         // Reject empty or excessively long prompts (> 20s @ 24kHz 16-bit mono ≈ 960 KB).
         let meta = std::fs::metadata(&tmp).map_err(|e| e.to_string())?;
@@ -1155,8 +1253,10 @@ mod macos_impl {
         source_path: String,
         voice_id: Option<String>,
     ) -> Result<String, String> {
-        let src = PathBuf::from(source_path.trim());
-        if !src.is_file() {
+        let trimmed = source_path.trim();
+        let src = PathBuf::from(trimmed);
+        let is_file_url = trimmed.starts_with("file://");
+        if !is_file_url && !src.is_file() {
             return Err("找不到所选的参考音频文件".to_string());
         }
         let base = base_dir(&app)?;
@@ -1226,22 +1326,20 @@ mod macos_impl {
         Ok(())
     }
 
-    pub async fn synthesize(
-        app: AppHandle,
-        state: tauri::State<'_, LocalTtsState>,
-        text: String,
-        voice: String,
-        rate: f32,
-        custom_prompt_text: Option<String>,
-    ) -> Result<String, String> {
-        let clean = normalize_tts_text(&text);
+    pub async fn synthesize_wav_bytes(
+        app: &AppHandle,
+        state: &LocalTtsState,
+        text: &str,
+        voice: &str,
+        custom_prompt_text: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let clean = normalize_tts_text(text);
         if clean.is_empty() {
             return Err("空文本无法合成".to_string());
         }
 
-        let base = base_dir(&app)?;
+        let base = base_dir(app)?;
         let mdir = model_dir(&base);
-        let _ = rate; // ZipVoice duration predictor is unstable when speed != 1.0; speed is applied cleanly at playback.
         let voice_id = if voice.trim().is_empty() {
             "news-female-2".to_string()
         } else {
@@ -1257,10 +1355,7 @@ mod macos_impl {
             if !p.is_file() {
                 return Err("请先导入或录制一段 3～10 秒的参考人声音频".to_string());
             }
-            let raw_txt = custom_prompt_text
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("");
+            let raw_txt = custom_prompt_text.map(str::trim).unwrap_or("");
             let txt = normalize_tts_text(raw_txt);
             if txt.is_empty() {
                 return Err("请填写与参考音频完全一致的参考文本".to_string());
@@ -1287,21 +1382,22 @@ mod macos_impl {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
+        let steps = if cfg!(target_os = "ios") { 4 } else { 6 };
         let mut hasher = Sha256::new();
         hasher.update(
-            format!("zipvoice_v3:{voice_id}:{prompt_mtime}:{prompt_text}:{clean}").as_bytes(),
+            format!("zipvoice_v3_s{steps}:{voice_id}:{prompt_mtime}:{prompt_text}:{clean}")
+                .as_bytes(),
         );
         let hash_hex = format!("{:x}", hasher.finalize());
         let wav_cache_path = cache_dir.join(format!("zipvoice_{}.wav", &hash_hex[..24]));
 
         let engine_arc = Arc::clone(&state.engine);
 
-        tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
             if wav_cache_path.is_file() {
                 let bytes =
                     std::fs::read(&wav_cache_path).map_err(|e| format!("读取音频缓存失败: {e}"))?;
-                let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-                return Ok(format!("data:audio/wav;base64,{b64}"));
+                return Ok(bytes);
             }
 
             let mut guard = engine_arc.lock().map_err(|e| e.to_string())?;
@@ -1330,7 +1426,7 @@ mod macos_impl {
                 reference_audio_len: prompt_samples.len() as i32,
                 reference_sample_rate: prompt_sr,
                 reference_text: c_prompt_text.as_ptr(),
-                num_steps: 6,
+                num_steps: steps,
                 extra: c_extra.as_ptr(),
             };
 
@@ -1379,15 +1475,35 @@ mod macos_impl {
             }
 
             let wav_bytes = encode_wav_16bit_mono(&combined, out_sr);
-
             let _ = std::fs::write(&wav_cache_path, &wav_bytes);
-            let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-            Ok(format!("data:audio/wav;base64,{b64}"))
+            Ok(wav_bytes)
         })
         .await
         .map_err(|e| e.to_string())?
     }
 
+    pub async fn synthesize(
+        app: AppHandle,
+        state: tauri::State<'_, LocalTtsState>,
+        text: String,
+        voice: String,
+        rate: f32,
+        custom_prompt_text: Option<String>,
+    ) -> Result<String, String> {
+        let _ = rate; // ZipVoice duration predictor is unstable when speed != 1.0; speed is applied cleanly at playback.
+        let wav_bytes = synthesize_wav_bytes(
+            &app,
+            &state,
+            &text,
+            &voice,
+            custom_prompt_text.as_deref(),
+        )
+        .await?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+        Ok(format!("data:audio/wav;base64,{b64}"))
+    }
+
+    #[cfg(target_os = "macos")]
     extern "C" {
         fn plip_mac_mic_start(
             path_ptr: *const u8,
@@ -1397,6 +1513,24 @@ mod macos_impl {
         );
         fn plip_mac_mic_stop() -> f64;
         fn plip_mac_mic_cancel();
+    }
+
+    #[cfg(plip_ios_sherpa_static)]
+    extern "C" {
+        fn plip_ios_mic_start(
+            path_ptr: *const u8,
+            path_len: usize,
+            callback: extern "C" fn(*mut c_void, i32),
+            context: *mut c_void,
+        );
+        fn plip_ios_mic_stop() -> f64;
+        fn plip_ios_mic_cancel();
+        fn plip_ios_convert_audio_to_wav(
+            src_ptr: *const u8,
+            src_len: usize,
+            dst_ptr: *const u8,
+            dst_len: usize,
+        ) -> i32;
     }
 
     static ACTIVE_MIC_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -1424,7 +1558,10 @@ mod macos_impl {
 
         if let Ok(mut guard) = active_mic_slot().lock() {
             if let Some(old) = guard.take() {
+                #[cfg(target_os = "macos")]
                 unsafe { plip_mac_mic_cancel() };
+                #[cfg(plip_ios_sherpa_static)]
+                unsafe { plip_ios_mic_cancel() };
                 let _ = std::fs::remove_file(old);
             }
             *guard = Some(path.clone());
@@ -1432,8 +1569,13 @@ mod macos_impl {
 
         let (tx, rx) = tokio::sync::oneshot::channel::<i32>();
         let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+        #[cfg(target_os = "macos")]
         unsafe {
             plip_mac_mic_start(path_str.as_ptr(), path_str.len(), mic_start_trampoline, ctx);
+        }
+        #[cfg(plip_ios_sherpa_static)]
+        unsafe {
+            plip_ios_mic_start(path_str.as_ptr(), path_str.len(), mic_start_trampoline, ctx);
         }
 
         let code = rx
@@ -1447,7 +1589,11 @@ mod macos_impl {
                         let _ = std::fs::remove_file(p);
                     }
                 }
-                Err("未获得麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Plip 访问麦克风后重试。".to_string())
+                if cfg!(target_os = "ios") {
+                    Err("未获得麦克风权限，请在「系统设置 → Plip → 麦克风」中允许访问后重试。".to_string())
+                } else {
+                    Err("未获得麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Plip 访问麦克风后重试。".to_string())
+                }
             }
             _ => {
                 if let Ok(mut guard) = active_mic_slot().lock() {
@@ -1461,7 +1607,10 @@ mod macos_impl {
     }
 
     pub async fn mic_stop() -> Result<super::LocalMicRecordingResult, String> {
+        #[cfg(target_os = "macos")]
         let duration_sec = unsafe { plip_mac_mic_stop() };
+        #[cfg(plip_ios_sherpa_static)]
+        let duration_sec = unsafe { plip_ios_mic_stop() };
         let path = active_mic_slot()
             .lock()
             .ok()
@@ -1486,7 +1635,10 @@ mod macos_impl {
     }
 
     pub async fn mic_cancel() -> Result<(), String> {
+        #[cfg(target_os = "macos")]
         unsafe { plip_mac_mic_cancel() };
+        #[cfg(plip_ios_sherpa_static)]
+        unsafe { plip_ios_mic_cancel() };
         if let Ok(mut guard) = active_mic_slot().lock() {
             if let Some(p) = guard.take() {
                 let _ = std::fs::remove_file(p);
@@ -1610,7 +1762,7 @@ mod macos_impl {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
 mod fallback_impl {
     use super::LocalTtsStatus;
     use tauri::AppHandle;
@@ -1661,6 +1813,17 @@ mod fallback_impl {
         Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
     }
 
+    #[allow(dead_code)]
+    pub async fn synthesize_wav_bytes(
+        _app: &AppHandle,
+        _state: &LocalTtsState,
+        _text: &str,
+        _voice: &str,
+        _custom_prompt_text: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        Err("当前平台暂不支持本地 ZipVoice 离线语音".to_string())
+    }
+
     pub async fn synthesize(
         _app: AppHandle,
         _state: tauri::State<'_, LocalTtsState>,
@@ -1685,21 +1848,23 @@ mod fallback_impl {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use macos_impl::LocalTtsState;
-#[cfg(not(target_os = "macos"))]
-pub use fallback_impl::LocalTtsState;
+#[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
+#[allow(unused_imports)]
+pub use apple_impl::{synthesize_wav_bytes, LocalTtsState};
+#[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
+#[allow(unused_imports)]
+pub use fallback_impl::{synthesize_wav_bytes, LocalTtsState};
 
 #[tauri::command]
 pub fn local_tts_status(
     app: AppHandle,
     state: tauri::State<'_, LocalTtsState>,
 ) -> LocalTtsStatus {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::status(&app, &state)
+        apple_impl::status(&app, &state)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::status(&app, &state)
     }
@@ -1710,11 +1875,11 @@ pub async fn local_tts_install(
     app: AppHandle,
     state: tauri::State<'_, LocalTtsState>,
 ) -> Result<LocalTtsStatus, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::install(app, state).await
+        apple_impl::install(app, state).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::install(app, state).await
     }
@@ -1726,11 +1891,11 @@ pub async fn local_tts_import_prompt(
     source_path: String,
     voice_id: Option<String>,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::import_prompt(app, source_path, voice_id).await
+        apple_impl::import_prompt(app, source_path, voice_id).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::import_prompt(app, source_path, voice_id).await
     }
@@ -1742,11 +1907,11 @@ pub async fn local_tts_save_recorded_prompt(
     voice_id: String,
     wav_base64: String,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::save_recorded_prompt(app, voice_id, wav_base64).await
+        apple_impl::save_recorded_prompt(app, voice_id, wav_base64).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::save_recorded_prompt(app, voice_id, wav_base64).await
     }
@@ -1757,11 +1922,11 @@ pub async fn local_tts_delete_prompt(
     app: AppHandle,
     voice_id: String,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::delete_prompt(app, voice_id).await
+        apple_impl::delete_prompt(app, voice_id).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::delete_prompt(app, voice_id).await
     }
@@ -1776,11 +1941,11 @@ pub async fn local_tts_synthesize(
     rate: f32,
     custom_prompt_text: Option<String>,
 ) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::synthesize(app, state, text, voice, rate, custom_prompt_text).await
+        apple_impl::synthesize(app, state, text, voice, rate, custom_prompt_text).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::synthesize(app, state, text, voice, rate, custom_prompt_text).await
     }
@@ -1788,11 +1953,11 @@ pub async fn local_tts_synthesize(
 
 #[tauri::command]
 pub async fn local_tts_mic_start(app: AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::mic_start(app).await
+        apple_impl::mic_start(app).await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::mic_start(app).await
     }
@@ -1800,11 +1965,11 @@ pub async fn local_tts_mic_start(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn local_tts_mic_stop() -> Result<LocalMicRecordingResult, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::mic_stop().await
+        apple_impl::mic_stop().await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::mic_stop().await
     }
@@ -1812,11 +1977,11 @@ pub async fn local_tts_mic_stop() -> Result<LocalMicRecordingResult, String> {
 
 #[tauri::command]
 pub async fn local_tts_mic_cancel() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
     {
-        macos_impl::mic_cancel().await
+        apple_impl::mic_cancel().await
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", plip_ios_sherpa_static)))]
     {
         fallback_impl::mic_cancel().await
     }

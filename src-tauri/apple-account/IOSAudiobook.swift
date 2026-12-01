@@ -96,10 +96,19 @@ private func loadChapter(book: String, index: Int, language: String?) async -> C
 
 private struct AudioSource: Decodable {
     let voice: String
+    let engine: String?
+    let customPromptText: String?
     let translationLanguage: String?
 
     func audio(for text: String) async throws -> Data {
-        let request = try JSONSerialization.data(withJSONObject: ["voice": voice, "text": text])
+        var payload: [String: Any] = ["voice": voice, "text": text]
+        if let engine, !engine.isEmpty {
+            payload["engine"] = engine
+        }
+        if let customPromptText, !customPromptText.isEmpty {
+            payload["customPromptText"] = customPromptText
+        }
+        let request = try JSONSerialization.data(withJSONObject: payload)
         let json = String(decoding: request, as: UTF8.self)
         let data = await withCheckedContinuation { continuation in
             json.withCString { value in

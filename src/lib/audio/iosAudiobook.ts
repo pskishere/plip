@@ -33,9 +33,28 @@ export function nextIosAudiobookSession() {
   return lastSession;
 }
 
+function resolveLocalPromptText(cfg: TtsSettings, voiceId: string): string | undefined {
+  if (voiceId.startsWith('custom_')) {
+    return cfg.customLocalVoices?.find((v) => v.id === voiceId)?.promptText?.trim() || undefined;
+  }
+  if (voiceId === 'custom') return cfg.localPromptText?.trim() || undefined;
+  return undefined;
+}
+
+export function iosAudiobookSourceKey(cfg: TtsSettings, translationLanguage?: TranslationLanguage | null): string {
+  if (cfg.engine === 'local_zipvoice') {
+    const prompt = resolveLocalPromptText(cfg, cfg.localVoice) ?? '';
+    return `local:${cfg.localVoice}:${prompt}`;
+  }
+  return `edge:${narrationVoice(cfg.edgeVoice, translationLanguage)}`;
+}
+
 export function startIosAudiobook(session: number, book: BookMeta, cfg: TtsSettings,
   position: { chapterIndex: number; sentenceIndex: number }, timerMode: number, seconds?: number,
   translationLanguage?: TranslationLanguage | null) {
+  const isLocal = cfg.engine === 'local_zipvoice';
+  const voice = isLocal ? cfg.localVoice : narrationVoice(cfg.edgeVoice, translationLanguage);
+  const customPromptText = isLocal ? resolveLocalPromptText(cfg, cfg.localVoice) : undefined;
   return invoke<void>('ios_audiobook_command', {
     request: {
       kind: 'start', session, ...position, timerMode, seconds, rate: cfg.rate,
@@ -44,7 +63,12 @@ export function startIosAudiobook(session: number, book: BookMeta, cfg: TtsSetti
         totalChapters: book.totalChapters, pdf: book.format === 'pdf', privateBook: Boolean(book.isPrivate),
         coverDataUrl: book.isPrivate ? undefined : book.coverDataUrl,
       },
-      source: { voice: narrationVoice(cfg.edgeVoice, translationLanguage), translationLanguage },
+      source: {
+        engine: isLocal ? 'local_zipvoice' : 'edge',
+        voice,
+        customPromptText,
+        translationLanguage,
+      },
     },
   });
 }

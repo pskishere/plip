@@ -45,6 +45,12 @@ targets:
       path: plip_iOS/Info.plist
       properties:
         CFBundleDisplayName: Plip
+        CFBundleLocalizations:
+          - en
+          - zh-Hans
+          - zh-Hant
+          - ja
+        LSApplicationCategoryType: public.app-category.books
         CFBundleDocumentTypes:
           - CFBundleTypeName: Books and Documents
             CFBundleTypeRole: Viewer
@@ -70,6 +76,7 @@ targets:
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: false
         NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
+        NSMicrophoneUsageDescription: Plip uses the microphone to record voice samples for local voice cloning.
         UIBackgroundModes: [audio]
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
@@ -83,7 +90,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 1.0.2
-        CFBundleVersion: "37"
+        CFBundleVersion: "38"
         ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: plip_iOS/plip_iOS.entitlements
@@ -103,9 +110,10 @@ targets:
         ARCHS: [arm64]
         VALID_ARCHS: arm64
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
-        LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
+        LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(PROJECT_DIR)/Externals/sherpa-ios-arm64 $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: Simulator.entitlements
+        OTHER_LDFLAGS[sdk=iphoneos*]: $(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++
         OTHER_LDFLAGS[sdk=iphonesimulator*]: $(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))
         SIM_KEYCHAIN_LDFLAGS_NO: '-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$(TARGET_TEMP_DIR)/simulator-keychain.xcent"'
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
@@ -118,10 +126,15 @@ targets:
     dependencies:
       - framework: libapp.a
         embed: false
+      - sdk: Accelerate.framework
       - sdk: AuthenticationServices.framework
+      - sdk: AVFoundation.framework
       - sdk: LocalAuthentication.framework
       - sdk: CloudKit.framework
       - sdk: CoreGraphics.framework
+      - sdk: CoreML.framework
+      - sdk: Foundation.framework
+      - sdk: MediaPlayer.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework

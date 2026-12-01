@@ -25,7 +25,7 @@ import { ambientEngine } from '../lib/audio/ambientNoise';
 import { narrationVoice } from '../lib/audio/edgeVoices';
 import { PlaybackClock } from '../lib/audio/playbackClock';
 import {
-  controlIosAudiobook, listenToIosAudiobook, maxAudiobookRate, nextIosAudiobookSession,
+  controlIosAudiobook, iosAudiobookSourceKey, listenToIosAudiobook, maxAudiobookRate, nextIosAudiobookSession,
   startIosAudiobook, usesIosAudiobook,
 } from '../lib/audio/iosAudiobook';
 
@@ -147,6 +147,8 @@ export function useAudiobook({
     message: "",
   });
   const [localTtsProgress, setLocalTtsProgress] = useState<LocalTtsProgress | null>(null);
+  const localTtsReadyRef = useRef(false);
+  localTtsReadyRef.current = localTtsStatus.ready;
   const [sleepTimer, setSleepTimerState] = useState<SleepTimerOption>(0);
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
   const [clock] = useState(() => new PlaybackClock());
@@ -231,7 +233,9 @@ export function useAudiobook({
       if (snapshot.error) {
         onToast(snapshot.error === 'translation' ? translate("本章译文尚未准备好")
           : snapshot.error === 'chapter' ? translate("无法加载书籍正文。")
-            : translate("微软在线语音播放失败，已暂停"));
+            : settingsRef.current.engine === 'local_zipvoice'
+              ? translate("本地离线语音播放失败，已暂停")
+              : translate("微软在线语音播放失败，已暂停"));
       }
       if (snapshot.notice === 'finished') onToast(translate("全书已听完"));
       if (snapshot.notice === 'sleep') onToast(translate("睡前定时已到，已柔声停止听书"));
@@ -502,10 +506,15 @@ export function useAudiobook({
       };
 
       if (usesIosAudiobook) {
+        if (cfg.engine === 'local_zipvoice' && !localTtsReadyRef.current) {
+          const error = translate("请先在「我的 → 设置 → 语音朗读」下载离线语音包");
+          pauseWithError(error);
+          return { error };
+        }
         setStatus('loading');
         const session = nextIosAudiobookSession();
         nativeSession.current = session;
-        nativeVoice.current = voiceId;
+        nativeVoice.current = iosAudiobookSourceKey(cfg, language);
         nativeSnapshots.current.set(session, { revision: 0, listeningSeconds: 0 });
         if (nativeSnapshots.current.size > 8) {
           const oldest = nativeSnapshots.current.keys().next().value;
@@ -518,7 +527,9 @@ export function useAudiobook({
         } catch (err) {
           if (nativeSession.current !== session) return interrupted;
           nativeSession.current = null;
-          const error = localizeNativeError(err) || translate("微软在线语音播放失败，已暂停");
+          const error = localizeNativeError(err) || (cfg.engine === 'local_zipvoice'
+            ? translate("本地离线语音播放失败，已暂停")
+            : translate("微软在线语音播放失败，已暂停"));
           pauseWithError(error);
           return { error };
         }
@@ -707,7 +718,7 @@ export function useAudiobook({
     if (!bookRef.current) {
       return { error: translate("请先选择要朗读的书籍。") };
     }
-    if (nativeVoice.current === narrationVoice(settingsRef.current.edgeVoice, translationLanguageRef.current) && sendNative('play')) {
+    if (nativeVoice.current === iosAudiobookSourceKey(settingsRef.current, translationLanguageRef.current) && sendNative('play')) {
       return { status: 'playing' };
     }
     return speakSentenceAt(bookRef.current, targetRef.current);

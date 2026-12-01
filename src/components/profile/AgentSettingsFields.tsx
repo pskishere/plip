@@ -55,7 +55,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
           autoCapitalize="none"
           autoComplete="off"
           onChange={(event) => onChange(event.currentTarget.value)}
-          className={`plip-profile-input h-[1.875rem] w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 ${models?.length ? 'pr-11' : ''}`}
+          className={`plip-profile-input h-7 w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 ${models?.length ? 'pr-11' : ''}`}
         />
         {models && models.length > 0 && (
           <SelectMenu
@@ -108,7 +108,7 @@ export function ExternalAiSettings({ showHeading = true }: { showHeading?: boole
             {translate("外部 AI")}
           </h3>
         )}
-        <button type="button" onClick={copy} className="plip-settings-action inline-flex min-h-[1.875rem] cursor-pointer items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)]">
+        <button type="button" onClick={copy} className="plip-settings-action inline-flex h-7 min-h-7 cursor-pointer items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)]">
           {translate("复制 Skill")}
         </button>
       </div>
@@ -123,8 +123,8 @@ export function ExternalAiSettings({ showHeading = true }: { showHeading?: boole
 }
 
 const endpointFieldsClass = 'grid gap-[var(--plip-profile-field-gap,0.75rem)] @[500px]/ai-settings:grid-cols-2 @[500px]/ai-settings:[&>:first-child]:col-span-2 @[680px]/ai-settings:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] @[680px]/ai-settings:[&>:first-child]:col-span-1';
-const choiceClass = 'plip-settings-action min-h-[1.875rem] rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1 text-xs text-[var(--plip-ink-soft)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)]';
-const chatActionClass = 'plip-settings-action inline-flex min-h-[1.875rem] items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50';
+const choiceClass = 'plip-settings-action inline-flex h-7 min-h-7 items-center justify-center rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs text-[var(--plip-ink-soft)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:text-[var(--plip-accent)]';
+const chatActionClass = 'plip-settings-action inline-flex h-7 min-h-7 items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] disabled:opacity-50';
 
 const accountModes = {
   'openai-api': 'chatgpt',
@@ -528,7 +528,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
             value={selectedProvider ?? 'compatible'}
             options={providerOptions}
             onChange={selectService}
-            className={`plip-chat-select w-44 ${selectedProvider ? `plip-provider-select plip-brand-${chatProviderBrands[selectedProvider]}` : ''}`}
+            className={`plip-chat-select w-36 ${selectedProvider ? `plip-provider-select plip-brand-${chatProviderBrands[selectedProvider]}` : ''}`}
           />
           {selectedProvider && showAuthorization && (
             <div role="group" aria-label={translate('连接方式')} className="plip-chat-connection-modes">

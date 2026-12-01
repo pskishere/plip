@@ -34,6 +34,7 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSPrivateShelf.swift");
         sources.push("apple-account/IOSGoogleSignIn.swift");
         sources.push("apple-account/IOSChatGptSignIn.swift");
+        sources.push("apple-account/IOSMicRecorder.swift");
     } else if target_os == "macos" {
         sources.push("apple-account/MacPrivateShelf.swift");
         sources.push("apple-account/MacGoogleSignIn.swift");
@@ -126,9 +127,29 @@ fn build_apple_bridges() {
     if include_account {
         println!("cargo:rustc-link-lib=framework=CloudKit");
     }
+
+    if target_os == "ios" && env::var("CARGO_CFG_TARGET_ABI").as_deref() != Ok("sim") {
+        let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Manifest dir"));
+        let sherpa_dir = manifest_dir.join("gen/apple/Externals/sherpa-ios-arm64");
+        let sherpa_lib = sherpa_dir.join("libsherpa-onnx-ios.a");
+        let ort_lib = sherpa_dir.join("libonnxruntime.a");
+        println!("cargo:rerun-if-changed={}", sherpa_lib.display());
+        println!("cargo:rerun-if-changed={}", ort_lib.display());
+        if sherpa_lib.is_file() && ort_lib.is_file() {
+            println!("cargo:rustc-cfg=plip_ios_sherpa_static");
+            println!("cargo:rustc-link-search=native={}", sherpa_dir.display());
+            println!("cargo:rustc-link-lib=static:-bundle=sherpa-onnx-ios");
+            println!("cargo:rustc-link-lib=static:-bundle=onnxruntime");
+            println!("cargo:rustc-link-lib=c++");
+            println!("cargo:rustc-link-lib=framework=Foundation");
+            println!("cargo:rustc-link-lib=framework=Accelerate");
+            println!("cargo:rustc-link-lib=framework=CoreML");
+        }
+    }
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(plip_ios_sherpa_static)");
     #[cfg(target_os = "macos")]
     build_apple_bridges();
     tauri_build::build();

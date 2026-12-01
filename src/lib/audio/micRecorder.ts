@@ -50,15 +50,14 @@ function encodeMonoWavBase64(chunks: Float32Array[], sampleRate: number): { wavB
 }
 
 export async function startMicWavRecording(onElapsed?: (seconds: number) => void): Promise<ActiveMicRecording> {
-  // On macOS Tauri desktop, record natively via AVFoundation so macOS displays the
-  // system TCC Microphone permission prompt and avoids WKWebView getUserMedia constraint errors.
-  const isMacDesktop =
+  // On macOS and iOS Tauri apps, record natively via AVFoundation so the OS displays
+  // the native Microphone permission prompt and avoids WKWebView getUserMedia issues.
+  const useNativeAppleMic =
     isTauriApp() &&
-    !isIosDevice() &&
-    !/Android/i.test(navigator.userAgent) &&
-    /Mac/i.test(navigator.platform || navigator.userAgent);
+    (isIosDevice() ||
+      (!/Android/i.test(navigator.userAgent) && /Mac/i.test(navigator.platform || navigator.userAgent)));
 
-  if (isMacDesktop) {
+  if (useNativeAppleMic) {
     await invoke<void>('local_tts_mic_start');
     const startedAt = performance.now();
     let stopped = false;

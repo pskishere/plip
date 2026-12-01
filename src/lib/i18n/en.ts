@@ -1434,6 +1434,8 @@ export const english = {
   "输入与参考音频完全一致的文字内容…": "Enter the exact transcript matching the reference audio…",
   "由本机 sherpa-onnx ZipVoice 离线合成，无需联网且隐私完全留在本机。": "Synthesized locally on-device with sherpa-onnx ZipVoice. Works offline with full privacy.",
   "仅 macOS 桌面客户端支持本机 ZipVoice 离线语音": "Local ZipVoice offline TTS is currently available on macOS desktop.",
+  "请在 macOS 或 iOS 客户端中使用本机 ZipVoice 离线语音": "Local ZipVoice offline TTS is available in the macOS and iOS apps.",
+  "请先在「我的 → 设置 → 语音朗读」下载离线语音包": "Please download the offline voice pack in Profile → Settings → Speech first.",
   "选择参考人声音频": "Choose Reference Voice Audio",
   "音频文件": "Audio Files",
   "本地离线语音播放失败，已暂停": "Local offline voice playback failed and was paused",

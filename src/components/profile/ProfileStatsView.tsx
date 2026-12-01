@@ -750,12 +750,12 @@ export const ProfileStatsView = memo(function ProfileStatsView({
               <SettingsModule icon={Headphones} label={translate("语音朗读")} titleId="profile-voice-title">
                 <div className="space-y-3">
                   {localTtsStatus.supported && (
-                    <div className="inline-flex rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
+                    <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
                       <button
                         type="button"
                         aria-pressed={ttsSettings.engine !== 'local_zipvoice'}
                         onClick={() => onUpdateTtsSettings({ engine: 'edge' })}
-                        className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
+                        className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
                           ttsSettings.engine !== 'local_zipvoice'
                             ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
                             : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
@@ -767,7 +767,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                         type="button"
                         aria-pressed={ttsSettings.engine === 'local_zipvoice'}
                         onClick={() => onUpdateTtsSettings({ engine: 'local_zipvoice' })}
-                        className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
+                        className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
                           ttsSettings.engine === 'local_zipvoice'
                             ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
                             : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
@@ -788,14 +788,14 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                 {translate("sherpa-onnx ZipVoice 本地离线语音")}
                               </p>
                               <p className="text-[11px] text-[var(--plip-ink-soft)]">
-                                {localTtsProgress?.message || translate("无需联网即可中英朗读与声音克隆，需下载约 165 MB 运行库与模型包。")}
+                                {localTtsProgress?.message || localTtsStatus.message || translate("无需联网即可中英朗读与声音克隆，需下载约 165 MB 运行库与模型包。")}
                               </p>
                             </div>
                             <button
                               type="button"
                               disabled={localTtsStatus.installing}
                               onClick={() => void onInstallLocalTts()}
-                              className="h-8 shrink-0 rounded-lg bg-[var(--plip-accent)] px-3 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
+                              className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
                             >
                               {localTtsStatus.installing ? translate("正在下载…") : translate("下载离线语音包")}
                             </button>
@@ -905,7 +905,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                               <button
                                 type="button"
                                 onClick={openCloneComposer}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--plip-surface-muted)]/75 px-3 text-xs font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)] cursor-pointer transition-colors"
+                                className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--plip-surface-muted)]/75 px-2.5 text-xs font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)] cursor-pointer transition-colors"
                               >
                                 <Plus className="size-3.5" aria-hidden="true" />
                                 <span>{translate("添加自定义克隆音色")}</span>

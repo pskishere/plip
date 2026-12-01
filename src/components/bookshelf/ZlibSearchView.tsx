@@ -382,14 +382,15 @@ function SiteSearch({
           </form>
           <div className="flex min-w-0 items-center gap-1.5 page-desktop:col-start-2 page-desktop:row-start-1 page-desktop:justify-self-end">
             {account ? (
-              <div className="flex items-center gap-1.5 rounded-full bg-[var(--plip-surface-muted)]/80 pl-2.5 pr-1 py-0.5 text-[11.5px]">
+              <div className="flex max-w-full items-center gap-1.5 rounded-full bg-[var(--plip-surface-muted)]/80 pl-2.5 pr-1 py-0.5 text-[11.5px]">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
                 <span
-                  className="max-w-[110px] sm:max-w-[180px] truncate font-medium text-[var(--plip-ink-soft)]"
+                  className="min-w-0 max-w-[116px] sm:max-w-[180px] truncate font-medium text-[var(--plip-ink-soft)]"
                   title={account}
                 >
                   {account}
                 </span>
+                <span className="h-3 w-px shrink-0 bg-[var(--plip-border)]/80" aria-hidden="true" />
                 <button
                   type="button"
                   disabled={checkingAccount || !!working}
@@ -406,7 +407,7 @@ function SiteSearch({
                       setCheckingAccount(false);
                     }
                   }}
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface)] hover:text-[var(--plip-ink)] disabled:opacity-50 cursor-pointer"
+                  className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-muted)] transition-colors hover:bg-[var(--plip-surface)] hover:text-[var(--plip-ink)] disabled:opacity-50 cursor-pointer"
                 >
                   {translate("退出")}
                 </button>
