@@ -3274,7 +3274,7 @@ export const ReaderView = React.memo(function ReaderView({
           )}
         </div>
         {!showHud && (
-          <div className="plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-t from-[var(--plip-paper)] via-[var(--plip-paper)]/88 to-transparent px-4 pt-3 pb-[max(8px,env(safe-area-inset-bottom,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:px-6">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-t from-[var(--plip-paper)] via-[var(--plip-paper)]/88 to-transparent pt-3 pb-[max(8px,env(safe-area-inset-bottom,0px))] pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:pl-[max(24px,env(safe-area-inset-left,0px))] sm:pr-[max(24px,env(safe-area-inset-right,0px))]">
             <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <ReaderClock />
               <span className="shrink-0 opacity-45">·</span>
@@ -3630,7 +3630,7 @@ export const ReaderView = React.memo(function ReaderView({
           ref={desktopBottomHudRef}
           inert={!showBottomHud}
           aria-hidden={showBottomHud ? undefined : true}
-          className={`plip-reader-chrome plip-reader-chrome-bottom plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 hidden pointer-fine:md:flex flex-col items-center gap-2.5 px-6 pb-[max(16px,env(safe-area-inset-bottom,0px))] ${
+          className={`plip-reader-chrome plip-reader-chrome-bottom pointer-events-none absolute inset-x-0 bottom-0 z-30 hidden pointer-fine:md:flex flex-col items-center gap-3 pl-[max(24px,env(safe-area-inset-left,0px))] pr-[max(24px,env(safe-area-inset-right,0px))] pb-[max(16px,env(safe-area-inset-bottom,0px))] ${
             showBottomHud ? 'translate-y-0 opacity-100' : 'translate-y-5 opacity-0 [&_*]:!pointer-events-none'
           }`}
         >
@@ -3699,7 +3699,7 @@ export const ReaderView = React.memo(function ReaderView({
           ref={mobileBottomHudRef}
           inert={!showHud}
           aria-hidden={showHud ? undefined : true}
-          className={`plip-reader-chrome plip-reader-chrome-bottom plip-safe-x pointer-events-none absolute inset-x-0 bottom-0 z-30 flex pointer-fine:md:hidden flex-col items-center gap-2 px-3.5 pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
+          className={`plip-reader-chrome plip-reader-chrome-bottom pointer-events-none absolute inset-x-0 bottom-0 z-30 flex pointer-fine:md:hidden flex-col items-center gap-3 pl-[max(14px,env(safe-area-inset-left,0px))] pr-[max(14px,env(safe-area-inset-right,0px))] pb-[max(10px,calc(env(safe-area-inset-bottom,0px)-6px))] ${
             showHud ? 'translate-y-0 opacity-100' : 'translate-y-6 opacity-0 [&_*]:!pointer-events-none'
           }`}
         >

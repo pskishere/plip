@@ -124,6 +124,10 @@ function buildLangChainTools(
           progress_percent: Math.round(b.progress.percent),
           current_chapter_index: b.progress.chapterIndex,
           current_chapter_title: b.toc[b.progress.chapterIndex]?.title ?? '',
+          toc: b.toc.slice(0, 24).map((item, index) => ({
+            chapter_index: index,
+            title: item.title,
+          })),
           reading_time: formatDuration(b.readingSeconds),
           rag_chunks: rs?.chunkCount ?? 0,
           rag_vectors: rs?.vectorCount ?? 0,
@@ -576,9 +580,89 @@ function buildLangChainTools(
   };
 }
 
+const FRONT_MATTER_BOILERPLATE_RE =
+  /\b(?:all rights reserved|trademark of|copyright ©|printed in the united states|isbn[-:\s]*\d|o'reilly media|permission of the publisher)\b/i;
+
+function extractAssistantText(aiMsg: AIMessage): string {
+  const raw =
+    typeof aiMsg.content === 'string'
+      ? aiMsg.content
+      : Array.isArray(aiMsg.content)
+      ? aiMsg.content
+          .map((part) => {
+            if (typeof part === 'string') return part;
+            if (part && typeof part === 'object' && 'type' in part && part.type === 'thinking') return '';
+            if (part && typeof part === 'object' && 'text' in part) return String(part.text ?? '');
+            return '';
+          })
+          .join('')
+      : '';
+  // Strip <think>...</think> blocks emitted by reasoning models while keeping the final answer clean.
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .trim();
+}
+
+function finalizeAnswerAndCitations(
+  content: string,
+  allCitations: RagSearchResult[]
+): { content: string; citations: RagSearchResult[] } {
+  if (allCitations.length === 0) return { content, citations: [] };
+
+  const citedIndices: number[] = [];
+  const seen = new Set<number>();
+  for (const match of content.matchAll(/\[(\d{1,3})\]/g)) {
+    const idx = Number(match[1]);
+    if (idx >= 1 && idx <= allCitations.length && !seen.has(idx)) {
+      seen.add(idx);
+      citedIndices.push(idx);
+    }
+  }
+
+  if (citedIndices.length > 0) {
+    const remap = new Map<number, number>();
+    const kept = citedIndices.map((origIdx, i) => {
+      remap.set(origIdx, i + 1);
+      return allCitations[origIdx - 1];
+    });
+    const renumbered = content.replace(/\[(\d{1,3})\]/g, (full, numStr) => {
+      const next = remap.get(Number(numStr));
+      return next !== undefined ? `[${next}]` : full;
+    });
+    return { content: renumbered, citations: kept };
+  }
+
+  // No explicit [N] markers: filter copyright boilerplate when substantive passages exist and cap cleanly.
+  const substantive = allCitations.filter(
+    (c) => !FRONT_MATTER_BOILERPLATE_RE.test((c.snippet || c.content || '').slice(0, 260))
+  );
+  const pool = substantive.length > 0 ? substantive : allCitations;
+  const ranked = [...pool]
+    .sort((a, b) => (b.score || 0) - (a.score || 0))
+    .slice(0, 8);
+  return { content, citations: ranked };
+}
+
+function formatBooksBriefForPrompt(books: BookMeta[]): string {
+  if (books.length === 0) return '';
+  return books
+    .slice(0, 12)
+    .map((b) => {
+      const tocTitles = b.toc
+        .slice(0, 10)
+        .map((item, idx) => `${idx}:${item.title}`)
+        .filter(Boolean)
+        .join(' / ');
+      const progress = Math.round(b.progress.percent);
+      return `- 《${b.title}》（book_id: ${b.id}，作者: ${b.author || '未知'}，共 ${b.totalChapters} 章，已读 ${progress}%${tocTitles ? `，目录预览: ${tocTitles}` : ''}）`;
+    })
+    .join('\n');
+}
+
 /**
  * Genuine LangChain ChatOpenAI.bindTools(tools) Multi-Round ReAct Agent Loop
- * with automatic fallback to LangChain LCEL RAG Chain for endpoints without function-calling.
+ * with guaranteed no-tools synthesis fallback and LCEL RAG Chain fallback.
  */
 async function runLangChainChatAgent(
   userPrompt: string,
@@ -590,8 +674,12 @@ async function runLangChainChatAgent(
   actionsTaken: string[],
   signal?: AbortSignal
 ): Promise<AgentRunResult> {
+  const visibleBooks = ctx.books.filter(
+    (b) => !b.isPrivate && (ctx.scopeBookId === 'all' || b.id === ctx.scopeBookId)
+  );
   const scopeBook =
-    ctx.scopeBookId !== 'all' ? ctx.books.find(b => b.id === ctx.scopeBookId && !b.isPrivate) : undefined;
+    ctx.scopeBookId !== 'all' ? visibleBooks[0] : undefined;
+  const booksBrief = formatBooksBriefForPrompt(visibleBooks);
 
   const systemGuidance = [
     translate("你是基于 LangChain.js 构建在「Plip」原生应用内的全能 AI Reading Agent（拥有本地 SQLite Hybrid RAG 知识库与 9 项真实应用控制工具）。"),
@@ -601,29 +689,78 @@ async function runLangChainChatAgent(
     translate("1. 询问书籍内容、概念、观点、出题或跨书对比时，必须优先调用 `rag_search_library`（必要时辅以 `read_chapter_excerpt`）基于原著作答，绝不编造书中内容，并在回答中清晰标注出处章节。"),
     translate("2. 需要调节字号/阅读背景色、操控听书/主播/倍速/定时、写入笔记或打开阅读器时，直接调用对应工具完成真实操作！"),
     translate("3. 使用简洁、优雅、有条理的中文 Markdown 回复。"),
+    "4. 工具调用应高效克制：一般 1–3 轮聚焦检索或精读正文核心章节（跳过版权页/出版声明），收集足够依据后立即输出完整总结或回答，不要无止境连续调用工具。",
     scopeBook
       ? translate("当前限定范围：《{title}》（book_id: {id}）。", { title: scopeBook.title, id: scopeBook.id })
       : ctx.scopeBookId !== 'all' ? translate("当前范围内没有可见书籍。")
-      : translate("当前范围：全部本地书库（共 {length} 本可见书籍）。", { length: ctx.books.filter((b) => !b.isPrivate).length }),
-  ].join('\n');
+      : translate("当前范围：全部本地书库（共 {length} 本可见书籍）。", { length: visibleBooks.length }),
+    booksBrief ? `可见书库清单：\n${booksBrief}` : '',
+  ].filter(Boolean).join('\n');
 
   const chatModel = createLangChainChatModel(ctx.aiSettings, { temperature: 0.4, streaming: false });
   const toolList = Object.values(toolsMap);
   const modelWithTools = chatModel.bindTools(toolList);
 
+  const recentHistory: BaseMessage[] = history
+    .slice(-6)
+    .map((m) =>
+      m.role === 'user'
+        ? new HumanMessage(m.content.slice(0, 1500))
+        : new AIMessage(m.content.slice(0, 1500))
+    );
+
   const lcMessages: BaseMessage[] = [
     new SystemMessage(systemGuidance),
-    ...history
-      .slice(-6)
-      .map((m) =>
-        m.role === 'user'
-          ? new HumanMessage(m.content.slice(0, 1500))
-          : new AIMessage(m.content.slice(0, 1500))
-      ),
+    ...recentHistory,
     new HumanMessage(userPrompt),
   ];
 
-  const MAX_ROUNDS = 6;
+  const toolResultNotes: string[] = [];
+
+  const synthesizeFinalAnswer = async (): Promise<string> => {
+    // Build a clean plain-text context without tool_use/tool_result blocks so every provider
+    // (including Anthropic/MiniMax Messages API) accepts the no-tools synthesis call reliably.
+    const substantiveCitations = citations
+      .map((c, idx) => ({ c, ref: idx + 1 }))
+      .filter(({ c }) => !FRONT_MATTER_BOILERPLATE_RE.test((c.snippet || c.content || '').slice(0, 260)));
+    const selectedEvidence = (substantiveCitations.length > 0
+      ? substantiveCitations
+      : citations.map((c, idx) => ({ c, ref: idx + 1 }))
+    ).slice(0, 14);
+
+    const evidenceBlock = selectedEvidence.length > 0
+      ? selectedEvidence
+          .map(({ c, ref }) =>
+            `[${ref}] 《${c.bookTitle}》· ${c.chapterTitle}\n${ragModelPassage(c, 750)}`
+          )
+          .join('\n\n')
+      : '';
+
+    const extraNotes = toolResultNotes.slice(-6).join('\n\n');
+    const actionBlock = actionsTaken.length > 0 ? `已执行的应用操作：\n${actionsTaken.map((a) => `- ${a}`).join('\n')}` : '';
+
+    const synthesisPrompt = [
+      `用户请求：${userPrompt}`,
+      evidenceBlock ? `已检索到的原著片段：\n${evidenceBlock}` : '',
+      !evidenceBlock && extraNotes ? `工具返回信息：\n${extraNotes}` : '',
+      actionBlock,
+      '请直接基于以上已收集的资料，用清晰、结构化的中文 Markdown 完整回答用户问题；引用原著观点时请使用对应的 [N] 编号。不要再请求或调用任何工具。',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const finalMsg = (await chatModel.invoke(
+      [
+        new SystemMessage(systemGuidance),
+        ...recentHistory,
+        new HumanMessage(synthesisPrompt),
+      ],
+      { callbacks: [tracer], signal }
+    )) as AIMessage;
+    return extractAssistantText(finalMsg);
+  };
+
+  const MAX_ROUNDS = 5;
   for (let round = 0; round < MAX_ROUNDS; round++) {
     let aiMsg: AIMessage;
     try {
@@ -635,10 +772,7 @@ async function runLangChainChatAgent(
       const msg = (err as Error).message || '';
       // Fallback cleanly to LangChain LCEL RAG Chain if endpoint rejects `tools`
       if (round === 0 && /(?:tool|function).{0,100}(?:unsupported|not supported|not available|not allowed)|(?:unsupported|does not support|unknown parameter|unrecognized).{0,100}(?:tool|function)/i.test(msg)) {
-        const filterIds =
-          ctx.scopeBookId !== 'all'
-            ? ctx.books.filter(b => b.id === ctx.scopeBookId && !b.isPrivate).map(b => b.id)
-            : ctx.books.filter((b) => !b.isPrivate).map((b) => b.id);
+        const filterIds = visibleBooks.map((b) => b.id);
         const retriever = await createLangChainRetriever({
           bookIds: filterIds,
           topK: 6,
@@ -658,10 +792,14 @@ async function runLangChainChatAgent(
           callbacks: [tracer],
           signal,
         });
+        const finalized = finalizeAnswerAndCitations(
+          lcelContent || translate("已完成知识库检索与回答。"),
+          citations
+        );
         return {
-          content: lcelContent || translate("已完成知识库检索与回答。"),
+          content: finalized.content,
           steps: tracer.getSteps(),
-          citations,
+          citations: finalized.citations,
           actionsTaken,
         };
       }
@@ -672,18 +810,18 @@ async function runLangChainChatAgent(
     const toolCalls = aiMsg.tool_calls ?? [];
 
     if (toolCalls.length === 0) {
-      const textContent =
-        typeof aiMsg.content === 'string'
-          ? aiMsg.content
-          : Array.isArray(aiMsg.content)
-          ? aiMsg.content
-              .map((part) => (typeof part === 'string' ? part : 'text' in part ? String(part.text) : ''))
-              .join('')
-          : '';
+      let textContent = extractAssistantText(aiMsg);
+      if (!textContent && (citations.length > 0 || toolResultNotes.length > 0 || actionsTaken.length > 0)) {
+        textContent = await synthesizeFinalAnswer().catch(() => '');
+      }
+      const finalized = finalizeAnswerAndCitations(
+        textContent || translate("已完成工具调用与分析。"),
+        citations
+      );
       return {
-        content: textContent || translate("已完成工具调用与分析。"),
+        content: finalized.content,
         steps: tracer.getSteps(),
-        citations,
+        citations: finalized.citations,
         actionsTaken,
       };
     }
@@ -705,10 +843,14 @@ async function runLangChainChatAgent(
           callbacks: [tracer],
           signal,
         });
+        const serialized = typeof result === 'string' ? result : JSON.stringify(result);
+        if (tc.name !== 'rag_search_library' && tc.name !== 'read_chapter_excerpt') {
+          toolResultNotes.push(`[${tc.name}] ${serialized.slice(0, 1200)}`);
+        }
         lcMessages.push(
           new ToolMessage({
             tool_call_id: tc.id ?? uid('tc'),
-            content: typeof result === 'string' ? result : JSON.stringify(result),
+            content: serialized,
           })
         );
       } catch (err) {
@@ -722,10 +864,16 @@ async function runLangChainChatAgent(
     }
   }
 
+  // Guaranteed final synthesis pass (with no tools bound) whenever tool rounds hit MAX_ROUNDS.
+  const synthesized = await synthesizeFinalAnswer().catch(() => '');
+  const finalized = finalizeAnswerAndCitations(
+    synthesized || translate("已完成多轮工具规划与检索，请查看上方执行过程与原著依据。"),
+    citations
+  );
   return {
-    content: translate("已完成多轮工具规划与检索，请查看上方执行过程与原著依据。"),
+    content: finalized.content,
     steps: tracer.getSteps(),
-    citations,
+    citations: finalized.citations,
     actionsTaken,
   };
 }

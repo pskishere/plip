@@ -1513,7 +1513,7 @@ export function App() {
             {!zlibLoginPageOpen && (
               <div
                 ref={bindBottomChrome}
-                className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col gap-2 ${showTabMiniPlayer ? 'sm:pb-4' : ''}`}
+                className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 ${showTabMiniPlayer ? 'sm:pb-4' : ''}`}
               >
                 <MotionPresence key={privateLockRevision}>{showTabMiniPlayer && audiobook.book && (
                   <MiniPlayerBar
