@@ -439,7 +439,7 @@ mod apple_impl {
         if samples.is_empty() {
             return Vec::new();
         }
-        // Remove DC offset and sanitize any non-finite samples.
+        // 1. Remove DC offset and sanitize any non-finite samples.
         let mut sum = 0.0f64;
         for &s in samples {
             if s.is_finite() {
@@ -447,9 +447,43 @@ mod apple_impl {
             }
         }
         let mean = (sum / samples.len() as f64) as f32;
+
+        // 2. Apply a 30 Hz DC-blocking high-pass and a maximally flat 2nd-order Butterworth
+        //    low-pass at 9.2 kHz to suppress high-frequency Vocos / flow-matching electric buzz
+        //    near the 12 kHz Nyquist limit while preserving full speech clarity.
+        let sr = (sample_rate.max(8_000)) as f64;
+        let fc = 9_200.0_f64.min(sr * 0.44);
+        let w0 = 2.0 * std::f64::consts::PI * fc / sr;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / std::f64::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        let b0 = ((1.0 - cos_w0) * 0.5) / a0;
+        let b1 = (1.0 - cos_w0) / a0;
+        let b2 = b0;
+        let a1 = (-2.0 * cos_w0) / a0;
+        let a2 = (1.0 - alpha) / a0;
+
+        let mut hp_prev_x = 0.0_f64;
+        let mut hp_prev_y = 0.0_f64;
+        let mut lp_x1 = 0.0_f64;
+        let mut lp_x2 = 0.0_f64;
+        let mut lp_y1 = 0.0_f64;
+        let mut lp_y2 = 0.0_f64;
+
         let mut out = Vec::with_capacity(samples.len());
         for &raw in samples {
-            let mut s = if raw.is_finite() { raw - mean } else { 0.0 };
+            let x = if raw.is_finite() { (raw - mean) as f64 } else { 0.0 };
+            let hp = x - hp_prev_x + 0.992 * hp_prev_y;
+            hp_prev_x = x;
+            hp_prev_y = hp;
+
+            let lp = b0 * hp + b1 * lp_x1 + b2 * lp_x2 - a1 * lp_y1 - a2 * lp_y2;
+            lp_x2 = lp_x1;
+            lp_x1 = hp;
+            lp_y2 = lp_y1;
+            lp_y1 = lp;
+
+            let mut s = lp as f32;
             // Gentle soft-knee limiter above 0.85 to eliminate digital clipping / static crackle.
             let abs = s.abs();
             if abs > 0.85 {
@@ -1382,10 +1416,10 @@ mod apple_impl {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let steps = if cfg!(target_os = "ios") { 4 } else { 6 };
+        let steps = 6;
         let mut hasher = Sha256::new();
         hasher.update(
-            format!("zipvoice_v3_s{steps}:{voice_id}:{prompt_mtime}:{prompt_text}:{clean}")
+            format!("zipvoice_v4_s{steps}:{voice_id}:{prompt_mtime}:{prompt_text}:{clean}")
                 .as_bytes(),
         );
         let hash_hex = format!("{:x}", hasher.finalize());

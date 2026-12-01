@@ -178,6 +178,21 @@ public func plip_ios_convert_audio_to_wav(
     do {
         try? FileManager.default.removeItem(at: dstURL)
         let inputFile = try AVAudioFile(forReading: srcURL)
+        let fileFmt = inputFile.fileFormat
+        let asbd = fileFmt.streamDescription.pointee
+        let isAlready24kMonoPcm16Wav =
+            srcURL.pathExtension.lowercased() == "wav" &&
+            asbd.mFormatID == kAudioFormatLinearPCM &&
+            abs(fileFmt.sampleRate - 24000.0) < 1.0 &&
+            fileFmt.channelCount == 1 &&
+            asbd.mBitsPerChannel == 16 &&
+            (asbd.mFormatFlags & kLinearPCMFormatFlagIsFloat) == 0 &&
+            (asbd.mFormatFlags & kLinearPCMFormatFlagIsBigEndian) == 0
+        if isAlready24kMonoPcm16Wav {
+            try FileManager.default.copyItem(at: srcURL, to: dstURL)
+            return 0
+        }
+
         let inputFormat = inputFile.processingFormat
         guard let outputFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -206,6 +221,8 @@ public func plip_ios_convert_audio_to_wav(
         guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
             return 3
         }
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+        converter.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Mastering
 
         let inputChunkFrames: AVAudioFrameCount = 4096
         let outputChunkFrames: AVAudioFrameCount = 4096

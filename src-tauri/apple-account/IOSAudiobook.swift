@@ -228,7 +228,17 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
         case "skip": skip(request.seconds ?? 0)
         case "rate":
             rate = max(0.5, min(request.rate ?? 1, 2))
-            player?.rate = rate
+            if let player {
+                let needsTimeStretch = abs(rate - 1) > 0.01
+                if needsTimeStretch && !player.enableRate {
+                    let offset = player.currentTime
+                    load(chapter: chapterIndex, sentence: sentenceIndex, offset: offset)
+                    return
+                }
+                if player.enableRate {
+                    player.rate = rate
+                }
+            }
             publish()
         case "timer":
             setTimer(request.timerMode ?? 0, seconds: request.seconds)
@@ -326,8 +336,10 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
                 }
                 let audio = try AVAudioPlayer(data: next.data)
                 audio.delegate = self
-                audio.enableRate = true
-                audio.rate = rate
+                if abs(rate - 1) > 0.01 {
+                    audio.enableRate = true
+                    audio.rate = rate
+                }
                 audio.currentTime = min(offset, max(0, audio.duration - 0.05))
                 narration = next.narration
                 chapterIndex = next.narration.chapter.index
@@ -377,7 +389,7 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
     }
 
     private func startAudio(_ audio: AVAudioPlayer) throws {
-        try audioSession.setCategory(.playback, mode: .spokenAudio)
+        try audioSession.setCategory(.playback, mode: .default)
         try audioSession.setActive(true)
         audio.volume = Float(timerMode > 0 ? min(1, sleepSeconds / 8) : 1)
         guard audio.play() else { throw PlaybackError.audio }
