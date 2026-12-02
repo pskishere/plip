@@ -34,19 +34,21 @@ const htmlReply = (res, status, title, body) => reply(res, status, html(title, b
 
 function landingPage(latest, hasReader) {
   const repository = 'https://github.com/pskishere/plip';
-  const downloads = Object.entries(latest?.downloads ?? {}).map(([platform, href]) => {
+  const downloads = Object.entries(latest?.downloads ?? {}).map(([platform, href], index) => {
     const pathname = new URL(href).pathname;
     const dmg = platform === 'macos' && /\.dmg$/i.test(pathname);
     const appleSilicon = dmg && /arm64|aarch64/i.test(pathname);
     const label = platformNames[platform];
-    return `<li class="download-card">
-      <a class="package-link" href="${htmlEscape(href)}" aria-label="下载 ${dmg ? 'DMG（macOS）' : label}">
-        <span class="download-icon" aria-hidden="true"></span>
-        <span class="package-label">${dmg ? '下载 DMG' : '下载'}</span>
+    const detail = dmg ? `DMG${appleSilicon ? ' · Apple 芯片' : ''}` : '';
+    return `<li>
+      <a class="action ${index === 0 ? 'action-primary' : 'action-secondary'}" href="${htmlEscape(href)}">
+        <svg class="action-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
+        下载 ${label} 版${detail ? ` <small class="package-detail">${detail}</small>` : ''}
       </a>
-      <span class="platform-detail">${label}${appleSilicon ? ' · Apple 芯片' : ''}</span>
     </li>`;
   }).join('');
+  const readerAction = hasReader ? `<a class="action ${downloads ? 'action-secondary' : 'action-primary'}" href="/app/">打开网页版 <span aria-hidden="true">→</span></a>` : '';
+  const releaseDetails = [latest && `版本 ${htmlEscape(latest.version)}`, !downloads && '安装包即将发布'].filter(Boolean).join(' · ');
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -61,7 +63,7 @@ function landingPage(latest, hasReader) {
 <body>
   <header>
     <div class="shell masthead">
-      <a class="wordmark" href="/" aria-label="Plip 首页"><img src="/plip-logo.png" width="36" height="36" alt=""></a>
+      <a class="wordmark" href="/" aria-label="Plip 首页"><img src="/plip-logo.png" width="36" height="36" alt="">Plip</a>
       <nav aria-label="主导航">${hasReader ? '<a class="web-reader-link" href="/app/">网页版</a>' : ''}<a href="${repository}">GitHub <span aria-hidden="true">↗</span></a></nav>
     </div>
   </header>
@@ -70,16 +72,17 @@ function landingPage(latest, hasReader) {
       <div class="overview-copy">
         <h1 id="overview-title">Plip</h1>
         <p>电子书、PDF 和漫画阅读器</p>
-        <div class="downloads" id="downloads" role="group" aria-label="安装包">
-          <div class="download-actions">
-            ${downloads ? `<ul class="download-list">${downloads}</ul>` : `<p class="download-empty"><span class="pulse-dot" aria-hidden="true"></span>新版本即将发布，敬请期待</p>`}
-            ${latest ? `<span class="version">${htmlEscape(latest.version)}</span>` : ''}
-          </div>
+        <div class="downloads" id="downloads" role="group" aria-label="获取 Plip">
+          ${downloads || readerAction ? `<div class="actions">
+            ${downloads ? `<ul class="download-list" role="list" aria-label="安装包">${downloads}</ul>` : ''}
+            ${readerAction}
+          </div>` : ''}
+          ${releaseDetails ? `<p class="release-meta">${releaseDetails}</p>` : ''}
         </div>
       </div>
       <div class="showcase">
         <picture class="library">
-          <source media="(max-width: 36rem)" srcset="/plip-library-mobile.webp" width="780" height="1240">
+          <source media="(max-width: 38rem)" srcset="/plip-library-mobile.webp" width="780" height="1240">
           <img src="/plip-library.webp" width="1560" height="825" fetchpriority="high" alt="Plip 书架界面">
         </picture>
         <img class="mobile-preview" src="/plip-library-mobile.webp" width="780" height="1240" alt="Plip 手机书架界面">
