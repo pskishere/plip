@@ -59,13 +59,13 @@ import {
   updateBookMeta,
 } from './lib/storage/db';
 import {
-  finishIosImportInbox,
+  finishDocumentImportInbox,
   isTauriApp,
   nativeBookSources,
   pickNativeBookSources,
-  readIosImportInbox,
+  readDocumentImportInbox,
   saveNativeTextFile,
-  subscribeIosImportInbox,
+  subscribeDocumentImportInbox,
   subscribeNativeDragDrop,
   syncNativeLanguage,
   type NativeBookSource,
@@ -206,13 +206,13 @@ export function App() {
   const [allAnnotations, setAllAnnotations] = useState<Annotation[]>([]);
   const inTauri = isTauriApp();
   const nativeIosBack = inTauri && isIosDevice();
-  const nativePrivateAuth = inTauri && (isIosDevice() || navigator.userAgent.includes('Macintosh'));
+  const nativeApple = inTauri && (isIosDevice() || navigator.userAgent.includes('Macintosh'));
   const [privateShelfOpen, setPrivateShelfOpen] = useState(false);
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
   const [privateAuthPending, setPrivateAuthPending] = useState(false);
   const [privateLockRevision, setPrivateLockRevision] = useState(0);
   const privateAuthAttempt = useRef<symbol | null>(null);
-  const canReadPrivate = !nativePrivateAuth || privateUnlocked;
+  const canReadPrivate = !nativeApple || privateUnlocked;
   const publicBooks = useMemo(() => books.filter((book) => !book.isPrivate), [books]);
   const publicAnnotations = useMemo(() => {
     const publicIds = new Set(publicBooks.map((book) => book.id));
@@ -307,8 +307,8 @@ export function App() {
   const [importing, setImporting] = useState(false);
   const importBusy = useRef(false);
   const nativePickerPending = useRef(false);
-  const iosImportDrain = useRef({ active: false, requested: false, processed: new Set<string>() });
-  const [iosImportRevision, setIosImportRevision] = useState(0);
+  const documentImportDrain = useRef({ active: false, requested: false, processed: new Set<string>() });
+  const [documentImportRevision, setDocumentImportRevision] = useState(0);
   const [importReport, setImportReport] = useState<{ imported: number; failures: ImportFailure[] } | null>(null);
   const [pendingImports, setPendingImports] = useState<PendingBookImport[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -746,7 +746,7 @@ export function App() {
     privateAuthAttempt.current = null;
     setPrivateAuthPending(false);
     setPrivateShelfOpen(false);
-    if (!nativePrivateAuth || (!privateUnlocked && !attempting)) return;
+    if (!nativeApple || (!privateUnlocked && !attempting)) return;
     cancelOpenBook(books.filter(book => book.isPrivate).map(book => book.id));
     setPrivateUnlocked(false);
     setPrivateLockRevision((revision) => revision + 1);
@@ -759,11 +759,11 @@ export function App() {
 
   const relockPrivateShelf = useEffectEvent(() => flushSync(lockPrivateShelf));
   useEffect(() => {
-    if (!nativePrivateAuth) return;
+    if (!nativeApple) return;
     const onLock = () => relockPrivateShelf();
     window.addEventListener('plip:lock-private-shelf', onLock);
     return () => window.removeEventListener('plip:lock-private-shelf', onLock);
-  }, [nativePrivateAuth]);
+  }, [nativeApple]);
 
   const leavePrivateShelf = useEffectEvent(() => lockPrivateShelf());
   useLayoutEffect(() => {
@@ -775,7 +775,7 @@ export function App() {
       lockPrivateShelf();
       return;
     }
-    if (!nativePrivateAuth) {
+    if (!nativeApple) {
       setPrivateShelfOpen(true);
       return;
     }
@@ -819,6 +819,7 @@ export function App() {
       const entries = sources.map(source => pendingBookImport(source.name));
       setPendingImports(previous => [...entries, ...previous]);
       let imported = 0;
+      let bookToOpen: BookMeta | undefined;
       const failures: ImportFailure[] = [];
 
       try {
@@ -836,17 +837,21 @@ export function App() {
               updatePendingImport(id, { status: translate('正在读取漫画压缩包…') });
               archive = await importNativeComic(nativeSource);
             }
+            let parsed: ParsedBookResult;
             if (archive) {
+              parsed = archive;
               try {
-                await savePendingBook(id, archive, undefined, nativeSource?.iosInboxId);
+                await savePendingBook(id, archive, undefined, nativeSource?.importInboxId);
               } catch (error) {
                 await discardComicArchive(archive.meta.id).catch(() => {});
                 throw error;
               }
             } else {
               const file = source instanceof File ? source : await source.read();
-              await savePendingBook(id, await parsePendingFile(id, file), file, nativeSource?.iosInboxId);
+              parsed = await parsePendingFile(id, file);
+              await savePendingBook(id, parsed, file, nativeSource?.importInboxId);
             }
+            if (nativeSource?.openAfterImport) bookToOpen ??= parsed.meta;
             imported++;
           } catch (err) {
             failures.push({ name, reason: localizeNativeError(err) });
@@ -854,6 +859,7 @@ export function App() {
           }
         }
         if (imported) await refreshLibrary();
+        if (bookToOpen) await openBook(bookToOpen);
       } catch (error) {
         showToast(localizeNativeError(error));
       } finally {
@@ -863,11 +869,11 @@ export function App() {
         removePendingImports(entries.map(entry => entry.id));
       }
     },
-    [importSupport, parsePendingFile, refreshLibrary, removePendingImports, savePendingBook, showToast, updatePendingImport]
+    [importSupport, openBook, parsePendingFile, refreshLibrary, removePendingImports, savePendingBook, showToast, updatePendingImport]
   );
 
-  const drainIosImport = useEffectEvent(async () => {
-    const drain = iosImportDrain.current;
+  const drainDocumentImport = useEffectEvent(async () => {
+    const drain = documentImportDrain.current;
     if (drain.active) {
       drain.requested = true;
       return;
@@ -875,7 +881,7 @@ export function App() {
     if (importBusy.current || nativePickerPending.current || importReport) return;
     drain.active = true;
     try {
-      const files = await readIosImportInbox();
+      const files = await readDocumentImportInbox();
       // A file picker can finish while the inbox is being read.
       if (importBusy.current || nativePickerPending.current || !files.length) return;
       const pending = files.filter(file => !file.imported && !drain.processed.has(file.id));
@@ -883,7 +889,7 @@ export function App() {
         await handleImportFiles(pending);
         pending.forEach(file => drain.processed.add(file.id));
       }
-      await finishIosImportInbox(files.map(file => file.id));
+      await finishDocumentImportInbox(files.map(file => file.id));
       files.forEach(file => drain.processed.delete(file.id));
     } catch (error) {
       showToast(localizeNativeError(error));
@@ -891,24 +897,24 @@ export function App() {
       drain.active = false;
       if (drain.requested) {
         drain.requested = false;
-        setIosImportRevision(revision => revision + 1);
+        setDocumentImportRevision(revision => revision + 1);
       }
     }
   });
 
   useEffect(() => {
-    if (nativeIosBack && !importing && !importReport) void drainIosImport();
-  }, [nativeIosBack, importing, importReport, iosImportRevision]);
+    if (nativeApple && !importing && !importReport) void drainDocumentImport();
+  }, [nativeApple, importing, importReport, documentImportRevision]);
 
   useEffect(() => {
-    if (!nativeIosBack) return;
+    if (!nativeApple) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    const reloadInbox = () => setIosImportRevision(revision => revision + 1);
+    const reloadInbox = () => setDocumentImportRevision(revision => revision + 1);
     const reloadWhenVisible = () => {
       if (document.visibilityState === 'visible') reloadInbox();
     };
-    void subscribeIosImportInbox(failed => {
+    void subscribeDocumentImportInbox(failed => {
       if (disposed) return;
       if (failed) showToast(translate("无法读取所选文件。"));
       else reloadInbox();
@@ -929,7 +935,7 @@ export function App() {
       window.removeEventListener('pageshow', reloadInbox);
       document.removeEventListener('visibilitychange', reloadWhenVisible);
     };
-  }, [nativeIosBack, showToast]);
+  }, [nativeApple, showToast]);
 
   const importZlibBook = async (book: ZlibBook, loadFile: () => Promise<File>) => {
     const source = editionId(book);
@@ -1000,23 +1006,23 @@ export function App() {
         const sources = await pickNativeBookSources(undefined, true, nativeIosBack);
         if (importBusy.current) return;
         await handleImportFiles(sources);
-        const staged = sources.flatMap(source => source.iosInboxId ? [source.iosInboxId] : []);
+        const staged = sources.flatMap(source => source.importInboxId ? [source.importInboxId] : []);
         if (staged.length) {
-          const processed = iosImportDrain.current.processed;
+          const processed = documentImportDrain.current.processed;
           staged.forEach(id => processed.add(id));
-          await finishIosImportInbox(staged);
+          await finishDocumentImportInbox(staged);
           staged.forEach(id => processed.delete(id));
         }
       } catch (error) {
         showToast(localizeNativeError(error));
       } finally {
         nativePickerPending.current = false;
-        if (nativeIosBack) setIosImportRevision(revision => revision + 1);
+        if (nativeApple) setDocumentImportRevision(revision => revision + 1);
       }
       return;
     }
     fileInputRef.current?.click();
-  }, [handleImportFiles, importReport, inTauri, nativeIosBack, showToast]);
+  }, [handleImportFiles, importReport, inTauri, nativeApple, nativeIosBack, showToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1352,9 +1358,9 @@ export function App() {
   }, [openBookForListening, openBook]);
 
   const handleUpdateBookFromShelf = useCallback((bookId: string, update: BookMetaUpdate) => {
-    if (nativePrivateAuth && update.isPrivate && listeningBookId === bookId) stopListening();
+    if (nativeApple && update.isPrivate && listeningBookId === bookId) stopListening();
     handleUpdateBook(bookId, update);
-  }, [listeningBookId, stopListening, handleUpdateBook, nativePrivateAuth]);
+  }, [listeningBookId, stopListening, handleUpdateBook, nativeApple]);
 
   const handleOpenStatsProfile = useCallback(() => setActiveTab('profile', 'stats'), [setActiveTab]);
 

@@ -107,7 +107,7 @@
 		C8EA2D62788D79D5FCBFD6E9 /* local_tts.rs */ = {isa = PBXFileReference; path = local_tts.rs; sourceTree = "<group>"; };
 		CAA5315367D80AF73B1EA334 /* apple_account.rs */ = {isa = PBXFileReference; path = apple_account.rs; sourceTree = "<group>"; };
 		CB63715A6A062D03001B5F43 /* icloud.rs */ = {isa = PBXFileReference; path = icloud.rs; sourceTree = "<group>"; };
-		CB6AD0ED378436CC31967186 /* ios_import.rs */ = {isa = PBXFileReference; path = ios_import.rs; sourceTree = "<group>"; };
+		CB6AD0ED378436CC31967186 /* document_import.rs */ = {isa = PBXFileReference; path = document_import.rs; sourceTree = "<group>"; };
 		CBAD2112A266330CB489F3D5 /* plip_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = plip_iOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CE7A754AE1C868399AB76F3D /* local.rs */ = {isa = PBXFileReference; path = local.rs; sourceTree = "<group>"; };
 		D7B95C78D2330FA78C4F1BD0 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -176,7 +176,7 @@
 				DC8F6D821AB19A3084CF9E03 /* ios_audiobook.rs */,
 				F9314FEEDDA77366195A4983 /* ios_back_gesture.rs */,
 				0FBA1FDAE184841FADC83B8F /* ios_bars.rs */,
-				CB6AD0ED378436CC31967186 /* ios_import.rs */,
+				CB6AD0ED378436CC31967186 /* document_import.rs */,
 				88EF6214822BE313FC6135D9 /* ios_keyboard.rs */,
 				3A12C9BB76821A43BAA5210D /* ios_private_shelf.rs */,
 				096C2395329F46A68F8A6D6C /* kimi_cli.rs */,

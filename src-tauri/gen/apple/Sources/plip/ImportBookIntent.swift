@@ -27,7 +27,7 @@ private enum ImportInbox {
         }
     }
 
-    static func stage(name: String, from url: URL?, data: () -> Data) throws -> StagedFile {
+    static func stage(name: String, from url: URL?, openAfterImport: Bool = false, data: () -> Data) throws -> StagedFile {
         let filename = (name as NSString).lastPathComponent
         guard !filename.isEmpty, filename == name, filename.withCString(supportedBookName) else {
             throw ImportError.unsupported
@@ -62,6 +62,9 @@ private enum ImportInbox {
         } else {
             try data().write(to: target)
         }
+        if openAfterImport {
+            try Data().write(to: pending.appendingPathComponent(".open"))
+        }
         copied = true
         return StagedFile(pending: pending, ready: ready)
     }
@@ -71,7 +74,7 @@ private enum ImportInbox {
         let manager = FileManager.default
         // A launch-time scan and a URL event can refer to the same system copy.
         if isSystemCopy && !manager.fileExists(atPath: url.path) { return }
-        let file = try stage(name: url.lastPathComponent, from: url, data: { Data() })
+        let file = try stage(name: url.lastPathComponent, from: url, openAfterImport: true, data: { Data() })
         defer { file.discardPending() }
         try file.publish()
         if isSystemCopy { try? manager.removeItem(at: url) }
@@ -91,9 +94,12 @@ private enum ImportError: LocalizedError {
 }
 
 @_cdecl("plip_ios_stage_open_document")
-func stageOpenDocument(_ value: UnsafePointer<CChar>) {
-    guard let url = URL(string: String(cString: value)), url.isFileURL else { return }
+func stageOpenDocument(_ value: UnsafeRawPointer) {
+    let url = Unmanaged<NSURL>.fromOpaque(value).takeUnretainedValue() as URL
+    guard url.isFileURL else { return }
+    let scoped = url.startAccessingSecurityScopedResource()
     ImportInbox.queue.async {
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             try ImportInbox.openDocument(url)
         } catch {

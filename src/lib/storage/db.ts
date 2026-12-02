@@ -184,7 +184,7 @@ export async function saveBookWithChapters(
   chapters: ChapterData[],
   source?: File,
   onProgress?: (fraction: number) => void,
-  iosInboxId?: string,
+  importInboxId?: string,
 ): Promise<void> {
   invalidateBookChapterCache(meta.id);
   const original = meta.format === 'pdf' ? source : undefined;
@@ -216,7 +216,7 @@ export async function saveBookWithChapters(
           bookId: meta.id,
           chapterCount: chapters.length,
           requiresOriginal: Boolean(original),
-          inboxId: iosInboxId,
+          inboxId: importInboxId,
         });
       } catch (error) {
         await invoke('db_abort_book_import', { bookId: meta.id }).catch(cleanupError => {

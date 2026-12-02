@@ -35,11 +35,11 @@ export async function discardComicArchive(bookId: string) {
 }
 
 export async function importNativeComic(source: NativeBookSource): Promise<ParsedBookResult | undefined> {
-  const { name, nativePath, iosInboxId } = source;
-  if (!nativePath && !iosInboxId) return;
+  const { name, nativePath, importInboxId } = source;
+  if (!nativePath && !importInboxId) return;
   const bookId = createBookId(name, 0);
   const archive = await invoke<ComicArchive | null>('prepare_comic_archive', {
-    bookId, path: nativePath ?? null, inboxId: iosInboxId ?? null,
+    bookId, path: nativePath ?? null, inboxId: importInboxId ?? null,
   });
   if (!archive) return;
   try {

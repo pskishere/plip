@@ -265,8 +265,8 @@ pub async fn prepare_comic_archive(
     tauri::async_runtime::spawn_blocking(move || {
         let (source, staged) = match (path, inbox_id) {
             (Some(path), None) => (path.into_path().map_err(|_| READ_FAILED)?, false),
-            #[cfg(target_os = "ios")]
-            (None, Some(id)) => (crate::ios_import::staged_book_path(&app, &id)?, true),
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            (None, Some(id)) => (crate::document_import::staged_book_path(&app, &id)?, true),
             _ => return Err(READ_FAILED.into()),
         };
         stage_archive(target, source, staged)

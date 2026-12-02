@@ -20,10 +20,24 @@
 				<string>org.idpf.epub-container</string>
 				<string>com.adobe.pdf</string>
 				<string>public.plain-text</string>
+				<string>net.daringfireball.markdown</string>
+				<string>com.amazon.mobi</string>
+				<string>com.amazon.azw3</string>
+				<string>public.html</string>
+				<string>public.xhtml</string>
+				<string>org.openxmlformats.wordprocessingml.document</string>
 				<string>public.rtf</string>
+				<string>org.oasis-open.opendocument.text</string>
+				<string>public.zip-archive</string>
+				<string>com.pskishere.plip.kepub</string>
+				<string>com.pskishere.plip.kindle-legacy</string>
+				<string>com.pskishere.plip.fb2</string>
+				<string>com.pskishere.plip.fbz</string>
+				<string>com.pskishere.plip.djvu</string>
 				<string>com.pskishere.plip.cbz</string>
 				<string>com.pskishere.plip.cbr</string>
-				<string>public.zip-archive</string>
+				<string>com.pskishere.plip.cb7</string>
+				<string>com.pskishere.plip.cbt</string>
 			</array>
 		</dict>
 	</array>
@@ -56,15 +70,19 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>47</string>
+	<string>54</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.books</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<false/>
+	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use Face ID to unlock your private bookshelf in Plip.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Plip uses the microphone to record voice samples for local voice cloning.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
@@ -94,8 +112,102 @@
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
-				<string>public.archive</string>
+				<string>org.idpf.epub-container</string>
 			</array>
+			<key>UTTypeDescription</key>
+			<string>Kobo EPUB</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.kepub</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>kepub</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Kindle Ebook</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.kindle-legacy</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>azw</string>
+					<string>kf8</string>
+					<string>prc</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.xml</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>FictionBook</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.fb2</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fb2</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.archive</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Compressed FictionBook</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.fbz</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fbz</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.image</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>DjVu Document</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.djvu</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>djvu</string>
+					<string>djv</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.archive</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>ZIP Comic Book</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.pskishere.plip.cbz</string>
 			<key>UTTypeTagSpecification</key>
@@ -110,7 +222,10 @@
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.archive</string>
+				<string>public.content</string>
 			</array>
+			<key>UTTypeDescription</key>
+			<string>RAR Comic Book</string>
 			<key>UTTypeIdentifier</key>
 			<string>com.pskishere.plip.cbr</string>
 			<key>UTTypeTagSpecification</key>
@@ -121,10 +236,42 @@
 				</array>
 			</dict>
 		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.archive</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>7-Zip Comic Book</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.cb7</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>cb7</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.archive</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>TAR Comic Book</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.pskishere.plip.cbt</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>cbt</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
-	<key>LSApplicationCategoryType</key>
-	<string>public.app-category.books</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Plip uses the microphone to record voice samples for local voice cloning.</string>
 </dict>
 </plist>

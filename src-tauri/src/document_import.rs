@@ -1,35 +1,43 @@
 use crate::db::DbState;
-use std::ffi::{c_char, CStr, CString};
+#[cfg(target_os = "ios")]
+use std::ffi::{c_char, CStr};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "ios")]
 use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_fs::FilePath;
 
-const EVENT: &str = "ios-book-import";
+const EVENT: &str = "document-import";
+const OPEN_AFTER_IMPORT: &str = ".open";
 const UNREADABLE: &str = "无法读取所选文件。";
+#[cfg(target_os = "ios")]
 static APP: OnceLock<AppHandle> = OnceLock::new();
-static OPEN_DOCUMENT: OnceLock<extern "C" fn(*const c_char)> = OnceLock::new();
+#[cfg(target_os = "ios")]
+static INSTALL_DOCUMENT_DELEGATE: OnceLock<extern "C" fn()> = OnceLock::new();
+#[cfg(target_os = "ios")]
+static SCAN_DOCUMENT_INBOX: OnceLock<extern "C" fn()> = OnceLock::new();
 
+#[cfg(target_os = "ios")]
 #[no_mangle]
-extern "C" fn plip_ios_register_import_opener(open: extern "C" fn(*const c_char)) {
-    let _ = OPEN_DOCUMENT.set(open);
+extern "C" fn plip_ios_configure_document_import(install: extern "C" fn(), scan: extern "C" fn()) {
+    let _ = INSTALL_DOCUMENT_DELEGATE.set(install);
+    let _ = SCAN_DOCUMENT_INBOX.set(scan);
 }
 
+#[cfg(target_os = "ios")]
+pub fn install_ios_delegate() {
+    if let Some(install) = INSTALL_DOCUMENT_DELEGATE.get() {
+        install();
+    }
+}
+
+#[cfg(target_os = "ios")]
 pub fn attach(app: &AppHandle) {
     let _ = APP.set(app.clone());
 }
 
-pub fn open(url: &tauri::Url) {
-    if url.scheme() != "file" {
-        return;
-    }
-    if let (Some(open), Ok(value)) = (OPEN_DOCUMENT.get(), CString::new(url.as_str())) {
-        // The Swift bridge copies the URL before returning.
-        open(value.as_ptr());
-    }
-}
-
+#[cfg(target_os = "ios")]
 #[no_mangle]
 unsafe extern "C" fn plip_ios_import_supported(name: *const c_char) -> bool {
     CStr::from_ptr(name)
@@ -37,11 +45,49 @@ unsafe extern "C" fn plip_ios_import_supported(name: *const c_char) -> bool {
         .is_ok_and(crate::fs_bridge::supported_book_name)
 }
 
+#[cfg(target_os = "ios")]
 #[no_mangle]
 extern "C" fn plip_ios_import_available(failed: bool) {
     if let Some(app) = APP.get() {
         let _ = app.emit(EVENT, failed);
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_macos(app: &AppHandle, urls: Vec<tauri::Url>) {
+    let paths: Vec<_> = urls
+        .into_iter()
+        .filter_map(|url| url.to_file_path().ok())
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(root) = inbox(&app) else {
+            let _ = app.emit(EVENT, true);
+            return;
+        };
+        let mut staged = false;
+        let mut failed = false;
+        for path in paths {
+            match stage_file(&root, FilePath::Path(path), true) {
+                Ok(_) => staged = true,
+                Err(_) => failed = true,
+            }
+        }
+        if staged {
+            let _ = app.emit(EVENT, false);
+        }
+        if failed {
+            let _ = app.emit(EVENT, true);
+        }
+    });
 }
 
 fn inbox(app: &AppHandle) -> Result<PathBuf, String> {
@@ -78,15 +124,24 @@ fn staged_file(dir: &Path) -> Option<(String, PathBuf)> {
 }
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IncomingBook {
     id: String,
     name: String,
     imported: bool,
+    open_after_import: bool,
 }
 
-fn stage_selected_file(root: &Path, path: FilePath) -> Result<IncomingBook, String> {
+fn stage_file(
+    root: &Path,
+    path: FilePath,
+    open_after_import: bool,
+) -> Result<IncomingBook, String> {
     let path = path.into_path().map_err(|_| UNREADABLE.to_owned())?;
-    let name = path.file_name().and_then(|name| name.to_str()).ok_or(UNREADABLE)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(UNREADABLE)?;
     if !crate::fs_bridge::supported_book_name(name) {
         return Err("暂不支持此文件格式".to_owned());
     }
@@ -95,18 +150,32 @@ fn stage_selected_file(root: &Path, path: FilePath) -> Result<IncomingBook, Stri
     }
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| UNREADABLE.to_owned())?;
-    let id = uuid::Builder::from_random_bytes(bytes).into_uuid().to_string();
+    let id = uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string();
     let pending = root.join(format!(".{id}"));
     fs::create_dir_all(root).map_err(|_| UNREADABLE.to_owned())?;
     fs::create_dir(&pending).map_err(|_| UNREADABLE.to_owned())?;
-    let stage = fs::copy(&path, pending.join(name)).and_then(|_| fs::rename(&pending, root.join(&id)));
+    let stage = (|| -> std::io::Result<()> {
+        fs::copy(&path, pending.join(name))?;
+        if open_after_import {
+            fs::write(pending.join(OPEN_AFTER_IMPORT), [])?;
+        }
+        fs::rename(&pending, root.join(&id))
+    })();
     if stage.is_err() {
         let _ = fs::remove_dir_all(&pending);
         return Err(UNREADABLE.to_owned());
     }
-    Ok(IncomingBook { id, name: name.to_owned(), imported: false })
+    Ok(IncomingBook {
+        id,
+        name: name.to_owned(),
+        imported: false,
+        open_after_import,
+    })
 }
 
+#[cfg(target_os = "ios")]
 #[tauri::command]
 pub async fn ios_import_stage_selected(
     app: AppHandle,
@@ -114,14 +183,22 @@ pub async fn ios_import_stage_selected(
 ) -> Result<Vec<Option<IncomingBook>>, String> {
     let root = inbox(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        paths.into_iter().map(|path| stage_selected_file(&root, path).ok()).collect()
+        paths
+            .into_iter()
+            .map(|path| stage_file(&root, path, false).ok())
+            .collect()
     })
     .await
     .map_err(|_| UNREADABLE.to_owned())
 }
 
 #[tauri::command]
-pub async fn ios_import_list(app: AppHandle) -> Result<Vec<IncomingBook>, String> {
+pub async fn document_import_list(app: AppHandle) -> Result<Vec<IncomingBook>, String> {
+    // A cold launch can receive a Files copy after the native startup scan.
+    #[cfg(target_os = "ios")]
+    if let Some(scan) = SCAN_DOCUMENT_INBOX.get() {
+        scan();
+    }
     let root = inbox(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let entries = match fs::read_dir(root) {
@@ -137,16 +214,23 @@ pub async fn ios_import_list(app: AppHandle) -> Result<Vec<IncomingBook>, String
                     return None;
                 }
                 let (name, _) = staged_file(&entry.path())?;
-                Some(IncomingBook { id, name, imported: false })
+                Some(IncomingBook {
+                    id,
+                    name,
+                    imported: false,
+                    open_after_import: entry.path().join(OPEN_AFTER_IMPORT).is_file(),
+                })
             })
             .collect();
         {
             let state = app.state::<DbState>();
             let conn = state.0.lock().map_err(|_| UNREADABLE.to_owned())?;
-            let mut receipt = conn.prepare("SELECT EXISTS (SELECT 1 FROM ios_import_receipts WHERE inbox_id = ?1)")
+            let mut receipt = conn
+                .prepare("SELECT EXISTS (SELECT 1 FROM ios_import_receipts WHERE inbox_id = ?1)")
                 .map_err(|_| UNREADABLE.to_owned())?;
             for book in &mut books {
-                book.imported = receipt.query_row([&book.id], |row| row.get(0))
+                book.imported = receipt
+                    .query_row([&book.id], |row| row.get(0))
                     .map_err(|_| UNREADABLE.to_owned())?;
             }
         }
@@ -167,12 +251,15 @@ pub(crate) fn staged_book_path(app: &AppHandle, id: &str) -> Result<PathBuf, Str
 }
 
 #[tauri::command]
-pub async fn ios_import_read(app: AppHandle, id: String) -> Result<tauri::ipc::Response, String> {
+pub async fn document_import_read(
+    app: AppHandle,
+    id: String,
+) -> Result<tauri::ipc::Response, String> {
     crate::fs_bridge::read_book_file(FilePath::Path(staged_book_path(&app, &id)?)).await
 }
 
 #[tauri::command]
-pub async fn ios_import_finish(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+pub async fn document_import_finish(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
     let root = inbox(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         for id in ids.into_iter().filter(|id| valid_id(id)) {

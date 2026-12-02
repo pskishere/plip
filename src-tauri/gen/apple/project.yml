@@ -59,23 +59,74 @@ targets:
               - org.idpf.epub-container
               - com.adobe.pdf
               - public.plain-text
+              - net.daringfireball.markdown
+              - com.amazon.mobi
+              - com.amazon.azw3
+              - public.html
+              - public.xhtml
+              - org.openxmlformats.wordprocessingml.document
               - public.rtf
+              - org.oasis-open.opendocument.text
+              - public.zip-archive
+              - com.pskishere.plip.kepub
+              - com.pskishere.plip.kindle-legacy
+              - com.pskishere.plip.fb2
+              - com.pskishere.plip.fbz
+              - com.pskishere.plip.djvu
               - com.pskishere.plip.cbz
               - com.pskishere.plip.cbr
-              - public.zip-archive
+              - com.pskishere.plip.cb7
+              - com.pskishere.plip.cbt
         UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.pskishere.plip.kepub
+            UTTypeDescription: Kobo EPUB
+            UTTypeConformsTo: [org.idpf.epub-container]
+            UTTypeTagSpecification:
+              public.filename-extension: [kepub]
+          - UTTypeIdentifier: com.pskishere.plip.kindle-legacy
+            UTTypeDescription: Kindle Ebook
+            UTTypeConformsTo: [public.data, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [azw, kf8, prc]
+          - UTTypeIdentifier: com.pskishere.plip.fb2
+            UTTypeDescription: FictionBook
+            UTTypeConformsTo: [public.xml, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [fb2]
+          - UTTypeIdentifier: com.pskishere.plip.fbz
+            UTTypeDescription: Compressed FictionBook
+            UTTypeConformsTo: [public.archive, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [fbz]
+          - UTTypeIdentifier: com.pskishere.plip.djvu
+            UTTypeDescription: DjVu Document
+            UTTypeConformsTo: [public.image]
+            UTTypeTagSpecification:
+              public.filename-extension: [djvu, djv]
           - UTTypeIdentifier: com.pskishere.plip.cbz
-            UTTypeConformsTo: [public.archive]
+            UTTypeDescription: ZIP Comic Book
+            UTTypeConformsTo: [public.archive, public.content]
             UTTypeTagSpecification:
               public.filename-extension: [cbz]
           - UTTypeIdentifier: com.pskishere.plip.cbr
-            UTTypeConformsTo: [public.archive]
+            UTTypeDescription: RAR Comic Book
+            UTTypeConformsTo: [public.archive, public.content]
             UTTypeTagSpecification:
               public.filename-extension: [cbr]
+          - UTTypeIdentifier: com.pskishere.plip.cb7
+            UTTypeDescription: 7-Zip Comic Book
+            UTTypeConformsTo: [public.archive, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [cb7]
+          - UTTypeIdentifier: com.pskishere.plip.cbt
+            UTTypeDescription: TAR Comic Book
+            UTTypeConformsTo: [public.archive, public.content]
+            UTTypeTagSpecification:
+              public.filename-extension: [cbt]
         CFBundleURLTypes:
           - CFBundleURLSchemes: [com.googleusercontent.apps.603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9]
         LSRequiresIPhoneOS: true
-        LSSupportsOpeningDocumentsInPlace: false
+        LSSupportsOpeningDocumentsInPlace: true
         NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
         NSMicrophoneUsageDescription: Plip uses the microphone to record voice samples for local voice cloning.
         UIBackgroundModes: [audio]
@@ -91,7 +142,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CFBundleShortVersionString: 1.0.2
-        CFBundleVersion: "45"
+        CFBundleVersion: "54"
         ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: plip_iOS/plip_iOS.entitlements

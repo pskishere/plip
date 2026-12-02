@@ -22,8 +22,8 @@ mod ios_audiobook;
 mod ios_model_downloads;
 mod ios_back_gesture;
 mod ios_bars;
-#[cfg(target_os = "ios")]
-mod ios_import;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod document_import;
 mod ios_keyboard;
 #[cfg(target_os = "ios")]
 mod ios_reader_selection;
@@ -92,7 +92,7 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             {
                 ios_audiobook::attach(app.handle());
-                ios_import::attach(app.handle());
+                document_import::attach(app.handle());
             }
             let app_dir = app
                 .path()
@@ -185,14 +185,14 @@ pub fn run() {
             ios_private_shelf::ios_lock_private_shelf,
             #[cfg(target_os = "ios")]
             ios_audiobook::ios_audiobook_command,
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            document_import::document_import_list,
             #[cfg(target_os = "ios")]
-            ios_import::ios_import_list,
-            #[cfg(target_os = "ios")]
-            ios_import::ios_import_stage_selected,
-            #[cfg(target_os = "ios")]
-            ios_import::ios_import_read,
-            #[cfg(target_os = "ios")]
-            ios_import::ios_import_finish,
+            document_import::ios_import_stage_selected,
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            document_import::document_import_read,
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
+            document_import::document_import_finish,
             webdav::webdav_list,
             webdav::webdav_download,
             rag::rag_index_book,
@@ -250,13 +250,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Plip");
     #[cfg(target_os = "ios")]
-    ios_model_downloads::install_delegate();
+    {
+        document_import::install_ios_delegate();
+        ios_model_downloads::install_delegate();
+    }
     app.run(|_app, _event| {
-        #[cfg(target_os = "ios")]
+        #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = _event {
-            for url in &urls {
-                ios_import::open(url);
-            }
+            document_import::open_macos(_app, urls);
         }
     });
 }

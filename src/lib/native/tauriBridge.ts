@@ -35,7 +35,8 @@ export function syncNativeLanguage(locale: Locale): void {
 export interface NativeBookSource {
   name: string;
   nativePath?: string;
-  iosInboxId?: string;
+  importInboxId?: string;
+  openAfterImport?: boolean;
   read: () => Promise<File>;
 }
 
@@ -55,10 +56,10 @@ export async function pickNativeBookSources(
   const paths = Array.isArray(selected) ? selected : [selected];
   const sources = nativeBookSources(paths);
   if (!stageForIos) return sources;
-  const staged = await invoke<(IosImportEntry | null)[]>('ios_import_stage_selected', { paths });
+  const staged = await invoke<(DocumentImportEntry | null)[]>('ios_import_stage_selected', { paths });
   return sources.map((source, index) => {
     const file = staged[index];
-    return file ? iosImportSource(file) : source;
+    return file ? documentImportSource(file) : source;
   });
 }
 
@@ -82,31 +83,32 @@ export function nativeBookSources(paths: string[]): NativeBookSource[] {
   });
 }
 
-type IosImportEntry = { id: string; name: string; imported: boolean };
+type DocumentImportEntry = { id: string; name: string; imported: boolean; openAfterImport: boolean };
 
-function iosImportSource({ id, name, imported }: IosImportEntry): NativeBookSource & IosImportEntry {
+function documentImportSource({ id, name, imported, openAfterImport }: DocumentImportEntry): NativeBookSource & DocumentImportEntry {
   return {
     id,
     name,
     imported,
-    iosInboxId: id,
+    importInboxId: id,
+    openAfterImport,
     read: async () => {
-      const bytes = await invoke<ArrayBuffer | number[]>('ios_import_read', { id });
+      const bytes = await invoke<ArrayBuffer | number[]>('document_import_read', { id });
       return new File([new Uint8Array(bytes)], name);
     },
   };
 }
 
-export async function readIosImportInbox(): Promise<(NativeBookSource & IosImportEntry)[]> {
-  return (await invoke<IosImportEntry[]>('ios_import_list')).map(iosImportSource);
+export async function readDocumentImportInbox(): Promise<(NativeBookSource & DocumentImportEntry)[]> {
+  return (await invoke<DocumentImportEntry[]>('document_import_list')).map(documentImportSource);
 }
 
-export function finishIosImportInbox(ids: string[]): Promise<void> {
-  return invoke('ios_import_finish', { ids });
+export function finishDocumentImportInbox(ids: string[]): Promise<void> {
+  return invoke('document_import_finish', { ids });
 }
 
-export function subscribeIosImportInbox(onChange: (failed: boolean) => void): Promise<UnlistenFn> {
-  return listen<boolean>('ios-book-import', event => onChange(event.payload));
+export function subscribeDocumentImportInbox(onChange: (failed: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>('document-import', event => onChange(event.payload));
 }
 
 export async function subscribeNativeDragDrop(
