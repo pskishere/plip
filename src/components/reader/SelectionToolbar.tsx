@@ -1,0 +1,293 @@
+import { localizeLabel, translate } from '../../lib/i18n';
+import { useLayoutEffect, useRef } from 'react';
+import {
+  BookOpen,
+  Copy,
+  Maximize2,
+  MessageSquarePlus,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from '../icons/IconfontIcons';
+import type { HighlightColor, HighlightStyle } from '../../types/book';
+import { readSafeAreaInsets } from '../../lib/foldable';
+import { useMotionClosing } from '../common/MotionPresence';
+
+export const HIGHLIGHT_COLORS: Array<{ id: HighlightColor; label: string; hex: string }> = [
+  { id: 'blue', label: '晴空蓝', hex: '#1b88ee' },
+  { id: 'amber', label: '暖光黄', hex: '#f59e0b' },
+  { id: 'pink', label: '绯樱粉', hex: '#ec4899' },
+  { id: 'green', label: '青草绿', hex: '#10b981' },
+  { id: 'purple', label: '丁香紫', hex: '#8b5cf6' },
+];
+
+export const HIGHLIGHT_STYLES: Array<{ id: HighlightStyle; label: string }> = [
+  { id: 'wavy', label: '波浪线' },
+  { id: 'underline', label: '直线' },
+  { id: 'highlight', label: '马克笔' },
+];
+
+interface SelectionToolbarProps {
+  rect: DOMRect;
+  getLiveRect?: () => DOMRect | null;
+  activeStyle: HighlightStyle;
+  activeColor: HighlightColor;
+  isEditingExisting: boolean;
+  canSnapSentence?: boolean;
+  onCopy: () => void;
+  onApplyMark: (style: HighlightStyle, color: HighlightColor) => void;
+  onWriteThought: () => void;
+  onLookupWord: () => void;
+  onAskAi: () => void;
+  onSpeakHere: () => void;
+  onSnapToSentence?: () => void;
+  onDelete?: () => void;
+}
+
+function computeToolbarPosition(targetRect: DOMRect, toolbarWidth: number, toolbarHeight: number, caretSize: number) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const safe = readSafeAreaInsets();
+  const minLeft = safe.left + 8;
+  const maxLeft = Math.max(minLeft, vw - safe.right - toolbarWidth - 8);
+  const centerX = targetRect.left + targetRect.width / 2;
+  const clampedLeft = Math.max(minLeft, Math.min(maxLeft, centerX - toolbarWidth / 2));
+  const caretInset = caretSize * 1.5;
+  const caretLeft = Math.max(caretInset, Math.min(toolbarWidth - caretInset, centerX - clampedLeft));
+
+  const minTop = safe.top + 10;
+  const maxTop = Math.max(minTop, vh - safe.bottom - toolbarHeight - 10);
+  const minTopClearance = safe.top + toolbarHeight + 20;
+  const placeBelow = targetRect.top < minTopClearance;
+  const rawTop = placeBelow ? targetRect.bottom + caretSize : targetRect.top - toolbarHeight - caretSize;
+  const top = Math.max(minTop, Math.min(maxTop, rawTop));
+  const offscreen = targetRect.bottom < safe.top + 44 || targetRect.top > vh - safe.bottom - 12;
+
+  return { clampedLeft, top, caretLeft, placeBelow, offscreen };
+}
+
+export function SelectionToolbar({
+  rect,
+  getLiveRect,
+  activeStyle,
+  activeColor,
+  isEditingExisting,
+  canSnapSentence,
+  onCopy,
+  onApplyMark,
+  onWriteThought,
+  onLookupWord,
+  onAskAi,
+  onSpeakHere,
+  onSnapToSentence,
+  onDelete,
+}: SelectionToolbarProps) {
+  const closing = useMotionClosing();
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const caretRef = useRef<HTMLSpanElement>(null);
+  const getLiveRectRef = useRef(getLiveRect);
+  getLiveRectRef.current = getLiveRect;
+
+  useLayoutEffect(() => {
+    if (closing) return;
+    let rafId: number | null = null;
+
+    const applyLivePosition = () => {
+      rafId = null;
+      const el = toolbarRef.current;
+      if (!el) return;
+
+      const liveRect = getLiveRectRef.current?.() ?? rect;
+      if (!liveRect || (liveRect.width === 0 && liveRect.height === 0)) {
+        el.removeAttribute('data-positioned');
+        el.inert = true;
+        return;
+      }
+
+      const caret = caretRef.current;
+      const pos = computeToolbarPosition(liveRect, el.offsetWidth, el.offsetHeight, caret?.offsetWidth ?? 12);
+
+      if (pos.offscreen) {
+        el.removeAttribute('data-positioned');
+        el.inert = true;
+        return;
+      }
+
+      el.style.left = `${pos.clampedLeft}px`;
+      el.style.top = `${pos.top}px`;
+      el.inert = false;
+      el.setAttribute('data-positioned', '');
+      el.dataset.placement = pos.placeBelow ? 'below' : 'above';
+      if (caret) caret.style.left = `${pos.caretLeft}px`;
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(applyLivePosition);
+    };
+
+    applyLivePosition();
+    const resize = new ResizeObserver(scheduleSync);
+    if (toolbarRef.current) resize.observe(toolbarRef.current);
+    window.addEventListener('scroll', scheduleSync, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleSync, { passive: true });
+    document.addEventListener('selectionchange', scheduleSync);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      resize.disconnect();
+      window.removeEventListener('scroll', scheduleSync, true);
+      window.removeEventListener('resize', scheduleSync);
+      document.removeEventListener('selectionchange', scheduleSync);
+    };
+  }, [closing, rect]);
+
+  return (
+    <div
+      ref={toolbarRef}
+      data-selection-toolbar="true"
+      data-motion-state={closing ? 'closing' : 'open'}
+      inert={closing}
+      aria-hidden={closing || undefined}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => e.stopPropagation()}
+      className="plip-motion-popover plip-selection-toolbar fixed z-50 rounded-2xl bg-[var(--plip-popover-bg)] px-2 py-2 text-[var(--plip-popover-text)] shadow-2xl backdrop-blur-md"
+    >
+      {/* Pointer caret toward selected text */}
+      <span
+        ref={caretRef}
+        className="plip-selection-caret pointer-events-none absolute rotate-45 border-white/10 bg-[var(--plip-popover-bg)]"
+      />
+
+      {/* Row 1: Core Reading Actions (Zero duplicates with Row 2 highlight styles) */}
+      <div className="plip-selection-actions grid grid-cols-5 gap-0.5 text-[10px] sm:text-[10.5px] font-medium whitespace-nowrap">
+        <button
+          type="button"
+          onClick={onCopy}
+          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          <span>{translate("复制")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onWriteThought}
+          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
+        >
+          <MessageSquarePlus className="h-3.5 w-3.5" />
+          <span>{translate("写想法")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onLookupWord}
+          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          <span>{translate("查词")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onAskAi}
+          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>{translate("AI 问书")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSpeakHere}
+          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
+          title={translate("原位边看边听")}
+        >
+          <Volume2 className="h-3.5 w-3.5" />
+          <span>{translate("听此段")}</span>
+        </button>
+      </div>
+
+      {/* Row 2: Unified Highlight Styles + Snap-to-Sentence + Colors + Delete */}
+      <div className="plip-selection-format mt-1.5 flex flex-wrap items-center justify-between gap-y-1.5 border-t border-white/10 pt-2 px-1">
+        <div className="plip-selection-styles flex items-center gap-1">
+          {HIGHLIGHT_STYLES.map((st) => {
+            const active = activeStyle === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => onApplyMark(st.id, activeColor)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] transition cursor-pointer ${
+                  active
+                    ? 'bg-white/20 text-white font-semibold'
+                    : 'text-white/70 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {st.id === 'wavy' ? (
+                  <span aria-hidden="true" className="plip-selection-style-symbol text-[11px] font-bold leading-none underline decoration-wavy decoration-[#52aeff] underline-offset-2">
+                    A
+                  </span>
+                ) : st.id === 'underline' ? (
+                  <span aria-hidden="true" className="plip-selection-style-symbol text-[11px] font-bold leading-none underline decoration-[#52aeff] underline-offset-2">
+                    A
+                  </span>
+                ) : (
+                  <span aria-hidden="true" className="plip-selection-style-symbol rounded bg-amber-400/35 px-1 text-[10px] font-bold leading-none text-amber-200">
+                    A
+                  </span>
+                )}
+                <span>{localizeLabel(st.label)}</span>
+              </button>
+            );
+          })}
+
+          {canSnapSentence && onSnapToSentence && !isEditingExisting && (
+            <button
+              type="button"
+              onClick={onSnapToSentence}
+              title={translate("智能吸附首尾标点，一键扩选完整句子")}
+              className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-[#1b88ee]/25 px-1.5 py-0.5 text-[10px] font-medium text-[#7cc4ff] hover:bg-[#1b88ee]/40 cursor-pointer"
+            >
+              <Maximize2 className="h-2.5 w-2.5" />
+              <span>{translate("整句")}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="plip-selection-colors flex items-center gap-1.5">
+          {HIGHLIGHT_COLORS.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              title={localizeLabel(c.label)}
+              aria-label={localizeLabel(c.label)}
+              onClick={() => onApplyMark(activeStyle, c.id)}
+              className="plip-selection-color grid size-3.5 cursor-pointer place-items-center rounded-full transition-transform hover:scale-115"
+            >
+              <span
+                aria-hidden="true"
+                className={`plip-selection-color-dot size-3.5 rounded-full ${
+                  activeColor === c.id ? 'ring-2 ring-white ring-offset-1 ring-offset-[#22252a]' : ''
+                }`}
+                style={{ backgroundColor: c.hex }}
+              />
+            </button>
+          ))}
+
+          {isEditingExisting && onDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              title={translate("删除划线")}
+              aria-label={translate("删除划线")}
+              className="ml-0.5 rounded-md p-1 text-red-400 transition hover:bg-red-500/20 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

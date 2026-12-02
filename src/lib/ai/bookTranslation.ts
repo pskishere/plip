@@ -1,0 +1,422 @@
+import type { AiSettings, ChapterData } from '../../types/book';
+import { missingChatField } from './modelSettings';
+
+export const translationLanguages = {
+  'zh-CN': '简体中文',
+  'zh-TW': '繁體中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
+  fr: 'Français',
+  es: 'Español',
+  de: 'Deutsch',
+} as const;
+
+export type TranslationLanguage = keyof typeof translationLanguages;
+export type TranslationEngine = 'llm' | 'hy_mt' | 'local';
+
+export function normalizeTranslationEngine(engine: unknown): TranslationEngine {
+  if (engine === 'hy_mt' || engine === 'local' || engine === 'llm') return engine;
+  return 'llm';
+}
+
+export interface BookTranslationPreferences {
+  language: TranslationLanguage;
+  visible: boolean;
+  showSavedTranslations?: boolean;
+}
+
+export interface DefaultTranslationPreferences {
+  language: 'auto' | TranslationLanguage;
+  autoShow: boolean;
+  engine?: TranslationEngine;
+}
+
+export interface ChapterTranslation {
+  signature: string;
+  engine?: TranslationEngine;
+  promptVersion?: number;
+  paragraphs: Record<number, string>;
+}
+
+export const LLM_TRANSLATION_PROMPT_VERSION = 2;
+
+export interface BookTranslationContext {
+  bookTitle?: string;
+  bookAuthor?: string;
+  chapterTitle?: string;
+}
+
+export interface TranslationContextItem {
+  source: string;
+  translated?: string;
+}
+
+export function chapterSource(chapter: ChapterData) {
+  return chapter.blocks.flatMap((block, index) =>
+    'text' in block && block.type !== 'code' && block.text.trim()
+      ? [{ index, text: block.text }]
+      : []
+  );
+}
+
+export function chapterSignature(source: ReturnType<typeof chapterSource>) {
+  const serialized = JSON.stringify(source);
+  let hash = 2166136261;
+  for (let index = 0; index < serialized.length; index++) {
+    hash = Math.imul(hash ^ serialized.charCodeAt(index), 16777619);
+  }
+  return `${serialized.length}:${hash >>> 0}`;
+}
+
+type Part = { index: number; text: string };
+const MAX_PART_LENGTH = 1100;
+const MAX_BATCH_LENGTH = 2800;
+
+const detectedLanguageTags: Record<string, string> = {
+  afr: 'af', ara: 'ar', arb: 'ar', bel: 'be', ben: 'bn', bul: 'bg', cat: 'ca', ces: 'cs',
+  cmn: 'zh', dan: 'da', deu: 'de', ell: 'el', eng: 'en', est: 'et', eus: 'eu', fas: 'fa',
+  fin: 'fi', fra: 'fr', gle: 'ga', glg: 'gl', guj: 'gu', heb: 'he', hin: 'hi', hrv: 'hbs',
+  hun: 'hu', ind: 'id', isl: 'is', ita: 'it', jpn: 'ja', kan: 'kn', kor: 'ko', lit: 'lt',
+  lav: 'lv', mal: 'ml', mar: 'mr', nld: 'nl', nob: 'nb', nno: 'no', nor: 'no', pes: 'fa',
+  pol: 'pl', por: 'pt', ron: 'ro', rus: 'ru', slk: 'sk', slv: 'sl', spa: 'es', sqi: 'sq',
+  srp: 'hbs', swe: 'sv', tam: 'ta', tel: 'te', tha: 'th', tgl: 'tl', tur: 'tr',
+  uig: 'ug', ukr: 'uk', urd: 'ur', vie: 'vi', yue: 'zh', zho: 'zh', zsm: 'ms',
+};
+
+function chineseScript(sample: string) {
+  const traditional = sample.match(/[國學書體語廣讀發這為時麼觀與樣實們來說個會點讓裡麵]/g)?.length ?? 0;
+  const simplified = sample.match(/[国学书体语广读发这为时么观与样实们来说个会点让里面]/g)?.length ?? 0;
+  return traditional > simplified ? 'zh_hant' : 'zh';
+}
+
+function languageTag(hint: string | undefined, sample: string) {
+  const tag = hint?.trim().toLowerCase().replaceAll('_', '-') ?? '';
+  const primary = tag.split('-')[0];
+  const language = detectedLanguageTags[primary] ?? (/^[a-z]{2}$/.test(primary) ? primary : undefined);
+  if (language === 'zh') {
+    if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag)) return 'zh_hant';
+    if (/^zh-(?:hans|cn|sg)(?:-|$)/.test(tag)) return 'zh';
+    return chineseScript(sample);
+  }
+  return language;
+}
+
+export class TranslationLanguageError extends Error {
+  constructor(readonly reason: 'unknown' | 'same') {
+    super(reason);
+  }
+}
+
+export class TranslationConfigError extends Error {
+  readonly code = 'ai_unconfigured' as const;
+  constructor(message = 'AI model is not configured for translation') {
+    super(message);
+  }
+}
+
+export class TranslationLocalMtNotReadyError extends Error {
+  readonly code = 'hy_mt_not_ready' as const;
+  constructor(message = 'Hunyuan local translation model is not downloaded') {
+    super(message);
+  }
+}
+
+function stripReasoningAndFences(raw: string): string {
+  let text = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<context>[\s\S]*?<\/context>/gi, '')
+    .trim();
+  const fenced = /^```(?:[a-z0-9_-]+)?\s*\n([\s\S]*?)\n```$/i.exec(text);
+  if (fenced) text = fenced[1].trim();
+  return text;
+}
+
+function buildBookContextLine(context?: BookTranslationContext): string {
+  if (!context) return '';
+  const parts: string[] = [];
+  if (context.bookTitle?.trim()) parts.push(`《${context.bookTitle.trim()}》`);
+  if (context.bookAuthor?.trim()) parts.push(context.bookAuthor.trim());
+  if (context.chapterTitle?.trim()) parts.push(context.chapterTitle.trim());
+  return parts.join(' · ');
+}
+
+function buildBookContextLineEn(context?: BookTranslationContext): string {
+  if (!context) return '';
+  const parts: string[] = [];
+  if (context.bookTitle?.trim()) parts.push(`Book: "${context.bookTitle.trim()}"`);
+  if (context.bookAuthor?.trim()) parts.push(`Author: ${context.bookAuthor.trim()}`);
+  if (context.chapterTitle?.trim()) parts.push(`Chapter: "${context.chapterTitle.trim()}"`);
+  return parts.join(' | ');
+}
+
+function formatContextBlock(items: TranslationContextItem[] | undefined): string {
+  if (!items || items.length === 0) return '';
+  const lines = items
+    .filter((item) => item.source.trim())
+    .slice(-3)
+    .map((item) => {
+      const src = item.source.trim().slice(0, 320);
+      const tr = item.translated?.trim().slice(0, 320);
+      return tr ? `SRC: ${src}\nTR: ${tr}` : `SRC: ${src}`;
+    });
+  if (lines.length === 0) return '';
+  return `<context>\n${lines.join('\n---\n')}\n</context>\n\n`;
+}
+
+export function buildLlmTranslationSystemPrompt(
+  targetLanguage: TranslationLanguage,
+  batchMode: boolean,
+  bookContext?: BookTranslationContext,
+): string {
+  if (targetLanguage === 'zh-CN') {
+    const meta = buildBookContextLine(bookContext);
+    return [
+      '你是一位经验丰富的中文出版级图书译者，擅长将外文书籍译为地道、传神、毫无翻译腔的现代简体中文。',
+      meta ? `当前书籍语境：${meta}。请据此把握全书文风、人称与术语。` : '',
+      '翻译准则：',
+      '1. 重组语序，拒绝逐词直译：将外文长定语从句、倒装和嵌套结构拆解，按中文时间顺序、因果逻辑与流水短句自然重组。',
+      '2. 彻底去翻译腔：尽量把生硬的被动语态（“被……所……”）改为主动或无主句；避免堆砌“的”字、多余的“一个/一种/进行/作为/当……时”；不引起歧义时自然省略或替换反复出现的“他/她/它/他们”。',
+      '3. 贴合文体与语气：文学与对话自然传神、富有节奏感，对话要像真人说话；社科、随笔与传记凝练犀利；技术或专业内容准确克制，业内通行英文缩写或专名可自然保留，不生造拗口译名。',
+      '4. 忠实原文、前后一致：完整传达原意、细微语气与修辞，不漏译也不凭空发挥；若用户消息中附带 <context> 前文参考，仅用于保持人名、称谓、术语和口吻连贯，切勿翻译或复述 <context> 内容。',
+      '5. 排版规范：使用标准简体中文标点（如“”、——、……）。',
+      batchMode
+        ? '输出格式：严格逐段翻译每个 <p id="N">...</p>，保持完全相同的 <p id="N">...</p> 标签、编号与段数；只输出译文标签，不要任何前言、译注、解释或 Markdown 代码块。'
+        : '输出格式：只输出翻译后的简体中文正文，不要任何前言、译注、引号包裹、解释或 Markdown 代码块。',
+    ].filter(Boolean).join('\n');
+  }
+
+  if (targetLanguage === 'zh-TW') {
+    const meta = buildBookContextLine(bookContext);
+    return [
+      '你是一位資深中文出版級圖書譯者，擅長將外文書籍譯為地道、傳神、毫無翻譯腔的現代繁體中文（臺灣出版用語習慣）。',
+      meta ? `當前書籍語境：${meta}。請據此掌握全書文風、人稱與術語。` : '',
+      '翻譯準則：',
+      '1. 重組語序，拒絕逐詞直譯：將外文長定語從句、倒裝與嵌套結構拆解，依中文敘事邏輯與流暢短句自然重組。',
+      '2. 徹底去除翻譯腔：盡量將生硬的被動語態改為主動或無主句；避免堆砌「的」字與多餘的「一個／一種／進行／作為」；不致歧義時自然省略反覆出現的代名詞。',
+      '3. 貼合文體與語氣：文學與對話自然生動，社科與隨筆凝練有力，技術內容準確克制並尊重業界慣用術語。',
+      '4. 忠實原文、前後一致：完整傳達原意與細微語氣，不漏譯亦不擅自增刪；若訊息附帶 <context> 前文參考，僅供保持人名、稱謂與術語一致，切勿翻譯或重複輸出 <context>。',
+      '5. 標點規範：使用繁體中文全形標點與引號（「」、『』、——、……）。',
+      batchMode
+        ? '輸出格式：嚴格逐段翻譯每個 <p id="N">...</p>，保持完全相同的 <p id="N">...</p> 標籤、編號與段數；只輸出譯文標籤，不要任何前言、譯註、解釋或 Markdown 程式碼區塊。'
+        : '輸出格式：只輸出翻譯後的繁體中文正文，不要任何前言、譯註、解釋或 Markdown 程式碼區塊。',
+    ].filter(Boolean).join('\n');
+  }
+
+  const targetName = translationLanguages[targetLanguage];
+  const meta = buildBookContextLineEn(bookContext);
+  return [
+    `You are an acclaimed literary and non-fiction book translator translating into idiomatic, publication-grade ${targetName}.`,
+    meta ? `Book context: ${meta}. Adapt tone, register, and terminology accordingly.` : '',
+    'Translation principles:',
+    `1. Write like a native ${targetName} author rather than mirroring source syntax: restructure awkward clauses, passive constructions, and stiff literal idioms into natural prose.`,
+    '2. Preserve the author’s voice, rhythm, nuance, and subtext—dialogue should sound genuinely spoken, narrative should flow, and technical terms should remain precise.',
+    '3. Stay faithful to every detail without omissions or fabricated additions.',
+    '4. If a <context> block is provided, use it ONLY to keep names, pronouns, terminology, and tone consistent; never translate or repeat <context>.',
+    batchMode
+      ? 'Output format: Translate each <p id="N">...</p> block while preserving the exact <p id="N">...</p> tags, IDs, and count. Output ONLY the translated <p id="N">...</p> blocks with no preamble, notes, or markdown fences.'
+      : `Output format: Output ONLY the translated ${targetName} text with no preamble, notes, quotes, or markdown fences.`,
+  ].filter(Boolean).join('\n');
+}
+
+function parseTaggedBatch(raw: string, expectedCount: number): string[] | null {
+  const cleaned = stripReasoningAndFences(raw);
+  const results = new Array<string>(expectedCount).fill('');
+  const pattern = /<p\s+id=["']?(\d+)["']?\s*>([\s\S]*?)<\/p>/gi;
+  let matched = 0;
+  for (const match of cleaned.matchAll(pattern)) {
+    const id = Number(match[1]);
+    if (Number.isInteger(id) && id >= 0 && id < expectedCount) {
+      const text = match[2].trim();
+      if (text && !results[id]) {
+        results[id] = text;
+        matched++;
+      }
+    }
+  }
+  if (matched === expectedCount) return results;
+  if (expectedCount === 1 && cleaned) {
+    return [cleaned.replace(/^<p[^>]*>|<\/p>$/gi, '').trim()];
+  }
+  const blocks = cleaned.split(/\n{2,}/).map(s => s.replace(/^<p[^>]*>|<\/p>$/gi, '').trim()).filter(Boolean);
+  if (blocks.length === expectedCount) return blocks;
+  return null;
+}
+
+export interface TranslateBatchOptions {
+  contextBefore?: TranslationContextItem[];
+  chapterTitle?: string;
+}
+
+async function createLlmBatchTranslator(
+  targetLanguage: TranslationLanguage,
+  aiSettings: AiSettings | undefined,
+  signal: AbortSignal,
+  bookContext?: BookTranslationContext,
+): Promise<(texts: string[], options?: TranslateBatchOptions) => Promise<string[]>> {
+  if (!aiSettings || missingChatField(aiSettings) !== null) {
+    throw new TranslationConfigError();
+  }
+  const [{ createLangChainChatModel }, { StringOutputParser }] = await Promise.all([
+    import('./langchainStack'),
+    import('@langchain/core/output_parsers'),
+  ]);
+  signal.throwIfAborted();
+  const chatModel = createLangChainChatModel(aiSettings, { temperature: 0.35, streaming: true });
+  const parser = new StringOutputParser();
+  const chain = chatModel.pipe(parser);
+
+  const invokeOnce = async (systemPrompt: string, userPrompt: string): Promise<string> => {
+    const stream = await chain.stream(
+      [
+        ['system', systemPrompt],
+        ['human', userPrompt],
+      ],
+      { signal },
+    );
+    let full = '';
+    for await (const chunk of stream) {
+      if (chunk) full += chunk;
+    }
+    return full;
+  };
+
+  const mergedContext = (chapterTitle?: string): BookTranslationContext | undefined => {
+    if (!bookContext && !chapterTitle) return undefined;
+    return { ...bookContext, chapterTitle: chapterTitle ?? bookContext?.chapterTitle };
+  };
+
+  const translateSingle = async (
+    text: string,
+    options?: TranslateBatchOptions,
+  ): Promise<string> => {
+    const systemPrompt = buildLlmTranslationSystemPrompt(targetLanguage, false, mergedContext(options?.chapterTitle));
+    const prefix = formatContextBlock(options?.contextBefore);
+    const userPrompt = prefix
+      ? `${prefix}${targetLanguage === 'zh-CN' || targetLanguage === 'zh-TW' ? '请仅翻译以下正文：' : 'Translate ONLY the following passage:'}\n${text}`
+      : text;
+    const raw = await invokeOnce(systemPrompt, userPrompt);
+    const cleaned = stripReasoningAndFences(raw).replace(/^<p[^>]*>|<\/p>$/gi, '').trim();
+    if (!cleaned) throw new Error('Empty translation response');
+    return cleaned;
+  };
+
+  return async (texts: string[], options?: TranslateBatchOptions): Promise<string[]> => {
+    if (texts.length === 0) return [];
+    if (texts.length === 1) return [await translateSingle(texts[0], options)];
+    const systemPrompt = buildLlmTranslationSystemPrompt(targetLanguage, true, mergedContext(options?.chapterTitle));
+    const prefix = formatContextBlock(options?.contextBefore);
+    const payload = prefix + texts.map((text, idx) => `<p id="${idx}">${text}</p>`).join('\n');
+    const raw = await invokeOnce(systemPrompt, payload);
+    const parsed = parseTaggedBatch(raw, texts.length);
+    if (parsed) return parsed;
+    const fallback: string[] = [];
+    const rolling: TranslationContextItem[] = [...(options?.contextBefore ?? [])];
+    for (const text of texts) {
+      signal.throwIfAborted();
+      const translated = await translateSingle(text, { contextBefore: rolling, chapterTitle: options?.chapterTitle });
+      fallback.push(translated);
+      rolling.push({ source: text, translated });
+    }
+    return fallback;
+  };
+}
+
+function splitParagraph(text: string) {
+  const parts: string[] = [];
+  let remaining = text.trim();
+  while (remaining.length > MAX_PART_LENGTH) {
+    const sample = remaining.slice(0, MAX_PART_LENGTH);
+    const boundaries = Array.from(sample.matchAll(/[。！？]|[.!?](?:\s+|$)|\n+|\s+/gu));
+    const last = boundaries.at(-1);
+    let end = last && (last.index ?? 0) > MAX_PART_LENGTH / 2
+      ? (last.index ?? 0) + last[0].length : MAX_PART_LENGTH;
+    if (/[\uD800-\uDBFF]/.test(remaining[end - 1])) end--;
+    parts.push(remaining.slice(0, end).trim());
+    remaining = remaining.slice(end).trimStart();
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
+export async function createChapterTranslator(
+  bookLanguage: string | undefined,
+  sample: string,
+  language: TranslationLanguage,
+  signal: AbortSignal,
+  options?: { engine?: TranslationEngine; aiSettings?: AiSettings; bookContext?: BookTranslationContext },
+) {
+  let from = languageTag(bookLanguage, sample);
+  if (!from) {
+    const { franc } = await import('franc-min');
+    from = languageTag(franc(sample), sample);
+  }
+  const to = language === 'zh-CN' ? 'zh' : language === 'zh-TW' ? 'zh_hant' : language;
+  signal.throwIfAborted();
+  const engine: TranslationEngine = options?.engine ?? 'llm';
+  if (engine === 'local' && !from) throw new TranslationLanguageError('unknown');
+  if (from && from === to) throw new TranslationLanguageError('same');
+  let translateBatch: (texts: string[], options?: TranslateBatchOptions) => Promise<string[]>;
+  let dispose = () => {};
+  if ((from === 'zh' || from === 'zh_hant') && (to === 'zh' || to === 'zh_hant')) {
+    const { Converter } = to === 'zh' ? await import('opencc-js/t2cn') : await import('opencc-js/cn2t');
+    const convert = Converter({ from: from === 'zh' ? 'cn' : 'tw', to: to === 'zh' ? 'cn' : 'tw' });
+    translateBatch = async texts => texts.map(convert);
+  } else if (engine === 'llm') {
+    translateBatch = await createLlmBatchTranslator(language, options?.aiSettings, signal, options?.bookContext);
+  } else if (engine === 'hy_mt') {
+    const { getLocalMtStatus, translateWithLocalMt } = await import('../native/tauriBridge');
+    const status = await getLocalMtStatus();
+    signal.throwIfAborted();
+    if (!status.supported) {
+      throw Object.assign(new Error('Hunyuan local translation is not supported on this platform'), { code: 'unsupported' as const });
+    }
+    if (!status.ready) {
+      throw new TranslationLocalMtNotReadyError();
+    }
+    translateBatch = texts => translateWithLocalMt(texts, language);
+  } else {
+    const { createLocalTranslator } = await import('../translation/localTranslator');
+    const localEngine = await createLocalTranslator(signal);
+    translateBatch = texts => localEngine.translate(from!, to, texts);
+    dispose = () => localEngine.dispose();
+  }
+
+  const translate = async (
+    source: ReturnType<typeof chapterSource>,
+    translateOptions?: TranslateBatchOptions,
+  ): Promise<Record<number, string>> => {
+    const parts: Part[] = [];
+    for (const { text, index } of source) {
+      for (const part of splitParagraph(text)) parts.push({ index, text: part });
+    }
+    const translations: Record<number, string> = {};
+    const separator = ['zh-CN', 'zh-TW', 'ja'].includes(language) ? '' : ' ';
+    const rollingContext: TranslationContextItem[] = [...(translateOptions?.contextBefore ?? [])];
+    let cursor = 0;
+    while (cursor < parts.length) {
+      signal.throwIfAborted();
+      const batch: Part[] = [];
+      let length = 0;
+      while (cursor < parts.length && batch.length < 8 && length + parts[cursor].text.length <= MAX_BATCH_LENGTH) {
+        const part = parts[cursor++];
+        length += part.text.length;
+        batch.push(part);
+      }
+      const translated = await translateBatch(batch.map(part => part.text), {
+        contextBefore: rollingContext.slice(-3),
+        chapterTitle: translateOptions?.chapterTitle,
+      });
+      signal.throwIfAborted();
+      batch.forEach((part, index) => {
+        const text = translated[index]?.trim();
+        if (!text) throw new Error('Incomplete translation');
+        translations[part.index] = translations[part.index]
+          ? translations[part.index] + separator + text : text;
+        rollingContext.push({ source: part.text, translated: text });
+      });
+    }
+    return translations;
+  };
+  return { translate, dispose };
+}

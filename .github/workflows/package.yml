@@ -1,0 +1,147 @@
+name: Package Plip
+
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_build:
+        description: 'Windows and Linux update build number'
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: Windows, runner: windows-2022 }
+          - { platform: Linux, runner: ubuntu-24.04 }
+          - { platform: macOS, runner: macos-15 }
+          - { platform: Android, runner: ubuntu-24.04 }
+          - { platform: iOS, runner: macos-15 }
+          - { platform: Web, runner: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: rustup default stable
+        if: matrix.platform != 'Web'
+      - run: mkdir -p packages
+
+      - name: Build web app
+        if: matrix.platform == 'Web'
+        env:
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID }}
+          VITE_PLIP_APPLE_AUTH_ORIGIN: ${{ vars.VITE_PLIP_APPLE_AUTH_ORIGIN || vars.PLIP_APPLE_AUTH_ORIGIN }}
+        run: |
+          pnpm test
+          pnpm build
+          cp -R dist/. packages/
+
+      - name: Build Windows installer
+        if: matrix.platform == 'Windows'
+        env:
+          PLIP_UPDATE_BUILD: ${{ inputs.desktop_build || '' }}
+          PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          update=()
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          pnpm tauri build --ci --bundles nsis "${update[@]}"
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -n "$PLIP_UPDATE_BUILD" ]]; then
+            [[ "$PLIP_UPDATE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
+            version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+            for artifact in src-tauri/target/release/bundle/nsis/*.exe; do
+              pnpm tauri signer sign --app-version "${version}+build.${PLIP_UPDATE_BUILD}" "$artifact"
+            done
+          fi
+          cp src-tauri/target/release/bundle/nsis/*.exe packages/
+          find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*.sig' -exec cp {} packages/ \;
+
+      - name: Build Linux packages
+        if: matrix.platform == 'Linux'
+        env:
+          PLIP_UPDATE_BUILD: ${{ inputs.desktop_build || '' }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libxdo-dev patchelf
+          update=()
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          pnpm tauri build --ci --bundles deb,appimage "${update[@]}"
+          if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -n "$PLIP_UPDATE_BUILD" ]]; then
+            [[ "$PLIP_UPDATE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
+            version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+            for artifact in src-tauri/target/release/bundle/appimage/*.AppImage; do
+              pnpm tauri signer sign --app-version "${version}+build.${PLIP_UPDATE_BUILD}" "$artifact"
+            done
+          fi
+          cp src-tauri/target/release/bundle/deb/*.deb packages/
+          cp src-tauri/target/release/bundle/appimage/*.AppImage packages/
+          find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.sig' -exec cp {} packages/ \;
+
+      - name: Build macOS test disk image
+        if: matrix.platform == 'macOS'
+        env:
+          PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
+        run: |
+          pnpm tauri build --ci --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}'
+          cp src-tauri/target/release/bundle/dmg/*.dmg packages/
+
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'Android'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build Android test APK and release bundle
+        if: matrix.platform == 'Android'
+        env:
+          PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
+        run: |
+          export NDK_HOME="${ANDROID_NDK_LATEST_HOME:?Android NDK missing on runner}"
+          rustup target add aarch64-linux-android
+          pnpm tauri android init --ci --skip-targets-install
+          cp -R src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
+          pnpm tauri android build --ci --debug --apk --target aarch64
+          pnpm tauri android build --ci --aab --target aarch64 --config '{"build":{"beforeBuildCommand":null}}'
+          outputs=src-tauri/gen/android/app/build/outputs
+          cp "$(find "$outputs/apk" -name '*.apk' -print -quit)" packages/Plip-arm64-debug.apk
+          cp "$(find "$outputs/bundle" -name '*.aab' -print -quit)" packages/Plip-arm64-release.aab
+
+      - name: Build iOS simulator app
+        if: matrix.platform == 'iOS'
+        env:
+          PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          mkdir -p src-tauri/gen/apple/assets
+          pnpm tauri ios build --ci --target aarch64-sim --no-sign --archive-only
+          app=src-tauri/gen/apple/build/plip_iOS.xcarchive/Products/Applications/Plip.app
+          ditto -c -k --keepParent "$app" packages/Plip-iOS-simulator.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plip-${{ matrix.platform }}
+          path: packages/
+          if-no-files-found: error

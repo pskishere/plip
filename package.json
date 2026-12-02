@@ -1,0 +1,68 @@
+{
+  "name": "plip",
+  "version": "1.0.2",
+  "description": "A local-first reader for ebooks, documents, and comics.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test \"server/**/*.test.mjs\" \"src/**/*.test.mjs\"",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "node scripts/build-app.mjs --local",
+    "app:release:mac": "node scripts/build-app.mjs --bundles app && node scripts/prepare-mac-release.mjs",
+    "app:store:mac": "tauri build --bundles app --config src-tauri/tauri.app-store.conf.json",
+    "app:store:ios": "tauri ios build --export-method app-store-connect --config src-tauri/tauri.app-store.conf.json",
+    "app:ios:init": "tauri ios init",
+    "app:ios:dev": "tauri ios dev",
+    "app:android:init": "tauri android init",
+    "app:android:dev": "tauri android dev"
+  },
+  "dependencies": {
+    "@browsermt/bergamot-translator": "0.4.9",
+    "@langchain/core": "^1.5.1",
+    "@langchain/openai": "^1.8.5",
+    "@langchain/textsplitters": "^1.0.2",
+    "@noble/hashes": "2.0.1",
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-fs": "^2.7.1",
+    "@tauri-apps/plugin-http": "^2.9.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "comlink": "4.4.2",
+    "djvu-rs": "0.46.0",
+    "fflate": "0.8.2",
+    "foliate-js": "1.0.1",
+    "franc-min": "6.2.0",
+    "jszip": "^3.10.2",
+    "libarchive.js": "2.0.2",
+    "mammoth": "1.13.0",
+    "opencc-js": "1.4.2",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rtf.js": "3.0.9",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/react": "^19.3.2",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.23.0",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.23.0"
+}

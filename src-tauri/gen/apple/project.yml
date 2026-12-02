@@ -1,0 +1,164 @@
+name: plip
+options:
+  bundleIdPrefix: com.pskishere
+  deploymentTarget:
+    iOS: 15.0
+fileGroups: [../../src]
+configs:
+  debug: debug
+  release: release
+settingGroups:
+  app:
+    base:
+      PRODUCT_NAME: Plip
+      PRODUCT_BUNDLE_IDENTIFIER: com.pskishere.plip
+targetTemplates:
+  app:
+    type: application
+    sources:
+      - path: Sources
+    scheme:
+      environmentVariables:
+        RUST_BACKTRACE: full
+        RUST_LOG: info
+    settings:
+      groups: [app]
+targets:
+  plip_iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+      # Exclude built static libs: regenerating with xcodegen after a build
+      # otherwise turns the per-configuration libapp.a copies into colliding
+      # resources ("Multiple commands produce …/libapp.a"). They are linked
+      # via LIBRARY_SEARCH_PATHS, never bundled as resources.
+      - path: Externals
+        excludes: ["**/*.a", "llama.xcframework"]
+      - path: plip_iOS
+      - path: assets
+        buildPhase: resources
+        type: folder
+      - path: LaunchScreen.storyboard
+    info:
+      path: plip_iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Plip
+        CFBundleLocalizations:
+          - en
+          - zh-Hans
+          - zh-Hant
+          - ja
+        LSApplicationCategoryType: public.app-category.books
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Books and Documents
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.idpf.epub-container
+              - com.adobe.pdf
+              - public.plain-text
+              - public.rtf
+              - com.pskishere.plip.cbz
+              - com.pskishere.plip.cbr
+              - public.zip-archive
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.pskishere.plip.cbz
+            UTTypeConformsTo: [public.archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [cbz]
+          - UTTypeIdentifier: com.pskishere.plip.cbr
+            UTTypeConformsTo: [public.archive]
+            UTTypeTagSpecification:
+              public.filename-extension: [cbr]
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [com.googleusercontent.apps.603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9]
+        LSRequiresIPhoneOS: true
+        LSSupportsOpeningDocumentsInPlace: false
+        NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
+        NSMicrophoneUsageDescription: Plip uses the microphone to record voice samples for local voice cloning.
+        UIBackgroundModes: [audio]
+        UILaunchStoryboardName: LaunchScreen
+        UIRequiredDeviceCapabilities: [arm64, metal]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleShortVersionString: 1.0.2
+        CFBundleVersion: "45"
+        ITSAppUsesNonExemptEncryption: false
+    entitlements:
+      path: plip_iOS/plip_iOS.entitlements
+      properties:
+        com.apple.developer.applesignin: [Default]
+        com.apple.developer.icloud-container-identifiers: [iCloud.com.pskishere.plip]
+        com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: $(PLIP_ICLOUD_ENVIRONMENT)
+    scheme:
+      preActions:
+        - name: Prepare iOS Local Translation
+          settingsTarget: plip_iOS
+          script: /bin/bash "${SRCROOT}/../../../scripts/prepare-ios-local-mt.sh"
+      environmentVariables:
+        RUST_BACKTRACE: full
+        RUST_LOG: info
+    settings:
+      base:
+        ENABLE_BITCODE: false
+        SWIFT_VERSION: "5.0"
+        ARCHS: [arm64]
+        VALID_ARCHS: arm64
+        LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
+        LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(PROJECT_DIR)/Externals/sherpa-ios-arm64 $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
+        ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
+        CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: Simulator.entitlements
+        OTHER_LDFLAGS[sdk=iphoneos*]: $(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++
+        OTHER_LDFLAGS[sdk=iphonesimulator*]: $(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))
+        SIM_KEYCHAIN_LDFLAGS_NO: '-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$(TARGET_TEMP_DIR)/simulator-keychain.xcent"'
+        EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+      groups: [app]
+      configs:
+        debug:
+          PLIP_ICLOUD_ENVIRONMENT: Development
+        release:
+          PLIP_ICLOUD_ENVIRONMENT: Production
+    dependencies:
+      - framework: libapp.a
+        embed: false
+      - framework: Externals/llama.xcframework
+        embed: true
+        codeSign: true
+      - sdk: Accelerate.framework
+      - sdk: AuthenticationServices.framework
+      - sdk: AVFoundation.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: CloudKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreML.framework
+      - sdk: Foundation.framework
+      - sdk: MediaPlayer.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: Security.framework
+      - sdk: UIKit.framework
+      - sdk: WebKit.framework
+    preBuildScripts:
+      - script: |
+          # Without signing, Xcode skips the entitlement section used by Simulator Keychain.
+          sed 's/$(PRODUCT_BUNDLE_IDENTIFIER)/'"$PRODUCT_BUNDLE_IDENTIFIER"'/g' "$SRCROOT/Simulator.entitlements" > "$TARGET_TEMP_DIR/simulator-keychain.xcent" || exit 1
+          pnpm tauri ios xcode-script -v --platform "${PLATFORM_DISPLAY_NAME:?}" --sdk-root "${SDKROOT:?}" --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration "${CONFIGURATION:?}" ${FORCE_COLOR} ${ARCHS:?}
+        name: Build Rust Code
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Simulator.entitlements
+        outputFiles:
+          - $(TARGET_TEMP_DIR)/simulator-keychain.xcent
+          - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
+          - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a

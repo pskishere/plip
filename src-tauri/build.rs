@@ -1,0 +1,181 @@
+#[cfg(target_os = "macos")]
+fn build_apple_bridges() {
+    use std::{
+        env,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo target OS");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        _ => return,
+    };
+    let (sdk, target, include_account) = match target_os.as_str() {
+        "ios" if env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim") => (
+            "iphonesimulator",
+            format!("{arch}-apple-ios15.0-simulator"),
+            false,
+        ),
+        "ios" => ("iphoneos", format!("{arch}-apple-ios15.0"), true),
+        "macos" => (
+            "macosx",
+            format!("{arch}-apple-macosx12.0"),
+            env::var_os("CARGO_FEATURE_APP_STORE").is_some(),
+        ),
+        _ => return,
+    };
+
+    let mut sources = Vec::new();
+    if target_os == "ios" {
+        sources.push("apple-account/IOSBackGesture.swift");
+        sources.push("apple-account/IOSReaderSelection.swift");
+        sources.push("apple-account/IOSAudiobook.swift");
+        sources.push("apple-account/IOSLocalMT.swift");
+        sources.push("apple-account/IOSModelDownloads.swift");
+        sources.push("apple-account/IOSPrivateShelf.swift");
+        sources.push("apple-account/IOSGoogleSignIn.swift");
+        sources.push("apple-account/IOSChatGptSignIn.swift");
+        sources.push("apple-account/IOSMicRecorder.swift");
+    } else if target_os == "macos" {
+        sources.push("apple-account/MacPrivateShelf.swift");
+        sources.push("apple-account/MacGoogleSignIn.swift");
+        sources.push("apple-account/MacMicRecorder.swift");
+    }
+    if include_account {
+        sources.extend([
+            "apple-account/AppleAccount.swift",
+            "apple-account/ICloud.swift",
+        ]);
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build output"));
+    let sdk_path = Command::new("xcrun")
+        .args(["--sdk", sdk, "--show-sdk-path"])
+        .output()
+        .expect("Find Apple SDK");
+    assert!(sdk_path.status.success(), "Could not find the {sdk} SDK");
+    let sdk_path = String::from_utf8(sdk_path.stdout).expect("SDK path");
+    let swift_path = Command::new("xcrun")
+        .args(["--sdk", sdk, "--find", "swiftc"])
+        .output()
+        .expect("Find Swift compiler");
+    assert!(swift_path.status.success(), "Could not find swiftc");
+    let swift_path = String::from_utf8(swift_path.stdout).expect("Swift compiler path");
+    let swift_libraries = Path::new(swift_path.trim())
+        .parent()
+        .and_then(Path::parent)
+        .expect("Swift toolchain directory")
+        .join("lib/swift")
+        .join(sdk);
+
+    for source in &sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
+
+    let llama_slice = (target_os == "ios" && arch == "arm64").then(|| {
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Manifest dir"))
+            .join("gen/apple/Externals/llama.xcframework")
+            .join(if sdk == "iphonesimulator" {
+                "ios-arm64-simulator"
+            } else {
+                "ios-arm64"
+            })
+    });
+    let mut swift = Command::new("xcrun");
+    swift
+        .args([
+            "--sdk",
+            sdk,
+            "swiftc",
+            "-sdk",
+            sdk_path.trim(),
+            "-target",
+            &target,
+        ])
+        .args([
+            "-module-name",
+            "PlipAppleAccount",
+            "-parse-as-library",
+            "-emit-library",
+            "-static",
+        ]);
+    if let Some(slice) = llama_slice {
+        let binary = slice.join("llama.framework/llama");
+        println!("cargo:rerun-if-changed={}", binary.display());
+        if binary.is_file() {
+            swift.arg("-F").arg(&slice);
+            println!("cargo:rustc-link-search=framework={}", slice.display());
+            println!("cargo:rustc-link-lib=framework=llama");
+            println!("cargo:rustc-link-lib=framework=Accelerate");
+            println!("cargo:rustc-link-lib=framework=Metal");
+            println!("cargo:rustc-link-lib=c++");
+        }
+    }
+    swift
+        .args(sources)
+        .arg("-o")
+        .arg(out.join("libPlipAppleAccount.a"));
+    assert!(
+        swift.status().expect("Run swiftc").success(),
+        "Could not compile the Apple bridges"
+    );
+
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!(
+        "cargo:rustc-link-search=native={}/usr/lib/swift",
+        sdk_path.trim()
+    );
+    println!("cargo:rustc-link-lib=static=PlipAppleAccount");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        swift_libraries.display()
+    );
+    println!("cargo:rustc-link-lib=framework=AVFoundation");
+    println!("cargo:rustc-link-lib=framework=NaturalLanguage");
+    if target_os == "ios" {
+        println!("cargo:rustc-link-lib=framework=UIKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=MediaPlayer");
+        println!("cargo:rustc-link-lib=framework=LocalAuthentication");
+        println!("cargo:rustc-link-lib=framework=SafariServices");
+    } else if target_os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=LocalAuthentication");
+        println!("cargo:rustc-link-lib=framework=AuthenticationServices");
+    }
+    if target_os == "ios" {
+        println!("cargo:rustc-link-lib=framework=AuthenticationServices");
+    }
+    if include_account {
+        println!("cargo:rustc-link-lib=framework=CloudKit");
+    }
+
+    if target_os == "ios" && env::var("CARGO_CFG_TARGET_ABI").as_deref() != Ok("sim") {
+        let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Manifest dir"));
+        let sherpa_dir = manifest_dir.join("gen/apple/Externals/sherpa-ios-arm64");
+        let sherpa_lib = sherpa_dir.join("libsherpa-onnx-ios.a");
+        let ort_lib = sherpa_dir.join("libonnxruntime.a");
+        println!("cargo:rerun-if-changed={}", sherpa_lib.display());
+        println!("cargo:rerun-if-changed={}", ort_lib.display());
+        if sherpa_lib.is_file() && ort_lib.is_file() {
+            println!("cargo:rustc-cfg=plip_ios_sherpa_static");
+            println!("cargo:rustc-link-search=native={}", sherpa_dir.display());
+            println!("cargo:rustc-link-lib=static:-bundle=sherpa-onnx-ios");
+            println!("cargo:rustc-link-lib=static:-bundle=onnxruntime");
+            println!("cargo:rustc-link-lib=c++");
+            println!("cargo:rustc-link-lib=framework=Foundation");
+            println!("cargo:rustc-link-lib=framework=Accelerate");
+            println!("cargo:rustc-link-lib=framework=CoreML");
+        }
+    }
+}
+
+fn main() {
+    println!("cargo:rustc-check-cfg=cfg(plip_ios_sherpa_static)");
+    #[cfg(target_os = "macos")]
+    build_apple_bridges();
+    tauri_build::build();
+}

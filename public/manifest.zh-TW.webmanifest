@@ -1,0 +1,48 @@
+{
+  "name": "Plip",
+  "short_name": "Plip",
+  "description": "本機電子書閱讀器，支援畫線、朗讀與 AI 伴讀。",
+  "id": "./plip",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f7f9",
+  "theme_color": "#1b88ee",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./plip-app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./plip-logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "./plip-logo-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "application/epub+zip": [
+          ".epub"
+        ],
+        "text/plain": [
+          ".txt"
+        ],
+        "text/markdown": [
+          ".md",
+          ".markdown"
+        ]
+      }
+    }
+  ],
+  "lang": "zh-TW"
+}
