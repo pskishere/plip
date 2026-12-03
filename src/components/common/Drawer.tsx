@@ -14,6 +14,7 @@ interface DrawerProps {
   width?: string;
   placement?: 'responsive' | 'side';
   compact?: boolean;
+  obscureBackground?: boolean;
   children: ReactNode;
 }
 
@@ -31,7 +32,7 @@ function updateInertPanels(drawers: HTMLElement[]) {
   window.dispatchEvent(new Event(DRAWER_STATE_EVENT));
 }
 
-export function Drawer({ label, descriptionId, onClose, toggleKey, width, placement = 'responsive', compact = false, children }: DrawerProps) {
+export function Drawer({ label, descriptionId, onClose, toggleKey, width, placement = 'responsive', compact = false, obscureBackground = false, children }: DrawerProps) {
   const closing = useMotionClosing();
   const side = placement === 'side';
   const native = isTauriApp();
@@ -117,7 +118,7 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
       data-drawer-side={side ? 'true' : undefined}
       inert={closing}
       aria-hidden={closing || undefined}
-      className={`plip-motion-overlay plip-drawer-overlay fixed inset-0 z-[70] flex justify-end bg-black/22 backdrop-blur-[2px] ${side
+      className={`plip-motion-overlay plip-drawer-overlay fixed inset-0 z-[70] flex justify-end ${obscureBackground ? 'bg-black/30 backdrop-blur-xl' : 'bg-black/22 backdrop-blur-[2px]'} ${side
         ? `items-stretch ${native ? 'pointer-fine:pt-9' : ''}`
         : `items-end sm:items-stretch ${native ? 'pointer-fine:sm:pt-9' : ''}`}`}
       onClick={(event) => {
