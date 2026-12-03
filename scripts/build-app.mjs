@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,16 @@ const macReleaseConfig = releaseBuild && process.platform === 'darwin'
   : null;
 const config = localBuild ? localConfig : macReleaseConfig;
 const buildArgs = config ? ['--config', JSON.stringify(config), ...args] : args;
+
+if (process.platform === 'win32' && !args.includes('--no-bundle')) {
+  const targetArg = args.findIndex(arg => arg === '--target' || arg === '-t');
+  const target = (targetArg >= 0 ? args[targetArg + 1] : args.find(arg => arg.startsWith('--target='))?.slice(9))
+    ?? env.CARGO_BUILD_TARGET;
+  const arch = target ? ({ x86_64: 'x64', aarch64: 'arm64' }[target.split('-')[0]]) : process.arch;
+  if (arch === 'x64' || arch === 'arm64') {
+    buildArgs.unshift('--config', JSON.stringify({ bundle: { resources: windowsCrtResources(arch) } }));
+  }
+}
 
 if (process.platform === 'darwin' && !localBuild && !env.TAURI_SIGNING_PRIVATE_KEY) {
   const keyPath = join(homedir(), '.tauri', 'plip-updater.key');
@@ -50,3 +60,33 @@ const cli = fileURLToPath(new URL('../node_modules/@tauri-apps/cli/tauri.js', im
 const result = spawnSync(process.execPath, [cli, 'build', ...buildArgs], { cwd: root, env, stdio: 'inherit' });
 if (result.error) console.error(result.error.message);
 process.exitCode = result.status ?? 1;
+
+function windowsCrtResources(arch) {
+  const searchRoots = [];
+  if (env.VCToolsRedistDir) searchRoots.push(env.VCToolsRedistDir);
+  const installerDir = env['ProgramFiles(x86)'] ?? env.ProgramFiles;
+  const vswhere = installerDir && join(installerDir, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+  if (vswhere && existsSync(vswhere)) {
+    const { stdout } = spawnSync(vswhere, [
+      '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Redist.14.Latest',
+      '-property', 'installationPath', '-utf8',
+    ], { encoding: 'utf8' });
+    const install = stdout?.trim();
+    const redist = install && join(install, 'VC', 'Redist', 'MSVC');
+    if (redist && existsSync(redist)) {
+      const versions = readdirSync(redist).filter(name => /^\d+\.\d+\.\d+$/.test(name));
+      versions.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const version of versions) searchRoots.push(join(redist, version));
+    }
+  }
+
+  const libraries = ['msvcp140.dll', 'vcruntime140.dll'];
+  if (arch === 'x64') libraries.push('vcruntime140_1.dll');
+  for (const root of searchRoots) {
+    const dir = join(root, arch, 'Microsoft.VC143.CRT');
+    if (libraries.every(name => existsSync(join(dir, name)))) {
+      return Object.fromEntries(libraries.map(name => [join(dir, name), name]));
+    }
+  }
+  throw new Error(`Visual C++ ${arch} runtime files are missing. Install the Visual Studio C++ Redistributable build component or set VCToolsRedistDir.`);
+}

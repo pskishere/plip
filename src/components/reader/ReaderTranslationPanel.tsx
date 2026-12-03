@@ -44,6 +44,7 @@ export function ReaderTranslationPanel({
     phase: keyof typeof wholeBookStatus;
     completed: number;
     total: number;
+    waiting?: 'offline' | 'background';
   };
   onTranslateBook?: () => void;
   onStopBookTranslation?: () => void;
@@ -146,7 +147,15 @@ export function ReaderTranslationPanel({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-[var(--plip-ink-soft)]">
                   <p role="status" className={wholeBookRunning ? 'text-[var(--plip-accent)]' : undefined}>
-                    {translate(wholeBookStatus[wholeBook.phase])}
+                    {translate(
+                      wholeBook.phase === 'running'
+                        ? wholeBook.waiting === 'offline'
+                          ? '网络恢复后将自动继续翻译…'
+                          : wholeBook.waiting === 'background'
+                            ? '返回应用后将自动继续翻译…'
+                            : '正在后台翻译整本书…'
+                        : wholeBookStatus[wholeBook.phase],
+                    )}
                   </p>
                   {wholeBook.total > 0 && (
                     <span>
@@ -157,6 +166,11 @@ export function ReaderTranslationPanel({
                     </span>
                   )}
                 </div>
+                {wholeBookRunning && !wholeBook.waiting && (
+                  <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                    {translate('离开当前书籍或切换应用后，翻译仍会在后台继续。')}
+                  </p>
+                )}
                 {wholeBook.total > 0 && (
                   <div role="progressbar" aria-label={translate('整本翻译')}
                     aria-valuemin={0} aria-valuemax={wholeBook.total} aria-valuenow={wholeBook.completed}

@@ -131,7 +131,9 @@ export async function parseFoliateBook(file: File, format: Extract<BookFormat, '
     for (const [index, section] of book.sections.entries()) {
       const url = await section.load();
       urls.add(url);
-      const root = inertHtml(await (await fetch(url)).text());
+      const html = await (await fetch(url)).text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const root = doc.body ?? inertHtml(html);
       const { blocks, firstHeading } = await extractHtmlBlocks(root, localBookImage);
       sections.push({ title: titles.get(index) || firstHeading || translate("第 {value1} 章", { value1: index + 1 }), blocks });
     }

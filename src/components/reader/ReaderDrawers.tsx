@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   FileText,
+  GitBranch,
   Highlighter,
   Keyboard,
   List,
@@ -40,34 +41,54 @@ import type {
 } from '../../types/book';
 import { DEFAULT_READER_SETTINGS } from '../../types/book';
 import { PaperColorPicker } from './PaperColorPicker';
+import { ReaderControlDrawer, READER_CONTROL_BODY, READER_CONTROL_SECTION, READER_CONTROL_TITLE } from './ReaderControlDrawer';
 import { HIGHLIGHT_COLORS } from './SelectionToolbar';
 import { isTauriApp } from '../../lib/native/tauriBridge';
-import { isIosDevice } from '../../lib/iosKeyboard';
 import { searchBookText } from '../../lib/text/librarySearch';
 import { formatCharCount } from '../../lib/utils';
+import { BookMindMapContent } from './BookMindMapDrawer';
 
 /* ==================== 1. TOC & Bookmarks Drawer ==================== */
+export type TocTab = 'toc' | 'bookmarks' | 'mindmap';
+
 interface TocDrawerProps {
   book: BookMeta;
   currentChapterIndex: number;
   bookmarks: Bookmark[];
+  chapters: ChapterData[];
+  tab: TocTab;
+  onTabChange: (tab: TocTab) => void;
   onClose: () => void;
   onSelectChapter: (index: number) => void;
   onJumpBookmark: (bm: Bookmark) => void;
   onDeleteBookmark: (id: string) => void;
+  onToast: (message: string) => void;
 }
 
 export function TocDrawer({
   book,
   currentChapterIndex,
   bookmarks,
+  chapters,
+  tab,
+  onTabChange,
   onClose,
   onSelectChapter,
   onJumpBookmark,
   onDeleteBookmark,
+  onToast,
 }: TocDrawerProps) {
-  const [tab, setTab] = useState<'toc' | 'bookmarks'>('toc');
   const [filter, setFilter] = useState('');
+  const tabs = [
+    { id: 'toc', label: translate("目录 ({count})", { count: book.toc.length }), icon: List },
+    { id: 'bookmarks', label: translate("书签 ({count})", { count: bookmarks.length }), icon: BookmarkIcon },
+    { id: 'mindmap', label: translate("全书导图"), icon: GitBranch },
+  ] as const;
+
+  function jumpToChapter(index: number) {
+    onSelectChapter(index);
+    onClose();
+  }
 
   const filteredToc = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -87,6 +108,8 @@ export function TocDrawer({
       onClick={onClose}
     >
       <aside
+        role="dialog"
+        aria-label={translate("目录与书签")}
         data-ios-back-reader-panel={closing ? undefined : ''}
         onClick={(e) => e.stopPropagation()}
         className="flex h-full w-full max-w-sm flex-col overflow-hidden sm:rounded-2xl border-r sm:border border-[var(--plip-border-strong)]/80 bg-[var(--plip-surface)]/95 backdrop-blur-2xl shadow-[0_18px_50px_rgba(15,23,42,0.16)] plip-safe-bottom plip-motion-panel plip-motion-panel-left"
@@ -113,29 +136,19 @@ export function TocDrawer({
           </button>
         </div>
 
-        <div className="flex border-b border-[var(--plip-border)] px-5">
-          <button
-            onClick={() => setTab('toc')}
-            className={`flex items-center gap-1.5 border-b-2 py-2.5 pr-4 text-xs font-semibold transition cursor-pointer ${
-              tab === 'toc'
-                ? 'border-[var(--plip-accent)] text-[var(--plip-accent)]'
-                : 'border-transparent text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'
-            }`}
-          >
-            <List className="h-3.5 w-3.5" />
-            <span>{translate("目录 ({count})", { count: book.toc.length })}</span>
-          </button>
-          <button
-            onClick={() => setTab('bookmarks')}
-            className={`flex items-center gap-1.5 border-b-2 py-2.5 px-4 text-xs font-semibold transition cursor-pointer ${
-              tab === 'bookmarks'
-                ? 'border-[var(--plip-accent)] text-[var(--plip-accent)]'
-                : 'border-transparent text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'
-            }`}
-          >
-            <BookmarkIcon className="h-3.5 w-3.5" />
-            <span>{translate("书签 ({count})", { count: bookmarks.length })}</span>
-          </button>
+        <div role="group" aria-label={translate("目录")} className="grid shrink-0 grid-cols-3 border-b border-[var(--plip-border)] px-3">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={tab === id}
+              onClick={() => onTabChange(id)}
+              className="flex min-h-10 min-w-0 items-center justify-center gap-1.5 border-b-2 border-transparent px-1 py-2 text-xs font-semibold text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] aria-pressed:border-[var(--plip-accent)] aria-pressed:text-[var(--plip-accent)] cursor-pointer"
+            >
+              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+            </button>
+          ))}
         </div>
 
         {tab === 'toc' ? (
@@ -157,10 +170,7 @@ export function TocDrawer({
                 return (
                   <button
                     key={item.index}
-                    onClick={() => {
-                      onSelectChapter(item.index);
-                      onClose();
-                    }}
+                    onClick={() => jumpToChapter(item.index)}
                     style={{ paddingLeft: `${20 + item.level * 14}px` }}
                     className={`flex w-full items-center justify-between gap-2 py-2.5 pr-5 text-left text-[13px] transition hover:bg-[var(--plip-surface-hover)] cursor-pointer ${
                       active
@@ -177,7 +187,7 @@ export function TocDrawer({
               })}
             </div>
           </>
-        ) : (
+        ) : tab === 'bookmarks' ? (
           <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
             {bookmarks.length === 0 ? (
               <div className="py-16 text-center text-xs text-[var(--plip-ink-muted)]">
@@ -212,6 +222,14 @@ export function TocDrawer({
               ))
             )}
           </div>
+        ) : (
+          <BookMindMapContent
+            book={book}
+            chapters={chapters}
+            currentChapterIndex={currentChapterIndex}
+            onJumpChapter={jumpToChapter}
+            onToast={onToast}
+          />
         )}
       </aside>
     </div>
@@ -487,8 +505,6 @@ const SPACING_CONTROLS = [
   { key: 'paragraphSpacing', label: '段距', unit: 'em', min: 0.5, max: 2, step: 0.15 },
 ] as const;
 
-const APPEARANCE_SECTION = 'space-y-2.5 px-4 py-3 sm:px-5';
-const APPEARANCE_SECTION_TITLE = 'flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[var(--plip-ink-muted)]';
 const STEPPER_BUTTON = 'grid size-7 shrink-0 place-items-center rounded-lg text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30';
 const APPEARANCE_SWITCH = 'flex min-h-8 cursor-pointer items-center justify-between gap-3 text-xs text-[var(--plip-ink-soft)]';
 
@@ -526,15 +542,12 @@ export function AppearancePanel({
   const brightnessLabel = formatNumber(brightness, { style: 'percent' });
   const brightnessProgress = `${((brightness - 0.35) / (1 - 0.35)) * 100}%`;
   const fontSizeProgress = `${((settings.fontSize - 12) / (36 - 12)) * 100}%`;
-  const desktopApp = isTauriApp() && !isIosDevice() && !/Android/i.test(navigator.userAgent);
   return (
-    <Drawer label={translate("排版、亮度与纸色")} placement={desktopApp ? 'side' : 'responsive'}
-      width={desktopApp ? 'max-w-[380px]' : 'sm:max-w-[380px]'} onClose={onClose} toggleKey={toggleKey}>
-      <DrawerHeader title={translate("排版、亮度与纸色")} onClose={onClose} />
-      <div className="min-h-0 flex-1 divide-y divide-[var(--plip-border)]/75 overflow-y-auto overscroll-contain bg-[var(--plip-surface)]">
+    <ReaderControlDrawer title={translate("排版、亮度与纸色")} onClose={onClose} toggleKey={toggleKey}>
+      <div className={`${READER_CONTROL_BODY} divide-y divide-[var(--plip-border)]/75`}>
         {/* 1. Light & Paper */}
-        <section aria-labelledby={sectionId + '-display'} className={APPEARANCE_SECTION}>
-          <h3 id={sectionId + '-display'} className={APPEARANCE_SECTION_TITLE}>
+        <section aria-labelledby={sectionId + '-display'} className={READER_CONTROL_SECTION}>
+          <h3 id={sectionId + '-display'} className={READER_CONTROL_TITLE}>
             <Sun className="size-3.5 text-[var(--plip-accent)]" aria-hidden="true" />
             <span>{translate("阅读显示")}</span>
           </h3>
@@ -570,8 +583,8 @@ export function AppearancePanel({
         {!fixedLayout && (
           <>
             {/* 2. Typography */}
-            <section aria-labelledby={sectionId + '-text'} className={`@container/appearance ${APPEARANCE_SECTION}`}>
-              <h3 id={sectionId + '-text'} className={APPEARANCE_SECTION_TITLE}>
+            <section aria-labelledby={sectionId + '-text'} className={`@container/appearance ${READER_CONTROL_SECTION}`}>
+              <h3 id={sectionId + '-text'} className={READER_CONTROL_TITLE}>
                 <Type className="size-3.5 text-[var(--plip-accent)]" aria-hidden="true" />
                 <span>{translate("文字排版")}</span>
               </h3>
@@ -698,8 +711,8 @@ export function AppearancePanel({
             </section>
 
             {/* 3. Reading Flow & Page Layout */}
-            <section aria-labelledby={sectionId + '-flow'} className={APPEARANCE_SECTION}>
-              <h3 id={sectionId + '-flow'} className={APPEARANCE_SECTION_TITLE}>
+            <section aria-labelledby={sectionId + '-flow'} className={READER_CONTROL_SECTION}>
+              <h3 id={sectionId + '-flow'} className={READER_CONTROL_TITLE}>
                 <BookOpen className="size-3.5 text-[var(--plip-accent)]" aria-hidden="true" />
                 <span>{translate("翻页设置")}</span>
               </h3>
@@ -748,7 +761,7 @@ export function AppearancePanel({
           </>
         )}
       </div>
-    </Drawer>
+    </ReaderControlDrawer>
   );
 }
 
@@ -886,7 +899,7 @@ export function ShortcutsDrawer({ onClose }: { onClose: () => void }) {
     ['D', translate("快速切换日间 / 深色主题")],
     ['R', translate("切换沉浸式 AI 听书")],
     ['I', translate("打开 / 关闭 AI 问书伴读")],
-    ['O', translate("打开 / 关闭全书大纲与思维导图")],
+    ['O', translate("打开 / 关闭目录中的全书导图")],
     ['H', translate("显示 / 隐藏沉浸阅读上下菜单栏")],
     ['B', translate("添加 / 移除本章书签")],
     ['⌘ / Ctrl + K', translate("全局快捷命令面板（跨书搜/换主播）")],

@@ -1,4 +1,5 @@
 mod apple_account;
+mod background_activity;
 mod book_conversion;
 mod comic_archive;
 mod chatgpt;
@@ -74,6 +75,8 @@ pub fn run() {
         .manage(minimax::MiniMaxState::default());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_plip_google::init());
+    #[cfg(all(target_os = "android", not(feature = "app-store")))]
+    let builder = builder.plugin(tauri_plugin_plip_android_update::init());
     #[cfg(all(desktop, not(feature = "app-store")))]
     let builder = builder
         .plugin(desktop_update::plugin())
@@ -218,6 +221,8 @@ pub fn run() {
             local_mt::local_mt_install,
             local_mt::local_mt_remove,
             local_mt::local_mt_translate,
+            background_activity::begin_background_activity,
+            background_activity::end_background_activity,
             fs_bridge::read_book_file,
             book_conversion::book_conversion_support,
             book_conversion::convert_book_file,

@@ -166,9 +166,36 @@ export async function saveNativePngDataUrl(
   return true;
 }
 
+function webTtsEndpoint(action: 'status' | 'synthesize') {
+  const base = import.meta.env.BASE_URL || '/';
+  return `${base.endsWith('/') ? base : `${base}/`}api/tts/${action}`;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read audio response'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function getEdgeTtsStatus(): Promise<EdgeTtsStatus> {
   if (!isTauriApp()) {
-    return { ready: false, message: "请在原生客户端中使用微软在线语音" };
+    try {
+      const response = await fetch(webTtsEndpoint('status'), {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!response.ok) return { ready: false, message: "微软在线语音未就绪" };
+      const body = await response.json() as Partial<EdgeTtsStatus>;
+      return {
+        ready: Boolean(body?.ready),
+        message: typeof body?.message === 'string' && body.message ? body.message : "微软在线语音",
+      };
+    } catch {
+      return { ready: false, message: "微软在线语音未就绪" };
+    }
   }
   return invoke<EdgeTtsStatus>('edge_tts_status');
 }
@@ -178,7 +205,24 @@ export async function synthesizeEdgeAudio(
   voice: string,
   rate: number,
 ): Promise<string> {
-  if (!isTauriApp()) throw new Error(translate("请在原生客户端中使用微软在线语音"));
+  if (!isTauriApp()) {
+    const response = await fetch(webTtsEndpoint('synthesize'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text, voice, rate }),
+    });
+    if (!response.ok) {
+      throw new Error(translate("微软在线语音合成失败"));
+    }
+    const audioBlob = await response.blob();
+    if (!audioBlob.size) {
+      throw new Error(translate("微软在线语音合成失败"));
+    }
+    const mpegBlob = audioBlob.type ? audioBlob : new Blob([audioBlob], { type: 'audio/mpeg' });
+    return blobToDataUrl(mpegBlob);
+  }
   return invoke<string>('edge_tts_synthesize', { text, voice, rate });
 }
 
@@ -191,14 +235,14 @@ export async function getLocalTtsStatus(): Promise<LocalTtsStatus> {
       runtimeReady: false,
       modelReady: false,
       customPromptReady: false,
-      message: "请在 macOS 或 iOS 客户端中使用本机 ZipVoice 离线语音",
+      message: "请在支持 ZipVoice 的 Plip 客户端中使用离线语音",
     };
   }
   return invoke<LocalTtsStatus>('local_tts_status');
 }
 
 export async function installLocalTts(): Promise<LocalTtsStatus> {
-  if (!isTauriApp()) throw new Error(translate("请在 macOS 或 iOS 客户端中使用本机 ZipVoice 离线语音"));
+  if (!isTauriApp()) throw new Error(translate("请在支持 ZipVoice 的 Plip 客户端中使用离线语音"));
   return invoke<LocalTtsStatus>('local_tts_install');
 }
 
@@ -231,7 +275,7 @@ export async function saveRecordedLocalVoicePrompt(
   voiceId: string,
   wavBase64: string,
 ): Promise<string> {
-  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持本机 ZipVoice 离线语音"));
+  if (!isTauriApp()) throw new Error(translate("请在支持 ZipVoice 的 Plip 客户端中使用离线语音"));
   return invoke<string>('local_tts_save_recorded_prompt', { voiceId, wavBase64 });
 }
 
@@ -246,7 +290,7 @@ export async function synthesizeLocalAudio(
   rate: number,
   customPromptText?: string,
 ): Promise<string> {
-  if (!isTauriApp()) throw new Error(translate("仅 macOS 桌面客户端支持本机 ZipVoice 离线语音"));
+  if (!isTauriApp()) throw new Error(translate("请在支持 ZipVoice 的 Plip 客户端中使用离线语音"));
   return invoke<string>('local_tts_synthesize', {
     text,
     voice,
@@ -292,4 +336,18 @@ export async function translateWithLocalMt(
 ): Promise<string[]> {
   if (!isTauriApp()) throw new Error(translate("当前设备暂不支持混元本地翻译。可切换到「本地离线」。"));
   return invoke<string[]>('local_mt_translate', { texts, targetLanguage });
+}
+
+export async function beginNativeBackgroundActivity(reason: string): Promise<number | null> {
+  if (!isTauriApp()) return null;
+  try {
+    return await invoke<number>('begin_background_activity', { reason });
+  } catch {
+    return null;
+  }
+}
+
+export async function endNativeBackgroundActivity(token: number | null | undefined): Promise<void> {
+  if (!isTauriApp() || token == null) return;
+  await invoke('end_background_activity', { token }).catch(() => {});
 }

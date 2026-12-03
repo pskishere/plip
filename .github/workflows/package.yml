@@ -61,7 +61,7 @@ jobs:
           if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
             update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           fi
-          pnpm tauri build --ci --bundles nsis "${update[@]}"
+          node scripts/build-app.mjs --ci --bundles nsis "${update[@]}"
           if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" && -n "$PLIP_UPDATE_BUILD" ]]; then
             [[ "$PLIP_UPDATE_BUILD" =~ ^[1-9][0-9]{0,8}$ ]]
             version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
@@ -126,8 +126,14 @@ jobs:
           pnpm tauri android build --ci --debug --apk --target aarch64
           pnpm tauri android build --ci --aab --target aarch64 --config '{"build":{"beforeBuildCommand":null}}'
           outputs=src-tauri/gen/android/app/build/outputs
-          cp "$(find "$outputs/apk" -name '*.apk' -print -quit)" packages/Plip-arm64-debug.apk
-          cp "$(find "$outputs/bundle" -name '*.aab' -print -quit)" packages/Plip-arm64-release.aab
+          apk="$(find "$outputs/apk" -name '*.apk' -print -quit)"
+          aab="$(find "$outputs/bundle" -name '*.aab' -print -quit)"
+          for library in libplip_local_mt.so libsherpa-onnx-c-api.so libonnxruntime.so libc++_shared.so; do
+            unzip -t "$apk" "lib/arm64-v8a/$library"
+            unzip -t "$aab" "base/lib/arm64-v8a/$library"
+          done
+          cp "$apk" packages/Plip-arm64-debug.apk
+          cp "$aab" packages/Plip-arm64-release.aab
 
       - name: Build iOS simulator app
         if: matrix.platform == 'iOS'

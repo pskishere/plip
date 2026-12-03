@@ -2,7 +2,8 @@ import { MotionPresence, PopoverPresence } from '../common/MotionPresence';
 import { formatBookAuthor, formatShelfGroup } from '../../lib/i18n/libraryLabels';
 import { useLocale, translate } from '../../lib/i18n';
 import { Drawer, DrawerCloseButton, DrawerHeader } from '../common/Drawer';
-import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { wholeBookTranslationManager } from '../../lib/ai/wholeBookTranslationManager';
 import {
   BookOpen,
   CheckCircle2,
@@ -165,6 +166,19 @@ export const BookshelfView = memo(function BookshelfView({
   }, [pendingImports]);
 
   const bookMap = useMemo(() => new Map(books.map((b) => [b.id, b])), [books]);
+  const activeTranslations = useSyncExternalStore(
+    wholeBookTranslationManager.subscribe,
+    wholeBookTranslationManager.getActiveJobsSnapshot,
+    wholeBookTranslationManager.getActiveJobsSnapshot,
+  );
+  const visibleBackgroundTranslations = useMemo(
+    () => activeTranslations
+      .map(job => ({ job, book: bookMap.get(job.bookId) }))
+      .filter((entry): entry is { job: typeof activeTranslations[number]; book: BookMeta } =>
+        entry.book !== undefined && Boolean(entry.book.isPrivate) === showPrivateShelf,
+      ),
+    [activeTranslations, bookMap, showPrivateShelf],
+  );
   const privateCount = useMemo(() => books.filter((b) => b.isPrivate).length, [books]);
   const trackedImportIds = new Set(visibleImports.flatMap(item => item.bookId ? [item.bookId] : []));
   const savedImportBooks = new Map<string, BookMeta>();
@@ -588,6 +602,48 @@ export const BookshelfView = memo(function BookshelfView({
         className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-y-contain pt-1"
       >
         <div>
+          {visibleBackgroundTranslations.length > 0 && (
+            <div className="mb-3 space-y-2">
+              {visibleBackgroundTranslations.map(({ job, book }) => (
+                <div
+                  key={`${job.bookId}|${job.engine}|${job.language}`}
+                  className="flex items-center gap-3 rounded-xl bg-[var(--plip-surface)] px-3.5 py-2.5 text-xs shadow-[var(--plip-shadow-sm)] ring-1 ring-[var(--plip-border)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenBook(book)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                  >
+                    <BookOpen className="size-4 shrink-0 text-[var(--plip-accent)]" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-[var(--plip-ink)]">{book.title}</span>
+                        <span className="shrink-0 text-[11px] text-[var(--plip-accent)]">
+                          {translate('已完成 {completed}/{total} 章', {
+                            completed: job.completed,
+                            total: job.total,
+                          })}
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--plip-accent)] motion-safe:transition-[width]"
+                          style={{ width: `${job.total > 0 ? Math.min(100, (job.completed / job.total) * 100) : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => wholeBookTranslationManager.pause(job.bookId, job.engine, job.language)}
+                    className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                  >
+                    {translate('暂停翻译')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {importCards.length > 0 && (libraryStatus !== 'ready' || showingTextResults) && (
             <div className={viewMode === 'grid' ? 'plip-shelf-grid mb-3' : 'mb-3'}>
               {importCards}

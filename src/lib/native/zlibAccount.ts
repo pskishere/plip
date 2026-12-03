@@ -120,7 +120,7 @@ async function downloadFile(book: ZlibBook, site: string): Promise<File> {
 
 export async function transferZlibBook(
   { book, mode }: BookTransfer,
-  onImport: ImportZlibEdition,
+  onImport: ImportZlibEdition | undefined,
   onImportStart: () => void,
   site = defaultZlibSite,
 ): Promise<boolean> {
@@ -128,6 +128,7 @@ export async function transferZlibBook(
   transferInProgress = true;
   try {
     if (mode === 'shelf') {
+      if (!isTauriApp() || !onImport) throw 'import_failed';
       await onImport(book, async () => {
         const file = await downloadFile(book, site);
         onImportStart();

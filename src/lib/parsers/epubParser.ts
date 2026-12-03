@@ -254,7 +254,7 @@ export async function extractHtmlBlocks(
   };
 
   // Remove non-content elements
-  body.querySelectorAll('script, style, noscript, iframe, link, meta, object, embed, template').forEach((n) => n.remove());
+  body.querySelectorAll('script, style, noscript, iframe, link, meta, object, embed, template, title, base').forEach((n) => n.remove());
 
   const BLOCK_TAGS = new Set([
     'H1', 'H2', 'H3', 'H4', 'H5', 'H6',

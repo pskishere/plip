@@ -8,13 +8,11 @@ import { saveNativeTextFile } from '../../lib/native/tauriBridge';
 import { downloadTextFile, formatCharCount } from '../../lib/utils';
 import type { BookMeta, ChapterData } from '../../types/book';
 
-interface BookMindMapDrawerProps {
+interface BookMindMapProps {
   book: BookMeta;
   chapters: ChapterData[];
   currentChapterIndex?: number;
-  toggleKey?: string;
   onJumpChapter: (chapterIndex: number) => void;
-  onClose: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -65,15 +63,14 @@ function extractChapterOutline(chapter: ChapterData) {
   };
 }
 
-export function BookMindMapDrawer({
+export function BookMindMapContent({
   book,
   chapters,
   currentChapterIndex,
-  toggleKey,
   onJumpChapter,
-  onClose,
   onToast,
-}: BookMindMapDrawerProps) {
+  showBookSummary = false,
+}: BookMindMapProps & { showBookSummary?: boolean }) {
   const nodes = useMemo(() => chapters.map(extractChapterOutline), [chapters]);
   const [expanded, setExpanded] = useState(() => new Set([currentChapterIndex ?? nodes[0]?.chapterIndex]));
   const [exporting, setExporting] = useState(false);
@@ -121,9 +118,8 @@ export function BookMindMapDrawer({
   };
 
   return (
-    <Drawer label={translate("全书导图")} width="sm:max-w-xl" onClose={onClose} toggleKey={toggleKey}>
-      <DrawerHeader title={translate("全书导图")} onClose={onClose} icon={<GitBranch className="size-4 shrink-0 text-[var(--plip-accent)]" />} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
+    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3 sm:px-5">
+      {showBookSummary && (
         <div className="flex items-center gap-3.5 rounded-xl bg-[var(--plip-surface-muted)] p-3.5">
           <BookCover book={book} size="sm" className="shrink-0" />
           <div className="min-w-0">
@@ -136,106 +132,121 @@ export function BookMindMapDrawer({
             <p className="mt-1 text-xs text-[var(--plip-ink-soft)]">{itemCount} · {stats}</p>
           </div>
         </div>
+      )}
 
-        {nodes.length === 0 ? (
-          <p className="mt-4 text-sm text-[var(--plip-ink-soft)]">{translate("暂无可显示的章节")}</p>
-        ) : (
-          <>
-            <div className="mb-2.5 mt-4 flex flex-wrap items-center justify-between gap-2">
-              <h4 className="text-sm font-semibold">{translate("章节")}</h4>
-              <div className="flex items-center gap-1.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setExpanded(new Set(nodes.map((node) => node.chapterIndex)))}
-                  disabled={expanded.size === nodes.length}
-                  className="rounded-lg px-2.5 py-2 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] disabled:opacity-45 cursor-pointer"
-                >
-                  {translate("展开全部")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExpanded(new Set())}
-                  disabled={expanded.size === 0}
-                  className="rounded-lg px-2.5 py-2 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] disabled:opacity-45 cursor-pointer"
-                >
-                  {translate("折叠全部")}
-                </button>
-                <button
-                  type="button"
-                  onClick={exportMarkdown}
-                  disabled={exporting}
-                  className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 py-2 font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)] disabled:opacity-45 cursor-pointer"
-                >
-                  <Download className="size-3.5 shrink-0" />
-                  {translate("导出 MD")}
-                </button>
-              </div>
+      {nodes.length === 0 ? (
+        <p className="mt-4 text-sm text-[var(--plip-ink-soft)]">{translate("暂无可显示的章节")}</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold">{translate("章节")}</h4>
+            <div className="flex items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setExpanded(new Set(nodes.map((node) => node.chapterIndex)))}
+                disabled={expanded.size === nodes.length}
+                className="rounded-lg px-2.5 py-2 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] disabled:opacity-45 cursor-pointer"
+              >
+                {translate("展开全部")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(new Set())}
+                disabled={expanded.size === 0}
+                className="rounded-lg px-2.5 py-2 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] disabled:opacity-45 cursor-pointer"
+              >
+                {translate("折叠全部")}
+              </button>
+              <button
+                type="button"
+                onClick={exportMarkdown}
+                disabled={exporting}
+                className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 py-2 font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)] disabled:opacity-45 cursor-pointer"
+              >
+                <Download className="size-3.5 shrink-0" />
+                {translate("导出 MD")}
+              </button>
             </div>
+          </div>
 
-            <ol className="space-y-2 border-l border-[var(--plip-border-strong)] pl-3">
-              {nodes.map((node) => {
-                const open = expanded.has(node.chapterIndex);
-                const current = node.chapterIndex === currentChapterIndex;
-                const Chevron = open ? ChevronDown : ChevronRight;
-                const contentId = `book-outline-${book.id}-${node.chapterIndex}`;
-                return (
-                  <li
-                    key={node.chapterIndex}
-                    className={`relative rounded-xl before:absolute before:-left-3 before:top-5 before:w-3 before:border-t before:border-[var(--plip-border-strong)] ${
-                      current ? 'bg-[var(--plip-accent-soft)]' : ''
-                    }`}
-                  >
-                    <div className="flex min-h-11 items-center gap-1.5 px-2.5">
-                      <button
-                        type="button"
-                        onClick={() => toggleNode(node.chapterIndex)}
-                        aria-expanded={open}
-                        aria-controls={contentId}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 py-2 text-left text-xs font-semibold cursor-pointer"
-                      >
-                        <Chevron className="size-3.5 shrink-0 text-[var(--plip-accent)]" />
-                        <span className="min-w-0 [overflow-wrap:anywhere]">{node.title}</span>
-                        {current && <span className="shrink-0 rounded bg-[var(--plip-accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--plip-accent)]">{translate("在读")}</span>}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={translate("跳转至{title}", { title: node.title })}
-                        onClick={() => {
-                          onJumpChapter(node.chapterIndex);
-                          onClose();
-                        }}
-                        className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] cursor-pointer"
-                      >
-                        {translate("跳转")}
-                      </button>
+          <ol className="space-y-2 border-l border-[var(--plip-border-strong)] pl-3">
+            {nodes.map((node) => {
+              const open = expanded.has(node.chapterIndex);
+              const current = node.chapterIndex === currentChapterIndex;
+              const Chevron = open ? ChevronDown : ChevronRight;
+              const contentId = `book-outline-${book.id}-${node.chapterIndex}`;
+              return (
+                <li
+                  key={node.chapterIndex}
+                  className={`relative rounded-xl before:absolute before:-left-3 before:top-5 before:w-3 before:border-t before:border-[var(--plip-border-strong)] ${
+                    current ? 'bg-[var(--plip-accent-soft)]' : ''
+                  }`}
+                >
+                  <div className="flex min-h-11 items-center gap-1.5 px-2.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleNode(node.chapterIndex)}
+                      aria-expanded={open}
+                      aria-controls={contentId}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 py-2 text-left text-xs font-semibold cursor-pointer"
+                    >
+                      <Chevron className="size-3.5 shrink-0 text-[var(--plip-accent)]" />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{node.title}</span>
+                      {current && <span className="shrink-0 rounded bg-[var(--plip-accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--plip-accent)]">{translate("在读")}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={translate("跳转至{title}", { title: node.title })}
+                      onClick={() => onJumpChapter(node.chapterIndex)}
+                      className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] cursor-pointer"
+                    >
+                      {translate("跳转")}
+                    </button>
+                  </div>
+                  {open && (
+                    <div id={contentId} className="space-y-2 border-t border-[var(--plip-border)] px-3.5 py-3 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
+                      {node.keywords.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {node.keywords.map((word) => (
+                            <span key={word} className="rounded bg-[var(--plip-surface-muted)] px-1.5 py-0.5">{word}</span>
+                          ))}
+                        </div>
+                      )}
+                      {node.excerpt && <p className="[overflow-wrap:anywhere]">{node.excerpt}</p>}
+                      {node.subheadings.length > 0 && (
+                        <ul className="list-disc space-y-1 pl-4 text-[var(--plip-ink)]">
+                          {node.subheadings.map((heading, index) => (
+                            <li key={index} className="[overflow-wrap:anywhere]">{heading}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {!node.excerpt && !node.subheadings.length && <p>{translate("暂无正文节选")}</p>}
                     </div>
-                    {open && (
-                      <div id={contentId} className="space-y-2 border-t border-[var(--plip-border)] px-3.5 py-3 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-                        {node.keywords.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {node.keywords.map((word) => (
-                              <span key={word} className="rounded bg-[var(--plip-surface-muted)] px-1.5 py-0.5">{word}</span>
-                            ))}
-                          </div>
-                        )}
-                        {node.excerpt && <p className="[overflow-wrap:anywhere]">{node.excerpt}</p>}
-                        {node.subheadings.length > 0 && (
-                          <ul className="list-disc space-y-1 pl-4 text-[var(--plip-ink)]">
-                            {node.subheadings.map((heading, index) => (
-                              <li key={index} className="[overflow-wrap:anywhere]">{heading}</li>
-                            ))}
-                          </ul>
-                        )}
-                        {!node.excerpt && !node.subheadings.length && <p>{translate("暂无正文节选")}</p>}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </>
-        )}
-      </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function BookMindMapDrawer({
+  onClose, onJumpChapter, ...props
+}: BookMindMapProps & { onClose: () => void }) {
+  return (
+    <Drawer label={translate("全书导图")} width="sm:max-w-xl" onClose={onClose}>
+      <DrawerHeader title={translate("全书导图")} onClose={onClose} icon={<GitBranch className="size-4 shrink-0 text-[var(--plip-accent)]" />} />
+      <BookMindMapContent
+        {...props}
+        showBookSummary
+        onJumpChapter={(index) => {
+          onJumpChapter(index);
+          onClose();
+        }}
+      />
     </Drawer>
   );
 }

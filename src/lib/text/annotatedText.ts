@@ -66,6 +66,7 @@ export interface SelectionExtraction {
   fullBlockText: string;
   rect: DOMRect;
   spansBlocks: boolean;
+  multiBlockQuote?: string;
 }
 
 function walkReaderText(blockEl: HTMLElement): TreeWalker {
@@ -198,6 +199,7 @@ export function extractSelectionFromReader(readerRoot: HTMLElement | null): Sele
   const rect = range.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return null;
 
+  const spansBlocks = endBlock !== startBlock;
   return {
     blockIndex,
     ...(startTranslation ? { translationLanguage: startTranslation.lang as TranslationLanguage } : {}),
@@ -206,7 +208,8 @@ export function extractSelectionFromReader(readerRoot: HTMLElement | null): Sele
     quote,
     fullBlockText: fullText,
     rect,
-    spansBlocks: endBlock !== startBlock,
+    spansBlocks,
+    multiBlockQuote: spansBlocks ? selection.toString().trim() || undefined : undefined,
   };
 }
 

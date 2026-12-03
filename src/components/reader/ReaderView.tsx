@@ -12,7 +12,6 @@ import {
   ChevronRight,
   Columns2,
   Download,
-  GitBranch,
   Headphones,
   Highlighter,
   Keyboard,
@@ -88,16 +87,16 @@ import { SelectionToolbar } from './SelectionToolbar';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { ThoughtDrawer } from './ThoughtDrawer';
 import { WordLookupDrawer } from './WordLookupDrawer';
-import { studyLanguages, studyTerm, suggestStudyLanguage, type VocabularySource } from '../../lib/text/vocabulary';
+import { studyLanguages, suggestStudyLanguage, type StudyLanguage } from '../../lib/text/selectionLanguage';
 import {
   AppearancePanel,
   NotesDrawer,
   SearchDrawer,
   ShortcutsDrawer,
   TocDrawer,
+  type TocTab,
 } from './ReaderDrawers';
 import { AiCompanionDrawer } from './AiCompanionDrawer';
-import { BookMindMapDrawer } from './BookMindMapDrawer';
 
 const loadPdfOriginalView = () => import('./PdfOriginalView');
 const PdfOriginalView = lazy(loadPdfOriginalView);
@@ -235,13 +234,12 @@ function reversePageDirection(direction: 'next' | 'prev') {
 
 type ActivePanel =
   | 'none'
-  | 'toc'
+  | TocTab
   | 'notes'
   | 'appearance'
   | 'translation'
   | 'search'
   | 'ai'
-  | 'mindmap'
   | 'shortcuts';
 
 type ReaderJump = { blockIndex: number; textOffset?: number; translationLanguage?: TranslationLanguage };
@@ -511,6 +509,7 @@ export const ReaderView = React.memo(function ReaderView({
   const [bookmarks, setBookmarks] = useState(initialData.bookmarks);
   const [aiMessages, setAiMessages] = useState(initialData.chat);
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
+  const tocTab = activePanel === 'toc' || activePanel === 'bookmarks' || activePanel === 'mindmap' ? activePanel : null;
 
   const [selectionState, setSelectionState] = useState<(SelectionExtraction & { chapterIndex?: number }) | null>(null);
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -520,7 +519,7 @@ export const ReaderView = React.memo(function ReaderView({
   const [thoughtDrawerAnnoId, setThoughtDrawerAnnoId] = useState<string | null>(null);
   const [thoughtDraft, setThoughtDraft] = useState<Annotation | null>(null);
   const markingSelection = useRef(false);
-  const [lookup, setLookup] = useState<{ word: string | null; source?: VocabularySource } | null>(null);
+  const [lookup, setLookup] = useState<{ text: string; sourceLanguage: StudyLanguage; annotation: Annotation | null } | null>(null);
   const [activeFootnote, setActiveFootnote] = useState<{
     note: InlineFootnote;
     rect: DOMRect;
@@ -2483,7 +2482,10 @@ export const ReaderView = React.memo(function ReaderView({
         return;
       }
 
-      if (activePanel !== 'none' || isTyping || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (isTyping || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      const key = e.key.toLowerCase();
+      const tocShortcut = tocTab !== null && (key === 't' || key === 'o');
+      if (activePanel !== 'none' && !tocShortcut) return;
 
       switch (e.key) {
         case 'ArrowRight':
@@ -2602,6 +2604,7 @@ export const ReaderView = React.memo(function ReaderView({
     selectionState,
     toggleAutoScroll,
     toggleFullscreen,
+    tocTab,
     turnPdfPage,
   ]);
 
@@ -2723,6 +2726,21 @@ export const ReaderView = React.memo(function ReaderView({
         ? prev.map((item) => (item.id === updated.id ? updated : item))
         : [...prev, updated]
     );
+  };
+
+  const handleSaveLookupTranslation = async (text: string) => {
+    if (!lookup?.annotation) return;
+    const original = lookup.annotation;
+    const annotation = annotations.find(item => item.id === original.id) ?? original;
+    // A highlight is anchored to one block. Keep the full quote in the note when the selection spans blocks.
+    const content = annotation.quote === lookup.text ? text : `${lookup.text}\n\n${text}`;
+    if (annotation.thoughts.some(thought => thought.content === content)) return;
+    const now = Date.now();
+    await handleUpdateAnnotation({
+      ...annotation,
+      updatedAt: now,
+      thoughts: [...annotation.thoughts, { id: uid('th'), content, createdAt: now, updatedAt: now }],
+    });
   };
 
   const handleDeleteAnnotation = async (id: string) => {
@@ -3324,10 +3342,10 @@ export const ReaderView = React.memo(function ReaderView({
   const dockButtons = [
     {
       id: 'toc',
-      label: translate("目录与书签"),
+      label: translate("目录"),
       icon: List,
-      active: activePanel === 'toc',
-      onClick: () => setActivePanel((p) => (p === 'toc' ? 'none' : 'toc')),
+      active: tocTab !== null,
+      onClick: () => setActivePanel(tocTab ? 'none' : 'toc'),
     },
     {
       id: 'notes',
@@ -3336,13 +3354,6 @@ export const ReaderView = React.memo(function ReaderView({
       badge: annotations.length > 0 ? annotations.length : undefined,
       active: activePanel === 'notes',
       onClick: () => setActivePanel((p) => (p === 'notes' ? 'none' : 'notes')),
-    },
-    {
-      id: 'vocabulary',
-      label: translate("生词本"),
-      icon: BookOpen,
-      active: lookup?.word === null,
-      onClick: () => setLookup({ word: null }),
     },
     {
       id: 'appearance',
@@ -3394,13 +3405,6 @@ export const ReaderView = React.memo(function ReaderView({
       },
     },
     {
-      id: 'mindmap',
-      label: translate("全书大纲与思维导图"),
-      icon: GitBranch,
-      active: activePanel === 'mindmap',
-      onClick: () => setActivePanel((p) => (p === 'mindmap' ? 'none' : 'mindmap')),
-    },
-    {
       id: 'search',
       label: translate("全书搜索"),
       icon: Search,
@@ -3428,9 +3432,9 @@ export const ReaderView = React.memo(function ReaderView({
       active: activePanel === 'shortcuts',
       onClick: () => setActivePanel((p) => (p === 'shortcuts' ? 'none' : 'shortcuts')),
     },
-  ].filter(button => !(book.isPrivate && button.id === 'vocabulary') && (!pdfOriginalOpen || (
+  ].filter(button => !pdfOriginalOpen || (
     button.id !== 'mode' && button.id !== 'autoscroll' && (button.id !== 'tts' || hasOriginalPdfText)
-  )));
+  ));
 
   const navIndex = pdfOriginalOpen ? (pdfPageInfo?.page ?? 1) - 1 : comic?.pageIndex ?? chapterIndex;
   const navCount = pdfOriginalOpen ? pdfPageInfo?.count ?? 0 : comic?.pageCount ?? allChapters.length;
@@ -4333,7 +4337,7 @@ export const ReaderView = React.memo(function ReaderView({
                 </button>
               </div>
             )}
-            <div className={`plip-reader-tool-actions grid ${book.isPrivate ? 'grid-cols-5' : 'grid-cols-6'} px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]`}>
+            <div className="plip-reader-tool-actions grid grid-cols-5 px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
               <button
                 onClick={() => setActivePanel('toc')}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
@@ -4348,16 +4352,6 @@ export const ReaderView = React.memo(function ReaderView({
                 <Highlighter className="size-5" />
                 <span>{translate("笔记")}</span>
               </button>
-              {!book.isPrivate && (
-                <button
-                  type="button"
-                  onClick={() => setLookup({ word: null })}
-                  className="flex min-w-0 flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
-                >
-                  <BookOpen className="size-5" />
-                  <span>{translate("生词本")}</span>
-                </button>
-              )}
               <button
                 onClick={() => setActivePanel('appearance')}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
@@ -4481,21 +4475,11 @@ export const ReaderView = React.memo(function ReaderView({
           onApplyMark={handleApplyMark}
           onWriteThought={handleOpenWriteThoughtFromToolbar}
           onLookupWord={() => {
-            const term = studyTerm(activeQuoteText);
-            const blockText = selectionState && !selectionState.spansBlocks ? selectionState.fullBlockText : undefined;
-            const sentence = blockText && selectionState
-              ? snapOffsetsToSentence(blockText, selectionState.startOffset, selectionState.endOffset).quote.trim()
-              : undefined;
+            const quote = selectionState?.multiBlockQuote ?? activeQuoteText;
             setLookup({
-              word: term ?? activeQuoteText.slice(0, 32),
-              source: term ? {
-                sentence: sentence && sentence.length <= 500 ? sentence : undefined,
-                language: suggestStudyLanguage(sentence || term, activeTranslationLanguage ?? book.language),
-                location: {
-                  chapterIndex: selectionState?.chapterIndex ?? editingAnnotation?.annotation.chapterIndex ?? chapterIndex,
-                  blockIndex: activeBlockIndexForSelection,
-                },
-              } : undefined,
+              text: quote,
+              sourceLanguage: suggestStudyLanguage(quote, activeTranslationLanguage ?? book.language),
+              annotation: editingAnnotation?.annotation ?? findSelectedMark() ?? createMarkFromSelection(preferredStyle, preferredColor),
             });
             setSelectionState(null);
             setEditingAnnotation(null);
@@ -4551,11 +4535,14 @@ export const ReaderView = React.memo(function ReaderView({
 
       {/* Reader Drawers */}
       <MotionPresence>{!leavingScreen && activePanel !== 'none' && <>
-      {activePanel === 'toc' && (
+      {tocTab && (
         <TocDrawer
           book={book}
           currentChapterIndex={chapterIndex}
           bookmarks={bookmarks}
+          chapters={allChapters}
+          tab={tocTab}
+          onTabChange={setActivePanel}
           onClose={() => setActivePanel('none')}
           onSelectChapter={(idx) => jumpToReaderPosition(idx, { recordUndo: true })}
           onJumpBookmark={(bm) =>
@@ -4565,6 +4552,7 @@ export const ReaderView = React.memo(function ReaderView({
             await deleteBookmark(id);
             setBookmarks((prev) => prev.filter((b) => b.id !== id));
           }}
+          onToast={onToast}
         />
       )}
 
@@ -4675,50 +4663,39 @@ export const ReaderView = React.memo(function ReaderView({
         />
       )}
 
-      {activePanel === 'mindmap' && allChapters.length > 0 && (
-        <BookMindMapDrawer
-          book={book}
-          toggleKey="o"
-          chapters={allChapters}
-          currentChapterIndex={chapterIndex}
-          onJumpChapter={(idx) => jumpToReaderPosition(idx, { recordUndo: true })}
-          onClose={() => setActivePanel('none')}
-          onToast={onToast}
-        />
-      )}
-
       {activePanel === 'shortcuts' && <ShortcutsDrawer onClose={() => setActivePanel('none')} />}
       </>}</MotionPresence>
 
-      <MotionPresence>{!leavingScreen && lookup && !(book.isPrivate && lookup.word === null) ? (
+      <MotionPresence>{!leavingScreen && lookup && (
         <WordLookupDrawer
-          key={lookup.word === null ? 'vocabulary' : `lookup:${lookup.word}`}
-          word={lookup.word}
-          bookId={book.id}
-          source={lookup.source}
+          key={lookup.text}
+          text={lookup.text}
+          sourceLanguage={lookup.sourceLanguage}
+          defaultTargetLanguage={translation.language}
+          translationReady={translation.ready}
+          engine={translation.engine}
+          aiSettings={aiSettings}
           privateBook={Boolean(book.isPrivate)}
           onPauseListening={isAudioPlayingForThisBook ? onToggleAudioPlay : undefined}
           onToast={onToast}
           allChapters={allChapters}
           onJump={(chIdx, bIdx) => jumpToReaderPosition(chIdx, { jumpBlock: bIdx, recordUndo: true })}
-          onAskAi={(w, language) => {
-            const sentence = lookup.source?.sentence;
-            const prompt = sentence && language
-              ? translate("请解释「{w}」在这句原文里的含义和用法，再用{language}给一个不同的例句。参考原句「{sentence}」。", {
-                w, language: studyLanguages[language], sentence,
-              })
-              : translate("请结合《{title}》原著语境深度释义「{w}」并列出全书相关出处。", { title: book.title, w });
+          onSaveNote={lookup.annotation ? handleSaveLookupTranslation : undefined}
+          onAskAi={book.isPrivate ? undefined : () => {
+            const prompt = translate("请解释选中文字「{w}」的含义和用法，再用{language}给一个例句。", {
+              w: lookup.text, language: studyLanguages[lookup.sourceLanguage],
+            });
             if (onOpenAgentDrawer) {
               onOpenAgentDrawer({
                 bookId: book.id,
-                quote: w,
+                quote: lookup.text,
                 prompt,
                 autoSend: true,
               });
             } else {
               setPendingAiQuote({
-                text: w,
-                blockIndex: lookup.source?.location?.blockIndex ?? activeBlockIndexForSelection,
+                text: lookup.text,
+                blockIndex: lookup.annotation?.blockIndex ?? activeBlockIndexForSelection,
                 autoTrigger: true,
                 prompt,
               });
@@ -4727,7 +4704,7 @@ export const ReaderView = React.memo(function ReaderView({
           }}
           onClose={() => setLookup(null)}
         />
-      ) : null}</MotionPresence>
+      )}</MotionPresence>
 
       <MotionPresence>{!leavingScreen && thoughtDrawerAnno && (
         <ThoughtDrawer

@@ -3,12 +3,16 @@
 // same headers, same refresh flow. Tokens stay server-side; the browser only holds an
 // opaque HttpOnly cookie that addresses an encrypted record in StateDirectory.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   cookieName, dropAccount, loadAccount, newToken, parseModelCookies,
   saveAccount, sessionFlags, updateAccount, validToken,
 } from './model-accounts.mjs';
 
 const jsonHeaders = { accept: 'application/json' };
+const MINIMAX_VERIFY_HOSTS = ['platform.minimax.io', 'platform.minimaxi.com', 'account.minimax.io', 'account.minimaxi.com'];
+const MINIMAX_API_HOSTS = ['api.minimax.io', 'api.minimax.cn', 'api.minimaxi.com'];
 
 class ApiError extends Error {
   constructor(code, status = 502) {
@@ -111,20 +115,12 @@ const PROVIDERS = {
     oauthHosts: ['https://account.minimax.io', 'https://account.minimaxi.com'],
     clientId: '659cf4c1-615c-45f6-a5f6-4bf15eb476e5',
     scope: 'openid profile coding_plan',
-    apiHosts: ['https://api.minimax.io', 'https://api.minimaxi.com'],
     api: 'https://api.minimax.io',
     chat: 'minimax',
     chatPath: '/anthropic/v1/messages',
     modelsPath: null,
     headers() { return { 'user-agent': 'mmx-cli/1.0.29' }; },
-    refresh: {
-      grant: 'refresh_token',
-      form: extras => ({
-        client_id: '659cf4c1-615c-45f6-a5f6-4bf15eb476e5',
-        code_challenge: extras.code_challenge, code_challenge_method: 'S256',
-        ...extras,
-      }),
-    },
+    refresh: { grant: 'refresh_token', form: extras => ({ client_id: '659cf4c1-615c-45f6-a5f6-4bf15eb476e5', ...extras }) },
   },
 };
 
@@ -132,6 +128,26 @@ export const providerIds = Object.keys(PROVIDERS);
 
 function b64url(buf) { return Buffer.from(buf).toString('base64url'); }
 const sha256b64url = value => b64url(createHash('sha256').update(value).digest());
+
+function allowedHttpsUrl(raw, hosts) {
+  if (typeof raw !== 'string' || raw.length > 4096) return null;
+  const url = URL.parse(raw);
+  if (url?.protocol !== 'https:' || url.port || url.username || url.password || !hosts.includes(url.hostname)) return null;
+  return url;
+}
+
+function miniMaxExpiry(raw, fallbackMs = 3_600_000) {
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) return Date.now() + fallbackMs;
+  if (value >= 1_000_000_000_000) return value;
+  return (value >= 1_000_000_000 ? 0 : Date.now()) + value * 1000;
+}
+
+function miniMaxApi(account) {
+  const url = allowedHttpsUrl(account.resource_url, MINIMAX_API_HOSTS);
+  if (url && !url.search && !url.hash) return url.href.replace(/\/+$/, '');
+  return account.oauth_host === PROVIDERS.minimax.oauthHosts[1] ? 'https://api.minimax.cn' : PROVIDERS.minimax.api;
+}
 
 async function readJson(response, fallbackError = 'unavailable') {
   try {
@@ -153,10 +169,12 @@ function mapStatus(status, body) {
 /* ==================== Credential resolution with refresh ==================== */
 
 async function tokenRequest(provider, url, form) {
+  const miniMax = provider === PROVIDERS.minimax;
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', ...jsonHeaders },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...jsonHeaders, ...(miniMax && provider.headers()) },
     body: new URLSearchParams(form),
+    ...(miniMax && { redirect: 'error' }),
     signal: AbortSignal.timeout(20000),
   });
   const body = await readJson(response).catch(error => { throw error; });
@@ -175,16 +193,19 @@ async function refreshToken(provider, kind, account) {
   const url = kind === 'claude'
     ? `${spec.api}/v1/oauth/token`
     : kind === 'minimax'
-      ? `${account.oauth_host}/oauth2/token`
+      ? `${spec.oauthHosts.includes(account.oauth_host) ? account.oauth_host : spec.oauthHosts[0]}/oauth2/token`
       : `${spec.oauthHost}/api/oauth/token`;
   const body = await tokenRequest(spec, url, spec.refresh.form({
     grant_type: 'refresh_token',
     refresh_token: account.refresh_token,
   }));
-  if (!body.access_token) throw new ApiError('login_required', 401);
+  if (!body.access_token || (kind === 'minimax' && body.status !== 'success')) throw new ApiError('login_required', 401);
   account.access_token = body.access_token;
   if (body.refresh_token) account.refresh_token = body.refresh_token;
-  account.expires_at = Math.floor(Date.now() / 1000) + Math.max(60, Number(body.expires_in) || 3600);
+  account.expires_at = kind === 'minimax'
+    ? Math.floor(miniMaxExpiry(body.expired_in) / 1000)
+    : Math.floor(Date.now() / 1000) + Math.max(60, Number(body.expires_in) || 3600);
+  if (kind === 'minimax' && body.resource_url) account.resource_url = body.resource_url;
   await updateAccount(kind, account.id, account.token, account);
   return account;
 }
@@ -221,7 +242,7 @@ function sseResponse(upstream, onError) {
 async function chat(kind, cookies, body) {
   const spec = PROVIDERS[kind];
   const account = await credentials(kind, cookies);
-  const target = `${spec.api}${spec.chatPath}`;
+  const target = creds => `${kind === 'minimax' ? miniMaxApi(creds) : spec.api}${spec.chatPath}`;
   const headers = {
     'content-type': 'application/json',
     accept: spec.chat === 'sse' ? 'text/event-stream' : 'application/json',
@@ -230,21 +251,21 @@ async function chat(kind, cookies, body) {
   if (kind === 'minimax') headers['x-api-key'] = account.access_token;
   else headers.authorization = `Bearer ${account.access_token}`;
 
-  let response = await fetch(target, {
+  const send = (creds, headers) => fetch(target(creds), {
     method: 'POST', headers, body: JSON.stringify(body),
+    ...(kind === 'minimax' && { redirect: 'error' }),
     signal: AbortSignal.timeout(300000),
   });
-  if (response.status === 401) {
+  let response = await send(account, headers);
+  if (response.status === 401 || (kind === 'minimax' && response.status === 403)) {
     const fresh = await credentials(kind, cookies, true);
     const retryHeaders = { ...headers };
     if (kind === 'minimax') retryHeaders['x-api-key'] = fresh.access_token;
     else retryHeaders.authorization = `Bearer ${fresh.access_token}`;
-    response = await fetch(target, {
-      method: 'POST', headers: retryHeaders, body: JSON.stringify(body),
-      signal: AbortSignal.timeout(300000),
-    });
+    response = await send(fresh, retryHeaders);
   }
   if (!response.ok) {
+    if (kind === 'minimax' && response.status === 402) throw new ApiError('limit', 403);
     const payload = await response.json().catch(() => null);
     mapStatus(response.status, payload);
   }
@@ -267,7 +288,7 @@ async function models(kind, cookies) {
   const spec = PROVIDERS[kind];
   if (!spec.modelsPath) {
     // MiniMax CLI has no models endpoint; its Rust command ships a fixed catalogue.
-    return kind === 'minimax' ? ['MiniMax-M3.1-Flash', 'MiniMax-M2.1', 'MiniMax-Text-01'] : [];
+    return kind === 'minimax' ? ['MiniMax-M3.1-Flash', 'MiniMax-M3'] : [];
   }
   const account = await credentials(kind, cookies);
   const response = await fetch(`${spec.api}${spec.modelsPath}`, {
@@ -291,13 +312,13 @@ async function models(kind, cookies) {
 const pendingSignIns = new Map(); // state -> { kind, verifier, expires, deviceCode?, oauthHost? }
 
 function rememberPending(state, value) {
-  pendingSignIns.set(state, { ...value, expires: Date.now() + 10 * 60 * 1000 });
+  pendingSignIns.set(state, { expires: Date.now() + 10 * 60 * 1000, ...value });
   for (const [key, entry] of pendingSignIns) {
     if (entry.expires <= Date.now()) pendingSignIns.delete(key);
   }
 }
 
-function startDeviceFlow(kind, spec, origin, region) {
+function startDeviceFlow(kind, spec) {
   if (kind === 'kimi') {
     return {
       url: `${spec.oauthHost}${spec.devicePath}`,
@@ -305,25 +326,49 @@ function startDeviceFlow(kind, spec, origin, region) {
       headers: spec.deviceHeaders(),
     };
   }
-  if (kind === 'minimax') {
-    const oauthHost = region === 'cn' ? spec.oauthHosts[1] : spec.oauthHosts[0];
-    return {
-      url: `${oauthHost}/oauth2/device/code`,
-      form: { client_id: spec.clientId, scope: spec.scope, code_challenge: sha256b64url(randomBytes(32)), code_challenge_method: 'S256' },
-      headers: {},
-      oauthHost,
-    };
-  }
   const url = `${spec.oauthHost}/api/oauth/device/code`;
   const form = spec.scope ? { client_id: spec.clientId, scope: spec.scope } : { client_id: spec.clientId };
   return { url, form, headers: {} };
 }
 
+async function beginMiniMaxSignIn(spec, region, state) {
+  const oauthHost = spec.oauthHosts[region === 'cn' ? 1 : 0];
+  const verifier = b64url(randomBytes(32));
+  const response = await fetch(`${oauthHost}/oauth2/device/code`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...jsonHeaders, ...spec.headers() },
+    body: new URLSearchParams({
+      client_id: spec.clientId, scope: spec.scope, state,
+      code_challenge: sha256b64url(verifier), code_challenge_method: 'S256',
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(20000),
+  });
+  if (response.status === 429) throw new ApiError('limit', 429);
+  if (!response.ok) throw new ApiError('unavailable');
+  const device = await readJson(response);
+  const verifyUrl = allowedHttpsUrl(device?.verification_uri, MINIMAX_VERIFY_HOSTS);
+  const userCode = typeof device?.user_code === 'string' ? device.user_code.trim() : '';
+  if (device?.state !== state || !verifyUrl || !/^[A-Za-z0-9-]{4,32}$/.test(userCode)) {
+    throw new ApiError('unavailable');
+  }
+  const now = Date.now();
+  const intervalMs = Math.min(15_000, Math.max(1000, Number(device.interval) || 3000));
+  const expiresAt = Math.min(now + 300_000, miniMaxExpiry(device.expired_in, 300_000));
+  if (expiresAt <= now) throw new ApiError('invalid_state', 400);
+  rememberPending(state, {
+    kind: 'minimax', verifier, oauthHost, userCode, intervalMs,
+    nextPollAt: now + intervalMs, expires: expiresAt,
+  });
+  return { mode: 'device', verifyUrl: verifyUrl.href, userCode, state, intervalMs, expiresAt };
+}
+
 async function beginSignIn(kind, region) {
   const spec = PROVIDERS[kind];
   const state = b64url(randomBytes(24));
-  if (spec.auth === 'device' || spec.auth === 'device-pkce') {
-    const { url, form, headers, oauthHost } = startDeviceFlow(kind, spec, undefined, region);
+  if (kind === 'minimax') return beginMiniMaxSignIn(spec, region, state);
+  if (spec.auth === 'device') {
+    const { url, form, headers } = startDeviceFlow(kind, spec);
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', ...jsonHeaders, ...headers },
@@ -338,7 +383,6 @@ async function beginSignIn(kind, region) {
       deviceCode: device.device_code,
       interval: Math.min(15000, Math.max(1000, Number(device.interval ?? 3) * 1000)),
       kimiHeaders: headers,
-      oauthHost,
     });
     return {
       mode: 'device',
@@ -398,17 +442,62 @@ async function mistralPollAndExchange(spec, entry) {
   return null;
 }
 
-async function completeSignIn(kind, state, codeOrNothing) {
+async function pollMiniMax(spec, entry) {
+  const now = Date.now();
+  if (entry.polling || now < entry.nextPollAt) return null;
+  entry.polling = true;
+  entry.nextPollAt = now + entry.intervalMs;
+  try {
+    const response = await fetch(`${entry.oauthHost}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...jsonHeaders, ...spec.headers() },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: spec.clientId,
+        user_code: entry.userCode, code_verifier: entry.verifier,
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20000),
+    });
+    if (response.status === 429) {
+      entry.nextPollAt = Date.now() + Math.max(entry.intervalMs, 5000);
+      return null;
+    }
+    if (!response.ok) {
+      if (response.status >= 400 && response.status < 500) throw new ApiError('invalid_state', 400);
+      throw new ApiError('unavailable');
+    }
+    const token = await readJson(response);
+    if (token?.status === 'pending') return null;
+    if (token?.status === 'success' && typeof token.access_token === 'string' && token.access_token) return token;
+    if (['expired', 'denied', 'cancelled'].includes(token?.status)) throw new ApiError('invalid_state', 400);
+    throw new ApiError('unavailable');
+  } finally {
+    entry.polling = false;
+  }
+}
+
+async function completeSignIn(kind, state, codeOrNothing, redirectUri) {
   const entry = pendingSignIns.get(state);
   if (!entry || entry.kind !== kind) throw new ApiError('invalid_state', 400);
+  if (entry.expires <= Date.now()) {
+    pendingSignIns.delete(state);
+    throw new ApiError('invalid_state', 400);
+  }
   const spec = PROVIDERS[kind];
 
   let token;
-  if (entry.deviceCode) {
+  if (kind === 'minimax') {
+    try {
+      token = await pollMiniMax(spec, entry);
+    } catch (error) {
+      if (error.message === 'invalid_state') pendingSignIns.delete(state);
+      throw error;
+    }
+    if (!token) return { status: 'pending' };
+    pendingSignIns.delete(state);
+  } else if (entry.deviceCode) {
     // Device flow polling: the browser repeats this call until approved.
-    const pollUrl = kind === 'minimax'
-      ? `${entry.oauthHost ?? spec.oauthHosts[0]}/oauth2/token`
-      : `${spec.oauthHost}/api/oauth/token`;
+    const pollUrl = `${spec.oauthHost}/api/oauth/token`;
     const form = { client_id: spec.clientId, device_code: entry.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' };
     const response = await fetch(pollUrl, {
       method: 'POST',
@@ -438,7 +527,7 @@ async function completeSignIn(kind, state, codeOrNothing) {
         client_id: 'dynamic_agent_client',
         code: codeOrNothing,
         code_verifier: entry.verifier,
-        redirect_uri: codeRedirectUri,
+        redirect_uri: redirectUri,
         resource: spec.api,
       }
       : {
@@ -446,7 +535,7 @@ async function completeSignIn(kind, state, codeOrNothing) {
         code: codeOrNothing,
         code_verifier: entry.verifier,
         client_id: spec.clientId,
-        redirect_uri: codeRedirectUri,
+        redirect_uri: redirectUri,
         state,
       };
     const tokenUrl = kind === 'chatgpt'
@@ -464,29 +553,33 @@ async function completeSignIn(kind, state, codeOrNothing) {
   const account = {
     access_token: token.access_token,
     refresh_token: token.refresh_token ?? '',
-    expires_at: Math.floor(Date.now() / 1000) + Math.max(60, Number(token.expires_in) || 3600),
+    expires_at: kind === 'minimax'
+      ? Math.floor(miniMaxExpiry(token.expired_in) / 1000)
+      : Math.floor(Date.now() / 1000) + Math.max(60, Number(token.expires_in) || 3600),
     device_id: randomUUID(),
-    oauth_host: entry.oauthHost ?? (kind === 'minimax' ? spec.oauthHosts[0] : undefined),
+    ...(kind === 'minimax' && { oauth_host: entry.oauthHost, resource_url: token.resource_url }),
   };
   await saveAccount(kind, id, browserToken, account);
   return { status: 'ok', id, token: browserToken };
 }
-
-let codeRedirectUri = '';
 
 /* ==================== HTTP wiring ==================== */
 
 export function modelRelay(req, res, next, { basePath = '/app', origin, redirectUri } = {}) {
   const route = req.url?.slice(basePath.length).match(/^\/api\/model\/(chatgpt|claude|kimi|qwen|mistral|minimax)\/(status|models|chat|start|poll|complete|logout)$/);
   if (!route) return next();
-  if (codeRedirectUri && redirectUri && codeRedirectUri !== redirectUri) return next();
-  if (redirectUri) codeRedirectUri = redirectUri;
   const [, kind, action] = route;
   const spec = PROVIDERS[kind];
   res.setHeader('cache-control', 'no-store');
   (async () => {
-    const originUrl = new URL(req.headers.origin || 'about:blank');
-    if (originUrl.host !== req.headers.host) throw new ApiError('invalid_request', 403);
+    const originUrl = new URL(origin);
+    const read = action === 'status' || action === 'models';
+    if (req.method !== (read ? 'GET' : 'POST')) throw new ApiError('invalid_request', 405);
+    if (originUrl.host !== req.headers.host
+      || (req.headers.origin ? req.headers.origin !== originUrl.origin : !read)
+      || ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) {
+      throw new ApiError('invalid_request', 403);
+    }
     if (originUrl.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(originUrl.hostname)) {
       throw new ApiError('https_required', 403);
     }
@@ -496,32 +589,28 @@ export function modelRelay(req, res, next, { basePath = '/app', origin, redirect
     if (action === 'status') {
       const ref = cookies[kind];
       const account = ref ? await loadAccount(kind, ref.id, ref.token) : null;
-      res.setHeader('set-cookie', ref && !account ? `${cookieName(kind, ref.id)}=; Max-Age=0${flags}` : '');
+      if (ref && !account) res.setHeader('set-cookie', `${cookieName(kind, ref.id)}=; Max-Age=0${flags}`);
       return jsonValue(res, { connected: Boolean(account?.access_token), provider: kind });
     }
     if (action === 'models') return jsonValue(res, await models(kind, cookies));
     if (action === 'chat') {
-      if (req.method !== 'POST') throw new ApiError('invalid_request', 405);
       const body = JSON.parse(await readBody(req, 8 * 1024 * 1024));
       const response = await chat(kind, cookies, body);
       res.writeHead(200, Object.fromEntries(response.headers.entries()));
-      response.body?.pipe(res);
-      return undefined;
+      return response.body ? pipeline(Readable.fromWeb(response.body), res) : res.end();
     }
     if (action === 'start') {
       if (!spec.api) return jsonValue(res, { mode: 'unsupported', provider: kind });
-      const requestedRegion = req.method === 'POST'
-        ? await readBody(req, 1024).then(text => {
+      const requestedRegion = await readBody(req, 1024).then(text => {
           try { return JSON.parse(text)?.region; } catch { return undefined; }
-        }).catch(() => undefined)
-        : undefined;
+      });
       const region = requestedRegion === 'cn' ? 'cn' : 'global';
       const signIn = await beginSignIn(kind, region);
       if (signIn.mode === 'pkce' && kind === 'claude') {
         const authorize = new URL(`${spec.consoleUrl}/oauth/authorize`);
-        if (!codeRedirectUri) throw new ApiError('invalid_request', 500);
+        if (!redirectUri) throw new ApiError('invalid_request', 500);
         authorize.searchParams.set('client_id', spec.clientId);
-        authorize.searchParams.set('redirect_uri', codeRedirectUri);
+        authorize.searchParams.set('redirect_uri', redirectUri);
         authorize.searchParams.set('response_type', 'code');
         authorize.searchParams.set('scope', spec.scope);
         authorize.searchParams.set('state', signIn.state);
@@ -530,14 +619,9 @@ export function modelRelay(req, res, next, { basePath = '/app', origin, redirect
         signIn.authorizeUrl = authorize.toString();
       }
       delete signIn.verifier; // never leak the PKCE verifier to the browser
-      // chatgpt: the browser resolves /.well-known/openid-configuration itself and
-      // opens authorization_endpoint with the returned state; the code comes back
-      // through /complete. minimax: PKCE+state device flow already covers it, but
-      // its hosted variant needs the browser, so mark unsupported on web for now.
       return jsonValue(res, signIn);
     }
     if (action === 'poll') {
-      if (req.method !== 'POST') throw new ApiError('invalid_request', 405);
       const body = JSON.parse(await readBody(req, 4096));
       const result = await completeSignIn(kind, String(body.state ?? '').slice(0, 64));
       if (result.status === 'pending') return jsonValue(res, { status: 'pending' });
@@ -545,9 +629,8 @@ export function modelRelay(req, res, next, { basePath = '/app', origin, redirect
       return jsonValue(res, { status: 'ok' });
     }
     if (action === 'complete') {
-      if (req.method !== 'POST') throw new ApiError('invalid_request', 405);
       const body = JSON.parse(await readBody(req, 8192));
-      const result = await completeSignIn(kind, String(body.state ?? '').slice(0, 64), String(body.code ?? ''));
+      const result = await completeSignIn(kind, String(body.state ?? '').slice(0, 64), String(body.code ?? ''), redirectUri);
       if (result.status === 'pending') return jsonValue(res, { status: 'pending' });
       res.setHeader('set-cookie', `${cookieName(kind, result.id)}=${result.token}; Max-Age=${90 * 24 * 3600}${flags}`);
       return jsonValue(res, { status: 'ok' });
@@ -555,7 +638,7 @@ export function modelRelay(req, res, next, { basePath = '/app', origin, redirect
     if (action === 'logout') {
       const ref = cookies[kind];
       if (ref) {
-        await dropAccount(kind, ref.id);
+        if (await loadAccount(kind, ref.id, ref.token)) await dropAccount(kind, ref.id);
         res.setHeader('set-cookie', `${cookieName(kind, ref.id)}=; Max-Age=0${flags}`);
       }
       return jsonValue(res, null);

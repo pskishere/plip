@@ -9,6 +9,8 @@ export interface WebSignInStart {
   verifyUrl?: string;
   userCode?: string;
   authorizeUrl?: string;
+  intervalMs?: number;
+  expiresAt?: number;
   state: string;
 }
 
@@ -27,20 +29,22 @@ export function webModelStatus(provider: WebModelProvider): Promise<{ connected:
   return relay(`${provider}/status`);
 }
 
-export function webModelStart(provider: WebModelProvider, region?: 'global' | 'cn'): Promise<WebSignInStart> {
+export function webModelStart(provider: WebModelProvider, region?: 'global' | 'cn', signal?: AbortSignal): Promise<WebSignInStart> {
   return relay(`${provider}/start`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(region && region !== 'global' ? { region } : {}),
+    signal,
   });
 }
 
 /** Poll a device/mistral flow; resolves 'ok' once the server sets the session cookie. */
-export function webModelPoll(provider: WebModelProvider, state: string): Promise<{ status: 'pending' | 'ok' }> {
+export function webModelPoll(provider: WebModelProvider, state: string, signal?: AbortSignal): Promise<{ status: 'pending' | 'ok' }> {
   return relay(`${provider}/poll`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ state }),
+    signal,
   });
 }
 
@@ -59,6 +63,15 @@ export function webModelLogout(provider: WebModelProvider): Promise<unknown> {
 
 export function webModelModels(provider: WebModelProvider): Promise<string[]> {
   return relay(`${provider}/models`);
+}
+
+export function webModelChat<T>(provider: WebModelProvider, body: unknown, signal: AbortSignal): Promise<T> {
+  return relay(`${provider}/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
 }
 
 /** Open the provider authorization page and return a cleanup handle. */
@@ -101,6 +114,7 @@ function retainToolHistoryWeb(send: (request: Request, body: unknown) => Promise
 export function webModelError(code: unknown): string {
   switch (String(code)) {
     case 'login_required': return '请先连接此模型账号。';
+    case 'busy': return '正在处理模型账号授权。';
     case 'limit': return '当前模型账号用量已达上限。';
     case 'timeout': return '模型响应超时，请重试。';
     case 'invalid_state': return '授权已过期，请重新连接。';

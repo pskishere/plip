@@ -1,18 +1,22 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from '../lib/i18n';
 import {
-  chapterSource, chapterSignature, createChapterTranslator, LLM_TRANSLATION_PROMPT_VERSION, normalizeTranslationEngine,
-  TranslationConfigError, TranslationLanguageError, TranslationLocalMtNotReadyError, translationLanguages,
+  chapterSource, createChapterTranslator, LLM_TRANSLATION_PROMPT_VERSION, normalizeTranslationEngine,
+  translationLanguages,
   type BookTranslationContext, type BookTranslationPreferences, type ChapterTranslation, type TranslationEngine, type TranslationLanguage,
 } from '../lib/ai/bookTranslation';
+import {
+  classifyTranslationProblem, createEmptyChapterTranslation, describeChapterSource,
+  matchesCachedTranslationEngine, wholeBookJobKey, wholeBookTranslationManager,
+  type TranslationProblem,
+} from '../lib/ai/wholeBookTranslationManager';
 import { translationModelDownload } from './useOfflineModelDownload';
 import {
-  getBookChapter, getBookTranslationPreferences, getChapterTranslation, getDefaultTranslationPreferences,
+  getBookTranslationPreferences, getChapterTranslation, getDefaultTranslationPreferences,
   saveBookTranslationPreferences, saveChapterTranslation, saveDefaultTranslationPreferences,
 } from '../lib/storage/db';
 import type { AiSettings, ChapterData } from '../types/book';
 
-type TranslationProblem = 'same' | 'unknown' | 'unsupported' | 'download' | 'ai_unconfigured' | 'hy_mt_not_ready' | 'engine';
 type ParagraphSource = ReturnType<typeof chapterSource>;
 type ChapterRequest = {
   chapterIndex: number;
@@ -29,64 +33,15 @@ type TranslationSession = {
   failed: boolean;
   suspension: number;
 };
-type WholeBookProgress = {
-  phase: 'running' | 'paused' | 'completed' | 'error';
-  completed: number;
-  total: number;
-  problem?: TranslationProblem;
-};
-
-const chapterSources = new WeakMap<ChapterData, { source: ParagraphSource; signature: string }>();
 
 function canTranslateViewport(engine: TranslationEngine): boolean {
   return document.visibilityState === 'visible' && (engine !== 'llm' || navigator.onLine);
 }
 
-function describeChapter(chapter: ChapterData) {
-  let description = chapterSources.get(chapter);
-  if (!description) {
-    const source = chapterSource(chapter);
-    description = { source, signature: chapterSignature(source) };
-    chapterSources.set(chapter, description);
-  }
-  return description;
-}
-
-function translationProblem(error: unknown): TranslationProblem {
-  if (error instanceof TranslationLanguageError) return error.reason;
-  if (error instanceof TranslationConfigError) return 'ai_unconfigured';
-  if (error instanceof TranslationLocalMtNotReadyError) return 'hy_mt_not_ready';
-  if (
-    error instanceof Error &&
-    'code' in error &&
-    (error.code === 'unsupported' || error.code === 'download' || error.code === 'ai_unconfigured' || error.code === 'hy_mt_not_ready')
-  ) {
-    return error.code;
-  }
-  return 'engine';
-}
-
-function matchesCachedEngine(
-  saved: ChapterTranslation | undefined,
-  signature: string,
-  activeEngine: TranslationEngine,
-): saved is ChapterTranslation {
-  if (!saved || saved.signature !== signature) return false;
-  if ((saved.engine ?? 'local') !== activeEngine) return false;
-  if (activeEngine === 'llm' && (saved.promptVersion ?? 1) < LLM_TRANSLATION_PROMPT_VERSION) {
-    return false;
-  }
-  return true;
-}
-
-function emptyChapterTranslation(signature: string, engine: TranslationEngine): ChapterTranslation {
-  return {
-    signature,
-    engine,
-    promptVersion: engine === 'llm' ? LLM_TRANSLATION_PROMPT_VERSION : undefined,
-    paragraphs: {},
-  };
-}
+const describeChapter = describeChapterSource;
+const translationProblem = classifyTranslationProblem;
+const matchesCachedEngine = matchesCachedTranslationEngine;
+const emptyChapterTranslation = createEmptyChapterTranslation;
 
 function translateBatch(
   translator: NonNullable<TranslationSession['translator']>,
@@ -127,8 +82,11 @@ export function useBookTranslation(
   const writes = useRef(Promise.resolve());
   const sessionRef = useRef<TranslationSession | null>(null);
   const translationWork = useRef(Promise.resolve());
-  const wholeBookController = useRef<AbortController | null>(null);
-  const [wholeBook, setWholeBook] = useState<WholeBookProgress>();
+  const wholeBookJobs = useSyncExternalStore(
+    wholeBookTranslationManager.subscribe,
+    wholeBookTranslationManager.getSnapshot,
+    wholeBookTranslationManager.getSnapshot,
+  );
   const aiSettingsRef = useRef(aiSettings);
   aiSettingsRef.current = aiSettings;
   const bookContextRef = useRef(bookContext);
@@ -249,7 +207,20 @@ export function useBookTranslation(
   }, [current, description, language, engine, previous, next]);
 
   const aiConfigSignature = `${aiSettings?.chatProvider ?? ''}|${aiSettings?.baseUrl ?? ''}|${aiSettings?.model ?? ''}|${aiSettings?.chatGptModel ?? ''}|${aiSettings?.claudeModel ?? ''}|${aiSettings?.geminiModel ?? ''}|${aiSettings?.miniMaxModel ?? ''}|${aiSettings?.kimiModel ?? ''}|${aiSettings?.qwenModel ?? ''}|${aiSettings?.mistralModel ?? ''}`;
+  const wholeBook = wholeBookJobs.get(wholeBookJobKey(bookId, engine, language));
   const wholeBookRunning = wholeBook?.phase === 'running';
+
+  useEffect(() => {
+    return wholeBookTranslationManager.subscribeChapterUpdates(update => {
+      if (update.bookId !== bookId || update.engine !== engine || update.language !== language) return;
+      const key = `${update.engine}:${update.language}:${update.chapterIndex}`;
+      const currentIndex = currentChapterRef.current?.index;
+      if (cacheRef.current[key] || (currentIndex !== undefined && Math.abs(currentIndex - update.chapterIndex) <= 1)) {
+        cacheRef.current[key] = update.translation;
+        setCache(previous => ({ ...previous, [key]: update.translation }));
+      }
+    });
+  }, [bookId, engine, language]);
 
   useEffect(() => {
     setProblem(null);
@@ -410,31 +381,18 @@ export function useBookTranslation(
     if (!session) return;
     session.latest = request;
     if (request?.indices.length && !session.running && !session.failed && !session.controller.signal.aborted &&
-      !wholeBookController.current && canTranslateViewport(engine)) {
+      !wholeBookRunning && canTranslateViewport(engine)) {
       session.running = true;
       queueTranslation(() => processViewport(session, language, engine));
     }
   }, [request, language, engine, ready, autoTranslate, canTranslate, canRunEngine, localMtReady, retry, aiConfigSignature, resumeRevision, wholeBookRunning, leavingReader]);
 
   const pauseWholeBook = () => {
-    const controller = wholeBookController.current;
-    if (!controller) return;
-    wholeBookController.current = null;
-    controller.abort();
-    setWholeBook(previous => previous && { ...previous, phase: 'paused' });
+    wholeBookTranslationManager.pause(bookId, engine, language);
   };
 
   useEffect(() => {
-    setWholeBook(undefined);
-    return () => {
-      wholeBookController.current?.abort();
-      wholeBookController.current = null;
-    };
-  }, [bookId, language, engine, aiConfigSignature, leavingReader]);
-
-  useEffect(() => {
     const handleAvailability = () => {
-      if (!canTranslateViewport(engine)) pauseWholeBook();
       const session = sessionRef.current;
       if (!session) return;
       if (!canTranslateViewport(engine)) {
@@ -462,80 +420,19 @@ export function useBookTranslation(
 
   const translateBook = () => {
     const total = chaptersRef.current.length;
-    if (!ready || !wholeBookAvailable || !canRunEngine || leavingReader || !total || wholeBookController.current) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    wholeBookController.current = controller;
+    if (!ready || !wholeBookAvailable || !canRunEngine || leavingReader || !total || wholeBookRunning) return;
     sessionRef.current?.controller.abort();
-    const savedProgress = Math.min(total, wholeBook?.completed ?? 0);
-    setWholeBook({ phase: 'running', total, completed: savedProgress });
     if (showSavedTranslations === undefined) updatePreferences({ ...preferences, showSavedTranslations: true });
-    const firstChapter = Math.min(total - 1, Math.max(0, currentChapterRef.current?.index ?? 0));
-    const settings = aiSettingsRef.current;
-    const context = bookContextRef.current;
-
-    queueTranslation(async () => {
-      let translator: TranslationSession['translator'];
-      let completed = 0;
-      let hasText = false;
-      try {
-        const order = [firstChapter, ...Array.from({ length: total }, (_, index) => index).filter(index => index !== firstChapter)];
-        const batchLimit = engine === 'llm' ? 4 : 2;
-        for (const index of order) {
-          signal.throwIfAborted();
-          if (!canTranslateViewport(engine)) {
-            pauseWholeBook();
-            return;
-          }
-          const known = chaptersRef.current[index];
-          const chapter = known?.blocks.length ? known : await getBookChapter(bookId, index);
-          signal.throwIfAborted();
-          if (!chapter || chapter.index !== index) throw new Error('Missing book chapter');
-          const { source, signature } = describeChapter(chapter);
-          if (source.length) {
-            hasText = true;
-            const key = `${engine}:${language}:${index}`;
-            const saved = await getChapterTranslation(bookId, index, language);
-            signal.throwIfAborted();
-            const chapterRequest: ChapterRequest = { chapterIndex: index, chapterTitle: chapter.title, signature, source, indices: [] };
-            let cached = matchesCachedEngine(saved, signature, engine) ? saved : emptyChapterTranslation(signature, engine);
-            const missing = source.filter(part => !cached.paragraphs[part.index]);
-            for (let offset = 0; offset < missing.length; offset += batchLimit) {
-              signal.throwIfAborted();
-              if (!canTranslateViewport(engine)) {
-                pauseWholeBook();
-                return;
-              }
-              if (!translator) {
-                const sample = source.slice(0, 18).map(part => part.text.slice(0, 400)).join('\n');
-                translator = await createChapterTranslator(bookLanguage, sample, language, signal, {
-                  engine, aiSettings: settings, bookContext: context,
-                });
-              }
-              const batch = missing.slice(offset, offset + batchLimit);
-              const result = await translateBatch(translator, chapterRequest, cached, batch);
-              signal.throwIfAborted();
-              cached = { ...cached, paragraphs: { ...cached.paragraphs, ...result } };
-              await writeChapter(index, language, cached);
-              // Keep distant chapters on disk until the reader visits them.
-              const currentIndex = currentChapterRef.current?.index;
-              if (cacheRef.current[key] || (currentIndex !== undefined && Math.abs(currentIndex - index) <= 1)) {
-                remember(key, cached);
-              }
-            }
-          }
-          signal.throwIfAborted();
-          completed += 1;
-          if (completed > savedProgress) setWholeBook({ phase: 'running', total, completed });
-        }
-        if (!hasText) throw new Error('No translatable text in book');
-        setWholeBook({ phase: 'completed', total, completed });
-      } catch (error) {
-        if (!signal.aborted) setWholeBook({ phase: 'error', completed, total, problem: translationProblem(error) });
-      } finally {
-        translator?.dispose();
-        if (wholeBookController.current === controller) wholeBookController.current = null;
-      }
+    wholeBookTranslationManager.start({
+      bookId,
+      totalChapters: total,
+      startChapterIndex: Math.min(total - 1, Math.max(0, currentChapterRef.current?.index ?? 0)),
+      knownChapters: chaptersRef.current,
+      bookLanguage,
+      language,
+      engine,
+      aiSettings: aiSettingsRef.current,
+      bookContext: bookContextRef.current,
     });
   };
 
@@ -552,12 +449,12 @@ export function useBookTranslation(
   };
 
   const retranslateChapter = () => {
-    if (!current || wholeBookController.current) return;
+    if (!current || wholeBookRunning) return;
     const key = `${engine}:${language}:${current.index}`;
     const empty = emptyChapterTranslation(describeChapter(current).signature, engine);
     remember(key, empty);
     void writeChapter(current.index, language, empty).catch(() => {});
-    setWholeBook(undefined);
+    wholeBookTranslationManager.clearJob(bookId, engine, language);
     setRetry(attempt => attempt + 1);
   };
 

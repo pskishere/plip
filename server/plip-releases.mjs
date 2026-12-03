@@ -6,6 +6,8 @@ const VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const BUILD = /^[1-9]\d{0,8}$/;
 const TARGET = /^(?:darwin|windows|linux)-(?:aarch64|x86_64|i686|armv7)$/;
 const DOWNLOADS = ['macos', 'windows', 'linux', 'android', 'ios', 'web'];
+const ANDROID_APK = /^https:\/\/plip\.ycheung\.cn\/downloads\/[A-Za-z0-9][A-Za-z0-9._-]*\.apk$/;
+const MAX_ANDROID_BUILD = 2_100_000_000;
 
 function httpsUrl(value) {
   const url = typeof value === 'string' && value.length <= 2048 ? new URL(value) : null;
@@ -15,11 +17,25 @@ function httpsUrl(value) {
   return url.href;
 }
 
+function androidUpdate(artifact) {
+  const { url, build, sha256 } = artifact;
+  if (typeof url !== 'string' || url.length > 2048 || url.trim() !== url || !ANDROID_APK.test(url)) {
+    throw new Error('Android 更新包必须使用 Plip 官网的 APK 下载地址。');
+  }
+  if (!Number.isInteger(build) || build < 1 || build > MAX_ANDROID_BUILD) {
+    throw new Error('Android 更新包的 build 必须是有效的 versionCode。');
+  }
+  if (typeof sha256 !== 'string' || sha256.length !== 64 || !/^[a-f0-9]+$/i.test(sha256)) {
+    throw new Error('Android 更新包需要有效的 SHA-256 校验值。');
+  }
+  return { url, build, sha256: sha256.toLowerCase() };
+}
+
 export function release(input) {
   if (typeof input?.version !== 'string' || !VERSION.test(input.version)) {
     throw new Error('版本应为 1.0.2 这样的三段数字。');
   }
-  for (const field of ['downloads', 'platforms']) {
+  for (const field of ['downloads', 'platforms', 'android']) {
     const value = input[field];
     if (value != null && (typeof value !== 'object' || Array.isArray(value))) {
       throw new Error(field + ' 应为 JSON 对象。');
@@ -43,12 +59,20 @@ export function release(input) {
     }
     return [target, { url: httpsUrl(artifact.url), signature: artifact.signature, ...(build != null && { build }) }];
   }));
-  if (!Object.keys(downloads).length && !Object.keys(platforms).length) {
-    throw new Error('请至少添加一个下载地址或桌面更新包。');
+  const android = input.android == null ? undefined : androidUpdate(input.android);
+  if (!Object.keys(downloads).length && !Object.keys(platforms).length && !android) {
+    throw new Error('请至少添加一个下载地址或更新包。');
   }
   const pubDate = input.pub_date ?? new Date().toISOString();
   if (typeof pubDate !== 'string' || !Number.isFinite(Date.parse(pubDate))) throw new Error('发布日期无效。');
-  return { version: input.version, notes: input.notes ?? '', pub_date: new Date(pubDate).toISOString(), downloads, platforms };
+  return {
+    version: input.version,
+    notes: input.notes ?? '',
+    pub_date: new Date(pubDate).toISOString(),
+    downloads,
+    platforms,
+    ...(android && { android }),
+  };
 }
 
 function read(path, fallback) {
@@ -76,6 +100,12 @@ export function createReleaseStore(directory) {
     latest: () => read(path, null),
     publish: (input) => {
       const next = release(input);
+      if (!Object.hasOwn(input, 'android')) {
+        const previous = read(path, null);
+        if (previous?.android && previous.version === next.version && previous.downloads?.android === next.downloads.android) {
+          next.android = previous.android;
+        }
+      }
       write(path, next);
       return next;
     },

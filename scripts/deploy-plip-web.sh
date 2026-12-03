@@ -11,7 +11,8 @@ remote_stage=$(ssh -o BatchMode=yes tx 'mktemp -d /tmp/plip-web-deploy.XXXXXX')
 trap 'ssh -o BatchMode=yes tx "sudo -n rm -rf -- $remote_stage" >/dev/null 2>&1 || true' EXIT
 
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - dist server/plip-control.mjs server/plip-claude-linked-billing.mjs server/plip-web-reader.mjs \
-  server/dropbox-sign-in.mjs server/plip-site.css server/zlib-api.mjs server/zlib-sessions.mjs shared/zlib-sites.json |
+  server/dropbox-sign-in.mjs server/model-accounts.mjs server/model-relay.mjs server/edge-tts.mjs server/plip-site-i18n.mjs server/plip-site.css \
+  server/zlib-api.mjs server/zlib-sessions.mjs shared/zlib-sites.json |
   ssh -o BatchMode=yes tx "tar -xf - -C $remote_stage"
 
 ssh -o BatchMode=yes tx "sudo -n bash -s -- $remote_stage $build" <<'REMOTE'
@@ -23,9 +24,9 @@ service=/opt/plip-control
 destination="$reader/releases/$build"
 exec 9>/run/lock/plip-web-deploy.lock
 flock -n 9
-files=(plip-control.mjs plip-claude-linked-billing.mjs plip-web-reader.mjs dropbox-sign-in.mjs plip-site.css zlib-api.mjs zlib-sessions.mjs zlib-sites.json)
-for name in plip-control.mjs plip-claude-linked-billing.mjs plip-web-reader.mjs dropbox-sign-in.mjs zlib-api.mjs zlib-sessions.mjs; do
-  node --check "$stage/server/$name"
+files=(plip-control.mjs plip-claude-linked-billing.mjs plip-web-reader.mjs dropbox-sign-in.mjs model-accounts.mjs model-relay.mjs edge-tts.mjs plip-site-i18n.mjs plip-site.css zlib-api.mjs zlib-sessions.mjs zlib-sites.json)
+for name in "${files[@]}"; do
+  if [[ "$name" == *.mjs ]]; then node --check "$stage/server/$name"; fi
 done
 test -s "$stage/dist/index.html"
 test -s "$stage/dist/sw.js"

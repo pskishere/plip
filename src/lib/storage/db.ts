@@ -26,6 +26,7 @@ import {
 import { isTauriApp } from '../native/tauriBridge';
 import { bookConversionTool } from '../parsers/bookFormats';
 import { IMAGE_PAGE_WEIGHT } from '../parsers/importedBook';
+import { comicImagesInChapter } from './comicPageLayout';
 import { getEdgeVoiceById } from '../audio/edgeVoices';
 import { getLocalVoiceById } from '../audio/localVoices';
 import { findSearchMatch, foldSearchText } from '../text/librarySearch';
@@ -511,32 +512,6 @@ export function invalidateBookChapterCache(bookId?: string) {
 
 export function getCachedAllChaptersForBook(bookId: string): ChapterData[] | null {
   return fullChaptersCache?.bookId === bookId ? fullChaptersCache.chapters : null;
-}
-
-function isComicPageLabel(text: string, kind: string, chapterTitle: string, bookTitle: string) {
-  const label = text.trim();
-  if (!label) return true;
-  if (label.length > 24) return false;
-  if (/^(cover|封面|总封面|總封面|表紙)$/i.test(label)) return true;
-  if ((kind === 'heading' && label === chapterTitle.trim()) ||
-      (label.length >= 2 && bookTitle.startsWith(label))) return true;
-  if (/^卷[0-9一二三四五六七八九十百〇零]+目[录錄]$/.test(label)) return true;
-  const number = label.replace(/^第(.+)[页頁]$/, '$1');
-  return /[0-9０-９]/.test(number) && /^[0-9０-９ \t._−()（）-]+$/.test(number);
-}
-
-function comicImagesInChapter(chapter: ChapterData, bookTitle: string) {
-  const images: number[] = [];
-  let labels = 0;
-  for (const [index, block] of chapter.blocks.entries()) {
-    if (block.type === 'image') images.push(index);
-    else if (block.type === 'divider') continue;
-    else if ((block.type === 'heading' || block.type === 'paragraph') &&
-      isComicPageLabel(block.text, block.type, chapter.title, bookTitle)) {
-      if (block.text.trim()) labels += 1;
-    } else return undefined;
-  }
-  return labels <= Math.max(1, images.length) ? images : undefined;
 }
 
 async function readIndexedComicPageBlocks(book: BookMeta): Promise<ComicPageBlocks | undefined> {

@@ -20,6 +20,50 @@ const map: Record<WebModelProvider, WebConnection> = {
 
 function bind(provider: WebModelProvider): WebConnection {
   let popupClose: (() => void) | null = null;
+  let cancelMiniMax: (() => void) | null = null;
+
+  async function signInMiniMax(notice: (value: string) => void, region?: 'global' | 'cn') {
+    if (cancelMiniMax) throw 'busy';
+    // Open inside the login click, before the relay request consumes user activation.
+    const popup = window.open('about:blank', '_blank', 'popup');
+    if (popup) popup.opener = null;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const close = () => { if (popup && !popup.closed) popup.close(); };
+    const cancel = () => {
+      controller.abort();
+      close();
+    };
+    cancelMiniMax = cancel;
+    try {
+      const start = await webModelStart('minimax', region, signal);
+      signal.throwIfAborted();
+      if (start.mode !== 'device' || !start.verifyUrl) throw 'unsupported';
+      const verifyUrl = new URL(start.verifyUrl);
+      if (verifyUrl.protocol !== 'https:') throw 'invalid_state';
+      if (start.userCode) notice(start.userCode);
+      notice(verifyUrl.href);
+      try {
+        if (popup && !popup.closed) popup.location.replace(verifyUrl.href);
+      } catch {
+        // The visible authorization link remains available.
+      }
+
+      const deadline = start.expiresAt ?? Date.now() + 5 * 60 * 1000;
+      const interval = Math.max(1000, start.intervalMs ?? 3000);
+      while (Date.now() + interval < deadline) {
+        await waitForPoll(interval, signal);
+        if (Date.now() >= deadline) break;
+        const result = await webModelPoll('minimax', start.state, signal);
+        signal.throwIfAborted();
+        if (result.status === 'ok') return { connected: true, email: null };
+      }
+      throw 'invalid_state';
+    } finally {
+      close();
+      if (cancelMiniMax === cancel) cancelMiniMax = null;
+    }
+  }
 
   async function signIn(notice: (value: string) => void, region?: 'global' | 'cn'): Promise<{ connected: boolean; email: string | null }> {
     const start: WebSignInStart = await webModelStart(provider, region);
@@ -71,6 +115,7 @@ function bind(provider: WebModelProvider): WebConnection {
     },
     models: () => webModelModels(provider),
     async connect(notice, region) {
+      if (provider === 'minimax') return signInMiniMax(notice, region);
       try {
         return await signIn(notice, region);
       } finally {
@@ -78,14 +123,29 @@ function bind(provider: WebModelProvider): WebConnection {
       }
     },
     async disconnect() {
-      
       await webModelLogout(provider);
       return { connected: false, email: null };
     },
     cancel() {
+      cancelMiniMax?.(); cancelMiniMax = null;
       popupClose?.(); popupClose = null;
     },
   };
+}
+
+function waitForPoll(interval: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      window.clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, interval);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
 }
 
 /** Consume ?code=…&state=… after a PKCE redirect back to the app origin. */

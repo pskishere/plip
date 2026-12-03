@@ -1,5 +1,7 @@
 import type { MacUpdate } from '../../hooks/useMacUpdate';
+import type { AndroidUpdate } from '../../hooks/useAndroidUpdate';
 import { MacSoftwareUpdate } from './MacSoftwareUpdate';
+import { AndroidSoftwareUpdate } from './AndroidSoftwareUpdate';
 import { AppleAccountSettings } from './AppleAccountSettings';
 import type { useAppleAccount } from '../../hooks/useAppleAccount';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
@@ -63,6 +65,7 @@ import { getDefaultTranslationPreferences, saveDefaultTranslationPreferences } f
 
 interface ProfileStatsViewProps {
   macUpdate: MacUpdate;
+  androidUpdate: AndroidUpdate;
   appleAccount: ReturnType<typeof useAppleAccount>;
   cloudSync: ReturnType<typeof useCloudLibrarySync>;
   section: 'stats' | 'settings';
@@ -102,6 +105,7 @@ function displayedVoices<T extends { id: string }>(voices: readonly T[], selecte
 
 export const ProfileStatsView = memo(function ProfileStatsView({
   macUpdate,
+  androidUpdate,
   appleAccount,
   cloudSync,
   section: requestedSection,
@@ -1065,13 +1069,14 @@ export const ProfileStatsView = memo(function ProfileStatsView({
 
               <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
 
-              {!handheld && (
+              {native && !handheld && (
                 <SettingsModule icon={ExternalLink} label={translate("外部 AI")} titleId="profile-external-title">
                   <ExternalAiSettings showHeading={false} />
                 </SettingsModule>
               )}
 
               <MacSoftwareUpdate update={macUpdate} />
+              <AndroidSoftwareUpdate update={androidUpdate} />
             </div>
           </div>
         )}

@@ -12,13 +12,15 @@
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "node scripts/build-app.mjs --local",
+    "app:release:android": "node scripts/prepare-android-release.mjs",
     "app:release:mac": "node scripts/build-app.mjs --bundles app && node scripts/prepare-mac-release.mjs",
     "app:store:mac": "tauri build --bundles app --config src-tauri/tauri.app-store.conf.json",
     "app:store:ios": "tauri ios build --export-method app-store-connect --config src-tauri/tauri.app-store.conf.json",
     "app:ios:init": "tauri ios init",
     "app:ios:dev": "tauri ios dev",
     "app:android:init": "tauri android init",
-    "app:android:dev": "tauri android dev"
+    "app:android:dev": "pnpm app:android:prepare-models && tauri android dev",
+    "app:android:prepare-models": "bash scripts/prepare-android-local-mt.sh && bash scripts/prepare-android-zipvoice.sh"
   },
   "dependencies": {
     "@browsermt/bergamot-translator": "0.4.9",

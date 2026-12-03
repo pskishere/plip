@@ -245,6 +245,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
   const [authorizationCode, setAuthorizationCode] = useState('');
   const [authorizationLink, setAuthorizationLink] = useState('');
   const signingIn = useRef(false);
+  const miniMaxWebAttempt = useRef<symbol | undefined>(undefined);
   const mounted = useRef(false);
   const chooseFirst = useEffectEvent((available: string[]) => {
     if (available[0]) onChange(current => current[field] ? {} : { [field]: available[0] });
@@ -291,6 +292,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
     return () => {
       active = false;
       mounted.current = false;
+      miniMaxWebAttempt.current = undefined;
       if (signingIn.current) {
         if (web) web.cancel();
         else void connection.account('cancel').catch(() => {});
@@ -299,6 +301,11 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
   }, [connection, web]);
 
   async function run(action: 'connect' | 'disconnect' | 'models') {
+    const isMiniMaxWebConnect = web && miniMax && action === 'connect';
+    if (isMiniMaxWebConnect && miniMaxWebAttempt.current) return;
+    const attempt = isMiniMaxWebConnect ? Symbol() : undefined;
+    if (attempt) miniMaxWebAttempt.current = attempt;
+    const isCurrent = () => mounted.current && (!attempt || miniMaxWebAttempt.current === attempt);
     setError('');
     setPending(action);
     try {
@@ -307,7 +314,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
         setAuthorizationLink('');
         signingIn.current = action === 'connect';
         const saveNotice = (value: string) => {
-          if (!mounted.current) return;
+          if (!isCurrent()) return;
           if (value.startsWith('https://')) setAuthorizationLink(value);
           else setAuthorizationCode(value);
         };
@@ -315,21 +322,25 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           ? await (action === 'connect' ? web.connect(saveNotice, miniMax ? region : undefined) : web.disconnect())
           : await (miniMax && action === 'connect' ? miniMaxAccount(action, region, saveNotice)
             : cli && action === 'connect' ? cliAccount(cli, action, saveNotice) : connection.account(action));
-        if (!mounted.current) return;
+        if (!isCurrent()) return;
         setAccount(next);
         if (!next.connected) {
           setModels([]);
           onChange({ [field]: '' });
           return;
         }
+        if (attempt) {
+          signingIn.current = false;
+          setPending('models');
+        }
       }
       const available = await (web ? web.models() : connection.models());
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       setModels(available);
       if (available[0]) onChange(current => current[field] ? {} : { [field]: available[0] });
       if (!available.length) setError(translate('接口没有返回可用模型。'));
     } catch (reason) {
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       if (String(reason) === 'redirecting') {
         setPending(null);
         signingIn.current = false;
@@ -337,7 +348,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
       }
       if (action === 'disconnect' || String(reason) === 'claudeEnrollmentRequired') {
         const next = await (web ? web.status().catch(() => undefined) : connection.account('status').catch(() => undefined));
-        if (!mounted.current) return;
+        if (!isCurrent()) return;
         setAccount(next);
         if (next && !next.connected) {
           setModels([]);
@@ -346,13 +357,17 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
       }
       setError(web ? webModelError(reason) : connection.error(reason));
     } finally {
-      signingIn.current = false;
-      if (mounted.current) setPending(null);
+      if (isCurrent()) {
+        signingIn.current = false;
+        if (attempt) miniMaxWebAttempt.current = undefined;
+        setPending(null);
+      }
     }
   }
 
   /** Web flows can't be cancelled server-side; abort the local wait and reset UI. */
   function handleWebCancel() {
+    miniMaxWebAttempt.current = undefined;
     web?.cancel();
     signingIn.current = false;
     setPending(null);
@@ -396,10 +411,15 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           {translate('授权码 {code}', { code: authorizationCode })}
         </p>
       )}
-      {pending === 'connect' && authorizationLink && (
+      {pending === 'connect' && authorizationLink && (miniMax && web ? (
+        <a href={authorizationLink} target="_blank" rel="noopener noreferrer" className={`${choiceClass} justify-self-start`}>
+          <ExternalLink className="size-3.5" aria-hidden="true" />
+          {translate(connection.signIn)}
+        </a>
+      ) : (
         <button type="button" onClick={() => void navigator.clipboard.writeText(authorizationLink).catch(() => {})}
           className={`${choiceClass} justify-self-start`}>{translate('复制授权链接')}</button>
-      )}
+      ))}
       {account?.connected && (
         <div className="grid items-end gap-2 @[320px]/ai-settings:grid-cols-[minmax(0,1fr)_auto]">
           <SettingField label={translate('模型名称')} value={settings[field] ?? ''} models={models} onChange={model => onChange({ [field]: model })} />

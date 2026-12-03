@@ -111,7 +111,7 @@ interface ZlibSearchViewProps {
   initialQuery?: string;
   books: BookMeta[];
   importSupport?: BookConversionSupport;
-  onImport: ImportZlibEdition;
+  onImport?: ImportZlibEdition;
   loginOpen: boolean;
   loginInDrawer: boolean;
   onOpenLogin: () => void;
@@ -148,6 +148,7 @@ function SiteSearch({
   onOpenLogin,
   onCloseLogin,
 }: ZlibSearchViewProps & { site: string; initialResult: SearchResult | null; onSwitch: (site: string, query: string, result?: SearchResult | null) => void }) {
+  const canImport = Boolean(onImport);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const lastInitialQueryRef = useRef(initialResult?.query ?? '');
@@ -189,8 +190,8 @@ function SiteSearch({
   }
 
   const shelfEditions = useMemo(
-    () => new Set(books.map((book) => book.zlibEditionId).filter(Boolean)),
-    [books]
+    () => new Set(canImport ? books.map((book) => book.zlibEditionId).filter(Boolean) : []),
+    [books, canImport]
   );
 
   useEffect(() => {
@@ -432,7 +433,7 @@ function SiteSearch({
               {(
                 [
                   { id: 'all', label: translate("全部 ({length})", { length: result.books.length }) },
-                  { id: 'shelf', label: translate("可直达书架") },
+                  ...(canImport ? [{ id: 'shelf' as const, label: translate("可直达书架") }] : []),
                   { id: 'epub', label: 'EPUB' },
                   { id: 'pdf', label: 'PDF' },
                 ] as Array<{ id: FormatFilter; label: string }>
@@ -478,7 +479,7 @@ function SiteSearch({
         {isLanding ? (
           <div className="flex w-full flex-col pt-3">
             <p className="text-[11.5px] text-[var(--plip-ink-muted)]">
-              {translate("按书名、作者或 ISBN 搜索，可将支持的格式一键下载到书架")}
+              {translate(canImport ? "按书名、作者或 ISBN 搜索，可将支持的格式一键下载到书架" : "按书名、作者或 ISBN 搜索，可保存原文件")}
             </p>
 
             {/* Recent Search History */}
@@ -599,7 +600,7 @@ function SiteSearch({
                       ]
                         .filter(Boolean)
                         .join(' · ');
-                      const importProblem = bookImportProblem(editionFilename(book), importSupport);
+                      const importProblem = canImport ? bookImportProblem(editionFilename(book), importSupport) : undefined;
                       const alreadyOnShelf = shelfEditions.has(editionId(book));
                       const isDownloadingShelf = working?.book === book && working.mode === 'shelf';
                       const isDownloadingFile = working?.book === book && working.mode === 'file';
@@ -643,7 +644,7 @@ function SiteSearch({
                                 {importProblem && !alreadyOnShelf && (
                                   <span className="basis-full text-[11px] text-[var(--plip-ink-soft)]">{importProblem}</span>
                                 )}
-                                {(alreadyOnShelf || !importProblem) && (
+                                {canImport && (alreadyOnShelf || !importProblem) && (
                                   <button
                                     type="button"
                                     disabled={checkingAccount || !!working || alreadyOnShelf}

@@ -1,5 +1,10 @@
 use serde::Serialize;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 use std::{
     io,
     path::{Path, PathBuf},
@@ -31,29 +36,69 @@ pub struct LocalMtProgress {
 }
 
 const MODEL_DISPLAY_NAME: &str = "Hy-MT3-1.8B";
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 const MODEL_FILE_NAME: &str = "Hy-MT3-1.8B-Q4_K_M.gguf";
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 const MODEL_DOWNLOAD_PREFIX: &str = "Hy-MT3-1.8B-download-";
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 const MODEL_BUSY: &str = "混元本地翻译正在使用或下载，请稍候";
 #[cfg(target_os = "macos")]
 const MODEL_URL: &str =
     "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf";
+#[cfg(any(target_os = "windows", target_os = "android"))]
+const MODEL_URL: &str =
+    "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf";
+#[cfg(any(target_os = "windows", target_os = "android"))]
+const MODEL_SIZE: u64 = 1_348_432_160;
+#[cfg(any(target_os = "windows", target_os = "android"))]
+const MODEL_SHA256: &str = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942";
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 struct InstallGuard<'a>(&'a AtomicBool);
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 impl Drop for InstallGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 fn model_files(model: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut files = vec![model.with_extension("part"), model.with_extension("part.resume")];
+    let mut files = vec![
+        model.with_extension("part"),
+        model.with_extension("part.resume"),
+    ];
     if let Some(directory) = model.parent() {
         match std::fs::read_dir(directory) {
             Ok(entries) => {
@@ -82,12 +127,22 @@ fn model_files(model: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 fn model_is_removable(model: &Path) -> bool {
     model_files(model).is_ok_and(|files| files.iter().any(|file| file.is_file()))
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 fn remove_model_files(model: &Path) -> Result<(), String> {
     (|| -> io::Result<()> {
         for file in model_files(model)? {
@@ -102,7 +157,12 @@ fn remove_model_files(model: &Path) -> Result<(), String> {
     .map_err(|error| format!("删除混元翻译模型失败: {error}"))
 }
 
-#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "android",
+    target_os = "windows",
+    all(test, target_os = "macos")
+))]
 fn validate_and_install_model(
     download: &Path,
     model: &Path,
@@ -137,7 +197,15 @@ fn validate_and_install_model(
     std::fs::rename(download, model).map_err(|error| format!("无法安装混元翻译模型: {error}"))
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
+#[cfg(all(
+    test,
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "android"
+    )
+))]
 mod tests {
     use super::*;
 
@@ -209,7 +277,12 @@ mod tests {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+))]
 fn build_hy_mt_prompt(text: &str, target_language: &str) -> String {
     let (chinese_name, english_name) = match target_language {
         "zh-CN" => ("简体中文", "Simplified Chinese"),
@@ -235,14 +308,19 @@ fn build_hy_mt_prompt(text: &str, target_language: &str) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos_impl {
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod desktop_impl {
+    #[cfg(target_os = "windows")]
+    use super::windows_runtime;
     use super::{
         build_hy_mt_prompt, model_is_removable, remove_model_files, InstallGuard, LocalMtProgress,
         LocalMtStatus, MODEL_BUSY, MODEL_DISPLAY_NAME, MODEL_FILE_NAME, MODEL_URL,
     };
+    #[cfg(target_os = "windows")]
+    use super::{validate_and_install_model, MODEL_SHA256, MODEL_SIZE};
     use serde::Deserialize;
     use std::io::Write;
+    #[cfg(target_os = "macos")]
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -251,6 +329,7 @@ mod macos_impl {
     use std::time::Duration;
     use tauri::{AppHandle, Emitter, Manager};
 
+    #[cfg(target_os = "macos")]
     fn runtime_url() -> &'static str {
         #[cfg(target_arch = "aarch64")]
         {
@@ -262,9 +341,18 @@ mod macos_impl {
         }
     }
 
+    #[derive(Clone)]
+    struct ServerEndpoint {
+        port: u16,
+        #[cfg(target_os = "windows")]
+        api_key: String,
+    }
+
     struct RunningServer {
         child: Child,
-        port: u16,
+        endpoint: ServerEndpoint,
+        #[cfg(target_os = "windows")]
+        _job: std::os::windows::io::OwnedHandle,
     }
 
     pub struct LocalMtState {
@@ -310,6 +398,7 @@ mod macos_impl {
         base.join("models").join(MODEL_FILE_NAME)
     }
 
+    #[cfg(target_os = "macos")]
     fn find_llama_server(base: &Path) -> Option<PathBuf> {
         let candidates = [
             base.join("runtime/llama-server"),
@@ -326,10 +415,17 @@ mod macos_impl {
         None
     }
 
+    #[cfg(target_os = "windows")]
+    use super::windows_runtime::find_llama_server;
+
     fn is_model_ready(base: &Path) -> bool {
-        std::fs::metadata(model_path(base))
-            .map(|m| m.is_file() && m.len() > 100 * 1024 * 1024)
-            .unwrap_or(false)
+        std::fs::metadata(model_path(base)).is_ok_and(|metadata| {
+            #[cfg(target_os = "windows")]
+            let valid_size = metadata.len() == MODEL_SIZE;
+            #[cfg(target_os = "macos")]
+            let valid_size = metadata.len() > 100 * 1024 * 1024;
+            metadata.is_file() && valid_size
+        })
     }
 
     fn emit_progress(app: &AppHandle, stage: &str, progress: f32, message: &str) {
@@ -358,7 +454,6 @@ mod macos_impl {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let tmp = dest.with_extension("part");
         let mut resp = client
             .get(url)
             .send()
@@ -368,7 +463,7 @@ mod macos_impl {
             return Err(format!("下载 {label} 失败 (HTTP {})", resp.status()));
         }
         let total = resp.content_length().unwrap_or(0);
-        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
         let mut downloaded: u64 = 0;
         let mut last_emit: u64 = 0;
 
@@ -402,8 +497,81 @@ mod macos_impl {
         }
         file.flush().map_err(|e| e.to_string())?;
         drop(file);
-        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn install_macos_runtime(
+        client: &reqwest::Client,
+        app: &AppHandle,
+        base: &Path,
+    ) -> Result<(), String> {
+        let archive = base.join("llama-runtime.part");
+        download_file(
+            client,
+            app,
+            runtime_url(),
+            &archive,
+            "runtime",
+            0.0,
+            0.06,
+            "llama.cpp Metal 推理引擎",
+        )
+        .await?;
+        emit_progress(app, "runtime", 0.07, "正在解压推理引擎…");
+        let runtime_dir = base.join("runtime");
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(&runtime_dir);
+            std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
+            let out = Command::new("/usr/bin/tar")
+                .arg("-xzf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&runtime_dir)
+                .arg("--strip-components=1")
+                .output()
+                .map_err(|e| format!("解压 llama.cpp 失败: {e}"))?;
+            let _ = std::fs::remove_file(&archive);
+            if !out.status.success() {
+                return Err(format!(
+                    "解压 llama.cpp 失败: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[cfg(target_os = "windows")]
+    async fn install_windows_runtime(
+        client: &reqwest::Client,
+        app: &AppHandle,
+        base: &Path,
+    ) -> Result<(), String> {
+        let (url, sha256) = windows_runtime::asset();
+        let archive = base.join("llama-runtime.part");
+        download_file(
+            client,
+            app,
+            url,
+            &archive,
+            "runtime",
+            0.0,
+            0.06,
+            "llama.cpp CPU 推理引擎",
+        )
+        .await?;
+        emit_progress(app, "runtime", 0.07, "正在校验并解压推理引擎…");
+        let base = base.to_path_buf();
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = windows_runtime::install_archive(&archive, &base, sha256);
+            let _ = std::fs::remove_file(archive);
+            result
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     pub fn status(app: &AppHandle, state: &LocalMtState) -> LocalMtStatus {
@@ -444,7 +612,11 @@ mod macos_impl {
             removable,
             model_name: MODEL_DISPLAY_NAME.to_string(),
             message: message.to_string(),
-            progress: state.progress.lock().ok().and_then(|progress| progress.clone()),
+            progress: state
+                .progress
+                .lock()
+                .ok()
+                .and_then(|progress| progress.clone()),
         }
     }
 
@@ -471,59 +643,37 @@ mod macos_impl {
                 .map_err(|e| format!("创建网络客户端失败: {e}"))?;
 
             if find_llama_server(&base).is_none() {
-                let archive = base.join("llama-runtime.tar.gz");
-                download_file(
-                    &client,
-                    &app,
-                    runtime_url(),
-                    &archive,
-                    "runtime",
-                    0.0,
-                    0.06,
-                    "llama.cpp Metal 推理引擎",
-                )
-                .await?;
-                emit_progress(&app, "runtime", 0.07, "正在解压推理引擎…");
-                let runtime_dir = base.join("runtime");
-                let archive_clone = archive.clone();
-                let runtime_clone = runtime_dir.clone();
-                tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-                    let _ = std::fs::remove_dir_all(&runtime_clone);
-                    std::fs::create_dir_all(&runtime_clone).map_err(|e| e.to_string())?;
-                    let out = Command::new("/usr/bin/tar")
-                        .args(["-xzf"])
-                        .arg(&archive_clone)
-                        .arg("-C")
-                        .arg(&runtime_clone)
-                        .arg("--strip-components=1")
-                        .output()
-                        .map_err(|e| format!("解压 llama.cpp 失败: {e}"))?;
-                    let _ = std::fs::remove_file(&archive_clone);
-                    if !out.status.success() {
-                        return Err(format!(
-                            "解压 llama.cpp 失败: {}",
-                            String::from_utf8_lossy(&out.stderr)
-                        ));
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|e| e.to_string())??;
+                #[cfg(target_os = "macos")]
+                install_macos_runtime(&client, &app, &base).await?;
+                #[cfg(target_os = "windows")]
+                install_windows_runtime(&client, &app, &base).await?;
             }
 
             if !is_model_ready(&base) {
                 let mpath = model_path(&base);
+                let staged = mpath.with_extension("part");
                 download_file(
                     &client,
                     &app,
                     MODEL_URL,
-                    &mpath,
+                    &staged,
                     "model",
                     0.08,
                     0.91,
                     "腾讯混元 Hy-MT3-1.8B (Q4_K_M)",
                 )
                 .await?;
+                #[cfg(target_os = "macos")]
+                std::fs::rename(&staged, &mpath).map_err(|error| error.to_string())?;
+                #[cfg(target_os = "windows")]
+                {
+                    emit_progress(&app, "verify", 0.99, "正在校验混元翻译模型…");
+                    tauri::async_runtime::spawn_blocking(move || {
+                        validate_and_install_model(&staged, &mpath, MODEL_SIZE, MODEL_SHA256)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())??;
+                }
             }
 
             state.shutdown();
@@ -557,6 +707,7 @@ mod macos_impl {
         Ok(status(&app, &state))
     }
 
+    #[cfg(target_os = "macos")]
     fn pick_free_port() -> Result<u16, String> {
         let listener =
             TcpListener::bind("127.0.0.1:0").map_err(|e| format!("无法分配本地端口: {e}"))?;
@@ -569,32 +720,26 @@ mod macos_impl {
     }
 
     fn loopback_client() -> Result<reqwest::Client, String> {
-        reqwest::Client::builder()
-            .no_proxy()
+        let builder = reqwest::Client::builder().no_proxy();
+        #[cfg(target_os = "windows")]
+        let builder = builder.redirect(reqwest::redirect::Policy::none());
+        builder
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| format!("创建本地推理客户端失败: {e}"))
     }
 
-    async fn ensure_server_port(base: &Path, state: &LocalMtState) -> Result<u16, String> {
-        // Fast path: already running.
-        {
-            let mut guard = state.server.lock().map_err(|e| e.to_string())?;
-            if let Some(srv) = guard.as_mut() {
-                if srv.child.try_wait().ok().flatten().is_none() {
-                    return Ok(srv.port);
-                }
-                *guard = None;
-            }
-        }
-
+    async fn ensure_server_endpoint(
+        base: &Path,
+        state: &LocalMtState,
+    ) -> Result<ServerEndpoint, String> {
         let _start_guard = state.start_lock.lock().await;
         {
             let mut guard = state.server.lock().map_err(|e| e.to_string())?;
             if let Some(srv) = guard.as_mut() {
-                if srv.child.try_wait().ok().flatten().is_none() {
-                    return Ok(srv.port);
+                if matches!(srv.child.try_wait(), Ok(None)) {
+                    return Ok(srv.endpoint.clone());
                 }
                 *guard = None;
             }
@@ -607,36 +752,64 @@ mod macos_impl {
             return Err("尚未下载混元 Hy-MT3-1.8B 模型".to_string());
         }
 
-        let port = pick_free_port()?;
         let mut cmd = Command::new(&bin);
         if let Some(parent) = bin.parent() {
             cmd.current_dir(parent);
         }
-        let child = cmd
+        let gpu_layers = if cfg!(target_os = "windows") {
+            "0"
+        } else {
+            "99"
+        };
+        cmd.arg("--model")
+            .arg(&mpath)
             .args([
-                "--model",
-                &mpath.to_string_lossy(),
                 "--host",
                 "127.0.0.1",
-                "--port",
-                &port.to_string(),
                 "--ctx-size",
                 "4096",
                 "--parallel",
                 "1",
                 "--n-gpu-layers",
-                "99",
+                gpu_layers,
                 "--no-webui",
             ])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::null());
+
+        #[cfg(target_os = "windows")]
+        {
+            let (child, port, api_key, job) = windows_runtime::start_server(cmd).await?;
+            let endpoint = ServerEndpoint { port, api_key };
+            let mut guard = state.server.lock().map_err(|error| error.to_string())?;
+            *guard = Some(RunningServer {
+                child,
+                endpoint: endpoint.clone(),
+                _job: job,
+            });
+            Ok(endpoint)
+        }
+        #[cfg(target_os = "macos")]
+        start_macos_server(cmd, state).await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn start_macos_server(
+        mut cmd: Command,
+        state: &LocalMtState,
+    ) -> Result<ServerEndpoint, String> {
+        let port = pick_free_port()?;
+        let child = cmd
+            .args(["--port", &port.to_string()])
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("启动混元本地翻译引擎失败: {e}"))?;
-
         {
             let mut guard = state.server.lock().map_err(|e| e.to_string())?;
-            *guard = Some(RunningServer { child, port });
+            *guard = Some(RunningServer {
+                child,
+                endpoint: ServerEndpoint { port },
+            });
         }
 
         let client = loopback_client()?;
@@ -654,7 +827,7 @@ mod macos_impl {
             }
             if let Ok(resp) = client.get(&health_url).send().await {
                 if resp.status().is_success() {
-                    return Ok(port);
+                    return Ok(ServerEndpoint { port });
                 }
             }
         }
@@ -692,9 +865,9 @@ mod macos_impl {
             .try_read()
             .map_err(|_| MODEL_BUSY.to_string())?;
         let base = base_dir(&app)?;
-        let port = ensure_server_port(&base, &state).await?;
+        let endpoint = ensure_server_endpoint(&base, &state).await?;
         let client = loopback_client()?;
-        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let url = format!("http://127.0.0.1:{}/v1/chat/completions", endpoint.port);
 
         let mut results = Vec::with_capacity(texts.len());
         for text in texts {
@@ -713,8 +886,10 @@ mod macos_impl {
                 "repeat_penalty": 1.05,
                 "max_tokens": 2048
             });
-            let resp = client
-                .post(&url)
+            let request = client.post(&url);
+            #[cfg(target_os = "windows")]
+            let request = request.bearer_auth(&endpoint.api_key);
+            let resp = request
                 .json(&body)
                 .send()
                 .await
@@ -749,7 +924,12 @@ mod macos_impl {
 #[path = "local_mt_ios.rs"]
 mod ios_impl;
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+)))]
 mod fallback_impl {
     use super::{LocalMtStatus, MODEL_DISPLAY_NAME};
     use tauri::AppHandle;
@@ -799,12 +979,25 @@ mod fallback_impl {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use desktop_impl as platform;
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "android"
+)))]
 use fallback_impl as platform;
 #[cfg(target_os = "ios")]
 use ios_impl as platform;
-#[cfg(target_os = "macos")]
-use macos_impl as platform;
+#[cfg(target_os = "android")]
+#[path = "local_mt_android.rs"]
+mod android_impl;
+#[cfg(target_os = "windows")]
+#[path = "local_mt_windows.rs"]
+mod windows_runtime;
+#[cfg(target_os = "android")]
+use android_impl as platform;
 pub use platform::LocalMtState;
 
 #[cfg(target_os = "ios")]

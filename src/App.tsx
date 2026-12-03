@@ -1,13 +1,14 @@
 import { MotionPresence, PopoverPresence, ScreenPresence } from './components/common/MotionPresence';
 import { invoke } from '@tauri-apps/api/core';
 import { useMacUpdate } from './hooks/useMacUpdate';
+import { useAndroidUpdate } from './hooks/useAndroidUpdate';
 import { isOfflineModelDownloading } from './hooks/useOfflineModelDownload';
 import { isIosDevice, observeIosKeyboard } from './lib/iosKeyboard';
 import { observeFoldableViewport } from './lib/foldable';
 import { MacSoftwareUpdate } from './components/profile/MacSoftwareUpdate';
 import { localizeNativeError } from './lib/native/localizedErrors';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
-import { ZLIBRARY_ENABLED } from './lib/distribution';
+import { IS_WEB_PLATFORM, ZLIBRARY_ENABLED } from './lib/distribution';
 import { lazy, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
@@ -87,6 +88,7 @@ import { parseTitleAndAuthorFromFilename, pickCoverTheme } from './lib/parsers/c
 import { getEdgeVoiceById } from './lib/audio/edgeVoices';
 import { getLocalVoiceById } from './lib/audio/localVoices';
 import { translationLanguages } from './lib/ai/bookTranslation';
+import { wholeBookTranslationManager } from './lib/ai/wholeBookTranslationManager';
 import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
 import { downloadTextFile, uid } from './lib/utils';
 import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
@@ -712,6 +714,7 @@ export function App() {
     activeTab !== 'agent' && !agentDrawerOpen && !isDraggingFile &&
     audiobook.status !== 'playing' && audiobook.status !== 'loading'
   );
+  const androidUpdate = useAndroidUpdate(showToast);
 
   const canSyncInForeground = Boolean(
     appleAccount.status.icloudEnabled && !activeReader && !openingBook && !importing &&
@@ -1068,6 +1071,7 @@ export function App() {
       cancelOpenBook(ids);
       for (const id of ids) {
         if (listeningBookId === id) stopListening();
+        wholeBookTranslationManager.cancelBook(id);
         await deleteBook(id);
       }
       if (activeReader && ids.includes(activeReader.bookId)) setActiveReader(null);
@@ -1512,8 +1516,8 @@ export function App() {
               data-tauri-drag-region
               className="plip-rail-brand flex items-center justify-center gap-2 px-2 pb-5 lg:justify-start lg:px-4"
             >
-              <PlipLogo size={26} className="shrink-0 drop-shadow-xs" />
-              <span className="hidden truncate text-[14.5px] font-bold tracking-tight lg:inline">
+              <PlipLogo size={32} className="shrink-0 drop-shadow-xs" />
+              <span className="hidden truncate text-[17px] leading-tight font-bold tracking-tight lg:inline">
                 Plip
               </span>
             </div>
@@ -1605,7 +1609,7 @@ export function App() {
                   initialQuery={onlineSearchQuery}
                   books={accessibleBooks}
                   importSupport={importSupport}
-                  onImport={importZlibBook}
+                  onImport={IS_WEB_PLATFORM ? undefined : importZlibBook}
                   loginOpen={zlibLoginOpen}
                   loginInDrawer={zlibLoginInDrawer}
                   onOpenLogin={openZlibLogin}
@@ -1633,6 +1637,7 @@ export function App() {
               {activeTab === 'profile' && <DeferredView fallback={profileTabFallback}>
                 <ProfileStatsView
                   macUpdate={macUpdate}
+                  androidUpdate={androidUpdate}
                   appleAccount={appleAccount}
                   cloudSync={cloudSync}
                   section={profileSection}

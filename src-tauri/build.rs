@@ -30,6 +30,7 @@ fn build_apple_bridges() {
     let mut sources = Vec::new();
     if target_os == "ios" {
         sources.push("apple-account/IOSBackGesture.swift");
+        sources.push("apple-account/IOSBackgroundActivity.swift");
         sources.push("apple-account/IOSReaderSelection.swift");
         sources.push("apple-account/IOSAudiobook.swift");
         sources.push("apple-account/IOSLocalMT.swift");
@@ -39,6 +40,7 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSChatGptSignIn.swift");
         sources.push("apple-account/IOSMicRecorder.swift");
     } else if target_os == "macos" {
+        sources.push("apple-account/MacBackgroundActivity.swift");
         sources.push("apple-account/MacPrivateShelf.swift");
         sources.push("apple-account/MacGoogleSignIn.swift");
         sources.push("apple-account/MacMicRecorder.swift");

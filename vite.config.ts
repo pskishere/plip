@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 
 import { MAGPIE_CHAT_DEFAULTS } from './src/types/book.ts';
 import { zlibApi } from './server/zlib-api.mjs';
+import { edgeTtsApi } from './server/edge-tts.mjs';
 
 const offlineModules = [
   '/src/components/agent/PlipAgentDrawer.tsx',
@@ -108,8 +109,14 @@ export default defineConfig({
     },
   }, {
     name: 'zlib-api',
-    configureServer(server) { server.middlewares.use(zlibApi); },
-    configurePreviewServer(server) { server.middlewares.use(zlibApi); },
+    configureServer(server) {
+      server.middlewares.use(zlibApi);
+      server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(zlibApi);
+      server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
+    },
   }],
   server: {
     port: 5173,

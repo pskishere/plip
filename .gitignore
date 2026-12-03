@@ -30,3 +30,8 @@ local.properties
 /src-tauri/gen/apple/Externals/
 xcuserdata/
 *.xcuserstate
+
+# Downloaded and compiled Android model runtimes
+/src-tauri/gen/android/app/src/main/jniLibs/
+/src-tauri/gen/android/app/src/main/assets/plip-local-mt/
+/src-tauri/gen/android/app/src/main/assets/plip-zipvoice/

@@ -1,7 +1,9 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { chatGptError, type ChatGptStatus } from './chatgptConnection';
-import { translate } from '../i18n';
-import { messagesFetch } from './messagesConnection';
+import { localizeLabel, translate } from '../i18n';
+import { isTauriApp } from '../native/tauriBridge';
+import { messagesFetch, type MessagesResult } from './messagesConnection';
+import { webModelChat, webModelError } from './webModelConnection';
 
 export const miniMaxModels = ['MiniMax-M3.1-Flash', 'MiniMax-M3'] as const;
 export const miniMaxSdkBase = 'https://api.minimax.io/v1';
@@ -24,7 +26,19 @@ export function miniMaxError(reason: unknown) {
   }
 }
 
-export const miniMaxFetch = messagesFetch(miniMaxSdkBase, async ({ model, system, messages, tools }) => {
+export const miniMaxFetch = messagesFetch(miniMaxSdkBase, async ({ model, system, messages, tools }, signal) => {
+  if (!isTauriApp()) {
+    try {
+      return await webModelChat<MessagesResult>('minimax', {
+        model, messages, max_tokens: 4096, stream: false,
+        ...(system && { system }),
+        ...(tools.length && { tools }),
+      }, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new Error(localizeLabel(webModelError(error)));
+    }
+  }
   try {
     return await invoke('minimax_chat', {
       model, messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages], tools,

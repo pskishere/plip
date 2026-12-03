@@ -6,7 +6,7 @@ type ChatBody = {
   tools?: { type: string; function: { name: string; description?: string; parameters?: unknown } }[];
 };
 
-type MessagesResult = {
+export type MessagesResult = {
   id: string;
   model: string;
   content: ({ type: 'text'; text: string } | { type: 'tool_use'; id: string; name: string; input: unknown })[];
@@ -21,7 +21,7 @@ export function messagesFetch(
     system: string;
     messages: { role: string; content: unknown[] }[];
     tools: { name: string; description?: string; input_schema: unknown }[];
-  }) => Promise<MessagesResult>,
+  }, signal: AbortSignal) => Promise<MessagesResult>,
   invalidResponse: () => string,
 ): typeof fetch {
   return async (input, init) => {
@@ -54,7 +54,7 @@ export function messagesFetch(
       name: tool.function.name, description: tool.function.description,
       input_schema: tool.function.parameters ?? { type: 'object', properties: {} },
     })) ?? [];
-    const result = await complete({ model: body.model, system, messages, tools });
+    const result = await complete({ model: body.model, system, messages, tools }, request.signal);
     request.signal.throwIfAborted();
     if (!Array.isArray(result.content)) throw new Error(invalidResponse());
     const content = result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');

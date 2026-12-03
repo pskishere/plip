@@ -40,7 +40,7 @@ pub(crate) async fn gemini_token(
     email: Option<&str>,
 ) -> Result<String, &'static str> {
     let result = app
-        .state::<GoogleSignIn<_>>()
+        .state::<GoogleSignIn<tauri::Wry>>()
         .0
         .run_mobile_plugin_async::<CloudAuthorization>(
             "authorizeCloud",
@@ -69,14 +69,14 @@ pub(crate) async fn gemini_token(
 
 pub(crate) async fn cancel_gemini(app: &AppHandle) {
     let _ = app
-        .state::<GoogleSignIn<_>>()
+        .state::<GoogleSignIn<tauri::Wry>>()
         .0
         .run_mobile_plugin_async::<()>("cancelCloud", ())
         .await;
 }
 
 pub(crate) async fn revoke_gemini(app: &AppHandle, email: &str) -> Result<(), &'static str> {
-    app.state::<GoogleSignIn<_>>()
+    app.state::<GoogleSignIn<tauri::Wry>>()
         .0
         .run_mobile_plugin_async("revokeCloud", serde_json::json!({ "email": email }))
         .await
@@ -180,7 +180,7 @@ async fn sign_in(app: &AppHandle) -> Result<String, &'static str> {
     getrandom::fill(&mut random).map_err(|_| FAILED)?;
     let nonce = URL_SAFE_NO_PAD.encode(random);
     let result = app
-        .state::<GoogleSignIn<_>>()
+        .state::<GoogleSignIn<tauri::Wry>>()
         .0
         .run_mobile_plugin_async::<SignInResult>(
             "signIn",
@@ -236,7 +236,7 @@ pub(super) async fn execute(
             local::clear(&apple)?;
             if had_google {
                 let _ = app
-                    .state::<GoogleSignIn<_>>()
+                    .state::<GoogleSignIn<tauri::Wry>>()
                     .0
                     .run_mobile_plugin_async::<()>("clearCredential", ())
                     .await;

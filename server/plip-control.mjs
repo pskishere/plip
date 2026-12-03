@@ -13,6 +13,10 @@ import { createReleaseStore, updateFor } from './plip-releases.mjs';
 import { serveWebReader } from './plip-web-reader.mjs';
 import { zlibApi } from './zlib-api.mjs';
 import { modelRelay } from './model-relay.mjs';
+import { edgeTtsApi } from './edge-tts.mjs';
+import {
+  resolveSiteLocale, SITE_LANGUAGE_COOKIE, SITE_LOCALES, siteCopy,
+} from './plip-site-i18n.mjs';
 
 const css = readFileSync(new URL('./plip-admin.css', import.meta.url), 'utf8');
 const siteCss = readFileSync(new URL('./plip-site.css', import.meta.url), 'utf8');
@@ -32,47 +36,57 @@ const html = (title, body) => `<!doctype html><html lang="zh-CN"><meta charset="
 <link rel="icon" href="/plip-logo.png"><link rel="stylesheet" href="/style.css"><main>${body}</main></html>`;
 const htmlReply = (res, status, title, body) => reply(res, status, html(title, body), 'text/html; charset=utf-8');
 
-function landingPage(latest, hasReader) {
+function landingPage(latest, hasReader, locale = 'zh-CN', origin = '') {
   const repository = 'https://github.com/pskishere/plip';
+  const copy = siteCopy(locale);
+  const currentLang = SITE_LOCALES.find(item => item.code === locale) ?? SITE_LOCALES[0];
+  const alternateLinks = origin
+    ? `${SITE_LOCALES.map(item =>
+      `  <link rel="alternate" hreflang="${item.hreflang}" href="${htmlEscape(`${origin}/?lang=${item.code}`)}">`
+    ).join('\n')}\n  <link rel="alternate" hreflang="x-default" href="${htmlEscape(`${origin}/`)}">`
+    : '';
+  const langOptions = SITE_LOCALES.map(item =>
+    `<li><a href="/?lang=${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ''}>${htmlEscape(item.label)}</a></li>`
+  ).join('');
   const downloads = Object.entries(latest?.downloads ?? {}).map(([platform, href]) => {
     const pathname = new URL(href).pathname;
     const dmg = platform === 'macos' && /\.dmg$/i.test(pathname);
     const appleSilicon = dmg && /arm64|aarch64/i.test(pathname);
     const label = platformNames[platform];
     return `<li class="download-card">
-      <a class="package-link" href="${htmlEscape(href)}" aria-label="下载 ${dmg ? 'DMG（macOS）' : label}">
+      <a class="package-link" href="${htmlEscape(href)}" aria-label="${htmlEscape(copy.downloadAria(dmg ? copy.dmgTarget : label))}">
         <span class="download-icon" aria-hidden="true"></span>
-        <span class="package-label">${dmg ? '下载 DMG' : '下载'}</span>
+        <span class="package-label">${htmlEscape(dmg ? copy.downloadDmg : copy.download)}</span>
       </a>
-      <span class="platform-detail">${label}${appleSilicon ? ' · Apple 芯片' : ''}</span>
+      <span class="platform-detail">${htmlEscape(label)}${appleSilicon ? htmlEscape(copy.appleSilicon) : ''}</span>
     </li>`;
   }).join('');
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${locale}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Plip 电子书、PDF 和漫画阅读器。">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="description" content="${htmlEscape(copy.description)}">
   <meta name="theme-color" content="#fdfdfc">
-  <title>Plip · 阅读器</title>
-  <link rel="icon" href="/plip-logo.png">
+  <title>${htmlEscape(copy.title)}</title>
+${alternateLinks ? `${alternateLinks}\n` : ''}  <link rel="icon" href="/plip-logo.png">
   <link rel="stylesheet" href="/plip-site.css">
 </head>
 <body>
   <header>
     <div class="shell masthead">
-      <a class="wordmark" href="/" aria-label="Plip 首页"><img src="/plip-logo.png" width="36" height="36" alt=""></a>
-      <nav aria-label="主导航">${hasReader ? '<a class="web-reader-link" href="/app/">网页版</a>' : ''}<a href="${repository}">GitHub <span aria-hidden="true">↗</span></a></nav>
+      <a class="wordmark" href="/" aria-label="${htmlEscape(copy.homeAria)}"><img src="/plip-logo.png" width="36" height="36" alt=""></a>
+      <nav aria-label="${htmlEscape(copy.navAria)}">${hasReader ? `<a class="web-reader-link" href="/app/">${htmlEscape(copy.webReader)}</a>` : ''}<a href="${repository}">GitHub <span aria-hidden="true">↗</span></a><details class="lang-menu"><summary aria-label="${htmlEscape(copy.languageAria)}">${htmlEscape(currentLang.label)}<span class="lang-caret" aria-hidden="true">▾</span></summary><ul class="lang-list">${langOptions}</ul></details></nav>
     </div>
   </header>
   <main class="shell">
     <section class="overview" aria-labelledby="overview-title">
       <div class="overview-copy">
         <h1 id="overview-title">Plip</h1>
-        <p>电子书、PDF 和漫画阅读器</p>
-        <div class="downloads" id="downloads" role="group" aria-label="安装包">
+        <p>${htmlEscape(copy.tagline)}</p>
+        <div class="downloads" id="downloads" role="group" aria-label="${htmlEscape(copy.downloadsAria)}">
           <div class="download-actions">
-            ${downloads ? `<ul class="download-list">${downloads}</ul>` : `<p class="download-empty"><span class="pulse-dot" aria-hidden="true"></span>新版本即将发布，敬请期待</p>`}
+            ${downloads ? `<ul class="download-list">${downloads}</ul>` : `<p class="download-empty"><span class="pulse-dot" aria-hidden="true"></span>${htmlEscape(copy.releaseEmpty)}</p>`}
             ${latest ? `<span class="version">${htmlEscape(latest.version)}</span>` : ''}
           </div>
         </div>
@@ -80,25 +94,25 @@ function landingPage(latest, hasReader) {
       <div class="showcase">
         <picture class="library">
           <source media="(max-width: 36rem)" srcset="/plip-library-mobile.webp" width="780" height="1240">
-          <img src="/plip-library.webp" width="1560" height="825" fetchpriority="high" alt="Plip 书架界面">
+          <img src="/plip-library.webp" width="1560" height="825" fetchpriority="high" alt="${htmlEscape(copy.libraryAlt)}">
         </picture>
-        <img class="mobile-preview" src="/plip-library-mobile.webp" width="780" height="1240" alt="Plip 手机书架界面">
+        <img class="mobile-preview" src="/plip-library-mobile.webp" width="780" height="1240" alt="${htmlEscape(copy.mobileAlt)}">
       </div>
     </section>
-    <section class="app-previews" aria-label="阅读与笔记界面">
+    <section class="app-previews" aria-label="${htmlEscape(copy.previewsAria)}">
       <figure>
         <figcaption>
-          <h2>阅读</h2>
-          <p>按章节翻阅，调整字号和阅读主题。</p>
+          <h2>${htmlEscape(copy.readHeading)}</h2>
+          <p>${htmlEscape(copy.readBody)}</p>
         </figcaption>
-        <img src="/plip-reading.webp" width="1176" height="660" loading="lazy" decoding="async" alt="Plip 正在阅读《傲慢与偏见》第一章">
+        <img src="/plip-reading.webp" width="1176" height="660" loading="lazy" decoding="async" alt="${htmlEscape(copy.readAlt)}">
       </figure>
       <figure>
         <figcaption>
-          <h2>笔记</h2>
-          <p>保存划线和想法，随时回到原文。</p>
+          <h2>${htmlEscape(copy.notesHeading)}</h2>
+          <p>${htmlEscape(copy.notesBody)}</p>
         </figcaption>
-        <img src="/plip-notes.webp" width="1176" height="660" loading="lazy" decoding="async" alt="Plip 笔记中保存的《傲慢与偏见》摘录与想法">
+        <img src="/plip-notes.webp" width="1176" height="660" loading="lazy" decoding="async" alt="${htmlEscape(copy.notesAlt)}">
       </figure>
     </section>
   </main>
@@ -197,6 +211,12 @@ export function createPlipControl({
         redirectUri: `${origin}/app/auth/callback`,
       });
     }
+    if (readerDirectory && route.startsWith('/app/api/tts/')) {
+      return edgeTtsApi(req, res, () => reply(res, 404, 'Not found'), {
+        basePath: '/app',
+        origin,
+      });
+    }
     if (readerDirectory && route.startsWith('/app/api/zlib/')) {
       return zlibApi(req, res, () => reply(res, 404, 'Not found'), { basePath: '/app' });
     }
@@ -212,7 +232,18 @@ export function createPlipControl({
     if (read && route === '/plip-notes.webp') return reply(res, 200, notesPreview, 'image/webp');
     if (read && route === '/plip-logo.png') return reply(res, 200, logo, 'image/png');
     if (read && route === '/') {
-      return reply(res, 200, landingPage(releases.latest(), Boolean(readerDirectory && existsSync(join(readerDirectory, 'index.html')))), 'text/html; charset=utf-8');
+      const { locale, persistCookie } = resolveSiteLocale(req, url);
+      res.setHeader('Vary', 'Accept-Language, Cookie');
+      if (persistCookie) {
+        const secure = origin.startsWith('https://') ? '; Secure' : '';
+        res.setHeader('Set-Cookie', `${SITE_LANGUAGE_COOKIE}=${locale}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`);
+      }
+      return reply(
+        res,
+        200,
+        landingPage(releases.latest(), Boolean(readerDirectory && existsSync(join(readerDirectory, 'index.html'))), locale, origin),
+        'text/html; charset=utf-8',
+      );
     }
     if (req.method === 'GET' && route === '/api/releases/latest') {
       const latest = releases.latest();

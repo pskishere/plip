@@ -48,9 +48,7 @@ function unseal(token, blob) {
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object' || !Number.isSafeInteger(parsed.expires) || parsed.expires <= Date.now()) return null;
-  const { expires: _expires, ...account } = parsed;
-  return account;
+  return parsed && typeof parsed === 'object' && Number.isSafeInteger(parsed.expires) ? parsed : null;
 }
 
 /** Persist an account. `id` is a stable per-account identifier chosen by the caller. */
@@ -72,8 +70,13 @@ export async function loadAccount(kind, id, token) {
   } catch {
     return null;
   }
-  const account = unseal(token, blob);
-  if (!account) await rm(accountPath(kind, id), { force: true });
+  const payload = unseal(token, blob);
+  if (!payload) return null;
+  const { expires, ...account } = payload;
+  if (expires <= Date.now()) {
+    await rm(accountPath(kind, id), { force: true });
+    return null;
+  }
   return account;
 }
 
@@ -84,7 +87,7 @@ export async function dropAccount(kind, id) {
 
 /** Cookie header helper: plip_model_<kind>_<id> avoids per-provider suffix logic client-side. */
 export function cookieName(kind, id) {
-  return `plip_model_${kind}_${id.slice(0, 12)}`;
+  return `plip_model_${kind}_${id}`;
 }
 
 export function parseModelCookies(cookieHeader = '') {

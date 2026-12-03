@@ -94,6 +94,53 @@ test('serves same-version updates only to older builds on the matching platform'
   assert.equal((await (await update('1.0.1')).json()).version, version + '+build.19');
 });
 
+test('publishes Android APK metadata and retains it during matching download-page edits', async t => {
+  const request = await start(t);
+  const headers = { origin, authorization: adminAuth };
+  const url = 'https://plip.ycheung.cn/downloads/Plip-1.0.2-android-arm64.apk';
+  const sha256 = 'A3'.repeat(32);
+  const android = { url, sha256, build: 2_100_000_000 };
+  const manifest = { version: '1.0.2', downloads: { android: url } };
+  const submit = fields => request('/admin/release', {
+    method: 'POST', headers, redirect: 'manual', body: new URLSearchParams(fields),
+  });
+  const publish = value => submit({ manifest: JSON.stringify(value) });
+  const latest = async () => (await request('/api/releases/latest')).json();
+
+  assert.equal((await publish(manifest)).status, 303);
+  assert.equal((await latest()).android, undefined);
+  assert.equal((await publish({ ...manifest, android })).status, 303);
+  const saved = { ...android, sha256: sha256.toLowerCase() };
+  assert.deepEqual((await latest()).android, saved);
+
+  for (const changes of [
+    { url: url.replace('https:', 'http:') },
+    { url: url.replace('plip.ycheung.cn', 'plip.ycheung.cn@example.org') },
+    { url: url.replace('/downloads/', '/downloads/%2e%2e/') },
+    { url: url + '?file=other.apk' },
+    { url: url + '#apk' },
+    { url: url + '\n' },
+    { build: 0 },
+    { build: 2_100_000_001 },
+    { build: '42' },
+    { sha256: 'G'.repeat(64) },
+    { sha256: sha256.slice(1) },
+  ]) {
+    assert.equal((await publish({ ...manifest, android: { ...android, ...changes } })).status, 400);
+  }
+  assert.deepEqual((await latest()).android, saved);
+
+  assert.equal((await submit({ version: manifest.version, android: url, notes: 'Edited release notes' })).status, 303);
+  const edited = await latest();
+  assert.equal(edited.notes, 'Edited release notes');
+  assert.deepEqual(edited.android, saved);
+  assert.equal((await publish({ ...manifest, android: null })).status, 303);
+  assert.equal((await latest()).android, undefined);
+  assert.equal((await publish({ ...manifest, android })).status, 303);
+  assert.equal((await publish({ ...manifest, version: '1.0.3' })).status, 303);
+  assert.equal((await latest()).android, undefined);
+});
+
 test('Google and Dropbox sign-in are disabled even when credentials are configured', async t => {
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const request = await start(t, {
@@ -155,4 +202,36 @@ test('Google OAuth binds the callback and token to the initiating device and rec
   assert.equal((await attempt()).accountId, result.accountId);
   assert.equal((await request('/api/google/status', { method: 'POST' })).status, 404);
   assert.match(await (await request('/admin', { headers: { authorization: adminAuth } })).text(), /已配置 · 1 个账号/);
+});
+
+test('the landing page supports Accept-Language negotiation, explicit ?lang switching, and cookie persistence', async t => {
+  const readerDirectory = mkdtempSync(join(tmpdir(), 'plip-reader-i18n-test-'));
+  t.after(() => rmSync(readerDirectory, { recursive: true }));
+  writeFileSync(join(readerDirectory, 'index.html'), '<title>Plip</title>');
+  const request = await start(t, { readerDirectory });
+
+  const enRes = await request('/', { headers: { 'accept-language': 'en-US,en;q=0.9,zh-CN;q=0.5' } });
+  const enHtml = await enRes.text();
+  assert.match(enRes.headers.get('vary') ?? '', /Accept-Language/i);
+  assert.match(enHtml, /<html lang="en">/);
+  assert.match(enHtml, /href="\/app\/">Web App/);
+  assert.match(enHtml, /Reader for ebooks, PDFs, and comics/);
+
+  const jaHtml = await (await request('/', { headers: { 'accept-language': 'ja-JP,ja;q=0.9' } })).text();
+  assert.match(jaHtml, /<html lang="ja">/);
+  assert.match(jaHtml, /href="\/app\/">Web版/);
+
+  const twHtml = await (await request('/', { headers: { 'accept-language': 'zh-HK,zh-TW;q=0.9' } })).text();
+  assert.match(twHtml, /<html lang="zh-TW">/);
+  assert.match(twHtml, /href="\/app\/">網頁版/);
+
+  const explicitRes = await request('/?lang=en', { headers: { 'accept-language': 'zh-CN,zh;q=0.9' } });
+  const setCookie = explicitRes.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /plip_site_lang=en/);
+  assert.match(await explicitRes.text(), /<html lang="en">/);
+
+  const cookieHtml = await (await request('/', {
+    headers: { 'accept-language': 'zh-CN', cookie: 'plip_site_lang=ja' },
+  })).text();
+  assert.match(cookieHtml, /<html lang="ja">/);
 });
