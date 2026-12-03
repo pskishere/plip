@@ -1552,7 +1552,6 @@ export const ReaderView = React.memo(function ReaderView({
     else startAtReadingPosition(language);
     setActivePanel('none');
   };
-  const startFromToolbar = () => startAtReadingPosition();
   const pausedNarrationIsVisible = () => {
     if (audioChapterIndex === null || audioActiveBlockIndex === null) return true;
     if (pdfOriginalOpen) {
@@ -1580,12 +1579,12 @@ export const ReaderView = React.memo(function ReaderView({
 
   const handleListenButton = () => {
     if (!onToggleAudioPlay || (!isAudioPlayingForThisBook && !isAudioPausedForThisBook)) {
-      startFromToolbar();
+      startAtReadingPosition();
       return;
     }
     if (isAudioPausedForThisBook && !pausedNarrationIsVisible() &&
         (pdfOriginalOpen || findVisibleNarrationPosition(true))) {
-      startFromToolbar();
+      startAtReadingPosition();
       return;
     }
     onToggleAudioPlay();
@@ -3379,7 +3378,7 @@ export const ReaderView = React.memo(function ReaderView({
       label: translate("AI 听书"),
       icon: Headphones,
       active: isAudioPlayingForThisBook,
-      onClick: startFromToolbar,
+      onClick: handleListenButton,
     },
     {
       id: 'ai',
@@ -3641,20 +3640,6 @@ export const ReaderView = React.memo(function ReaderView({
                   : pdfOriginalOpen ? translate("电子书") : "PDF"}
               </button>
             )}
-            <button
-              onClick={() => setActivePanel((p) => (p === 'appearance' ? 'none' : 'appearance'))}
-              title={translate("字号、字体与背景色")}
-              aria-label={translate("调节字号与背景色")}
-              className={`flex items-center gap-1 rounded-full px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
-                activePanel === 'appearance'
-                  ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'
-              }`}
-            >
-              <Type className="size-4" />
-              <span>Aa</span>
-            </button>
-
             {canTranslateBook && (!pdfOriginalOpen || hasOriginalPdfText) && (
               <button
                 type="button"
@@ -3670,24 +3655,6 @@ export const ReaderView = React.memo(function ReaderView({
                 {translate("翻译")}
               </button>
             )}
-            {(!pdfOriginalOpen || hasOriginalPdfText) && (
-              <button
-                onClick={handleListenButton}
-                title={translate("原位边看边听")}
-                className={`flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition cursor-pointer sm:px-3 sm:text-xs ${
-                  isAudioPlayingForThisBook
-                    ? 'bg-[var(--plip-accent)] text-white shadow-xs'
-                    : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white'
-                }`}
-              >
-                <Headphones className="size-4" />
-                <span className="hidden sm:inline">
-                  {isAudioPlayingForThisBook ? translate("听书中") : translate("听书")}
-                </span>
-                <span className="sm:hidden">{isAudioPlayingForThisBook ? translate("听中") : translate("听书")}</span>
-              </button>
-            )}
-
             {book.readingSeconds >= 60 && (
               <span className="hidden lg:inline text-[11px]">
                 {translate("已读 {duration}", { duration: formatDuration(book.readingSeconds) })}
