@@ -265,8 +265,11 @@ async function chat(kind, cookies, body) {
     response = await send(fresh, retryHeaders);
   }
   if (!response.ok) {
-    if (kind === 'minimax' && response.status === 402) throw new ApiError('limit', 403);
     const payload = await response.json().catch(() => null);
+    if (kind === 'minimax') {
+      console.error('[model-relay] minimax upstream HTTP error:', response.status, payload?.error?.type ?? '', payload?.error?.message ?? payload?.base_resp?.status_msg ?? '');
+      if (response.status === 402) throw new ApiError('limit', 403);
+    }
     mapStatus(response.status, payload);
   }
   if (spec.chat === 'sse') return sseResponse(response);
@@ -274,8 +277,10 @@ async function chat(kind, cookies, body) {
   const text = await response.text();
   if (text.length > limit) throw new ApiError('unavailable');
   if (kind === 'minimax') {
-    const code = JSON.parse(text)?.base_resp?.status_code;
+    const parsed = JSON.parse(text);
+    const code = parsed?.base_resp?.status_code;
     if (code !== undefined && code !== 0) {
+      console.error('[model-relay] minimax upstream base_resp error:', code, parsed?.base_resp?.status_msg ?? '');
       if ([1004, 2049].includes(code)) throw new ApiError('login_required', 401);
       if ([1008, 1028, 1030, 2061].includes(code)) throw new ApiError('limit', 403);
       throw new ApiError('unavailable');

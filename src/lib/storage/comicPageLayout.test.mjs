@@ -67,4 +67,13 @@ test('extracts comic image block positions from chapters with Page-N labels', ()
     blocks: [image, { type: 'paragraph', text: 'A real paragraph.' }],
   };
   assert.equal(comicImagesInChapter(proseChapter, '龙珠(第5部29-35卷)'), undefined);
+
+  const scannedPdfChapter = {
+    title: '7',
+    blocks: [
+      { type: 'heading', level: 1, text: '7' },
+      { type: 'image', src: 'data:image/jpeg;base64,abc', alt: '第 28 页', caption: '第 28 页' },
+    ],
+  };
+  assert.deepEqual(comicImagesInChapter(scannedPdfChapter, '炁体源流 上'), [1]);
 });

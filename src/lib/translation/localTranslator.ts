@@ -108,9 +108,18 @@ async function fetchModelAsset(url: URL, signal: AbortSignal, cache: RequestCach
   const options = { signal, cache, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' } satisfies RequestInit;
   // A packaged WebView has a custom origin, which the official model storage does not accept for browser CORS.
   const packaged = isTauriApp() && (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost');
-  const response = packaged
-    ? await (await import('@tauri-apps/plugin-http')).fetch(url, { ...options, maxRedirections: 0, connectTimeout: 20_000 })
-    : await fetch(url, options);
+  if (packaged) {
+    const response = await (await import('@tauri-apps/plugin-http')).fetch(url, { ...options, maxRedirections: 0, connectTimeout: 20_000 });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response;
+  }
+  const requestUrl = !isTauriApp() && url.href.startsWith(MODEL_HOST)
+    ? new URL(`api/translation-models/${url.href.slice(MODEL_HOST.length)}`, document.baseURI)
+    : url;
+  const response = await fetch(requestUrl, {
+    ...options,
+    credentials: requestUrl.origin === location.origin ? 'same-origin' : 'omit',
+  });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response;
 }

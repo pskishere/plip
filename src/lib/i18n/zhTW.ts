@@ -1298,7 +1298,6 @@ export const traditional = {
   "AI 听书：{title}": "AI 聽書：{title}",
   "AI 问书": "AI 問書",
   "AI 问书伴读配置": "AI 問書伴讀設定",
-  "AI 问书抽屉": "AI 問書抽屜",
   "AI 引擎配置": "AI 引擎設定",
   "AI": "AI",
   "AI 消息": "AI訊息",

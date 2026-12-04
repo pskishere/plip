@@ -96,7 +96,7 @@ export function createWebModelFetch(provider: WebModelProvider, chatPathBody?: (
     });
     if (!response.ok) {
       const info = await response.json().catch(() => ({ error: 'network' }));
-      throw new Error(webModelError(info?.error));
+      return Response.json({ error: { message: webModelError(info?.error) } }, { status: response.status >= 400 ? response.status : 502 });
     }
     return response;
   }, 'reasoning');

@@ -54,7 +54,14 @@ export function messagesFetch(
       name: tool.function.name, description: tool.function.description,
       input_schema: tool.function.parameters ?? { type: 'object', properties: {} },
     })) ?? [];
-    const result = await complete({ model: body.model, system, messages, tools }, request.signal);
+    let result: MessagesResult;
+    try {
+      result = await complete({ model: body.model, system, messages, tools }, request.signal);
+    } catch (error) {
+      request.signal.throwIfAborted();
+      const message = error instanceof Error && error.message ? error.message : invalidResponse();
+      return Response.json({ error: { message } }, { status: 400 });
+    }
     request.signal.throwIfAborted();
     if (!Array.isArray(result.content)) throw new Error(invalidResponse());
     const content = result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');

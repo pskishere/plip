@@ -1300,7 +1300,6 @@ export const english = {
   "AI 听书：{title}": "Listen to “{title}”",
   "AI 问书": "Ask AI",
   "AI 问书伴读配置": "AI Companion Settings",
-  "AI 问书抽屉": "AI",
   "AI 引擎配置": "AI Engine Settings",
   "AI": "AI",
   "AI 消息": "Assistant message",

@@ -545,10 +545,10 @@ async function readIndexedComicPageBlocks(book: BookMeta): Promise<ComicPageBloc
 }
 
 export async function getComicPageBlocks(book: BookMeta): Promise<ComicPageBlocks | undefined> {
-  // These formats can be either text ebooks or picture-only comics. Skip the
+  // These formats can be either text ebooks or picture-only comics/scanned books. Skip the
   // storage scan for ordinary books using the already loaded contents metadata.
   if (book.format !== 'epub' && book.format !== 'mobi' && book.format !== 'fb2' &&
-      bookConversionTool(book.format) !== 'calibre') return;
+      book.format !== 'pdf' && bookConversionTool(book.format) !== 'calibre') return;
   if (book.totalChapters < 1 || book.toc.length !== book.totalChapters ||
     book.toc.some(chapter => chapter.charCount % IMAGE_PAGE_WEIGHT > 48)) return;
 

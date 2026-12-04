@@ -47,15 +47,20 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
         <input
           id={id}
           aria-describedby={invalidAddress ? `${id}-error` : undefined}
-          type={secret ? 'password' : address ? 'url' : 'text'}
+          type={address ? 'url' : 'text'}
           aria-invalid={invalidAddress ? true : undefined}
           value={value}
           data-drawer-autofocus={focus || undefined}
           spellCheck={false}
           autoCapitalize="none"
+          autoCorrect="off"
           autoComplete="off"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          data-bwignore="true"
+          data-form-type="other"
           onChange={(event) => onChange(event.currentTarget.value)}
-          className={`plip-profile-input h-7 w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 ${models?.length ? 'pr-11' : ''}`}
+          className={`plip-profile-input h-7 w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 ${secret ? 'plip-secret-input' : ''} ${models?.length ? 'pr-11' : ''}`}
         />
         {models && models.length > 0 && (
           <SelectMenu

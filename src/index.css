@@ -989,6 +989,10 @@ html[data-ios-keyboard] body {
   background: color-mix(in srgb, var(--plip-ink) 4.5%, var(--plip-surface));
 }
 
+.plip-secret-input {
+  -webkit-text-security: disc;
+}
+
 .plip-chat-config {
   --plip-chat-face-height: 1.75rem;
   --plip-chat-control-inset: 0px;

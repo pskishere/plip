@@ -1477,7 +1477,7 @@ export function PlipAgentDrawer({
                           </p>
                         </section>
                       ) : (
-                        <div className={`space-y-5 pb-4 ${embedded ? 'mx-auto w-full max-w-[66rem]' : ''}`}>
+                        <div className={`space-y-5 pb-4 ${embedded ? 'w-full' : ''}`}>
                           {renderedMessages}
 
                           {/* Live Execution Progress */}

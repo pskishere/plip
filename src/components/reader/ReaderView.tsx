@@ -1667,7 +1667,7 @@ export const ReaderView = React.memo(function ReaderView({
   useEffect(() => {
     if (!destination || lastDestination.current === destination) return;
     lastDestination.current = destination;
-    if (comicEnabled) return;
+    if (comicEnabled && !pdfOriginalOpen) return;
     const nextChapter = destination.chapterIndex ?? book.progress.chapterIndex;
     const nextBlock = destination.blockIndex ?? 0;
     if (pdfOriginalOpen && destination.searchQuery === undefined && destination.textOffset === undefined && !destination.translationLanguage) {
@@ -3393,7 +3393,7 @@ export const ReaderView = React.memo(function ReaderView({
     },
     {
       id: 'ai',
-      label: translate("AI 问书抽屉"),
+      label: translate("AI 问书"),
       icon: Sparkles,
       active: activePanel === 'ai',
       onClick: () => {
@@ -3463,8 +3463,8 @@ export const ReaderView = React.memo(function ReaderView({
       else prevPageOrChapter();
     } else setNavIndex(navIndex + step);
   };
-  const atNavStart = (comic?.firstPageIndex ?? navIndex) <= 0;
-  const atNavEnd = (comic?.lastPageIndex ?? navIndex) >= navCount - 1;
+  const atNavStart = (pdfOriginalOpen ? navIndex : comic?.firstPageIndex ?? navIndex) <= 0;
+  const atNavEnd = (pdfOriginalOpen ? navIndex : comic?.lastPageIndex ?? navIndex) >= navCount - 1;
   const pagedEdgeArrows = (
     <>
       <button

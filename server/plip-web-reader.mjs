@@ -17,7 +17,7 @@ const policy = [
   "style-src 'self' 'unsafe-inline' https://accounts.google.com",
   "img-src 'self' blob: data: https:",
   "font-src 'self' blob: data:",
-  "connect-src 'self' https:",
+  "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
   "frame-src 'self' blob: https://accounts.google.com",
   "media-src 'self' blob: data: https:",
   "worker-src 'self' blob:",
