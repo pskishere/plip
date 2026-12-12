@@ -148,6 +148,24 @@ def install_ytdlp(system: str, tags: dict) -> bool:
         dest = os.path.join(DEST, binary_name(system, 'yt-dlp'))
         print(f'downloading yt-dlp {tag} ({asset["size"] // 1024 // 1024}MB)...')
         fetch(asset['browser_download_url'], dest)
+    elif system == 'linux':
+        # Linux has its own standalone builds. They are what the app
+        # bundles, so the downloader is there on Linux too.
+        names = {
+            'x86_64': 'yt-dlp_linux',
+            'aarch64': 'yt-dlp_linux_aarch64',
+        }
+        asset_name = names.get(machine)
+        if not asset_name:
+            print(f'no yt-dlp build for linux/{machine}, skipping')
+            return True
+        asset = asset_of(data, asset_name)
+        if not asset:
+            print(f'{asset_name} not found in yt-dlp {tag}')
+            return False
+        dest = os.path.join(DEST, binary_name(system, 'yt-dlp'))
+        print(f'downloading yt-dlp {tag} ({asset["size"] // 1024 // 1024}MB)...')
+        fetch(asset['browser_download_url'], dest)
     else:
         print(f'unsupported platform {system}, skipping yt-dlp')
         return True
