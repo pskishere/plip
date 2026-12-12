@@ -38,28 +38,28 @@ pub struct LocalTtsProgress {
 // Android emulators).
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 ))]
 mod audio;
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 ))]
 mod ffi;
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 ))]
 mod text;
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 ))]
@@ -2892,7 +2892,7 @@ mod native_impl {
 
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 )))]
@@ -3017,14 +3017,14 @@ mod fallback_impl {
 
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 )))]
 use fallback_impl as platform;
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "ios", target_arch = "aarch64", target_abi = ""),
+    all(target_os = "ios", target_arch = "aarch64"),
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 ))]

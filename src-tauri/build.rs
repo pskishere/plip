@@ -141,9 +141,18 @@ fn build_apple_bridges() {
         println!("cargo:rustc-link-lib=framework=AuthenticationServices");
     }
 
-    if target_os == "ios" && env::var("CARGO_CFG_TARGET_ABI").as_deref() != Ok("sim") {
+    if target_os == "ios" {
+        // The offline voice runtime ships in two slices: one for the
+        // phone and one for the simulator. A simulator build has to use
+        // its own slice, because the phone's objects cannot be linked
+        // into a simulator binary.
         let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Manifest dir"));
-        let sherpa_dir = manifest_dir.join("gen/apple/Externals/sherpa-ios-arm64");
+        let is_simulator = env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim");
+        let sherpa_dir = if is_simulator {
+            manifest_dir.join("gen/apple/Externals/sherpa-ios-simulator")
+        } else {
+            manifest_dir.join("gen/apple/Externals/sherpa-ios-arm64")
+        };
         let sherpa_lib = sherpa_dir.join("libsherpa-onnx-ios.a");
         let ort_lib = sherpa_dir.join("libonnxruntime.a");
         println!("cargo:rerun-if-changed={}", sherpa_lib.display());

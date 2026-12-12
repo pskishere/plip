@@ -163,11 +163,17 @@ targets:
         ARCHS: [arm64]
         VALID_ARCHS: arm64
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
-        LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(PROJECT_DIR)/Externals/sherpa-ios-arm64 $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
+        # The offline voice runtime ships in two slices: one for the phone
+        # and one for the simulator. The linker picks the first one it
+        # finds, so the two have to be told apart by the SDK being built
+        # for, not by the architecture.
+        LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(inherited) $(PROJECT_DIR)/Externals/sherpa-ios-arm64
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(inherited) $(PROJECT_DIR)/Externals/sherpa-ios-simulator
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: Simulator.entitlements
         OTHER_LDFLAGS[sdk=iphoneos*]: $(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++
-        OTHER_LDFLAGS[sdk=iphonesimulator*]: $(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))
+        OTHER_LDFLAGS[sdk=iphonesimulator*]: $(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++ $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))
         SIM_KEYCHAIN_LDFLAGS_NO: '-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$(TARGET_TEMP_DIR)/simulator-keychain.xcent"'
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]

@@ -526,10 +526,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(PROJECT_DIR)/Externals/sherpa-ios-arm64 $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(PROJECT_DIR)/Externals/sherpa-ios-arm64";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(PROJECT_DIR)/Externals/sherpa-ios-simulator";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++";
-				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))";
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++ $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))";
 				PRODUCT_BUNDLE_IDENTIFIER = com.pskishere.plip;
 				PRODUCT_NAME = "Plip";
 				SDKROOT = iphoneos;
@@ -626,10 +628,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(PROJECT_DIR)/Externals/sherpa-ios-arm64 $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(PROJECT_DIR)/Externals/sherpa-ios-arm64";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(PROJECT_DIR)/Externals/sherpa-ios-simulator";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++";
-				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(inherited) $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))";
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = "$(inherited) -lsherpa-onnx-ios -lonnxruntime -lc++ $(SIM_KEYCHAIN_LDFLAGS_$(CODE_SIGNING_ALLOWED))";
 				PRODUCT_BUNDLE_IDENTIFIER = com.pskishere.plip;
 				PRODUCT_NAME = "Plip";
 				SDKROOT = iphoneos;
