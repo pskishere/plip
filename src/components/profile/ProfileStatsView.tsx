@@ -729,7 +729,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
 
               <SettingsModule icon={Headphones} label={translate("语音朗读")} titleId="profile-voice-title">
                 <div className="space-y-3">
-                  {localTtsStatus.supported && (
+                  {localTtsStatus.supported ? (
                     <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
                       <button
                         type="button"
@@ -755,6 +755,17 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       >
                         {translate("本地离线语音")}
                       </button>
+                    </div>
+                  ) : (
+                    // The option is not hidden: the reader has to know it
+                    // exists and why this build cannot do it.
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("本地离线语音")}</span>
+                      <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                        {isTauriApp()
+                          ? translate("此安装包缺少可用的离线语音运行库，无法在本机朗读。")
+                          : translate("离线语音需要在桌面客户端中使用：浏览器里没有本机的语音模型和运行库。")}
+                      </p>
                     </div>
                   )}
 

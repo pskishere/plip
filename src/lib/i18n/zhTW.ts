@@ -1924,4 +1924,6 @@ export const traditional = {
 "未知的云盘。": "未知的雲端。",
   "关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。": "訂閱清單僅對已登入的帳號可見。Safari 不允許其他程式讀取它的 Cookie，請用擴充功能匯出 youtube.com 的 cookies.txt，再於下方匯入。",
   "在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。": "在 Safari 登入 YouTube 後，用擴充功能匯出 youtube.com 的 cookies.txt（須包含 HttpOnly 的 SID），再點「匯入 cookies.txt」。",
+  "离线语音需要在桌面客户端中使用：浏览器里没有本机的语音模型和运行库。": "離線語音需要在桌面用戶端中使用：瀏覽器裡沒有本機的語音模型與執行庫。",
+  "此安装包缺少可用的离线语音运行库，无法在本机朗读。": "此安裝包缺少可用的離線語音執行庫，無法在本機朗讀。",
 } satisfies Record<Message, string>;

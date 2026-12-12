@@ -1924,4 +1924,6 @@ export const japanese = {
 "未知的云盘。": "不明なクラウドです。",
   "关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。": "購読リストはログイン中のアカウントにのみ表示されます。Safari は他のプログラムに Cookie を読ませないため、拡張機能で youtube.com の cookies.txt を書き出し、下から読み込んでください。",
   "在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。": "Safari で YouTube にログイン後、拡張機能で youtube.com の cookies.txt（HttpOnly の SID を含む）を書き出し、「cookies.txt を読み込む」を押してください。",
+  "离线语音需要在桌面客户端中使用：浏览器里没有本机的语音模型和运行库。": "オフライン音声にはデスクトップアプリが必要です。ブラウザには端末用の音声モデルもランタイムもありません。",
+  "此安装包缺少可用的离线语音运行库，无法在本机朗读。": "このビルドには使えるオフライン音声ランタイムがないため、この端末では読み上げられません。",
 } satisfies Record<Message, string>;

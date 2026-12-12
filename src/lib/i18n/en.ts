@@ -1927,6 +1927,8 @@ export const english = {
 "未知的云盘。": "Unknown cloud.",
   "关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。": "The subscription list is only visible to a signed-in account. Safari does not let another program read its cookies, so export youtube.com's cookies.txt with an extension and import it below.",
   "在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。": "After signing in to YouTube in Safari, export youtube.com's cookies.txt with an extension (it has to include the HttpOnly SID) and press \"Import cookies.txt\".",
+  "离线语音需要在桌面客户端中使用：浏览器里没有本机的语音模型和运行库。": "The offline voice needs the desktop app: a browser has no voice model or runtime of its own.",
+  "此安装包缺少可用的离线语音运行库，无法在本机朗读。": "This build has no usable offline voice runtime, so it cannot read aloud on this device.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;
