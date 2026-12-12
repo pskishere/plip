@@ -31,10 +31,20 @@ private final class YoutubeLogin: NSObject {
         self.webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         self.webView.allowsBackForwardNavigationGestures = true
+        // Google's sign-in refuses to run in a web view unless it does not
+        // look like one, so the window borrows a plain mobile browser's
+        // name. It is the same trick every other app that has to sign in on
+        // a phone uses.
+        self.webView.customUserAgent = YoutubeLogin.userAgent
         if #available(iOS 16.4, *) {
             self.webView.isInspectable = true
         }
     }
+
+    /// A plain mobile browser's name, without the web view marker.
+    private static let userAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+            + "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     /// Open the window on top of the app.
     static func open(onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void) {
@@ -161,9 +171,10 @@ private final class YoutubeLogin: NSObject {
 
 /// The cookies the sign-in window keeps, as a header.
 ///
-/// Only the cookies of YouTube and Google are kept: the sign-in touches a
-/// few more sites, and none of them are of use here. The last cookie of a
-/// name wins, the way a browser sends it.
+/// Only the cookies of YouTube are kept: the app only ever sends the
+/// header to youtube.com, so a copy of the same name from Google would
+/// only get in the way. The last cookie of a name wins, the way a browser
+/// sends it.
 ///
 /// These are the names YouTube signs the session with, so the header is
 /// what the app reads the session from.
@@ -176,8 +187,7 @@ func plipYoutubeCookieHeader(_ cookies: [HTTPCookie]) -> String {
     var pairs: [String] = []
     for name in wanted {
         if let cookie = cookies.last(where: {
-            $0.name == name
-                && ($0.domain.contains("youtube.com") || $0.domain.contains("google.com"))
+            $0.name == name && $0.domain.contains("youtube.com")
         }) {
             pairs.append("\(cookie.name)=\(cookie.value)")
         }

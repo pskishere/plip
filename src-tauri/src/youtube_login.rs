@@ -1394,6 +1394,18 @@ mod tests {
     }
 
     #[test]
+    fn the_jar_of_the_window_holds_the_cookies_for_youtube_alone() {
+        // The app only ever sends the session to youtube.com, so every
+        // cookie of the header is stored for that domain. The window keeps
+        // the cookies of YouTube alone for the same reason.
+        let lines = session_cookie_lines("SID=abc123; SSID=def456");
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            assert!(line.starts_with(".youtube.com\t"));
+        }
+    }
+
+    #[test]
     fn a_signed_out_jar_is_not_a_session() {
         let path = write_jar(
             "# Netscape HTTP Cookie File\n\
