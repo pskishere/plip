@@ -38,6 +38,8 @@ mod ios_audiobook;
 #[cfg(target_os = "ios")]
 mod ios_model_downloads;
 mod ios_back_gesture;
+#[cfg(target_os = "ios")]
+mod ios_youtube_signin;
 mod ios_bars;
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
 mod document_import;

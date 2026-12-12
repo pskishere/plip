@@ -112,13 +112,23 @@ pub async fn youtube_open_login(app: AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "ios")]
     {
         // Safari keeps its cookies to itself and the app has no way of
-        // reading them, so there is no session to lift out of a browser. The
-        // sign-in happens in the app's own window on Android; on iOS the
-        // session comes from an exported cookies.txt instead.
-        let _ = app;
-        return Err(
-            "iOS 无法从浏览器读取 YouTube 登录信息，请导出 cookies.txt 后导入。".to_owned(),
-        );
+        // reading them, so the sign-in happens in a window of the app's own,
+        // written in Swift. It hands the session of that window back.
+        let cookies = crate::ios_youtube_signin::sign_in()
+            .await
+            .map_err(|error| error)?;
+        match cookies {
+            crate::ios_youtube_signin::SignIn::Session(header) => {
+                store_session(&app, &header).await?;
+            }
+            crate::ios_youtube_signin::SignIn::Cancelled => {
+                return Err("已取消登录。".into());
+            }
+            crate::ios_youtube_signin::SignIn::Failed => {
+                return Err("登录窗口没有返回结果，请再试一次。".into());
+            }
+        }
+        return Ok(true);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -138,7 +148,7 @@ pub async fn youtube_open_login(app: AppHandle) -> Result<bool, String> {
 ///
 /// The window gives back a cookie header; the jar is the shape the rest of
 /// the app reads the session from, so the header is written as one.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 async fn store_session(app: &AppHandle, cookies: &str) -> Result<(), String> {
     let lines = session_cookie_lines(cookies);
     if lines.is_empty() {
@@ -182,7 +192,7 @@ async fn store_session(app: &AppHandle, cookies: &str) -> Result<(), String> {
 /// The header is what a browser sends; the jar is what the app stores. The
 /// session cookies of YouTube live on the domain itself, so every cookie
 /// of the header is stored for it.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) fn session_cookie_lines(cookies: &str) -> Vec<String> {
     cookies
         .split(';')

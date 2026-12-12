@@ -1,0 +1,196 @@
+import UIKit
+import WebKit
+
+/// The window the user signs in to YouTube with.
+///
+/// Safari keeps its cookies to itself and the app has no way of reading
+/// them, so the sign-in has to happen inside the app. This window is a
+/// web view of its own, and the session it ends up with is handed back to
+/// the app as a cookie header.
+@MainActor
+private final class YoutubeLogin: NSObject {
+    /// The page the sign-in starts at.
+    private static let loginURL = URL(
+        string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com%2F"
+    )!
+
+    private static var active: YoutubeLogin?
+
+    private let webView: WKWebView
+    private let onResult: @convention(c) (UnsafePointer<CChar>?, Int32) -> Void
+    /// The result is handed over through a C function pointer, so the
+    /// string has to stay alive until the other side has read it.
+    private var cookiePointer: UnsafeMutablePointer<CChar>?
+    /// The window the login is shown in.
+    private weak var controller: UIViewController?
+
+    init(onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void) {
+        self.onResult = onResult
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        self.webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        self.webView.allowsBackForwardNavigationGestures = true
+        if #available(iOS 16.4, *) {
+            self.webView.isInspectable = true
+        }
+    }
+
+    /// Open the window on top of the app.
+    static func open(onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void) {
+        guard active == nil else {
+            onResult(nil, 1)
+            return
+        }
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?
+            .keyWindow,
+            var presenter = window.rootViewController
+        else {
+            onResult(nil, 1)
+            return
+        }
+        while let presented = presenter.presentedViewController {
+            presenter = presented
+        }
+        guard !presenter.isBeingDismissed, !presenter.isBeingPresented else {
+            onResult(nil, 1)
+            return
+        }
+
+        let login = YoutubeLogin(onResult: onResult)
+        active = login
+        let controller = login.buildController()
+        login.controller = controller
+        presenter.present(controller, animated: true) {
+            login.webView.load(URLRequest(url: YoutubeLogin.loginURL))
+        }
+    }
+
+    /// The window: the page on top, the two buttons below it.
+    private func buildController() -> UIViewController {
+        let controller = UIViewController()
+        controller.view.backgroundColor = .systemBackground
+
+        let web = webView
+        web.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(web)
+
+        let done = UIButton(type: .system)
+        done.setTitle("完成登录", for: .normal)
+        done.setTitleColor(.white, for: .normal)
+        done.backgroundColor = .systemBlue
+        done.layer.cornerRadius = 10
+        done.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        done.translatesAutoresizingMaskIntoConstraints = false
+        done.addAction(UIAction { [weak self] _ in self?.finish(cancelled: false) }, for: .touchUpInside)
+
+        let cancel = UIButton(type: .system)
+        cancel.setTitle("取消", for: .normal)
+        cancel.setTitleColor(.secondaryLabel, for: .normal)
+        cancel.translatesAutoresizingMaskIntoConstraints = false
+        cancel.addAction(UIAction { [weak self] _ in self?.finish(cancelled: true) }, for: .touchUpInside)
+
+        let buttons = UIStackView(arrangedSubviews: [done, cancel])
+        buttons.axis = .horizontal
+        buttons.spacing = 12
+        buttons.distribution = .fillEqually
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(buttons)
+
+        let guide = controller.view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            web.topAnchor.constraint(equalTo: guide.topAnchor),
+            web.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+
+            buttons.topAnchor.constraint(equalTo: web.bottomAnchor, constant: 12),
+            buttons.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            buttons.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            buttons.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -12),
+            buttons.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        return controller
+    }
+
+    /// Read the session of the window and hand it back.
+    ///
+    /// The cookies are read off the main thread, because it is slow.
+    private func finish(cancelled: Bool) {
+        guard Self.active === self else { return }
+        Self.active = nil
+
+        if cancelled {
+            dismissWindow()
+            onResult(nil, 0)
+            return
+        }
+
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        store.getAllCookies { [weak self] cookies in
+            guard let self else { return }
+            let header = YoutubeLogin.header(for: cookies)
+            DispatchQueue.main.async {
+                self.dismissWindow()
+                if header.isEmpty {
+                    // No session: the user has to sign in first.
+                    self.onResult(nil, 2)
+                    return
+                }
+                let pointer = strdup(header)
+                self.cookiePointer = pointer
+                self.onResult(pointer, 0)
+            }
+        }
+    }
+
+    private func dismissWindow() {
+        var top = controller?.presentingViewController ?? controller?.view.window?.rootViewController
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        top?.dismiss(animated: true)
+    }
+
+    /// Build the cookie header out of the cookies of the window.
+    ///
+    /// Only the cookies of YouTube and Google are kept: the sign-in
+    /// touches a few more sites, and none of them are of use here.
+    private static func header(for cookies: [HTTPCookie]) -> String {
+        let wanted = [
+            "SID", "SSID", "SAPISID", "APISID", "LOGIN_INFO", "PREF",
+            "__Secure-3PAPISID", "__Secure-1PAPISID", "__Secure-3PSID",
+        ]
+        var pairs: [String] = []
+        for name in wanted {
+            // The last cookie of a name wins, the way a browser sends it.
+            if let cookie = cookies.last(where: {
+                $0.name == name
+                    && ($0.domain.contains("youtube.com") || $0.domain.contains("google.com"))
+            }) {
+                pairs.append("\(cookie.name)=\(cookie.value)")
+            }
+        }
+        return pairs.joined(separator: "; ")
+    }
+}
+
+/// Read the session of the sign-in window and hand it to the app.
+///
+/// The string the callback gets has to be freed by the caller; it is the
+/// copy the window made.
+@_cdecl("plip_ios_youtube_sign_in")
+public func plipIOSYoutubeSignIn(
+    _ onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void
+) {
+    DispatchQueue.main.async {
+        YoutubeLogin.open(onResult: onResult)
+    }
+}
+
+/// Free the string the sign-in window handed over.
+@_cdecl("plip_ios_youtube_free")
+public func plipIOSYoutubeFree(_ pointer: UnsafeMutablePointer<CChar>?) {
+    free(pointer)
+}
