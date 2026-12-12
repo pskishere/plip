@@ -27,6 +27,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup default stable && rustup target add aarch64-apple-ios
 
+      - name: Cache the offline voice runtime
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/gen/apple/Externals/sherpa-ios-arm64
+          key: sherpa-v1.13.8-onnx-1.28.2-${{ runner.os }}-${{ runner.arch }}
+
       - name: Build the archive
         env:
           PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
@@ -35,7 +41,7 @@ jobs:
           # phone's slice of it is not in the repository.
           scripts/prepare-ios-zipvoice.sh
           pnpm tauri ios build --ci --target aarch64 --no-sign --archive-only \
-            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ inputs.bundle_version }}\"}}}"
+            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ inputs.bundle_version }}\"}}"}"
 
       - name: Sign and upload to TestFlight
         env:
