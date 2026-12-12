@@ -1,0 +1,1143 @@
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { translate } from '../../lib/i18n';
+import {
+  downloadYoutubeVideo,
+  hasYoutubeCookies,
+  onYoutubeDownloadProgress,
+  openYoutubeLogin,
+  importYoutubeBrowserCookies,
+  type YoutubeDownloadProgress,
+} from '../../lib/native/youtube';
+import { isAndroidRuntime } from '../../lib/native/tauriBridge';
+import { localizeNativeError } from '../../lib/native/localizedErrors';
+import { formatDuration, hasLocalMediaCopy } from '../../lib/native/mediaArchive';
+import { groupCues } from '../../lib/text/cueGroups';
+import type { MediaPlaybackController } from '../../hooks/useMediaPlayback';
+import type { BookMetaUpdate } from '../../types/book';
+
+export interface VideoReadingSurfaceProps {
+  controller: MediaPlaybackController;
+  bookTitle: string;
+  onToggleControls: () => void;
+  /** Whether the top toolbar is shown (ebook showHud parity); blank-tap toggles it. */
+  controlsVisible?: boolean;
+  /** Collapse the PiP window (its toggle lives in the reading-page top bar). */
+  collapsed?: boolean;
+  /** @deprecated The window has no title strip any more; collapse is driven by `collapsed`. */
+  onSetCollapsed?: (collapsed: boolean) => void;
+  /** Called when video playback starts, so audiobook narration can be paused. */
+  onPlaybackStart?: () => void;
+  /** Parent-driven toolbar actions (rendered in the reading-page top bar). */
+  onPickSubtitleFile?: () => void;
+  addingSubtitle?: boolean;
+  subtitleError?: string;
+  /** Parse a user-picked subtitle file and persist it as the book's transcript. */
+  onAddSubtitleFile?: (file: File) => Promise<void>;
+  /** Render one cue as a reader block (same pipeline as ebook paragraphs:
+   * annotations, selection, TTS highlight, search highlights). */
+  renderCue?: (chapterIndex: number, blockIndex: number, text: string, isFlashing: boolean, blockIndices?: number[]) => ReactNode;
+  /** Root for reader selection extraction / AI context: attach the transcript
+   * container so the ebook selection pipeline sees cue blocks. */
+  contentRef?: React.RefObject<HTMLDivElement | null>;
+  /** Reader font-size setting — cue text follows the ebook typography controls. */
+  fontSize: number;
+  /** Reader font family + line height for full typography parity with ebooks. */
+  fontClass?: string;
+  lineHeight?: number;
+  /** macOS overlay titlebar: the toolbar must clear the traffic-light zone. */
+  macOverlayTitlebar?: boolean;
+  /** The cue currently narrated by AI 听书 — its inline <mark> is the highlight,
+   * so the row background is suppressed to avoid double-layer highlight. */
+  ttsActiveCue?: { chapterIndex: number; blockIndex: number } | null;
+  /** Audiobook narration state — video pauses when narration starts. */
+  audioNarrationPlaying?: boolean;
+  /** Owning book id — used to route download progress events. */
+  bookId?: string;
+  /** The download finished: persist the local-playback flag on the book. */
+  onDownloaded?: () => void;
+  /** Persist a flag on the book (e.g. that its video needs a local copy). */
+  onUpdateBook?: (bookId: string, update: BookMetaUpdate) => void;
+}
+
+const RATES = [0.75, 1, 1.25, 1.5, 2, 2.5];
+
+/*
+ * Design notes — video reading surface follows the reader's own design language:
+ * - The video is the READING SURFACE, not a media-player widget: it fills the stage
+ *   like a book page and the transcript below behaves like body text.
+ * - Controls are a bottom HUD: they overlay the video, appear on tap/hover, and hide
+ *   during playback so the frame stays clean (same behavior as comic strip controls).
+ * - The transcript is primary content: a borderless list with a single accent highlight,
+ *   clickable to seek, searchable; active line stays centered like narration follow.
+ */
+
+const hudButton =
+  'plip-video-hud-button inline-flex items-center justify-center rounded-md leading-none text-white/80 transition enabled:cursor-pointer enabled:hover:bg-white/15 disabled:opacity-40';
+const hudAccent =
+  'plip-video-hud-button plip-video-hud-play inline-flex items-center justify-center rounded-full bg-white text-black transition cursor-pointer hover:bg-white/85';
+/**
+ * Picture-in-picture arrows: a big frame with a small frame tucked into one
+ * corner. `corner="br"` reads as "shrink into the corner"; `corner="bl"` as
+ * "grow back out of it" — the same glyph, mirrored, so the two states of the
+ * mini bar are visually a pair.
+ */
+function PipGlyph({ corner }: { corner: 'br' | 'bl' }) {
+  const small = corner === 'br' ? { x: 12, y: 12 } : { x: 3, y: 12 };
+  return (
+    <svg viewBox="0 0 24 24" className="plip-video-hud-icon" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="2.5" />
+      <rect x={small.x} y={small.y} width="8.25" height="8.25" rx="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function ProgressBar({
+  currentTime, duration, abLoop, onSeek,
+}: {
+  currentTime: number;
+  duration: number;
+  abLoop: { start: number; end: number } | null;
+  onSeek: (seconds: number) => void;
+}) {
+  const ratio = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const abStart = abLoop && duration > 0 ? (abLoop.start / duration) * 100 : null;
+  const abEnd = abLoop && duration > 0 ? (abLoop.end / duration) * 100 : null;
+  return (
+    <div className="group relative flex h-5 w-full items-center">
+      <div className="pointer-events-none absolute inset-x-0 h-0.5 overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-1">
+        <div className="h-full rounded-full bg-white/85" style={{ width: `${ratio}%` }} />
+        {abStart !== null && abEnd !== null && (
+          <div
+            className="absolute top-0 h-full bg-[var(--plip-accent)]"
+            style={{ left: `${abStart}%`, width: `${Math.max(0.5, abEnd - abStart)}%` }}
+          />
+        )}
+      </div>
+      {/* Small thumb that scales on hover — no giant blob. */}
+      <div
+        className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 rounded-full bg-white shadow transition-transform group-hover:scale-125"
+        style={{ left: `${ratio}%` }}
+      />
+      <input
+        type="range"
+        className="plip-media-range absolute inset-0 z-10 h-full w-full cursor-pointer"
+        min={0}
+        max={Math.max(duration, 0.1)}
+        step={0.1}
+        value={Math.min(currentTime, duration || 0)}
+        aria-label={translate('播放进度')}
+        onChange={(event) => onSeek(Number(event.target.value))}
+      />
+    </div>
+  );
+}
+
+/** The text the placeholder block carries; it marks a book without a transcript. */
+const PLACEHOLDER_TEXT = translate('该视频暂无字幕文本，可直接播放。');
+
+const TranscriptList = memo(function TranscriptList({
+  controller, renderCue, contentRef, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue,
+}: {
+  controller: MediaPlaybackController;
+  renderCue?: VideoReadingSurfaceProps['renderCue'];
+  contentRef?: VideoReadingSurfaceProps['contentRef'];
+  fontSize: number;
+  fontClass?: string;
+  lineHeight?: number;
+  onToggleControls: () => void;
+  ttsActiveCue?: VideoReadingSurfaceProps['ttsActiveCue'];
+}) {
+  const activeRef = useRef<HTMLDivElement | null>(null);
+  // Same follow model as AI 听书: while the video plays, the active cue is kept
+  // in view — but only while the user is "following". Any manual scroll away
+  // suspends following; scrolling back to the active cue resumes it. Never use
+  // scrollIntoView: it scrolls every scrollable ancestor, including the reader
+  // root that hosts the pinned top bar and floating bottom HUD.
+  const followActiveRef = useRef(true);
+  const lastAutoFollowAtRef = useRef(0);
+  const lastTimeRef = useRef(controller.currentTime);
+  const wasPlayingRef = useRef(controller.playing);
+  const [seekTick, setSeekTick] = useState(0);
+
+  // A seek (large jump in playback time) means the user wants to see that
+  // position — resume following even if an earlier manual scroll suspended it.
+  // Pressing play from pause does the same: jump back to the current line.
+  useEffect(() => {
+    const previous = lastTimeRef.current;
+    lastTimeRef.current = controller.currentTime;
+    const justStarted = controller.playing && !wasPlayingRef.current;
+    wasPlayingRef.current = controller.playing;
+    if (justStarted || Math.abs(controller.currentTime - previous) > 3) {
+      followActiveRef.current = true;
+      setSeekTick((tick) => tick + 1);
+    }
+  }, [controller.currentTime, controller.playing]);
+
+  useEffect(() => {
+    const container = contentRef?.current;
+    if (!container) return;
+    const onScroll = () => {
+      if (performance.now() - lastAutoFollowAtRef.current < 850) return;
+      const mark = activeRef.current;
+      if (!mark) return;
+      const vpRect = container.getBoundingClientRect();
+      const mRect = mark.getBoundingClientRect();
+      const visible = mRect.bottom > vpRect.top - 80 && mRect.top < vpRect.bottom + 80;
+      followActiveRef.current = visible;
+    };
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => container.removeEventListener('scroll', onScroll);
+  }, [contentRef]);
+
+  useEffect(() => {
+    if (!followActiveRef.current) return;
+    const target = activeRef.current;
+    const container = contentRef?.current;
+    if (!target || !container) return;
+    const vpRect = container.getBoundingClientRect();
+    const mRect = target.getBoundingClientRect();
+    if (!vpRect.height) return;
+    const topSafe = vpRect.top + 24;
+    const bottomSafe = vpRect.bottom - 56;
+    if (mRect.top >= topSafe && mRect.bottom <= bottomSafe) return;
+    const usableHeight = Math.max(120, bottomSafe - topSafe);
+    const desiredTop = topSafe + usableHeight * 0.28;
+    const nextTop = Math.max(0, container.scrollTop + (mRect.top - desiredTop));
+    if (Math.abs(nextTop - container.scrollTop) <= 4) return;
+    lastAutoFollowAtRef.current = performance.now();
+    container.scrollTo({ top: nextTop, behavior: 'smooth' });
+  }, [controller.chapterIndex, controller.activeCueIndex, seekTick, contentRef]);
+
+  return (
+    <>
+      <div
+        ref={contentRef}
+        onClick={(event) => {
+          // Ebook parity: any tap on the transcript toggles the top toolbar
+          // (cue taps also seek — the seek handler runs before this bubbles).
+          const target = event.target as HTMLElement;
+          if (target.closest('button, a, input, .plip-annotation, sup, iframe')) return;
+          onToggleControls();
+        }}
+        style={{ fontSize: `${fontSize}px`, lineHeight }}
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2 plip-content plip-reading-width ${fontClass ?? ''}`}
+      >
+        {controller.chapters.every((chapter) => chapter.cues.length === 0) && (
+          <p className="px-3 py-10 text-center text-[12px] leading-[1.7] text-[var(--plip-ink-muted)]">
+            {translate('该媒体暂无字幕文本，可直接播放。')}
+          </p>
+        )}
+        {controller.chapters.map((chapter) => (
+          <section key={chapter.index}>
+            {groupCues(chapter.cues).map((group) => {
+              const firstCue = group.cues[0]!;
+              const blockIndices = group.cues.map((cue) => cue.blockIndex);
+              const activeCue = controller.chapters[controller.chapterIndex]?.cues[controller.activeCueIndex ?? -1];
+              const active = chapter.index === controller.chapterIndex && activeCue != null
+                && blockIndices.includes(activeCue.blockIndex);
+              // isFlashing stays false: the row background already marks the active cue.
+              // A book without a transcript holds one placeholder block. It is
+              // a note about the video, not a line to read, so it gets a
+              // hint of its own instead of a cue row.
+              // Books imported before the marker existed still hold the
+              // placeholder as a plain cue that spans the whole video.
+              const isPlaceholder = group.cues.every((cue) => (
+                cue.isPlaceholder
+                || (cue.cueStart === 0 && cue.cueEnd >= 0 && cue.text.trim() === PLACEHOLDER_TEXT)
+              ));
+              if (isPlaceholder) {
+                return (
+                  <div
+                    key={`${chapter.index}:${firstCue.blockIndex}`}
+                    className="flex items-start gap-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-2.5"
+                  >
+                    <span className="mt-[0.15em] shrink-0 select-none text-[10px] font-medium tabular-nums leading-5 text-[var(--plip-ink-muted)]">
+                      {formatDuration(firstCue.cueStart)}
+                    </span>
+                    <p className="min-w-0 flex-1 text-[12px] leading-[1.6] text-[var(--plip-ink-soft)]">
+                      {group.text}
+                    </p>
+                  </div>
+                );
+              }
+              const rendered = renderCue?.(chapter.index, firstCue.blockIndex, group.text, false, blockIndices);
+              if (rendered) {
+                return (
+                  <div
+                    key={`${chapter.index}:${firstCue.blockIndex}`}
+                    ref={active ? (activeRef as React.RefObject<HTMLDivElement | null>) : undefined}
+                    data-media-cue=""
+                    onClick={() => controller.seekToCue(chapter.index, firstCue.blockIndex)}
+                    className={`group flex w-full cursor-pointer items-start gap-3 rounded-xl px-3 py-0.5 transition ${
+                      active && !(ttsActiveCue?.chapterIndex === chapter.index && blockIndices.includes(ttsActiveCue.blockIndex))
+                        ? 'plip-tts-active'
+                        : 'hover:bg-[var(--plip-surface-hover)]'
+                    }`}
+                  >
+                    <span className={`shrink-0 select-none pt-[0.15em] text-[0.62em] font-medium tabular-nums leading-[1.7] ${
+                      active ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]'
+                    }`}>
+                      {formatDuration(firstCue.cueStart)}
+                    </span>
+                    {/* Original + translation stay one tight group; a little more
+                        breathing room between cues so the two-line entries read
+                        as pairs instead of one continuous wall of text. */}
+                    <div className="min-w-0 flex-1 [&>p]:!mb-0 [&>*:last-child]:mb-0">{rendered}</div>
+                  </div>
+                );
+              }
+              return (
+                <button
+                  key={`${chapter.index}:${firstCue.blockIndex}`}
+                  ref={active ? (activeRef as React.RefObject<HTMLButtonElement | null>) : undefined}
+                  type="button"
+                  onClick={() => controller.seekToCue(chapter.index, firstCue.blockIndex)}
+                  className={`flex w-full items-baseline gap-2.5 rounded-lg px-2 py-1.5 text-left transition ${
+                    active ? 'plip-tts-active' : 'hover:bg-[var(--plip-surface-hover)]'
+                  }`}
+                >
+                  <span className={`shrink-0 select-none text-[10px] tabular-nums leading-5 ${
+                    active ? 'font-semibold text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]'
+                  }`}>
+                    {formatDuration(firstCue.cueStart)}
+                  </span>
+                  <span className={`min-w-0 flex-1 whitespace-pre-wrap text-[12.5px] leading-[1.65] ${
+                    active ? 'font-medium text-[var(--plip-accent)]' : 'text-[var(--plip-ink)]'
+                  }`}>
+                    {group.text}
+                  </span>
+                </button>
+              );
+            })}
+          </section>
+        ))}
+      </div>
+    </>
+  );
+});
+
+/** Persisted floating-video bounds (same pattern as the AI window geometry). */
+const FLOAT_BOUNDS_KEY = 'plip.media.floatBounds.v1';
+
+interface FloatBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** The floating video is never smaller than this, nor larger than the viewport. */
+const FLOAT_MIN_WIDTH = 200;
+const FLOAT_MIN_HEIGHT = 120;
+const FLOAT_MAX_WIDTH = 1280;
+const FLOAT_MAX_HEIGHT = 800;
+
+function defaultFloatBounds(): FloatBounds {
+  if (typeof window === 'undefined') return { left: 16, top: 16, width: 360, height: 203 };
+  const width = 360;
+  return {
+    left: Math.max(8, window.innerWidth - width - 24),
+    top: Math.max(8, window.innerHeight - Math.round(width * 9 / 16) - 24),
+    width,
+    height: Math.round(width * 9 / 16),
+  };
+}
+
+function readFloatBounds(): FloatBounds {
+  if (typeof window === 'undefined' || !window.localStorage) return defaultFloatBounds();
+  try {
+    const raw = window.localStorage.getItem(FLOAT_BOUNDS_KEY);
+    if (!raw) return defaultFloatBounds();
+    const data = JSON.parse(raw) as Partial<FloatBounds>;
+    const left = Number(data.left);
+    const top = Number(data.top);
+    const width = Number(data.width);
+    // Books saved before the height became independent fall back to 16:9.
+    const height = Number.isFinite(Number(data.height))
+      ? Number(data.height)
+      : Math.round(width * 9 / 16);
+    if (![left, top, width, height].every(Number.isFinite)) return defaultFloatBounds();
+    if (width < FLOAT_MIN_WIDTH || width > FLOAT_MAX_WIDTH) return defaultFloatBounds();
+    if (height < FLOAT_MIN_HEIGHT || height > FLOAT_MAX_HEIGHT) return defaultFloatBounds();
+    // Drop saved bounds that fell outside a resized viewport.
+    if (left > window.innerWidth - 60 || top > window.innerHeight - 60) return defaultFloatBounds();
+    return { left, top, width, height };
+  } catch {
+    return defaultFloatBounds();
+  }
+}
+
+function writeFloatBounds(bounds: FloatBounds): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(FLOAT_BOUNDS_KEY, JSON.stringify(bounds));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/** Bottom HUD overlaying the video: appears on hover/tap, hides while playing. */
+const Hud = memo(function Hud({
+  controller, visible, onMinimize, miniMode, onZoomIn, onZoomOut, canZoomIn, canZoomOut,
+}: {
+  controller: MediaPlaybackController;
+  visible: boolean;
+  onMinimize?: () => void;
+  /** True while the mini play bar is showing, so the button can offer "restore". */
+  miniMode?: boolean;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  canZoomIn?: boolean;
+  canZoomOut?: boolean;
+}) {
+  const [rateMenuOpen, setRateMenuOpen] = useState(false);
+  return (
+    <div
+      className={`plip-video-hud absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2.5 pb-1.5 pt-7 transition-opacity duration-200 ${
+        visible ? 'opacity-100' : 'pointer-events-none opacity-0'
+      }`}
+    >
+      {/* Progress gets its own full-width row; controls below. */}
+      <ProgressBar
+        currentTime={controller.currentTime}
+        duration={controller.duration}
+        abLoop={controller.abLoop}
+        onSeek={controller.seek}
+      />
+      {/* Play sits on the left with the elapsed time; the speed pill and the
+          PiP button sit on the right with the total. All three buttons share
+          one size so the row reads as one control group. */}
+      <div className="mt-1 flex items-center gap-2">
+        <button type="button" className={hudAccent} onClick={controller.toggle} aria-label={controller.playing ? translate('暂停') : translate('播放')}>
+          {controller.playing ? (
+            <svg viewBox="0 0 24 24" className="plip-video-hud-icon fill-current" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+          ) : (
+            <svg viewBox="0 0 24 24" className="plip-video-hud-icon ml-px fill-current" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+          )}
+        </button>
+        <span className="plip-video-hud-time shrink-0 tabular-nums text-white/60">
+          {formatDuration(controller.currentTime)}
+        </span>
+        <div className="flex flex-1 items-center justify-end gap-1.5">
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setRateMenuOpen((open) => !open)}
+              aria-expanded={rateMenuOpen}
+              aria-label={`${translate('播放速度')} ${controller.rate}×`}
+              className={`${hudButton} font-semibold tabular-nums`}
+            >
+              {controller.rate}×
+            </button>
+            {rateMenuOpen && (
+              <div className="plip-video-hud-menu absolute bottom-7 right-0 z-30 w-16 overflow-hidden rounded-lg bg-black/85 py-1 backdrop-blur">
+                {RATES.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => { controller.setRate(value); setRateMenuOpen(false); }}
+                    className={`block w-full px-2.5 py-1 text-right tabular-nums transition ${
+                      value === controller.rate ? 'bg-white/15 font-semibold text-[var(--plip-accent)]' : 'text-white/80 hover:bg-white/10'
+                    }`}
+                  >
+                    {value}×
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {onZoomOut && (
+            <button
+              type="button"
+              onClick={onZoomOut}
+              disabled={!canZoomOut}
+              aria-label={translate('缩小视频')}
+              title={translate('缩小视频')}
+              className={`${hudButton} disabled:opacity-35`}
+            >
+              <svg viewBox="0 0 24 24" className="plip-video-hud-icon fill-current" aria-hidden="true"><path d="M5 11h14v2H5z" /></svg>
+            </button>
+          )}
+          {onZoomIn && (
+            <button
+              type="button"
+              onClick={onZoomIn}
+              disabled={!canZoomIn}
+              aria-label={translate('放大视频')}
+              title={translate('放大视频')}
+              className={`${hudButton} disabled:opacity-35`}
+            >
+              <svg viewBox="0 0 24 24" className="plip-video-hud-icon fill-current" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" /></svg>
+            </button>
+          )}
+          {onMinimize && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              aria-label={miniMode ? translate('显示视频') : translate('收起视频')}
+              title={miniMode ? translate('显示视频') : translate('收起视频')}
+              className={hudButton}
+            >
+              <PipGlyph corner={miniMode ? 'bl' : 'br'} />
+            </button>
+          )}
+          <span className="plip-video-hud-time shrink-0 tabular-nums text-white/60">
+            {formatDuration(controller.duration)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export const VideoReadingSurface = memo(function VideoReadingSurface({
+  controller, bookTitle, renderCue, contentRef, fontSize, fontClass, lineHeight, macOverlayTitlebar, onToggleControls, controlsVisible, ttsActiveCue,
+  collapsed, onPlaybackStart, audioNarrationPlaying, bookId, onDownloaded, onUpdateBook, onPickSubtitleFile, addingSubtitle, subtitleError,
+}: VideoReadingSurfaceProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const hideTimer = useRef(0);
+  // HUD shows while paused, on pointer hover, and for a few seconds after any tap.
+  const [hudVisible, setHudVisible] = useState(true);
+  const [, forceRender] = useState(0);
+  const miniModeRef = useRef(false);
+  // Floating video window: absolute viewport position + size, persisted like
+  // the AI window. Declared up here because the HUD (inside the player
+  // surface) offers the zoom buttons.
+  const [floatBounds, setFloatBounds] = useState(() => readFloatBounds());
+  // Download flow for embed-blocked videos: login (cookies) -> progress -> local playback.
+  const [downloadPhase, setDownloadPhase] = useState<'idle' | 'login' | 'running' | 'done' | 'error' | 'unsupported'>('idle');
+  const [downloadPercent, setDownloadPercent] = useState(0);
+  const [downloadMessage, setDownloadMessage] = useState('');
+  const [cookiesReady, setCookiesReady] = useState(false);
+  // The page turned out to restrict playback even though the book did not
+  // know it yet; a local copy is fetched straight away.
+  const [restrictedVideo, setRestrictedVideo] = useState(false);
+  const [loginWindowOpen, setLoginWindowOpen] = useState(false);
+
+  useEffect(() => {
+    if (controller.youtubeVideoId && hostRef.current) {
+      controller.register(hostRef.current as unknown as HTMLMediaElement);
+    }
+  }, [controller, controller.youtubeVideoId]);
+
+  const wasVideoPlayingRef = useRef(controller.playing);
+  useEffect(() => {
+    if (controller.playing && !wasVideoPlayingRef.current) onPlaybackStart?.();
+    wasVideoPlayingRef.current = controller.playing;
+  }, [controller.playing, onPlaybackStart]);
+  useEffect(() => {
+    if (audioNarrationPlaying && controller.playing) controller.pause();
+  }, [audioNarrationPlaying, controller]);
+
+  // Without cookies yt-dlp cannot read member-only videos; point the user at
+  // the sign-in flow instead of showing a raw error.
+  const needsLogin = (message: string) =>
+    !cookiesReady && /cookie|登录|login|sign in|members-only|private/i.test(message);
+
+  // The parent passes a fresh closure on every render; keep the latest one in
+  // a ref so the download listener does not resubscribe (and miss the "done"
+  // event) on each re-render.
+  const onDownloadedRef = useRef(onDownloaded);
+  onDownloadedRef.current = onDownloaded;
+  const onUpdateBookRef = useRef(onUpdateBook);
+  onUpdateBookRef.current = onUpdateBook;
+
+  useEffect(() => {
+    void hasYoutubeCookies().then(setCookiesReady);
+    const unsubscribe = onYoutubeDownloadProgress((progress: YoutubeDownloadProgress) => {
+      if (bookId && progress.bookId !== bookId) return;
+      setDownloadPercent(progress.percent);
+      setDownloadMessage(localizeNativeError(progress.message));
+      if (progress.phase === 'done') {
+        setDownloadPhase('done');
+        // The local file is ready — flag the book so the player switches
+        // source without a reload.
+        onDownloadedRef.current?.();
+      } else if (progress.phase === 'error') {
+        setDownloadPhase(needsLogin(progress.message) ? 'login' : 'error');
+      }
+    });
+    return unsubscribe;
+  }, [bookId, cookiesReady]);
+
+  const runDownload = async () => {
+    const videoId = controller.youtubeVideoId;
+    if (!videoId || !bookId) return;
+    setDownloadPhase('running');
+    setDownloadPercent(0);
+    setDownloadMessage('');
+    try {
+      await downloadYoutubeVideo(videoId, bookId);
+      // A rejected command (yt-dlp failure) also arrives as an error event;
+      // this catch covers the cases where no event was emitted at all.
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setDownloadPhase(needsLogin(message) ? 'login' : 'error');
+      setDownloadMessage(localizeNativeError(message));
+    }
+  };
+
+  const startDownload = async () => {
+    // Try the download straight away: most blocked videos are public and need
+    // no sign-in. Only a failure should push the user towards logging in.
+    await runDownload();
+  };
+
+  // A video the owner blocked from embedding can still be watched: fetch a
+  // local copy instead. This runs on its own so the user does not have to
+  // press anything.
+  const autoDownloadTriedRef = useRef(false);
+  useEffect(() => {
+    // Either the embed refused outright, or the video is members-only and
+    // the player would only show a paywall.
+    const restricted = controller.embedBlocked || controller.restricted || restrictedVideo;
+    if (!restricted) {
+      autoDownloadTriedRef.current = false;
+      return;
+    }
+    if (autoDownloadTriedRef.current) return;
+    if (!controller.youtubeVideoId || !bookId) return;
+    autoDownloadTriedRef.current = true;
+    // The mobile build ships no downloader, so there is no local copy to
+    // fetch; the panel says so instead of failing silently.
+    if (isAndroidRuntime()) {
+      setDownloadPhase('unsupported');
+      return;
+    }
+    void runDownload();
+  }, [controller.embedBlocked, controller.restricted, restrictedVideo, controller.youtubeVideoId, bookId]);
+
+  // A download that finished while the app was closing leaves the file on
+  // disk without the "downloaded" flag, which would keep the reader on the
+  // YouTube embed (and its paywall). Repair the flag on open.
+  useEffect(() => {
+    if (!bookId || !controller.youtubeVideoId) return;
+    let cancelled = false;
+    void (async () => {
+      const hasCopy = await hasLocalMediaCopy(bookId);
+      if (cancelled || !hasCopy) return;
+      onUpdateBookRef.current?.(bookId, { downloadedVideo: true });
+    })();
+    return () => { cancelled = true; };
+  }, [bookId, controller.youtubeVideoId]);
+
+  // Older books carry no restriction flag, so the page is checked once when
+  // a video is opened. Members-only videos show a paywall instead of an
+  // error, which would otherwise leave the reader stuck.
+  const restrictionCheckedRef = useRef(false);
+  useEffect(() => {
+    if (restrictionCheckedRef.current) return;
+    if (!controller.youtubeVideoId) return;
+    if (controller.restricted) {
+      restrictionCheckedRef.current = true;
+      return;
+    }
+    restrictionCheckedRef.current = true;
+    void (async () => {
+      try {
+        const { isYoutubePlaybackRestricted } = await import('../../lib/native/youtube');
+        const restricted = await isYoutubePlaybackRestricted(
+          `https://www.youtube.com/watch?v=${controller.youtubeVideoId}`,
+        );
+        if (restricted && bookId) {
+          setRestrictedVideo(true);
+          onUpdateBook?.(bookId, { youtubeRestricted: true });
+        }
+      } catch {
+        // The check is a convenience; a failure just means no local copy.
+      }
+    })();
+  }, [controller.youtubeVideoId, controller.restricted, bookId, onUpdateBook]);
+
+  // When the download is refused for want of a sign-in, lift the session
+  // from the browser on its own and try again.
+  const autoLoginTriedRef = useRef(false);
+  useEffect(() => {
+    if (downloadPhase !== 'login') {
+      if (downloadPhase !== 'error') autoLoginTriedRef.current = false;
+      return;
+    }
+    if (autoLoginTriedRef.current) return;
+    autoLoginTriedRef.current = true;
+    void (async () => {
+      try {
+        const result = await importYoutubeBrowserCookies();
+        if (!result.signedIn) {
+          setLoginWindowOpen(true);
+          return;
+        }
+        setCookiesReady(true);
+        await runDownload();
+      } catch {
+        // No browser session to lift: ask the user to sign in.
+        setLoginWindowOpen(true);
+      }
+    })();
+  }, [downloadPhase]);
+
+  const openLoginWindow = async () => {
+    try {
+      await openYoutubeLogin();
+      setLoginWindowOpen(true);
+    } catch (error) {
+      setDownloadPhase('error');
+      setDownloadMessage(localizeNativeError(error instanceof Error ? error.message : String(error)));
+    }
+  };
+
+  const saveCookiesAndDownload = async () => {
+    try {
+      // The sign-in happens in the system browser (the only place where
+      // Google's passkey prompt works); the app lifts the session from it.
+      await importYoutubeBrowserCookies();
+      setCookiesReady(true);
+      setLoginWindowOpen(false);
+    } catch (error) {
+      setDownloadPhase('error');
+      setDownloadMessage(localizeNativeError(error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    await runDownload();
+  };
+
+  // Auto-hide while playing; always show when paused.
+  useEffect(() => {
+    if (!controller.playing) {
+      setHudVisible(true);
+      return;
+    }
+    hideTimer.current = window.setTimeout(() => setHudVisible(false), 2600);
+    return () => window.clearTimeout(hideTimer.current);
+  }, [controller.playing, controller.currentTime]);
+
+  const revealHud = () => {
+    setHudVisible(true);
+    window.clearTimeout(hideTimer.current);
+    if (controller.playing) {
+      hideTimer.current = window.setTimeout(() => setHudVisible(false), 2600);
+    }
+  };
+
+
+  const hasCues = controller.chapters.some((chapter) => chapter.cues.length > 0);
+
+  // The surface is a named container so the HUD can shrink with the floating
+  // window instead of overflowing it.
+  const playerSurface = (
+    <div className="plip-video-hud-container absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
+      {controller.sourceUrl && (
+        <video
+          ref={(element) => controller.register(element)}
+          src={controller.sourceUrl}
+          className="h-full w-full object-contain"
+          playsInline
+          preload="metadata"
+          onClick={(event) => { event.stopPropagation(); revealHud(); }}
+        />
+      )}
+      {controller.youtubeVideoId && (
+        <div
+          id="plip-yt-host"
+          ref={hostRef}
+          className="h-full w-full"
+          onMouseMove={revealHud}
+          onClick={(event) => event.stopPropagation()}
+        />
+      )}
+      {controller.unavailable && (
+        <div className="absolute inset-0 z-30 m-auto flex h-fit w-fit max-w-[86%] flex-col items-center gap-2.5 rounded-2xl bg-[var(--plip-surface)] p-4 text-xs shadow-[var(--plip-shadow)]" role="status">
+          {(controller.embedBlocked || restrictedVideo) ? (
+            <>
+              <span className="max-w-[260px] text-center leading-5 text-[var(--plip-ink)]">
+                {downloadPhase === 'unsupported'
+                  ? translate('该视频不允许在本应用内直接播放。')
+                  : restrictedVideo
+                    ? translate('该视频是频道会员专属内容，正在自动下载以便本地播放。')
+                    : translate('该视频不允许内嵌播放，正在自动下载以便本地播放。')}
+              </span>
+              {downloadPhase === 'idle' && (
+                <>
+                  <span className="max-w-[260px] text-center leading-4 text-[var(--plip-ink-soft)]">{translate('下载后可在本应用内直接播放，无需再受内嵌限制。')}</span>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent)] px-3 font-medium text-white cursor-pointer hover:opacity-90"
+                    onClick={() => void startDownload()}
+                  >
+                    {translate('下载到本地播放')}
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-6 items-center rounded-md px-2 text-[var(--plip-ink-soft)] cursor-pointer hover:text-[var(--plip-ink)]"
+                    onClick={() => { setDownloadPhase('login'); setDownloadMessage(''); }}
+                  >
+                    {translate('登录 YouTube')}
+                  </button>
+                </>
+              )}
+              {downloadPhase === 'unsupported' && (
+                <span className="max-w-[260px] text-center leading-4 text-[var(--plip-ink-soft)]">
+                  {translate('当前平台不支持下载 YouTube 视频，请改用字幕导入。')}
+                </span>
+              )}
+              {downloadPhase === 'login' && (
+                <>
+                  <span className="max-w-[260px] text-center leading-4 text-[var(--plip-ink-soft)]">{translate('下载会员或受限视频需要先登录 YouTube。')}</span>
+                  {!loginWindowOpen ? (
+                    <button
+                      type="button"
+                      className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+                      onClick={() => void openLoginWindow()}
+                    >
+                      {translate('在浏览器中登录 YouTube')}
+                    </button>
+                  ) : (
+                    <span className="max-w-[260px] text-center leading-4 text-[var(--plip-ink-soft)]">
+                      {translate('在浏览器中完成登录（含通行密钥），然后回到这里读取登录状态。')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent)] px-3 font-medium text-white cursor-pointer hover:opacity-90"
+                    onClick={() => void saveCookiesAndDownload()}
+                  >
+                    {translate('我已登录，保存并下载')}
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-6 items-center rounded-md px-2 text-[var(--plip-ink-soft)] cursor-pointer hover:text-[var(--plip-ink)]"
+                    onClick={() => { setLoginWindowOpen(false); setDownloadPhase('idle'); }}
+                  >
+                    {translate('取消')}
+                  </button>
+                </>
+              )}
+              {downloadPhase === 'running' && (
+                <>
+                  <span className="text-[var(--plip-ink)]">{translate('下载中…')} {Math.round(downloadPercent)}%</span>
+                  <div className="h-1.5 w-[200px] overflow-hidden rounded-full bg-[var(--plip-border)]">
+                    <div className="h-full rounded-full bg-[var(--plip-accent)] transition-[width] duration-200" style={{ width: `${Math.min(100, Math.max(0, downloadPercent))}%` }} />
+                  </div>
+                  {downloadMessage && (
+                    <span className="max-w-[260px] text-center leading-4 text-[var(--plip-ink-soft)]">{downloadMessage}</span>
+                  )}
+                </>
+              )}
+              {downloadPhase === 'done' && (
+                <span className="text-[var(--plip-ink)]">{translate('下载完成，正在切换到本地播放…')}</span>
+              )}
+              {downloadPhase === 'error' && (
+                <>
+                  <span className="max-w-[260px] break-words text-center leading-4 text-[var(--plip-ink)]">{translate('下载失败')}{downloadMessage ? `：${downloadMessage}` : ''}</span>
+                  <button
+                    type="button"
+                    className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent)] px-3 font-medium text-white cursor-pointer hover:opacity-90"
+                    onClick={() => void startDownload()}
+                  >
+                    {translate('重新下载')}
+                  </button>
+                </>
+              )}
+              <a
+                href={`https://www.youtube.com/watch?v=${controller.youtubeVideoId}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+              >
+                {translate('在 YouTube 中打开')}
+              </a>
+            </>
+          ) : (
+            <>
+              <span className="text-[var(--plip-ink)]">{translate('无法加载媒体文件。')}</span>
+              <button type="button" className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85" onClick={controller.retry}>
+                {translate('重试')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {!controller.sourceUrl && !controller.youtubeVideoId && !controller.unavailable && (
+        <div className="text-xs text-white/70">{translate('正在打开媒体…')}</div>
+      )}
+      <Hud
+        controller={controller}
+        visible={hudVisible || !controller.playing}
+        miniMode={miniModeRef.current}
+        onMinimize={() => { miniModeRef.current = !miniModeRef.current; forceRender((n) => n + 1); }}
+        onZoomIn={() => zoomBy(1.25)}
+        onZoomOut={() => zoomBy(0.8)}
+        canZoomIn={floatBounds.width < FLOAT_MAX_WIDTH && floatBounds.height < FLOAT_MAX_HEIGHT}
+        canZoomOut={floatBounds.width > FLOAT_MIN_WIDTH && floatBounds.height > FLOAT_MIN_HEIGHT}
+      />
+    </div>
+  );
+
+  // Keep the PiP inside the viewport on resize / narrow screens. Saved bounds
+  // come from a wider window, so without this the video gets clipped off-edge.
+  useEffect(() => {
+    const reflow = () => {
+      setFloatBounds((b) => {
+        const narrow = window.innerWidth < 640;
+        // On narrow windows keep the video compact so it doesn't bury the
+        // subtitle text beneath it.
+        const maxWidth = narrow
+          ? Math.max(180, Math.min(300, Math.round(window.innerWidth * 0.5)))
+          : FLOAT_MAX_WIDTH;
+        const maxHeight = narrow
+          ? Math.max(110, Math.min(220, Math.round(window.innerHeight * 0.32)))
+          : FLOAT_MAX_HEIGHT;
+        const width = Math.round(Math.min(b.width, maxWidth));
+        const height = Math.round(Math.min(b.height, maxHeight));
+        const left = Math.round(Math.max(8, Math.min(window.innerWidth - width - 8, b.left)));
+        const top = Math.round(Math.max(8, Math.min(window.innerHeight - height - 8, b.top)));
+        const next = { left, top, width, height };
+        return next.left === b.left && next.top === b.top
+          && next.width === b.width && next.height === b.height ? b : next;
+      });
+    };
+    reflow();
+    window.addEventListener('resize', reflow);
+    return () => window.removeEventListener('resize', reflow);
+  }, []);
+  const dragRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean; fromGrip: boolean } | null>(null);
+  const lastVideoTapRef = useRef(0);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+  const resizeRef = useRef<{ corner: ResizeCorner; startX: number; startY: number; left: number; top: number; width: number; height: number } | null>(null);
+  // The window is shown unless the parent collapses it (toggle in the page top bar).
+  const floatCollapsed = collapsed ?? false;
+  const floatRef = useRef<HTMLDivElement | null>(null);
+
+  // Same drag model as the AI window: pointer capture, viewport clamp, persist on release.
+  const onDragStart = (event: React.PointerEvent, fromGrip: boolean) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const rect = floatRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragRef.current = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false, fromGrip };
+    const { width, height } = rect;
+    const onMove = (move: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const dx = move.clientX - drag.x;
+      const dy = move.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
+      setFloatBounds({
+        left: Math.round(Math.max(8, Math.min(window.innerWidth - width - 8, drag.left + dx))),
+        top: Math.round(Math.max(8, Math.min(window.innerHeight - height - 8, drag.top + dy))),
+        width: Math.round(width),
+        height: Math.round(height),
+      });
+    };
+    const onUp = () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setFloatBounds((bounds) => { writeFloatBounds(bounds); return bounds; });
+      // A press on the video surface that never moved toggles playback directly
+      // (the natural tap-to-play expectation). The HUD auto-shows via state.
+      if (drag && !drag.moved && !drag.fromGrip) {
+        revealHud();
+        lastVideoTapRef.current = 0;
+        controllerRef.current?.toggle();
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    event.preventDefault();
+  };
+  const onResizeStart = (corner: ResizeCorner, event: React.PointerEvent) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.stopPropagation();
+    const rect = floatRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    resizeRef.current = {
+      corner, startX: event.clientX, startY: event.clientY,
+      left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+    };
+    (event.target as HTMLElement).setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  const onResizeMove = (event: React.PointerEvent) => {
+    const r = resizeRef.current;
+    if (!r) return;
+    // Every corner resizes both axes: the horizontal drag sets the width and
+    // the vertical drag sets the height, so the window is not locked to 16:9.
+    const dx = event.clientX - r.startX;
+    const dy = event.clientY - r.startY;
+    const growRight = r.corner === 'ne' || r.corner === 'se';
+    const growBottom = r.corner === 'sw' || r.corner === 'se';
+    const width = Math.min(
+      FLOAT_MAX_WIDTH,
+      Math.max(FLOAT_MIN_WIDTH, growRight ? r.width + dx : r.width - dx),
+    );
+    const height = Math.min(
+      FLOAT_MAX_HEIGHT,
+      Math.max(FLOAT_MIN_HEIGHT, growBottom ? r.height + dy : r.height - dy),
+    );
+    // The corner opposite the grip stays anchored.
+    const anchorRight = r.left + r.width;
+    const anchorBottom = r.top + r.height;
+    let left = r.left;
+    let top = r.top;
+    if (!growRight) left = anchorRight - width;
+    if (!growBottom) top = anchorBottom - height;
+    // Keep inside the viewport.
+    left = Math.round(Math.max(8, Math.min(window.innerWidth - width - 8, left)));
+    top = Math.round(Math.max(8, Math.min(window.innerHeight - height - 8, top)));
+    setFloatBounds({ left, top, width: Math.round(width), height: Math.round(height) });
+  };
+  const onResizeEnd = () => {
+    resizeRef.current = null;
+    setFloatBounds((bounds) => { writeFloatBounds(bounds); return bounds; });
+  };
+
+  const renderResizeGrip = (corner: ResizeCorner) => {
+    const isWest = corner === 'nw' || corner === 'sw';
+    const isNorth = corner === 'nw' || corner === 'ne';
+    const cursor = isNorth === isWest ? 'cursor-nwse-resize' : 'cursor-nesw-resize';
+    const pos = `${isNorth ? 'top-0' : 'bottom-0'} ${isWest ? 'left-0' : 'right-0'}`;
+    // The grip sits above the HUD (z-20) so the bottom corners stay reachable:
+    // otherwise the control bar swallowed their hit area and only the top
+    // corners could be dragged. The bottom grips stay a thin strip along the
+    // very edge so they never cover the HUD buttons.
+    const size = isNorth ? 'h-4 w-4' : 'h-2.5 w-4';
+    return (
+      <div
+        key={corner}
+        data-float-resize={corner}
+        onPointerDown={(event) => onResizeStart(corner, event)}
+        onPointerMove={onResizeMove}
+        onPointerUp={onResizeEnd}
+        onPointerCancel={onResizeEnd}
+        aria-label={translate('调整视频大小')}
+        className={`absolute ${pos} z-30 ${size} ${cursor} touch-none`}
+      />
+    );
+  };
+
+  // Zoom in / out around the window's centre, keeping it inside the viewport.
+  const zoomBy = (factor: number) => {
+    setFloatBounds((b) => {
+      const width = Math.round(Math.min(FLOAT_MAX_WIDTH, Math.max(FLOAT_MIN_WIDTH, b.width * factor)));
+      const height = Math.round(Math.min(FLOAT_MAX_HEIGHT, Math.max(FLOAT_MIN_HEIGHT, b.height * factor)));
+      const centreX = b.left + b.width / 2;
+      const centreY = b.top + b.height / 2;
+      let left = Math.round(centreX - width / 2);
+      let top = Math.round(centreY - height / 2);
+      left = Math.max(8, Math.min(window.innerWidth - width - 8, left));
+      top = Math.max(8, Math.min(window.innerHeight - height - 8, top));
+      const next = { left, top, width, height };
+      writeFloatBounds(next);
+      return next;
+    });
+  };
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col bg-[var(--plip-surface)] plip-safe-bottom" data-media-mode={hasCues ? 'subtitled' : 'plain'}>
+      {/*
+        Floating design: the transcript IS the reading surface and fills the stage;
+        the video lives in a draggable PiP-style window pinned to a corner. Collapsible
+        so it fully disappears when you just want to read.
+      */}
+      <div className={`flex min-h-0 flex-1 flex-col transition-[padding] duration-200 ${
+        macOverlayTitlebar
+          ? (controlsVisible !== false ? 'pointer-fine:pt-9' : 'pointer-fine:pt-2')
+          : 'plip-safe-top'
+      }`}>
+        {/* Toolbar actions (collapse / subtitle / fullscreen) live in the reading-page
+            top bar — this surface renders only the transcript + floating video. */}
+        {/* Must be a flex column: the transcript list relies on flex-1 + min-h-0
+            to bound its height. Inside a plain block this div grew to the full
+            content height, so the reader root scrolled instead of the list —
+            dragging the pinned top bar and floating bottom HUD off screen. */}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {hasCues && !floatCollapsed ? (
+            <TranscriptList controller={controller} renderCue={renderCue} contentRef={contentRef} fontSize={fontSize} onToggleControls={onToggleControls} fontClass={fontClass} lineHeight={lineHeight} ttsActiveCue={ttsActiveCue} />
+          ) : hasCues ? (
+            <TranscriptList controller={controller} renderCue={renderCue} contentRef={contentRef} fontSize={fontSize} onToggleControls={onToggleControls} fontClass={fontClass} lineHeight={lineHeight} ttsActiveCue={ttsActiveCue} />
+          ) : (
+            <div className="m-auto max-w-[260px] px-5 pt-10 text-center text-[11px] leading-5 text-[var(--plip-ink-muted)]">
+              {translate('该媒体暂无字幕文本，可直接播放。')}
+              {onPickSubtitleFile && (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    disabled={addingSubtitle}
+                    onClick={onPickSubtitleFile}
+                    className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-3 text-[11px] font-medium text-[var(--plip-accent)] disabled:opacity-40 cursor-pointer hover:opacity-85"
+                  >
+                    {addingSubtitle ? translate('正在解析字幕…') : translate('添加字幕文件')}
+                  </button>
+                  {subtitleError && (
+                    <p role="alert" className="mt-2 text-[10px] text-red-600 dark:text-red-400">{subtitleError}</p>
+                  )}
+                </div>
+              )}
+              <p className="mt-2 text-[10px]">{translate('支持 srt / vtt / ass，导入后可搜索、划句翻译与加入生词本。')}</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Floating PiP window, draggable within the reader stage. */}
+      {!floatCollapsed && miniModeRef.current && (
+        <div
+          className="fixed bottom-3 left-1/2 z-40 flex w-[min(560px,calc(100vw-32px))] -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-3 py-2 text-white/80 shadow-lg backdrop-blur"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button type="button" onClick={controller.toggle} aria-label={controller.playing ? translate('暂停') : translate('播放')} className="shrink-0 rounded-full p-1 hover:bg-white/15">
+            {controller.playing ? (
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+            ) : (
+              <svg viewBox="0 0 24 24" className="ml-px h-3.5 w-3.5 fill-current" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+            )}
+          </button>
+          <span className="min-w-0 flex-1 truncate text-[10px]">{bookTitle}</span>
+          <span className="shrink-0 text-[9px] tabular-nums text-white/60">
+            {formatDuration(controller.currentTime)} / {formatDuration(controller.duration)}
+          </span>
+          <button type="button" onClick={() => { miniModeRef.current = false; forceRender((n) => n + 1); }} aria-label={translate('显示视频')} title={translate('显示视频')} className="shrink-0 rounded-full p-1 text-white/80 hover:bg-white/15 hover:text-white">
+            <PipGlyph corner="bl" />
+          </button>
+        </div>
+      )}
+      {/* The floating window stays mounted in mini mode: the mini bar's play
+          button drives the same <video> element, which has to keep playing
+          while the window itself is invisible. */}
+      {!floatCollapsed && (
+        <div
+          ref={floatRef}
+          className={`fixed z-40 overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
+            miniModeRef.current ? 'pointer-events-none opacity-0' : ''
+          }`}
+          style={{ left: floatBounds.left, top: floatBounds.top, width: floatBounds.width, height: floatBounds.height }}
+        >
+          {/* No title strip: the video surface itself is the drag handle
+              (the overlay below) and the HUD carries the minimize control. */}
+          {/* Whole-window dragging: pressing anywhere on the video starts a drag;
+              a press that never moves past 6px is a play/pause tap. */}
+          <div
+            data-float-drag
+            onPointerDown={(event) => {
+              // Let native controls (progress slider, rate menu, YouTube chrome) handle their own taps.
+              const target = event.target as HTMLElement;
+              if (target.closest('input, button, a, [role="slider"], .plip-media-range, iframe')) return;
+              if ((event.target as HTMLElement).closest('[data-float-grip]')) return;
+              onDragStart(event, false);
+            }}
+            onMouseMove={revealHud}
+            className="absolute inset-0 z-10 touch-none cursor-grab active:cursor-grabbing"
+          />
+          <div className="relative h-full w-full">{playerSurface}</div>
+          {/* Four corner grips: drag any corner, the opposite one stays anchored. */}
+          {(['nw', 'ne', 'sw', 'se'] as const).map(renderResizeGrip)}
+        </div>
+      )}
+    </div>
+  );
+});

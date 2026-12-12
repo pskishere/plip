@@ -1,0 +1,1588 @@
+//! The library sync core.
+//!
+//! One snapshot format and one merge rule, several clouds: Google Drive and
+//! Dropbox, on every platform the app runs on. The core produces the
+//! snapshot out of the local library, merges it with the one the cloud holds
+//! and writes the result back into the local library; a transport only moves
+//! bytes.
+//!
+//! The Drive and Dropbox transports live in `crate::cloud_library`.
+
+use crate::db::{delete_book, DailyReading};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const MAX_ASSET: u64 = 128 * 1024 * 1024;
+const MAX_JSON: u64 = 128 * 1024 * 1024;
+const GLOBAL_AGENT_CHAT_KEY: &str = "__global_agent__";
+const AGENT_CONVERSATIONS_KEY: &str = "plip.reader.agent-conversations.v1";
+const SYNCED_KV_SETTINGS: &[&str] = &[
+    "reader_settings",
+    "ai_settings",
+    "tts_settings",
+    "default_translation_preferences_v1",
+    AGENT_CONVERSATIONS_KEY,
+];
+
+type Result<T> = std::result::Result<T, &'static str>;
+type Entries = BTreeMap<String, Entry>;
+type BookScopedEntries = BTreeMap<String, BookScopedEntry>;
+type SettingEntries = BTreeMap<String, SettingEntry>;
+type Days = BTreeMap<String, u64>;
+type Reading = BTreeMap<String, Days>;
+
+/// What a cloud answers when somebody else wrote to it in the meantime.
+///
+/// The core takes it as a signal to merge again instead of giving up.
+pub(crate) const CONFLICT: &str = "cloudConflict";
+
+/// The library a sync run works with.
+pub(crate) struct SyncTarget<'a> {
+    /// The cloud account the library belongs to.
+    pub account: &'a str,
+    /// The reading-stats key that names this library.
+    pub stats: &'a str,
+}
+
+/// What a cloud has to offer to keep the library in it.
+///
+/// The core hands the transport a path to download into and a path to upload
+/// from, and the transport answers with the version of the asset it stored.
+/// The core keeps that version, so the next run can tell whether the cloud
+/// changed since the last one.
+pub(crate) trait Transport {
+    /// The version of the stored asset, empty when there is none yet.
+    async fn version(
+        &self,
+        target: &SyncTarget<'_>,
+        path: &Path,
+    ) -> std::result::Result<String, String>;
+
+    /// Download the asset into `path` and answer with its version.
+    async fn fetch(
+        &self,
+        target: &SyncTarget<'_>,
+        path: &Path,
+    ) -> std::result::Result<String, String>;
+
+    /// Store the asset at `path` and answer with its new version.
+    ///
+    /// `version` is the version the asset was read at. A cloud that finds a
+    /// newer one answers with [`CONFLICT`].
+    async fn save(
+        &self,
+        target: &SyncTarget<'_>,
+        path: &Path,
+        version: Option<&str>,
+    ) -> std::result::Result<String, String>;
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct BookScopedEntry {
+    book: String,
+    revision: u64,
+    value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct SettingEntry {
+    revision: u64,
+    value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Entry {
+    book: String,
+    revision: u64,
+    data: Option<Payload>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Payload {
+    Book {
+        updated: i64,
+        meta: String,
+        chapters: Vec<Chapter>,
+    },
+    Annotation {
+        json: String,
+    },
+    Bookmark {
+        json: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Chapter {
+    id: String,
+    index: i64,
+    json: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BookMeta {
+    id: String,
+    #[serde(default)]
+    is_private: bool,
+    #[serde(default)]
+    local_comic_archive: bool,
+    total_chapters: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChildMeta {
+    id: String,
+    book_id: String,
+    #[serde(default)]
+    created_at: u64,
+    #[serde(default)]
+    updated_at: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChapterMeta {
+    id: String,
+    book_id: String,
+    index: i64,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+struct Snapshot {
+    version: u8,
+    entries: Entries,
+    reading: Reading,
+    #[serde(default)]
+    translations: BookScopedEntries,
+    #[serde(default)]
+    ai_chats: BookScopedEntries,
+    #[serde(default)]
+    settings: SettingEntries,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            entries: Entries::new(),
+            reading: Reading::new(),
+            translations: BookScopedEntries::new(),
+            ai_chats: BookScopedEntries::new(),
+            settings: SettingEntries::new(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) struct Baseline {
+    fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
+    translation_fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
+    ai_chat_fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
+    setting_fingerprints: BTreeMap<String, String>,
+    private_books: BTreeSet<String>,
+    applied_seconds: Days,
+    device_seconds: Days,
+    pub last_sync: Option<u64>,
+    #[serde(default)]
+    cloud_version: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Clone)]
+struct Local {
+    entries: Entries,
+    translations: BookScopedEntries,
+    ai_chats: BookScopedEntries,
+    settings: SettingEntries,
+    private: BTreeSet<String>,
+    archive_books: BTreeSet<String>,
+    incomplete: BTreeSet<String>,
+    days: Days,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn digest(data: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn database_error(_: rusqlite::Error) -> &'static str {
+    "cloudDatabase"
+}
+fn invalid(_: serde_json::Error) -> &'static str {
+    "cloudInvalid"
+}
+
+pub(crate) fn read_kv<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
+    let value: Option<String> = conn
+        .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(database_error)?;
+    value
+        .map(|json| serde_json::from_str(&json).map_err(invalid))
+        .transpose()
+}
+
+pub(crate) fn write_kv<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<()> {
+    let value = serde_json::to_string(value).map_err(invalid)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+        params![key, value],
+    )
+    .map_err(database_error)?;
+    Ok(())
+}
+
+/// The key the baseline of one library in one cloud is stored under.
+///
+/// Every cloud keeps a baseline of its own, so switching clouds starts from
+/// a clean slate instead of comparing against another cloud's fingerprints.
+pub(crate) fn baseline_key(namespace: &str, stats: &str, cloud_user: &str) -> String {
+    format!("{namespace}:baseline:{stats}:{}", digest(cloud_user))
+}
+
+fn parse_translation_book_id(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("book_translation_v1:")?;
+    let (len_str, after_len) = rest.split_once(':')?;
+    let char_len: usize = len_str.parse().ok()?;
+    if char_len == 0 {
+        return None;
+    }
+    let mut byte_end = 0usize;
+    let mut chars = after_len.chars();
+    for _ in 0..char_len {
+        let ch = chars.next()?;
+        byte_end += ch.len_utf8();
+    }
+    let book_id = &after_len[..byte_end];
+    let suffix = after_len[byte_end..].strip_prefix(':')?;
+    if book_id.is_empty() || suffix.is_empty() {
+        return None;
+    }
+    Some(book_id)
+}
+
+fn json_revision_hint(raw: &str) -> u64 {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return 1;
+    };
+    if let Some(updated) = val.get("updatedAt").and_then(Value::as_u64) {
+        return updated.max(1);
+    }
+    if let Some(arr) = val.as_array() {
+        let max_ts = arr
+            .iter()
+            .filter_map(|item| {
+                item.get("updatedAt")
+                    .and_then(Value::as_u64)
+                    .or_else(|| item.get("createdAt").and_then(Value::as_u64))
+            })
+            .max()
+            .unwrap_or(1);
+        return max_ts.max(1);
+    }
+    1
+}
+
+fn value_fingerprint(value: &Option<String>) -> Result<String> {
+    Ok(digest(serde_json::to_vec(value).map_err(invalid)?))
+}
+
+fn is_allowed_setting_key(key: &str) -> bool {
+    key == GLOBAL_AGENT_CHAT_KEY || SYNCED_KV_SETTINGS.contains(&key)
+}
+
+fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
+    let days = read_kv::<Vec<DailyReading>>(conn, stats)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|day| (day.date, day.seconds))
+        .collect();
+    let mut local = Local {
+        days,
+        ..Local::default()
+    };
+    let mut books = conn
+        .prepare("SELECT id, updated_at, data FROM books")
+        .map_err(database_error)?;
+    let mut chapters = conn.prepare(
+        "SELECT id, chapter_index, data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index, id"
+    ).map_err(database_error)?;
+    let rows = books
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(database_error)?;
+    for row in rows {
+        let (id, updated, meta) = row.map_err(database_error)?;
+        let parsed: BookMeta = serde_json::from_str(&meta).map_err(invalid)?;
+        // The chapter records reference pages in a device-local comic archive.
+        if parsed.local_comic_archive {
+            local.archive_books.insert(id);
+            continue;
+        }
+        if parsed.is_private {
+            local.private.insert(id);
+            continue;
+        }
+        let rows = chapters
+            .query_map([&id], |row| {
+                Ok(Chapter {
+                    id: row.get(0)?,
+                    index: row.get(1)?,
+                    json: row.get(2)?,
+                })
+            })
+            .map_err(database_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(database_error)?;
+        if parsed.total_chapters != rows.len() {
+            local.incomplete.insert(id);
+            continue;
+        }
+        local.entries.insert(
+            format!("b:{id}"),
+            Entry {
+                book: id,
+                revision: updated.max(0) as u64,
+                data: Some(Payload::Book {
+                    updated,
+                    meta,
+                    chapters: rows,
+                }),
+            },
+        );
+    }
+    for (kind, sql) in [
+        ("a", "SELECT id, book_id, data FROM annotations"),
+        ("m", "SELECT id, book_id, data FROM bookmarks"),
+    ] {
+        let mut stmt = conn.prepare(sql).map_err(database_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let (id, book, json) = row.map_err(database_error)?;
+            if !local.entries.contains_key(&format!("b:{book}")) {
+                continue;
+            }
+            let meta: ChildMeta = serde_json::from_str(&json).map_err(invalid)?;
+            let data = if kind == "a" {
+                Payload::Annotation { json }
+            } else {
+                Payload::Bookmark { json }
+            };
+            local.entries.insert(
+                format!("{kind}:{id}"),
+                Entry {
+                    book,
+                    revision: meta.updated_at.max(meta.created_at),
+                    data: Some(data),
+                },
+            );
+        }
+    }
+    // Load per-book translations & translation preferences from kv
+    {
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM kv WHERE key LIKE 'book_translation_v1:%'")
+            .map_err(database_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let (key, value) = row.map_err(database_error)?;
+            let Some(book) = parse_translation_book_id(&key).map(str::to_owned) else {
+                continue;
+            };
+            if !local.entries.contains_key(&format!("b:{book}")) {
+                continue;
+            }
+            let revision = json_revision_hint(&value);
+            local.translations.insert(
+                key,
+                BookScopedEntry {
+                    book,
+                    revision,
+                    value: Some(value),
+                },
+            );
+        }
+    }
+    // Load per-book AI chats and legacy global agent chat from ai_chats
+    {
+        let mut stmt = conn
+            .prepare("SELECT book_id, data FROM ai_chats")
+            .map_err(database_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let (book_id, data) = row.map_err(database_error)?;
+            let revision = json_revision_hint(&data);
+            if book_id == GLOBAL_AGENT_CHAT_KEY {
+                local.settings.insert(
+                    GLOBAL_AGENT_CHAT_KEY.to_owned(),
+                    SettingEntry {
+                        revision,
+                        value: Some(data),
+                    },
+                );
+                continue;
+            }
+            if !local.entries.contains_key(&format!("b:{book_id}")) {
+                continue;
+            }
+            local.ai_chats.insert(
+                book_id.clone(),
+                BookScopedEntry {
+                    book: book_id,
+                    revision,
+                    value: Some(data),
+                },
+            );
+        }
+    }
+    // Load synced global settings & agent conversations from kv
+    for &setting_key in SYNCED_KV_SETTINGS {
+        let value: Option<String> = conn
+            .query_row("SELECT value FROM kv WHERE key = ?1", [setting_key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(database_error)?;
+        if let Some(value) = value {
+            let revision = json_revision_hint(&value);
+            local.settings.insert(
+                setting_key.to_owned(),
+                SettingEntry {
+                    revision,
+                    value: Some(value),
+                },
+            );
+        }
+    }
+    Ok(local)
+}
+
+fn fingerprint(entry: &Entry) -> Result<String> {
+    Ok(digest(serde_json::to_vec(&entry.data).map_err(invalid)?))
+}
+
+fn merge_book_scoped(
+    remote: &BookScopedEntries,
+    local_map: &BookScopedEntries,
+    base_fingerprints: &BTreeMap<String, String>,
+    base_private: &BTreeSet<String>,
+    local: &Local,
+    live: &BTreeSet<String>,
+    revision: u64,
+) -> Result<BookScopedEntries> {
+    let mut merged = remote.clone();
+    for (key, entry) in local_map {
+        let mut candidate = entry.clone();
+        if base_private.contains(&entry.book) {
+            candidate.revision = revision;
+        } else if let Some(previous) = base_fingerprints.get(key) {
+            if merged.get(key).is_some_and(|other| other.value.is_none()) {
+                continue;
+            }
+            if merged.contains_key(key) && previous == &value_fingerprint(&entry.value)? {
+                continue;
+            }
+            candidate.revision = revision;
+        }
+        let take_local = match merged.get(key) {
+            Some(other) if candidate.revision == other.revision => {
+                other.value.is_some()
+                    && value_fingerprint(&candidate.value)? > value_fingerprint(&other.value)?
+            }
+            Some(other) => candidate.revision > other.revision,
+            None => true,
+        };
+        if take_local {
+            merged.insert(key.clone(), candidate);
+        }
+    }
+    for (key, entry) in &mut merged {
+        if entry.value.is_none()
+            || local.incomplete.contains(&entry.book)
+            || local.archive_books.contains(&entry.book)
+        {
+            continue;
+        }
+        let removed = base_fingerprints.contains_key(key) && !local_map.contains_key(key);
+        if removed || local.private.contains(&entry.book) {
+            entry.value = None;
+            entry.revision = revision;
+        }
+    }
+    for entry in merged.values_mut() {
+        if entry.value.is_some() && !live.contains(&entry.book) {
+            entry.value = None;
+            entry.revision = revision;
+        }
+    }
+    Ok(merged)
+}
+
+fn merge_settings(
+    remote: &SettingEntries,
+    local_map: &SettingEntries,
+    base_fingerprints: &BTreeMap<String, String>,
+    revision: u64,
+) -> Result<SettingEntries> {
+    let mut merged = remote.clone();
+    for (key, entry) in local_map {
+        let mut candidate = entry.clone();
+        if let Some(previous) = base_fingerprints.get(key) {
+            if merged.get(key).is_some_and(|other| other.value.is_none()) {
+                continue;
+            }
+            if merged.contains_key(key) && previous == &value_fingerprint(&entry.value)? {
+                continue;
+            }
+            candidate.revision = revision;
+        }
+        let take_local = match merged.get(key) {
+            Some(other) if candidate.revision == other.revision => {
+                other.value.is_some()
+                    && value_fingerprint(&candidate.value)? > value_fingerprint(&other.value)?
+            }
+            Some(other) => candidate.revision > other.revision,
+            None => true,
+        };
+        if take_local {
+            merged.insert(key.clone(), candidate);
+        }
+    }
+    for (key, entry) in &mut merged {
+        if entry.value.is_none() {
+            continue;
+        }
+        if base_fingerprints.contains_key(key) && !local_map.contains_key(key) {
+            entry.value = None;
+            entry.revision = revision;
+        }
+    }
+    Ok(merged)
+}
+
+fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str) -> Result<Snapshot> {
+    let newest = remote
+        .entries
+        .values()
+        .map(|entry| entry.revision)
+        .chain(remote.translations.values().map(|e| e.revision))
+        .chain(remote.ai_chats.values().map(|e| e.revision))
+        .chain(remote.settings.values().map(|e| e.revision))
+        .max()
+        .unwrap_or(0);
+    let mut entries = remote.entries.clone();
+    let revision = now().max(newest.saturating_add(1));
+    for (key, entry) in &local.entries {
+        let mut candidate = entry.clone();
+        if base.private_books.contains(&entry.book) {
+            candidate.revision = revision;
+        } else if let Some(previous) = base.fingerprints.get(key) {
+            if entries.get(key).is_some_and(|other| other.data.is_none()) {
+                continue;
+            }
+            if entries.contains_key(key) && previous == &fingerprint(entry)? {
+                continue;
+            }
+            candidate.revision = revision;
+        }
+        // First sync uses existing reading/edit timestamps. Later syncs detect
+        // changes against the last local copy synchronized with this account.
+        let take_local = match entries.get(key) {
+            Some(other) if candidate.revision == other.revision => {
+                other.data.is_some() && fingerprint(&candidate)? > fingerprint(other)?
+            }
+            Some(other) => candidate.revision > other.revision,
+            None => true,
+        };
+        if take_local {
+            entries.insert(key.clone(), candidate);
+        }
+    }
+    for (key, entry) in &mut entries {
+        if entry.data.is_none()
+            || local.incomplete.contains(&entry.book)
+            || local.archive_books.contains(&entry.book)
+        {
+            continue;
+        }
+        let removed = base.fingerprints.contains_key(key) && !local.entries.contains_key(key);
+        if removed || local.private.contains(&entry.book) {
+            entry.data = None;
+            entry.revision = revision;
+        }
+    }
+    let live: BTreeSet<_> = entries
+        .values()
+        .filter_map(|entry| match entry.data {
+            Some(Payload::Book { .. }) => Some(entry.book.clone()),
+            _ => None,
+        })
+        .collect();
+    for entry in entries.values_mut() {
+        if entry.data.is_some() && !live.contains(&entry.book) {
+            entry.data = None;
+            entry.revision = revision;
+        }
+    }
+    let translations = merge_book_scoped(
+        &remote.translations,
+        &local.translations,
+        &base.translation_fingerprints,
+        &base.private_books,
+        local,
+        &live,
+        revision,
+    )?;
+    let ai_chats = merge_book_scoped(
+        &remote.ai_chats,
+        &local.ai_chats,
+        &base.ai_chat_fingerprints,
+        &base.private_books,
+        local,
+        &live,
+        revision,
+    )?;
+    let settings = merge_settings(
+        &remote.settings,
+        &local.settings,
+        &base.setting_fingerprints,
+        revision,
+    )?;
+    let mut reading = remote.reading.clone();
+    for (date, local_seconds) in &local.days {
+        let delta = local_seconds.saturating_sub(*base.applied_seconds.get(date).unwrap_or(&0));
+        let device_seconds = base
+            .device_seconds
+            .get(date)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(delta);
+        let seconds = reading
+            .entry(date.clone())
+            .or_default()
+            .entry(device.to_owned())
+            .or_default();
+        *seconds = (*seconds).max(device_seconds);
+    }
+    Ok(Snapshot {
+        version: 1,
+        entries,
+        reading,
+        translations,
+        ai_chats,
+        settings,
+    })
+}
+
+fn validate(snapshot: &Snapshot) -> Result<()> {
+    if snapshot.version != 1
+        || snapshot
+            .reading
+            .keys()
+            .any(|day| !crate::db::valid_reading_date(day))
+    {
+        return Err("cloudInvalid");
+    }
+    for (key, entry) in &snapshot.entries {
+        let Some((kind, id)) = key.split_once(':') else {
+            return Err("cloudInvalid");
+        };
+        if entry.book.is_empty()
+            || id.is_empty()
+            || !matches!(kind, "b" | "a" | "m")
+            || (kind == "b" && entry.book != id)
+        {
+            return Err("cloudInvalid");
+        }
+        let valid = match (kind, &entry.data) {
+            (_, None) => true,
+            ("b", Some(Payload::Book { meta, chapters, .. })) => {
+                let meta: BookMeta = serde_json::from_str(meta).map_err(invalid)?;
+                let mut ids = BTreeSet::new();
+                let mut indexes = BTreeSet::new();
+                meta.id == id
+                    && !meta.is_private
+                    && !meta.local_comic_archive
+                    && meta.total_chapters == chapters.len()
+                    && chapters.iter().all(|c| {
+                        ids.insert(&c.id)
+                            && indexes.insert(c.index)
+                            && serde_json::from_str::<ChapterMeta>(&c.json).is_ok_and(|m| {
+                                m.id == c.id && m.book_id == id && m.index == c.index
+                            })
+                    })
+            }
+            ("a", Some(Payload::Annotation { json })) | ("m", Some(Payload::Bookmark { json })) => {
+                let meta: ChildMeta = serde_json::from_str(json).map_err(invalid)?;
+                meta.id == id && meta.book_id == entry.book
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err("cloudInvalid");
+        }
+    }
+    for (key, entry) in &snapshot.translations {
+        let Some(book) = parse_translation_book_id(key) else {
+            return Err("cloudInvalid");
+        };
+        if entry.book != book {
+            return Err("cloudInvalid");
+        }
+        if let Some(value) = &entry.value {
+            serde_json::from_str::<Value>(value).map_err(invalid)?;
+        }
+    }
+    for (key, entry) in &snapshot.ai_chats {
+        if key.is_empty() || entry.book != *key {
+            return Err("cloudInvalid");
+        }
+        if let Some(value) = &entry.value {
+            let parsed: Value = serde_json::from_str(value).map_err(invalid)?;
+            if !parsed.is_array() {
+                return Err("cloudInvalid");
+            }
+        }
+    }
+    for (key, entry) in &snapshot.settings {
+        if !is_allowed_setting_key(key) {
+            return Err("cloudInvalid");
+        }
+        if let Some(value) = &entry.value {
+            serde_json::from_str::<Value>(value).map_err(invalid)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_asset(path: &Path) -> Result<Snapshot> {
+    let input = File::open(path).map_err(|_| "cloudInvalid")?;
+    if input.metadata().map_err(|_| "cloudInvalid")?.len() > MAX_ASSET {
+        return Err("cloudTooLarge");
+    }
+    let mut bytes = Vec::new();
+    GzDecoder::new(input)
+        .take(MAX_JSON + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cloudInvalid")?;
+    if bytes.len() as u64 > MAX_JSON {
+        return Err("cloudTooLarge");
+    }
+    let snapshot = serde_json::from_slice(&bytes).map_err(invalid)?;
+    validate(&snapshot)?;
+    Ok(snapshot)
+}
+
+fn write_asset(path: &Path, snapshot: &Snapshot) -> Result<()> {
+    validate(snapshot)?;
+    let bytes = serde_json::to_vec(snapshot).map_err(invalid)?;
+    if bytes.len() as u64 > MAX_JSON {
+        return Err("cloudTooLarge");
+    }
+    let file = File::create(path).map_err(|_| "cloudFailed")?;
+    let mut gzip = GzEncoder::new(file, Compression::fast());
+    gzip.write_all(&bytes).map_err(|_| "cloudFailed")?;
+    let file = gzip.finish().map_err(|_| "cloudFailed")?;
+    if file.metadata().map_err(|_| "cloudFailed")?.len() > MAX_ASSET {
+        return Err("cloudTooLarge");
+    }
+    Ok(())
+}
+
+fn write_entry(
+    tx: &Transaction<'_>,
+    key: &str,
+    entry: &Entry,
+    data: &Payload,
+    previous: Option<&Payload>,
+) -> rusqlite::Result<()> {
+    let id = &key[2..];
+    match data {
+        Payload::Book {
+            updated,
+            meta,
+            chapters,
+        } => {
+            tx.execute(
+                "INSERT OR REPLACE INTO books (id, updated_at, data) VALUES (?1, ?2, ?3)",
+                params![id, updated, meta],
+            )?;
+            if matches!(previous, Some(Payload::Book { chapters: old, .. }) if old == chapters) {
+                return Ok(());
+            }
+            tx.execute("DELETE FROM chapters WHERE book_id = ?1", [id])?;
+            tx.execute("DELETE FROM rag_chunks WHERE book_id = ?1", [id])?;
+            let mut statement = tx.prepare(
+                "INSERT INTO chapters (id, book_id, chapter_index, data) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for chapter in chapters {
+                statement.execute(params![chapter.id, id, chapter.index, chapter.json])?;
+            }
+        }
+        Payload::Annotation { json } => {
+            tx.execute(
+                "INSERT OR REPLACE INTO annotations (id, book_id, data) VALUES (?1, ?2, ?3)",
+                params![id, entry.book, json],
+            )?;
+        }
+        Payload::Bookmark { json } => {
+            tx.execute(
+                "INSERT OR REPLACE INTO bookmarks (id, book_id, data) VALUES (?1, ?2, ?3)",
+                params![id, entry.book, json],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn apply(
+    tx: &Transaction<'_>,
+    snapshot: &Snapshot,
+    local: &Local,
+    base: &mut Baseline,
+    device: &str,
+    stats: &str,
+) -> Result<bool> {
+    let mut changed = false;
+    for (key, entry) in &snapshot.entries {
+        if local.incomplete.contains(&entry.book) {
+            continue;
+        }
+        if local.private.contains(&entry.book) || local.archive_books.contains(&entry.book) {
+            base.fingerprints.remove(key);
+            continue;
+        }
+        let previous = local.entries.get(key).and_then(|entry| entry.data.as_ref());
+        if let Some(data) = &entry.data {
+            base.fingerprints.insert(key.clone(), fingerprint(entry)?);
+            if previous != Some(data) {
+                write_entry(tx, key, entry, data, previous).map_err(database_error)?;
+                changed = true;
+            }
+        } else {
+            base.fingerprints.remove(key);
+            if previous.is_none() {
+                continue;
+            }
+            let id = &key[2..];
+            match &key[..1] {
+                "b" => delete_book(tx, id),
+                "a" => tx
+                    .execute("DELETE FROM annotations WHERE id = ?1", [id])
+                    .map(|_| ()),
+                _ => tx
+                    .execute("DELETE FROM bookmarks WHERE id = ?1", [id])
+                    .map(|_| ()),
+            }
+            .map_err(database_error)?;
+            changed = true;
+        }
+    }
+    // Apply per-book translations
+    for (key, entry) in &snapshot.translations {
+        if local.incomplete.contains(&entry.book) {
+            continue;
+        }
+        if local.private.contains(&entry.book) || local.archive_books.contains(&entry.book) {
+            base.translation_fingerprints.remove(key);
+            continue;
+        }
+        let previous = local
+            .translations
+            .get(key)
+            .and_then(|e| e.value.as_ref());
+        if let Some(value) = &entry.value {
+            base.translation_fingerprints
+                .insert(key.clone(), value_fingerprint(&entry.value)?);
+            if previous != Some(value) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )
+                .map_err(database_error)?;
+                changed = true;
+            }
+        } else {
+            base.translation_fingerprints.remove(key);
+            if previous.is_some() {
+                tx.execute("DELETE FROM kv WHERE key = ?1", [key])
+                    .map_err(database_error)?;
+                changed = true;
+            }
+        }
+    }
+    // Apply per-book AI chats
+    for (book_id, entry) in &snapshot.ai_chats {
+        if local.incomplete.contains(&entry.book) {
+            continue;
+        }
+        if local.private.contains(&entry.book) || local.archive_books.contains(&entry.book) {
+            base.ai_chat_fingerprints.remove(book_id);
+            continue;
+        }
+        let previous = local.ai_chats.get(book_id).and_then(|e| e.value.as_ref());
+        if let Some(value) = &entry.value {
+            base.ai_chat_fingerprints
+                .insert(book_id.clone(), value_fingerprint(&entry.value)?);
+            if previous != Some(value) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO ai_chats (book_id, data) VALUES (?1, ?2)",
+                    params![book_id, value],
+                )
+                .map_err(database_error)?;
+                changed = true;
+            }
+        } else {
+            base.ai_chat_fingerprints.remove(book_id);
+            if previous.is_some() {
+                tx.execute("DELETE FROM ai_chats WHERE book_id = ?1", [book_id])
+                    .map_err(database_error)?;
+                changed = true;
+            }
+        }
+    }
+    // Apply global settings & AI conversations
+    for (key, entry) in &snapshot.settings {
+        let previous = local.settings.get(key).and_then(|e| e.value.as_ref());
+        if let Some(value) = &entry.value {
+            base.setting_fingerprints
+                .insert(key.clone(), value_fingerprint(&entry.value)?);
+            if previous != Some(value) {
+                if key == GLOBAL_AGENT_CHAT_KEY {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO ai_chats (book_id, data) VALUES (?1, ?2)",
+                        params![GLOBAL_AGENT_CHAT_KEY, value],
+                    )
+                    .map_err(database_error)?;
+                } else {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+                        params![key, value],
+                    )
+                    .map_err(database_error)?;
+                }
+                changed = true;
+            }
+        } else {
+            base.setting_fingerprints.remove(key);
+            if previous.is_some() {
+                if key == GLOBAL_AGENT_CHAT_KEY {
+                    tx.execute(
+                        "DELETE FROM ai_chats WHERE book_id = ?1",
+                        [GLOBAL_AGENT_CHAT_KEY],
+                    )
+                    .map_err(database_error)?;
+                } else {
+                    tx.execute("DELETE FROM kv WHERE key = ?1", [key])
+                        .map_err(database_error)?;
+                }
+                changed = true;
+            }
+        }
+    }
+    base.private_books.clone_from(&local.private);
+    base.applied_seconds.clear();
+    base.device_seconds.clear();
+    for (date, devices) in &snapshot.reading {
+        let total = devices.values().copied().fold(0u64, u64::saturating_add);
+        base.applied_seconds.insert(date.clone(), total);
+        if let Some(seconds) = devices.get(device) {
+            base.device_seconds.insert(date.clone(), *seconds);
+        }
+    }
+    if base.applied_seconds != local.days {
+        let days: Vec<_> = base
+            .applied_seconds
+            .iter()
+            .map(|(date, seconds)| DailyReading {
+                date: date.clone(),
+                seconds: *seconds,
+            })
+            .collect();
+        write_kv(tx, stats, &days)?;
+        changed = true;
+    }
+    base.last_sync = Some(now());
+    Ok(changed)
+}
+
+fn local_matches_baseline(local: &Local, base: &Baseline) -> Result<bool> {
+    if !local.incomplete.is_empty()
+        || local.private != base.private_books
+        || local.days != base.applied_seconds
+        || local.entries.len() != base.fingerprints.len()
+        || local.translations.len() != base.translation_fingerprints.len()
+        || local.ai_chats.len() != base.ai_chat_fingerprints.len()
+        || local.settings.len() != base.setting_fingerprints.len()
+    {
+        return Ok(false);
+    }
+    for (key, entry) in &local.entries {
+        if base.fingerprints.get(key) != Some(&fingerprint(entry)?) {
+            return Ok(false);
+        }
+    }
+    for (key, entry) in &local.translations {
+        if base.translation_fingerprints.get(key) != Some(&value_fingerprint(&entry.value)?) {
+            return Ok(false);
+        }
+    }
+    for (key, entry) in &local.ai_chats {
+        if base.ai_chat_fingerprints.get(key) != Some(&value_fingerprint(&entry.value)?) {
+            return Ok(false);
+        }
+    }
+    for (key, entry) in &local.settings {
+        if base.setting_fingerprints.get(key) != Some(&value_fingerprint(&entry.value)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Sync the local library with the cloud.
+///
+/// The transport moves the bytes; the merge, the conflict handling and the
+/// write-back into the local library happen here.
+pub(crate) async fn sync_with<T: Transport>(
+    transport: &T,
+    db: &crate::db::DbState,
+    stats: &str,
+    account: &str,
+    namespace: &str,
+    guard: &(dyn Fn() -> std::result::Result<(), String> + Sync),
+) -> std::result::Result<bool, String> {
+    let target = SyncTarget { account, stats };
+    let key = baseline_key(namespace, stats, account);
+    let dir = tempfile::tempdir().map_err(|_| "cloudFailed")?;
+    let incoming = dir.path().join("incoming.gz");
+    let outgoing = dir.path().join("outgoing.gz");
+    let db_arc = std::sync::Arc::clone(&db.0);
+    let device = {
+        let db_arc = std::sync::Arc::clone(&db_arc);
+        tauri::async_runtime::spawn_blocking(move || -> std::result::Result<String, String> {
+            let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+            // The key still carries the name of the sync that introduced it.
+            match read_kv::<String>(&conn, "icloud:device")? {
+                Some(id) => Ok(id),
+                None => {
+                    let id: String = conn
+                        .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))
+                        .map_err(database_error)?;
+                    write_kv(&conn, "icloud:device", &id)?;
+                    Ok(id)
+                }
+            }
+        })
+        .await
+        .map_err(|_| "cloudFailed")??
+    };
+    for _ in 0..3 {
+        guard()?;
+        let (local, mut base, local_matches) = {
+            let db_arc = std::sync::Arc::clone(&db_arc);
+            let stats_owned = stats.to_string();
+            let key_owned = key.clone();
+            tauri::async_runtime::spawn_blocking(
+                move || -> std::result::Result<(Local, Baseline, bool), String> {
+                    let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                    let local = load_local(&conn, &stats_owned)?;
+                    let base = read_kv::<Baseline>(&conn, &key_owned)?.unwrap_or_default();
+                    let matches = base.cloud_version.is_some()
+                        && local_matches_baseline(&local, &base)?;
+                    Ok((local, base, matches))
+                },
+            )
+            .await
+            .map_err(|_| "cloudFailed")??
+        };
+        let unchanged_version = match &base.cloud_version {
+            Some(version) if local_matches => {
+                guard()?;
+                transport.version(&target, &incoming).await? == *version
+            }
+            _ => false,
+        };
+        guard()?;
+        if unchanged_version {
+            let db_arc = std::sync::Arc::clone(&db_arc);
+            let key_owned = key.clone();
+            base.last_sync = Some(now());
+            tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
+                let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                write_kv(&conn, &key_owned, &base)?;
+                Ok(())
+            })
+            .await
+            .map_err(|_| "cloudFailed")??;
+            return Ok(false);
+        }
+        let change = transport.fetch(&target, &incoming).await?;
+        guard()?;
+        let (merged, uploading) = {
+            let change_empty = change.is_empty();
+            let incoming_path = incoming.clone();
+            let outgoing_path = outgoing.clone();
+            let local_clone = local.clone();
+            let base_clone = base.clone();
+            let device_clone = device.clone();
+            tauri::async_runtime::spawn_blocking(
+                move || -> std::result::Result<(Snapshot, bool), String> {
+                    let remote = if change_empty {
+                        Snapshot::default()
+                    } else {
+                        let snapshot = read_asset(&incoming_path)?;
+                        std::fs::remove_file(&incoming_path).map_err(|_| "cloudFailed")?;
+                        snapshot
+                    };
+                    let merged = merge(&remote, &local_clone, &base_clone, &device_clone)?;
+                    let uploading = merged != remote;
+                    if uploading {
+                        write_asset(&outgoing_path, &merged)?;
+                    }
+                    Ok((merged, uploading))
+                },
+            )
+            .await
+            .map_err(|_| "cloudFailed")??
+        };
+        let mut saved_version = change.clone();
+        if uploading {
+            guard()?;
+            let local_still_same = {
+                let db_arc = std::sync::Arc::clone(&db_arc);
+                let stats_owned = stats.to_string();
+                let local_check = local.clone();
+                tauri::async_runtime::spawn_blocking(move || -> std::result::Result<bool, String> {
+                    let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                    Ok(load_local(&conn, &stats_owned)? == local_check)
+                })
+                .await
+                .map_err(|_| "cloudFailed")??
+            };
+            if !local_still_same {
+                continue;
+            }
+            guard()?;
+            let version = (!change.is_empty()).then_some(change.as_str());
+            match transport.save(&target, &outgoing, version).await {
+                Ok(version) => saved_version = version,
+                Err(error) if error == CONFLICT => continue,
+                Err(error) => return Err(error),
+            }
+            // Reconcile a successful upload locally even if the background deadline passed.
+        } else {
+            guard()?;
+        }
+        let apply_result = {
+            let db_arc = std::sync::Arc::clone(&db_arc);
+            let stats_owned = stats.to_string();
+            let key_owned = key.clone();
+            let device_owned = device.clone();
+            let saved_version_owned = saved_version.clone();
+            tauri::async_runtime::spawn_blocking(
+                move || -> std::result::Result<Option<bool>, String> {
+                    let mut conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                    let tx = conn.transaction().map_err(database_error)?;
+                    if load_local(&tx, &stats_owned)? != local {
+                        if uploading {
+                            // The upload succeeded, but the local library changed in flight.
+                            // Record contributions we sent so a retry sees the new edits.
+                            for (key, entry) in &local.entries {
+                                if merged
+                                    .entries
+                                    .get(key)
+                                    .is_some_and(|sent| sent.data == entry.data)
+                                {
+                                    base.fingerprints.insert(key.clone(), fingerprint(entry)?);
+                                }
+                            }
+                            for (key, entry) in &local.translations {
+                                if merged
+                                    .translations
+                                    .get(key)
+                                    .is_some_and(|sent| sent.value == entry.value)
+                                {
+                                    base.translation_fingerprints
+                                        .insert(key.clone(), value_fingerprint(&entry.value)?);
+                                }
+                            }
+                            for (key, entry) in &local.ai_chats {
+                                if merged
+                                    .ai_chats
+                                    .get(key)
+                                    .is_some_and(|sent| sent.value == entry.value)
+                                {
+                                    base.ai_chat_fingerprints
+                                        .insert(key.clone(), value_fingerprint(&entry.value)?);
+                                }
+                            }
+                            for (key, entry) in &local.settings {
+                                if merged
+                                    .settings
+                                    .get(key)
+                                    .is_some_and(|sent| sent.value == entry.value)
+                                {
+                                    base.setting_fingerprints
+                                        .insert(key.clone(), value_fingerprint(&entry.value)?);
+                                }
+                            }
+                            for (date, seconds) in &local.days {
+                                base.applied_seconds.insert(date.clone(), *seconds);
+                                if let Some(sent) =
+                                    merged.reading.get(date).and_then(|days| days.get(&device_owned))
+                                {
+                                    base.device_seconds.insert(date.clone(), *sent);
+                                }
+                            }
+                            base.private_books.extend(local.private.iter().cloned());
+                            write_kv(&tx, &key_owned, &base)?;
+                            tx.commit().map_err(database_error)?;
+                        }
+                        return Ok(None);
+                    }
+                    let changed =
+                        apply(&tx, &merged, &local, &mut base, &device_owned, &stats_owned)?;
+                    base.cloud_version = Some(saved_version_owned);
+                    write_kv(&tx, &key_owned, &base)?;
+                    tx.commit().map_err(database_error)?;
+                    Ok(Some(changed))
+                },
+            )
+            .await
+            .map_err(|_| "cloudFailed")??
+        };
+        if let Some(changed) = apply_result {
+            return Ok(changed);
+        }
+    }
+    Err(CONFLICT.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const STATS: &str = "daily_stats:apple:test";
+    const DAY: &str = "2026-11-28";
+
+    fn add_book(db: &Connection, id: &str, updated: i64, private: bool) {
+        let chapter = format!("{id}-0");
+        let meta =
+            json!({ "id": id, "totalChapters": 1, "isPrivate": private, "lastReadAt": updated });
+        let body = json!({ "id": chapter, "bookId": id, "index": 0, "blocks": [] });
+        db.execute(
+            "INSERT OR REPLACE INTO books VALUES (?1, ?2, ?3)",
+            params![id, updated, meta.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO chapters VALUES (?1, ?2, 0, ?3)",
+            params![chapter, id, body.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn update_note(db: &Connection, book: &str, id: &str, updated: u64) {
+        let note = json!({ "id": id, "bookId": book, "createdAt": 1, "updatedAt": updated });
+        db.execute(
+            "INSERT OR REPLACE INTO annotations VALUES (?1, ?2, ?3)",
+            params![id, book, note.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn add_time(db: &Connection, seconds: u64) {
+        write_kv(
+            db,
+            STATS,
+            &vec![DailyReading {
+                date: DAY.into(),
+                seconds,
+            }],
+        )
+        .unwrap();
+    }
+
+    fn exchange(db: &mut Connection, remote: &mut Snapshot, baseline: &mut Baseline, device: &str) {
+        let local = load_local(db, STATS).unwrap();
+        let merged = merge(remote, &local, baseline, device).unwrap();
+        validate(&merged).unwrap();
+        let tx = db.transaction().unwrap();
+        apply(&tx, &merged, &local, baseline, device, STATS).unwrap();
+        tx.commit().unwrap();
+        *remote = merged;
+    }
+
+    #[test]
+    fn two_devices_merge_reading_time_and_notes_without_counting_again() {
+        let a_dir = tempfile::tempdir().unwrap();
+        let b_dir = tempfile::tempdir().unwrap();
+        let mut a = crate::db::init_db(a_dir.path().into()).unwrap();
+        let mut b = crate::db::init_db(b_dir.path().into()).unwrap();
+        let mut cloud = Snapshot::default();
+        let (mut a_base, mut b_base) = (Baseline::default(), Baseline::default());
+
+        add_book(&a, "public", 10, false);
+        add_time(&a, 60);
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+
+        update_note(&a, "public", "a-note", 11);
+        update_note(&b, "public", "b-note", 12);
+        add_book(&b, "public", 20, false);
+        add_time(&a, 90);
+        add_time(&b, 80);
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+
+        for db in [&a, &b] {
+            let local = load_local(db, STATS).unwrap();
+            assert_eq!(local.days[DAY], 110);
+            assert!(
+                local.entries.contains_key("a:a-note") && local.entries.contains_key("a:b-note")
+            );
+            assert!(matches!(
+                local.entries["b:public"].data,
+                Some(Payload::Book { updated: 20, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn private_books_and_book_deletions_apply_without_exposing_private_content() {
+        let a_dir = tempfile::tempdir().unwrap();
+        let b_dir = tempfile::tempdir().unwrap();
+        let mut a = crate::db::init_db(a_dir.path().into()).unwrap();
+        let mut b = crate::db::init_db(b_dir.path().into()).unwrap();
+        let mut cloud = Snapshot::default();
+        let (mut a_base, mut b_base) = (Baseline::default(), Baseline::default());
+        add_book(&a, "secret", 10, true);
+        update_note(&a, "secret", "secret-note", 11);
+        add_book(&a, "public", 10, false);
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        assert!(!cloud.entries.values().any(|entry| entry.book == "secret"));
+
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+        assert_eq!(load_local(&b, STATS).unwrap().entries.len(), 1);
+        let tx = a.transaction().unwrap();
+        delete_book(&tx, "public").unwrap();
+        tx.commit().unwrap();
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        add_book(&b, "public", 22, false);
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+        assert!(cloud.entries["b:public"].data.is_none());
+        assert!(load_local(&b, STATS).unwrap().entries.is_empty());
+        assert!(load_local(&a, STATS).unwrap().private.contains("secret"));
+    }
+
+    #[test]
+    fn local_comic_archives_and_their_notes_stay_on_the_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut db = crate::db::init_db(directory.path().into()).unwrap();
+        let mut cloud = Snapshot::default();
+        let mut baseline = Baseline::default();
+        add_book(&db, "comic", 10, false);
+        update_note(&db, "comic", "comic-note", 11);
+        add_book(&db, "public", 12, false);
+        add_time(&db, 60);
+
+        let local = load_local(&db, STATS).unwrap();
+        let mut archive_in_cloud = merge(&cloud, &local, &baseline, "device").unwrap();
+        let Some(Payload::Book { meta, .. }) =
+            &mut archive_in_cloud.entries.get_mut("b:comic").unwrap().data
+        else {
+            panic!("missing comic");
+        };
+        let mut archive_meta: Value = serde_json::from_str(meta).unwrap();
+        archive_meta["localComicArchive"] = json!(true);
+        *meta = archive_meta.to_string();
+        assert_eq!(validate(&archive_in_cloud), Err("cloudInvalid"));
+
+        db.execute(
+            "UPDATE books SET data = ?1 WHERE id = 'comic'",
+            [archive_meta.to_string()],
+        )
+        .unwrap();
+        exchange(&mut db, &mut cloud, &mut baseline, "device");
+        assert!(!cloud.entries.values().any(|entry| entry.book == "comic"));
+        assert!(cloud.entries.contains_key("b:public"));
+        assert_eq!(cloud.reading[DAY]["device"], 60);
+
+        // An ordinary record with the same ID must not replace the archive or its notes.
+        let mut remote_book = local.entries["b:comic"].clone();
+        remote_book.revision += 1;
+        cloud.entries.insert("b:comic".to_owned(), remote_book);
+        let mut remote_note = local.entries["a:comic-note"].clone();
+        remote_note.data = Some(Payload::Annotation {
+            json: json!({ "id": "comic-note", "bookId": "comic", "updatedAt": 21 }).to_string(),
+        });
+        cloud.entries.insert("a:comic-note".to_owned(), remote_note);
+        exchange(&mut db, &mut cloud, &mut baseline, "device");
+
+        let stored_meta: String = db
+            .query_row("SELECT data FROM books WHERE id = 'comic'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let stored_note: String = db
+            .query_row(
+                "SELECT data FROM annotations WHERE id = 'comic-note'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            serde_json::from_str::<BookMeta>(&stored_meta)
+                .unwrap()
+                .local_comic_archive
+        );
+        assert_eq!(
+            serde_json::from_str::<ChildMeta>(&stored_note)
+                .unwrap()
+                .updated_at,
+            11
+        );
+        assert!(cloud.entries["b:comic"].data.is_some());
+    }
+
+    #[test]
+    fn syncs_translations_settings_and_ai_chats_while_protecting_private_books() {
+        let a_dir = tempfile::tempdir().unwrap();
+        let b_dir = tempfile::tempdir().unwrap();
+        let mut a = crate::db::init_db(a_dir.path().into()).unwrap();
+        let mut b = crate::db::init_db(b_dir.path().into()).unwrap();
+        let mut cloud = Snapshot::default();
+        let (mut a_base, mut b_base) = (Baseline::default(), Baseline::default());
+
+        add_book(&a, "public", 10, false);
+        add_book(&a, "secret", 10, true);
+
+        let pub_trans_key = "book_translation_v1:6:public:zh:0";
+        let sec_trans_key = "book_translation_v1:6:secret:zh:0";
+        let trans_val = json!({ "chapterIndex": 0, "language": "zh", "blocks": [], "updatedAt": 100 });
+        write_kv(&a, pub_trans_key, &trans_val).unwrap();
+        write_kv(&a, sec_trans_key, &trans_val).unwrap();
+        write_kv(&a, "reader_settings", &json!({ "fontSize": 22 })).unwrap();
+        write_kv(&a, "ai_settings", &json!({ "model": "gpt-5", "apiKey": "sk-test" })).unwrap();
+        write_kv(&a, "tts_settings", &json!({ "rate": 1.2 })).unwrap();
+        write_kv(
+            &a,
+            "default_translation_preferences_v1",
+            &json!({ "targetLanguage": "zh" }),
+        )
+        .unwrap();
+        write_kv(
+            &a,
+            AGENT_CONVERSATIONS_KEY,
+            &json!([{ "id": "conv-1", "title": "Hello", "messages": [], "createdAt": 10, "updatedAt": 50 }]),
+        )
+        .unwrap();
+        a.execute(
+            "INSERT OR REPLACE INTO ai_chats (book_id, data) VALUES (?1, ?2)",
+            params!["public", json!([{ "id": "m1", "role": "user", "content": "hi", "createdAt": 20 }]).to_string()],
+        )
+        .unwrap();
+        a.execute(
+            "INSERT OR REPLACE INTO ai_chats (book_id, data) VALUES (?1, ?2)",
+            params!["secret", json!([{ "id": "m2", "role": "user", "content": "top secret", "createdAt": 20 }]).to_string()],
+        )
+        .unwrap();
+
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        assert!(cloud.translations.contains_key(pub_trans_key));
+        assert!(!cloud.translations.contains_key(sec_trans_key));
+        assert!(cloud.ai_chats.contains_key("public"));
+        assert!(!cloud.ai_chats.contains_key("secret"));
+        assert!(cloud.settings.contains_key("reader_settings"));
+        assert!(cloud.settings.contains_key("ai_settings"));
+        assert!(cloud.settings.contains_key("tts_settings"));
+        assert!(cloud.settings.contains_key("default_translation_preferences_v1"));
+        assert!(cloud.settings.contains_key(AGENT_CONVERSATIONS_KEY));
+
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+        assert!(read_kv::<Value>(&b, pub_trans_key).unwrap().is_some());
+        assert!(read_kv::<Value>(&b, sec_trans_key).unwrap().is_none());
+        assert_eq!(
+            read_kv::<Value>(&b, "reader_settings").unwrap().unwrap()["fontSize"],
+            22
+        );
+        assert_eq!(
+            read_kv::<Value>(&b, "ai_settings").unwrap().unwrap()["model"],
+            "gpt-5"
+        );
+        assert_eq!(
+            read_kv::<Value>(&b, AGENT_CONVERSATIONS_KEY).unwrap().unwrap()[0]["id"],
+            "conv-1"
+        );
+        let b_chat: String = b
+            .query_row("SELECT data FROM ai_chats WHERE book_id = 'public'", [], |r| r.get(0))
+            .unwrap();
+        assert!(b_chat.contains("\"hi\""));
+
+        // Deleting the book tombstones its translations and AI chat on other devices.
+        let tx = a.transaction().unwrap();
+        delete_book(&tx, "public").unwrap();
+        tx.commit().unwrap();
+        exchange(&mut a, &mut cloud, &mut a_base, "a");
+        exchange(&mut b, &mut cloud, &mut b_base, "b");
+        assert!(read_kv::<Value>(&b, pub_trans_key).unwrap().is_none());
+        let b_chat_after: Option<String> = b
+            .query_row("SELECT data FROM ai_chats WHERE book_id = 'public'", [], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert!(b_chat_after.is_none());
+
+        // Legacy v1 snapshots without the new fields still deserialize cleanly.
+        let legacy: Snapshot =
+            serde_json::from_str(r#"{"version":1,"entries":{},"reading":{}}"#).unwrap();
+        assert!(validate(&legacy).is_ok());
+    }
+}

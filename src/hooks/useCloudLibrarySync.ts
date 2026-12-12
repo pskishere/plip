@@ -1,0 +1,328 @@
+import { listen } from '@tauri-apps/api/event';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CloudProvider } from '../lib/cloudProviders';
+import {
+  completeDropbox, connectDrive, connectDropbox, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
+  readCloudSyncProgress, syncCloudLibrary, writeCloudSyncProgress, type CloudSession, type CloudSyncProgress,
+} from '../lib/cloudSync';
+import {
+  nativeCloudLibraryConnect, nativeCloudLibraryDisconnect, nativeCloudLibraryStatus, nativeCloudLibrarySync,
+  type NativeCloudLibraryStatus,
+} from '../lib/native/cloudLibrary';
+import { isTauriApp } from '../lib/native/tauriBridge';
+
+const retryDelay = 5_000;
+const maxAutomaticRetries = 4;
+// The app syncs on its own when it starts and when it comes back to the
+// front. Several events announce the same moment, so one run per minute is
+// enough.
+const automaticSyncInterval = 60_000;
+
+function nativeErrorCode(reason: unknown): string {
+  if (typeof reason === 'string') return reason;
+  if (reason instanceof Error) return reason.message;
+  return 'cloud_sync_failed';
+}
+
+export function useCloudLibrarySync(
+  googleReady: boolean,
+  onLibraryChanged: () => Promise<void>,
+  canAutoSync = true,
+) {
+  const web = !isTauriApp();
+  const native = isTauriApp();
+  const webSupported = web && Boolean(navigator.locks && crypto.subtle);
+  const session = useRef<CloudSession | null>(null);
+  const authorizedAccount = useRef<Pick<CloudSession, 'provider' | 'account'> | null>(null);
+  const running = useRef(false);
+  const active = useRef(false);
+  const progress = useRef<CloudSyncProgress>({ queued: false });
+  const retryTimer = useRef<number | undefined>(undefined);
+  const retries = useRef(0);
+  const [connected, setConnected] = useState<CloudProvider | null>(null);
+  const [pending, setPending] = useState<CloudProvider | 'sync' | null>(null);
+  const [lastSync, setLastSync] = useState<number>();
+  const [error, setError] = useState('');
+  const [nativeStatus, setNativeStatus] = useState<NativeCloudLibraryStatus | null>(null);
+  const [nativePending, setNativePending] = useState<CloudProvider | 'sync' | null>(null);
+  const [nativeError, setNativeError] = useState('');
+  const nativeRunning = useRef(false);
+  const nativeAutoSync = useRef(0);
+  const nativeStarted = useRef(false);
+
+  const setProgress = useCallback((next: CloudSyncProgress) => {
+    progress.current = next;
+    if (authorizedAccount.current) writeCloudSyncProgress(authorizedAccount.current, next);
+    setLastSync(next.lastSync);
+  }, []);
+
+  const remember = useCallback((authorization: CloudSession) => {
+    const { provider, account } = authorization;
+    session.current = authorization;
+    authorizedAccount.current = { provider, account };
+    progress.current = readCloudSyncProgress(authorization);
+    retries.current = 0;
+    setConnected(provider);
+    setLastSync(progress.current.lastSync);
+  }, []);
+
+  // The native sync keeps the library in Google Drive or Dropbox. It works on
+  // every platform the app runs on, so it does not need a browser that can do
+  // the same.
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    void nativeCloudLibraryStatus()
+      .then(status => { if (active) setNativeStatus(status); })
+      .catch(() => { if (active) setNativeStatus(null); });
+    return () => { active = false; };
+  }, [native]);
+
+  const sync = useCallback(async function sync(manual = true) {
+    if (native) {
+      if (nativeRunning.current) return;
+      nativeRunning.current = true;
+      setNativePending('sync');
+      setNativeError('');
+      try {
+        const status = await nativeCloudLibrarySync();
+        setNativeStatus(status);
+        if (status.libraryChanged) await onLibraryChanged();
+      } catch (reason) {
+        setNativeError(nativeErrorCode(reason));
+      } finally {
+        nativeRunning.current = false;
+        setNativePending(null);
+      }
+      return;
+    }
+    const current = session.current;
+    if (!current || running.current) return;
+    if (!manual && (!progress.current.queued || document.visibilityState === 'hidden')) return;
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+    if (manual) {
+      retries.current = 0;
+      setProgress({ ...progress.current, queued: true });
+    }
+    if (navigator.onLine === false) {
+      setError('cloud_unavailable');
+      return;
+    }
+    running.current = true;
+    setPending('sync');
+    setError('');
+    let shouldRetry = false;
+    try {
+      const changed = await syncCloudLibrary(current);
+      setProgress({ queued: false, lastSync: Date.now() });
+      if (changed) await onLibraryChanged();
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : 'cloud_sync_failed';
+      if (code === 'cloud_expired') {
+        session.current = null;
+        setConnected(null);
+      } else if (progress.current.queued && isCloudSyncRetryable(reason)) {
+        shouldRetry = retries.current < maxAutomaticRetries;
+      } else {
+        setProgress({ ...progress.current, queued: false });
+      }
+      setError(code);
+    } finally {
+      running.current = false;
+      setPending(null);
+      if (shouldRetry && active.current) {
+        const delay = retryDelay * 2 ** retries.current++;
+        retryTimer.current = window.setTimeout(() => {
+          retryTimer.current = undefined;
+          void sync(false);
+        }, delay);
+      }
+    }
+  }, [native, onLibraryChanged, setProgress]);
+
+  // Sync the library on its own: once when the app starts and once every
+  // time it comes back to the front. The books of the other devices then
+  // arrive without a manual push.
+  const automaticSync = useCallback(() => {
+    if (!native || !nativeStatus?.connected) return false;
+    if (!canAutoSync) return false;
+    if (document.visibilityState === 'hidden') return false;
+    if (navigator.onLine === false) return false;
+    const now = Date.now();
+    if (now - nativeAutoSync.current < automaticSyncInterval) return false;
+    nativeAutoSync.current = now;
+    void sync(false);
+    return true;
+  }, [canAutoSync, native, nativeStatus?.connected, sync]);
+
+  useEffect(() => {
+    if (!native) return;
+    if (!nativeStarted.current) nativeStarted.current = automaticSync();
+    const resume = () => { if (automaticSync()) nativeStarted.current = true; };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', resume);
+    window.addEventListener('online', resume);
+    // The mobile platforms tell the app that it came back to the front, but
+    // the page does not always hear it, so the native side sends a signal.
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen('tauri://resumed', () => { automaticSync(); })
+      .then(dispose => { if (cancelled) dispose(); else unlisten = dispose; })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('pageshow', resume);
+      window.removeEventListener('online', resume);
+    };
+  }, [native, automaticSync]);
+
+  useEffect(() => {
+    if (!webSupported) return;
+    active.current = true;
+    const resume = () => {
+      // Keep elapsed backoff when the app regains focus before the timer fires.
+      if (retryTimer.current !== undefined) return;
+      void sync(false);
+    };
+    const reconnect = () => {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+      retries.current = 0;
+      resume();
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', resume);
+    window.addEventListener('online', reconnect);
+    return () => {
+      active.current = false;
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = undefined;
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('pageshow', resume);
+      window.removeEventListener('online', reconnect);
+    };
+  }, [webSupported, sync]);
+
+  useEffect(() => {
+    if (!webSupported || !hasDropboxCallback()) return;
+    running.current = true;
+    setPending('dropbox');
+    void completeDropbox().then(remember)
+      .catch(reason => { if (reason !== 'cancelled') setError('cloud_authorization_failed'); })
+      .finally(() => {
+        running.current = false;
+        setPending(null);
+        location.hash = '#/profile/settings';
+        void sync(false);
+      });
+  }, [remember, webSupported, sync]);
+
+  async function connect(provider: CloudProvider) {
+    if (native) {
+      if (nativeRunning.current) return;
+      nativeRunning.current = true;
+      setNativePending(provider);
+      setNativeError('');
+      try {
+        setNativeStatus(await nativeCloudLibraryConnect(provider));
+      } catch (reason) {
+        const code = nativeErrorCode(reason);
+        if (code !== 'cancelled') setNativeError(code);
+      } finally {
+        nativeRunning.current = false;
+        setNativePending(null);
+      }
+      return;
+    }
+    if (!webSupported || running.current) return;
+    running.current = true;
+    setPending(provider);
+    setError('');
+    try {
+      if (provider === 'dropbox') await connectDropbox();
+      else remember(await connectDrive());
+    } catch (reason) {
+      if (reason !== 'cancelled') setError('cloud_authorization_failed');
+    } finally {
+      running.current = false;
+      setPending(null);
+      void sync(false);
+    }
+  }
+
+  function disconnect() {
+    if (native) {
+      if (nativeRunning.current) return;
+      nativeRunning.current = true;
+      setNativePending('sync');
+      void nativeCloudLibraryDisconnect()
+        .then(setNativeStatus)
+        .catch((reason) => setNativeError(nativeErrorCode(reason)))
+        .finally(() => {
+          nativeRunning.current = false;
+          setNativePending(null);
+        });
+      return;
+    }
+    if (running.current) return;
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+    setProgress({ ...progress.current, queued: false });
+    session.current = null;
+    authorizedAccount.current = null;
+    setConnected(null);
+    setLastSync(undefined);
+    setError('');
+  }
+
+  function attachSession(authorization: CloudSession) {
+    if (native || running.current) return;
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = undefined;
+    remember(authorization);
+    setError('');
+    void sync(false);
+  }
+
+  if (native) {
+    return {
+      web,
+      native,
+      supported: true,
+      available: {
+        drive: Boolean(nativeStatus?.driveSupported),
+        dropbox: Boolean(nativeStatus?.dropboxSupported),
+      },
+      connected: nativeStatus?.provider ?? null,
+      pending: nativePending,
+      lastSync: nativeStatus?.lastSync ?? undefined,
+      error: nativeError,
+      connect,
+      sync,
+      disconnect,
+      attachSession,
+    };
+  }
+
+  return {
+    web,
+    native,
+    supported: webSupported,
+    available: { drive: webSupported && googleReady, dropbox: webSupported && dropboxConfigured },
+    connected,
+    pending,
+    lastSync,
+    error,
+    connect,
+    sync,
+    disconnect,
+    attachSession,
+  };
+}

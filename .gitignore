@@ -1,0 +1,51 @@
+node_modules/
+/dist/
+/dist-app-store/
+/packages/
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/design/
+/docs/screenshots/reader.png
+*.tsbuildinfo
+*.profraw
+.DS_Store
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.p8
+*.pem
+*.certSigningRequest
+*.keychain-db
+*.mobileprovision
+*.jks
+*.keystore
+*.key
+keystore.properties
+local.properties
+
+# Xcode build products and local state
+/src-tauri/gen/apple/build/
+/src-tauri/gen/apple/Externals/
+xcuserdata/
+*.xcuserstate
+
+# Downloaded and compiled Android model runtimes
+/src-tauri/gen/android/app/src/main/jniLibs/
+/src-tauri/gen/android/app/src/main/assets/plip-local-mt/
+/src-tauri/gen/android/app/src/main/assets/plip-zipvoice/
+
+# The generated Android project: `tauri android init` writes it from scratch
+/src-tauri/gen/android/
+
+# Gradle output and the Tauri API copy of the Android plugins
+/src-tauri/android-*/android/build/
+/src-tauri/android-*/android/.tauri/
+
+# The local scratch of a session: the dev databases, the logs and the shots
+/.claude/
+/scratchpad/
+
+# Bundled yt-dlp binary: fetched by scripts/fetch-ytdlp.py at build time
+/src-tauri/resources/bin/

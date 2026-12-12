@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application>
+        <!-- The window the user signs in to YouTube with. It is not
+             exported: only the app itself may open it. -->
+        <activity
+            android:name="com.pskishere.plip.youtube.YoutubeLoginActivity"
+            android:exported="false"
+            android:label="登录 YouTube"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@android:style/Theme.DeviceDefault" />
+    </application>
+</manifest>

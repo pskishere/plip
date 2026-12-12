@@ -1,0 +1,11 @@
+{
+  "build": {
+    "beforeBuildCommand": "pnpm app:android:prepare-models && pnpm build"
+  },
+  "bundle": {
+    "android": {
+      "versionCode": 1000013
+    },
+    "resources": []
+  }
+}

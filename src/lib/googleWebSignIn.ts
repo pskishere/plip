@@ -1,0 +1,65 @@
+const LOCAL_CLIENT_ID = '603228474633-49r9cms206ed0phk18hoi294r81si9qn.apps.googleusercontent.com';
+const GOOGLE_SCRIPT = 'https://accounts.google.com/gsi/client';
+
+interface GoogleTokenClient {
+  requestAccessToken(): void;
+}
+
+interface GoogleOAuth {
+  initTokenClient(config: {
+    client_id: string;
+    scope: string;
+    callback: (response: { access_token?: string; error?: string }) => void;
+    error_callback: (error: { type: string }) => void;
+  }): GoogleTokenClient;
+}
+
+function oauth() {
+  return (window as Window & { google?: { accounts?: { oauth2?: GoogleOAuth } } }).google?.accounts?.oauth2;
+}
+
+function clientId() {
+  const registered = ['https://plip.ycheung.cn', 'http://localhost:5173', 'http://127.0.0.1:5173'];
+  return import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID || (registered.includes(location.origin) ? LOCAL_CLIENT_ID : '');
+}
+
+let loading: Promise<void> | undefined;
+
+export function prepareWebGoogle() {
+  if (!clientId() || oauth()) return Promise.resolve();
+  loading ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = GOOGLE_SCRIPT;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      loading = undefined;
+      script.remove();
+      reject('googleSignInFailed');
+    };
+    document.head.append(script);
+  });
+  return loading;
+}
+
+// The web build can only reach Google Drive once the token client is on the page.
+export function webGoogleReady() {
+  return Boolean(clientId() && oauth());
+}
+
+export async function requestWebGoogleAccess(scope: string) {
+  const google = oauth();
+  const client_id = clientId();
+  if (!google || !client_id) throw 'googleSignInFailed';
+  return new Promise<string>((resolve, reject) => {
+    google.initTokenClient({
+      client_id,
+      scope,
+      callback: ({ access_token, error }) => {
+        if (access_token && !error) resolve(access_token);
+        else reject(error === 'access_denied' ? 'cancelled' : 'googleSignInFailed');
+      },
+      error_callback: ({ type }) => reject(type === 'popup_closed' ? 'cancelled' : 'googleSignInFailed'),
+    }).requestAccessToken();
+  });
+}

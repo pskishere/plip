@@ -1,0 +1,86 @@
+[package]
+name = "plip"
+version = "1.0.2"
+description = "Plip — 全平台原生电子书与 AI 听书 APP"
+authors = ["Plip"]
+edition = "2021"
+
+[features]
+app-store = []
+mac-app-store = ["app-store"]
+
+[lib]
+name = "plip_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-fs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+base64 = "0.22"
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "system-proxy"] }
+percent-encoding = "2"
+
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+tauri-plugin-http = { version = "2", default-features = false }
+flate2 = "1"
+getrandom = "0.3"
+ring = "0.17"
+tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros"] }
+uuid = "1"
+tempfile = "3"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+imagesize = { version = "0.15", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "heif"] }
+edge-tts-rust = "=0.1.7"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tokio = { version = "1", features = ["process"] }
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "android"))'.dependencies]
+libloading = "0.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-keyring = { version = "0.2", features = ["ndk-context"] }
+tauri-plugin-plip-google = { path = "android-google" }
+tauri-plugin-plip-youtube = { path = "android-youtube" }
+tauri-plugin-plip-android-update = { path = "android-updates" }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString", "alloc", "objc2"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "windows", target_os = "android", target_os = "macos"))'.dependencies]
+tar = "0.4"
+# The C decoder streams the archive out; the pure Rust one buffers the whole
+# decompressed payload in memory, which a phone cannot afford.
+bzip2 = { version = "0.4", features = ["static"] }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+
+[profile.release.build-override]
+strip = "none"

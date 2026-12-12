@@ -1,0 +1,22 @@
+[Unit]
+Description=Plip account and release management
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=true
+StateDirectory=plip-control
+StateDirectoryMode=0700
+EnvironmentFile=/etc/plip-control/service.env
+WorkingDirectory=/opt/plip-control
+ExecStart=/usr/bin/node /opt/plip-control/plip-control.mjs
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

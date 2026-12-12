@@ -1,0 +1,105 @@
+import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
+import { formatDate, translate, type Message } from '../../lib/i18n';
+import { RefreshCw } from '../icons/IconfontIcons';
+import { ProviderSignInButton } from '../icons/ProviderLogo';
+
+const cloudErrors: Record<string, Message> = {
+  cloud_expired: '云盘授权已过期，请重新连接。',
+  cloud_too_large: '书架数据过大，无法同步。',
+  cloud_authorization_failed: '云盘授权失败，请重试。',
+  cloud_conflict: '书架正在更新，请稍后重试。',
+  cloudExpired: '云盘授权已过期，请重新连接。',
+  cloudConflict: '书架正在更新，请稍后重试。',
+  cloudSyncFailed: '云盘同步失败，请重试。',
+  cloudInvalid: '云盘同步失败，请重试。',
+  cloudTooLarge: '书架数据过大，无法同步。',
+  cloudFailed: '云盘同步失败，请重试。',
+  cloudDatabase: '云盘同步失败，请重试。',
+  cloudNotConfigured: '云盘同步尚未配置客户端凭据。',
+  cloudNotConnected: '尚未连接云盘。',
+  cloudStorageUnavailable: '暂时无法访问系统钥匙串。',
+  cloudUnknownProvider: '未知的云盘。',
+};
+
+// The library lives in Google Drive or Dropbox. The panel stands on its own:
+// it needs no account of the reader's own.
+export function CloudSyncSettings({
+  cloudSync,
+}: {
+  cloudSync: ReturnType<typeof useCloudLibrarySync>;
+}) {
+  const busy = cloudSync.pending !== null;
+  const cloudSyncing = cloudSync.pending === 'sync';
+  const connected = cloudSync.connected !== null;
+
+  let title: Message = '云同步';
+  let detail = translate('授权 Google Drive 或 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。');
+  if (cloudSyncing) {
+    detail = translate('正在同步书架…');
+  } else if (cloudSync.connected === 'drive' || cloudSync.connected === 'dropbox') {
+    title = cloudSync.connected === 'drive' ? 'Google Drive 同步' : 'Dropbox 同步';
+    detail = cloudSync.lastSync
+      ? translate('上次同步 {date}', { date: formatDate(new Date(cloudSync.lastSync), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })
+      : translate('同步公开书籍、阅读进度、笔记和书签。');
+  }
+
+  const statusError = cloudSync.error
+    ? translate(cloudErrors[cloudSync.error] ?? '云盘同步失败，请重试。')
+    : null;
+
+  return (
+    <div className="plip-settings-account">
+      <div className="plip-settings-account-grid">
+        <section aria-labelledby="profile-cloud-title" className="plip-settings-account-panel plip-settings-sync">
+          <div className="plip-settings-account-row">
+            <RefreshCw aria-hidden="true" className="plip-settings-row-icon" />
+            <div className="min-w-0">
+              <h2 id="profile-cloud-title" className="plip-settings-row-label">{translate(title)}</h2>
+              <p id="profile-cloud-detail" className="plip-settings-account-meta" aria-live="polite">{detail}</p>
+            </div>
+            {connected && (
+              <button
+                type="button"
+                className="plip-settings-account-action"
+                disabled={busy}
+                onClick={() => void cloudSync.sync()}
+              >
+                {translate('立即同步')}
+              </button>
+            )}
+          </div>
+
+          {connected ? (
+            <button
+              type="button"
+              className="plip-settings-account-action plip-settings-sync-now"
+              disabled={busy}
+              onClick={() => void cloudSync.disconnect()}
+            >
+              {translate('断开连接')}
+            </button>
+          ) : (
+            <div className="plip-settings-sign-in">
+              {cloudSync.available.drive && (
+                <ProviderSignInButton brand="google" disabled={busy} onClick={() => void cloudSync.connect('drive')}>
+                  {translate('连接 Google Drive')}
+                </ProviderSignInButton>
+              )}
+              {cloudSync.available.dropbox && (
+                <ProviderSignInButton brand="dropbox" disabled={busy} onClick={() => void cloudSync.connect('dropbox')}>
+                  {translate('连接 Dropbox')}
+                </ProviderSignInButton>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+      <div
+        role="status"
+        className={`plip-settings-account-meta plip-settings-account-status empty:hidden ${statusError ? 'text-red-600 dark:text-red-400' : 'text-[var(--plip-ink-soft)]'}`}
+      >
+        {statusError ?? (busy && !cloudSyncing ? translate('正在处理…') : null)}
+      </div>
+    </div>
+  );
+}

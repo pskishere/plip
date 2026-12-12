@@ -1,0 +1,415 @@
+package com.pskishere.plip
+
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.core.content.IntentCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToInt
+
+class MainActivity : TauriActivity() {
+  private var customBarColor: Int? = null
+  private var customDarkBars: Boolean? = null
+  private var safeBottomInsetPx: Int = 0
+  private var activeWebView: WebView? = null
+
+  private val backCallback = object : OnBackPressedCallback(true) {
+    override fun handleOnBackPressed() {
+      val webView = activeWebView
+      if (webView == null) {
+        moveTaskToBack(true)
+        return
+      }
+      webView.evaluateJavascript(
+        "(function(){try{return window.__plipHandleAndroidBack?Boolean(window.__plipHandleAndroidBack()):false}catch(_){return false}})()"
+      ) { result ->
+        if (result != "true") {
+          runOnUiThread { moveTaskToBack(true) }
+        }
+      }
+    }
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+    )
+    super.onCreate(savedInstanceState)
+    onBackPressedDispatcher.addCallback(this, backCallback)
+    applySystemBarAppearance()
+    val content = findViewById<View>(android.R.id.content)
+    ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+      val systemBars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars()
+          or WindowInsetsCompat.Type.displayCutout()
+      )
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      val tappable = insets.getInsets(WindowInsetsCompat.Type.tappableElement())
+      // Let gesture navigation render edge-to-edge behind floating bottom bars so shadows
+      // and scroll content are never hard-clipped above the home indicator; keep native
+      // bottom padding when the IME is open or 3-button navigation is active.
+      val nativeBottom = when {
+        ime.bottom > 0 -> ime.bottom
+        tappable.bottom > 0 -> tappable.bottom
+        else -> 0
+      }
+      view.setPadding(systemBars.left, systemBars.top, systemBars.right, nativeBottom)
+
+      val density = resources.displayMetrics.density.coerceAtLeast(1f)
+      val cssSafeBottom = if (nativeBottom == 0 && systemBars.bottom > 0) {
+        (systemBars.bottom / density).roundToInt()
+      } else {
+        0
+      }
+      updateSafeBottomInset(cssSafeBottom)
+      applySystemBarAppearance()
+      WindowInsetsCompat.CONSUMED
+    }
+    ViewCompat.requestApplyInsets(content)
+    handleIncomingIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIncomingIntent(intent)
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    activeWebView = webView
+    webView.addJavascriptInterface(
+      object {
+        @Suppress("unused")
+        @JavascriptInterface
+        fun syncSystemBars(r: Int, g: Int, b: Int, isDark: Boolean) {
+          val color = Color.rgb(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+          runOnUiThread {
+            customBarColor = color
+            customDarkBars = isDark
+            applySystemBarAppearance()
+          }
+        }
+
+        @Suppress("unused")
+        @JavascriptInterface
+        fun getSafeAreaBottom(): Int = safeBottomInsetPx
+      },
+      "__plipAndroidBars"
+    )
+    updateSafeBottomInset(safeBottomInsetPx)
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    applySystemBarAppearance(newConfig)
+  }
+
+  private fun updateSafeBottomInset(cssPx: Int) {
+    safeBottomInsetPx = cssPx
+    val webView = activeWebView ?: return
+    webView.post {
+      webView.evaluateJavascript(
+        "document.documentElement&&document.documentElement.style.setProperty('--plip-android-safe-bottom','${cssPx}px');",
+        null
+      )
+    }
+  }
+
+  private fun applySystemBarAppearance(config: Configuration = resources.configuration) {
+    val systemDark = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    val dark = customDarkBars ?: systemDark
+    val bg = customBarColor ?: if (dark) Color.parseColor("#242424") else Color.WHITE
+    window.decorView.setBackgroundColor(bg)
+    findViewById<View>(android.R.id.content)?.setBackgroundColor(bg)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      @Suppress("DEPRECATION")
+      window.navigationBarColor = Color.TRANSPARENT
+      window.isNavigationBarContrastEnforced = false
+    }
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.isAppearanceLightStatusBars = !dark
+    controller.isAppearanceLightNavigationBars = !dark
+  }
+
+  private fun handleIncomingIntent(intent: Intent?) {
+    if (intent == null) return
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+    if (intent.getBooleanExtra(EXTRA_INTENT_HANDLED, false)) return
+
+    val action = intent.action ?: return
+    val uris = LinkedHashSet<Uri>()
+    when (action) {
+      Intent.ACTION_VIEW -> {
+        intent.data?.let { uris.add(it) }
+        collectClipDataUris(intent, uris)
+      }
+      Intent.ACTION_SEND -> {
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
+        collectClipDataUris(intent, uris)
+      }
+      Intent.ACTION_SEND_MULTIPLE -> {
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach { uri ->
+          if (uri != null) uris.add(uri)
+        }
+        collectClipDataUris(intent, uris)
+      }
+      else -> return
+    }
+
+    val sharedText = if (uris.isEmpty() && action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+      intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
+    } else {
+      null
+    }
+    val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+
+    if (uris.isEmpty() && sharedText == null) return
+    intent.putExtra(EXTRA_INTENT_HANDLED, true)
+
+    val openAfterImport = action == Intent.ACTION_VIEW || (action == Intent.ACTION_SEND && uris.size <= 1)
+    val uriList = uris.toList()
+    val inboxRoot = File(applicationInfo.dataDir, "ImportInbox")
+    val appContext = applicationContext
+
+    Thread {
+      var stagedAny = false
+      var failedAny = false
+      for (uri in uriList) {
+        if (stageIncomingUri(appContext, inboxRoot, uri, openAfterImport)) {
+          stagedAny = true
+        } else {
+          failedAny = true
+        }
+      }
+      if (sharedText != null) {
+        if (stageSharedText(inboxRoot, sharedSubject, sharedText, openAfterImport)) {
+          stagedAny = true
+        } else {
+          failedAny = true
+        }
+      }
+      if (stagedAny) notifyDocumentImport(false)
+      if (failedAny) notifyDocumentImport(true)
+    }.start()
+  }
+
+  private fun collectClipDataUris(intent: Intent, out: MutableSet<Uri>) {
+    val clip = intent.clipData ?: return
+    for (i in 0 until clip.itemCount) {
+      clip.getItemAt(i)?.uri?.let { out.add(it) }
+    }
+  }
+
+  private fun notifyDocumentImport(failed: Boolean) {
+    val webView = activeWebView ?: return
+    webView.post {
+      webView.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('plip:document-import',{detail:{failed:${failed}}}));",
+        null
+      )
+    }
+  }
+
+  private fun stageIncomingUri(
+    context: android.content.Context,
+    inboxRoot: File,
+    uri: Uri,
+    openAfterImport: Boolean,
+  ): Boolean {
+    val scheme = uri.scheme?.lowercase(Locale.US)
+    if (scheme != "content" && scheme != "file") return false
+
+    val fileName = resolveIncomingFileName(context, uri) ?: return false
+    if (!isSupportedBookName(fileName)) return false
+
+    val id = UUID.randomUUID().toString()
+    val pending = File(inboxRoot, ".$id")
+    val finalDir = File(inboxRoot, id)
+    return try {
+      if (!inboxRoot.exists()) inboxRoot.mkdirs()
+      if (!pending.mkdirs()) return false
+      val target = File(pending, fileName)
+      val input = if (scheme == "file") {
+        val path = uri.path ?: return false
+        File(path).inputStream()
+      } else {
+        context.contentResolver.openInputStream(uri) ?: return false
+      }
+      input.use { stream ->
+        FileOutputStream(target).use { out ->
+          val buffer = ByteArray(64 * 1024)
+          var total = 0L
+          while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_IMPORT_BYTES) {
+              throw IllegalStateException("File too large")
+            }
+            out.write(buffer, 0, read)
+          }
+          out.flush()
+        }
+      }
+      if (openAfterImport) {
+        File(pending, ".open").createNewFile()
+      }
+      if (!pending.renameTo(finalDir)) {
+        pending.deleteRecursively()
+        return false
+      }
+      true
+    } catch (_: Throwable) {
+      pending.deleteRecursively()
+      false
+    }
+  }
+
+  private fun stageSharedText(
+    inboxRoot: File,
+    subject: String?,
+    text: String,
+    openAfterImport: Boolean,
+  ): Boolean {
+    val rawTitle = subject?.takeIf { it.isNotEmpty() }
+      ?: text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(36)
+      ?: "分享文章"
+    val base = sanitizeFileName(rawTitle).ifEmpty { "分享文章" }.take(64)
+    val fileName = if (isSupportedBookName(base)) base else "$base.txt"
+    val id = UUID.randomUUID().toString()
+    val pending = File(inboxRoot, ".$id")
+    val finalDir = File(inboxRoot, id)
+    return try {
+      if (!inboxRoot.exists()) inboxRoot.mkdirs()
+      if (!pending.mkdirs()) return false
+      File(pending, fileName).writeText(text, Charsets.UTF_8)
+      if (openAfterImport) {
+        File(pending, ".open").createNewFile()
+      }
+      if (!pending.renameTo(finalDir)) {
+        pending.deleteRecursively()
+        return false
+      }
+      true
+    } catch (_: Throwable) {
+      pending.deleteRecursively()
+      false
+    }
+  }
+
+  private fun resolveIncomingFileName(context: android.content.Context, uri: Uri): String? {
+    var name: String? = null
+    if (uri.scheme.equals("content", ignoreCase = true)) {
+      try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) name = cursor.getString(idx)
+          }
+        }
+      } catch (_: Throwable) {
+        // Fall back to URI path segment below.
+      }
+    }
+    if (name.isNullOrBlank()) {
+      val segment = uri.lastPathSegment ?: uri.path ?: return null
+      val decoded = try {
+        URLDecoder.decode(segment, "UTF-8")
+      } catch (_: Throwable) {
+        segment
+      }
+      name = decoded.substringAfterLast('/').substringAfterLast(':')
+    }
+    var clean = sanitizeFileName(name ?: "").trim()
+    if (clean.isEmpty()) clean = "book"
+    if (!isSupportedBookName(clean)) {
+      val mime = try {
+        context.contentResolver.getType(uri)?.lowercase(Locale.US)?.substringBefore(';')?.trim()
+      } catch (_: Throwable) {
+        null
+      }
+      val ext = mime?.let { MIME_TO_EXT[it] }
+      if (ext != null) {
+        clean = "$clean.$ext"
+      }
+    }
+    return clean
+  }
+
+  private fun sanitizeFileName(raw: String): String {
+    return raw.replace(Regex("[/\\\\:*?\"<>|\\u0000-\\u001F]"), "_").trim().trim('.')
+  }
+
+  private fun isSupportedBookName(name: String): Boolean {
+    val lower = name.lowercase(Locale.US)
+    return SUPPORTED_EXTENSIONS.any { ext ->
+      lower.endsWith(".$ext") && lower.length > ext.length + 1
+    }
+  }
+
+  companion object {
+    private const val EXTRA_INTENT_HANDLED = "com.pskishere.plip.INTENT_HANDLED"
+    private const val MAX_IMPORT_BYTES = 512L * 1024L * 1024L
+
+    private val SUPPORTED_EXTENSIONS = listOf(
+      "fb2.zip",
+      "epub", "kepub", "pdf", "txt", "md", "markdown",
+      "mobi", "azw", "azw3", "kf8", "prc",
+      "fb2", "fbz", "djvu", "djv",
+      "cbz", "zip", "cbr", "cb7", "cbt",
+      "html", "htm", "xhtml",
+      "docx", "rtf", "doc", "odt",
+      "kfx", "azw4", "chm", "htmlz", "lit", "lrf",
+      "pdb", "pml", "pmlz", "rb", "snb", "tcr", "txtz", "cbc",
+    )
+
+    private val MIME_TO_EXT = mapOf(
+      "application/epub+zip" to "epub",
+      "application/pdf" to "pdf",
+      "text/plain" to "txt",
+      "text/markdown" to "md",
+      "text/x-markdown" to "md",
+      "text/html" to "html",
+      "application/xhtml+xml" to "xhtml",
+      "application/x-mobipocket-ebook" to "mobi",
+      "application/vnd.amazon.ebook" to "azw3",
+      "application/vnd.amazon.mobi8-ebook" to "azw3",
+      "application/x-fictionbook+xml" to "fb2",
+      "application/x-zip-compressed-fb2" to "fbz",
+      "image/vnd.djvu" to "djvu",
+      "image/x-djvu" to "djvu",
+      "application/vnd.comicbook+zip" to "cbz",
+      "application/x-cbz" to "cbz",
+      "application/vnd.comicbook-rar" to "cbr",
+      "application/x-cbr" to "cbr",
+      "application/x-cb7" to "cb7",
+      "application/x-cbt" to "cbt",
+      "application/zip" to "zip",
+      "application/x-zip-compressed" to "zip",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
+      "application/rtf" to "rtf",
+      "text/rtf" to "rtf",
+      "application/msword" to "doc",
+      "application/vnd.oasis.opendocument.text" to "odt",
+    )
+  }
+}

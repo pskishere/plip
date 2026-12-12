@@ -1,0 +1,96 @@
+import UIKit
+import WebKit
+
+private var readerMenuKey: UInt8 = 0
+
+@MainActor
+private final class ReaderEditMenu: NSObject, WKUIDelegate {
+    private weak var webView: WKWebView?
+    private nonisolated(unsafe) weak var original: (any WKUIDelegate)?
+    private var active = false
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        self.original = webView.uiDelegate
+        super.init()
+        if #unavailable(iOS 16) {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(legacyMenuWillShow),
+                name: UIMenuController.willShowMenuNotification, object: nil
+            )
+        }
+    }
+
+    // Leave Wry's other UI callbacks connected to the installed delegate.
+    nonisolated override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || original?.responds(to: selector) == true
+    }
+
+    nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+        original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
+    }
+
+    func setActive(_ active: Bool) {
+        guard self.active != active else { return }
+        self.active = active
+        if active {
+            dismissMenu()
+            if #available(iOS 16.4, *) {
+                // Catch a menu whose transition began just before the selection changed.
+                dismissOnNextTurn()
+            } else if #available(iOS 16, *) {
+                // The WebKit presentation callback is unavailable on iOS 16.0–16.3.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.dismissMenu() }
+            }
+        }
+    }
+
+    @available(iOS 16.4, *)
+    func webView(_ webView: WKWebView, willPresentEditMenuWithAnimator animator: any UIEditMenuInteractionAnimating) {
+        original?.webView?(webView, willPresentEditMenuWithAnimator: animator)
+        guard active else { return }
+        dismissOnNextTurn()
+        animator.addCompletion { [weak self] in self?.dismissMenu() }
+    }
+
+    @objc private func legacyMenuWillShow() {
+        if active { dismissOnNextTurn() }
+    }
+
+    private func dismissOnNextTurn() {
+        DispatchQueue.main.async { [weak self] in self?.dismissMenu() }
+    }
+
+    private func dismissMenu() {
+        guard active, let webView, webView.window != nil else { return }
+        if #available(iOS 16, *) {
+            var views: [UIView] = [webView]
+            while let view = views.popLast() {
+                for interaction in view.interactions {
+                    if let edit = interaction as? UIEditMenuInteraction { edit.dismissMenu() }
+                }
+                views.append(contentsOf: view.subviews)
+            }
+        } else {
+            UIMenuController.shared.hideMenu()
+        }
+    }
+}
+
+@_cdecl("plip_set_ios_reader_selection")
+public func setIOSReaderSelection(_ pointer: UnsafeMutableRawPointer, _ active: Int32) {
+    // Tauri's with_webview callback runs on the main thread and owns the web view.
+    MainActor.assumeIsolated {
+        let webView = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
+        let menu: ReaderEditMenu
+        if let existing = objc_getAssociatedObject(webView, &readerMenuKey) as? ReaderEditMenu {
+            menu = existing
+        } else {
+            guard active != 0 else { return }
+            menu = ReaderEditMenu(webView: webView)
+            objc_setAssociatedObject(webView, &readerMenuKey, menu, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            webView.uiDelegate = menu
+        }
+        menu.setActive(active != 0)
+    }
+}
