@@ -36,12 +36,15 @@ jobs:
       - name: Build the archive
         env:
           PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
+          PLIP_IOS_BUNDLE_VERSION: ${{ inputs.bundle_version }}
         run: |
           # The offline voice runtime is linked into the app, and the
           # phone's slice of it is not in the repository.
           scripts/prepare-ios-zipvoice.sh
+          # The build number is given to the configuration as well, so
+          # the archive and the upload agree on it.
           pnpm tauri ios build --ci --target aarch64 --no-sign --archive-only \
-            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ inputs.bundle_version }}\"}}"}"
+            --config '{"bundle":{"iOS":{"bundleVersion":"'"$PLIP_IOS_BUNDLE_VERSION"'"}}}'
 
       - name: Sign and upload to TestFlight
         env:
