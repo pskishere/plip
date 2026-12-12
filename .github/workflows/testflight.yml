@@ -31,7 +31,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src-tauri/gen/apple/Externals/sherpa-ios-arm64
-          key: sherpa-v1.13.8-onnx-1.28.2-${{ runner.os }}-${{ runner.arch }}
+          key: ios-runtime-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Cache the compiled libraries
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/target
+          key: ios-build-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build the archive
         env:
