@@ -18,6 +18,8 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,6 +27,18 @@ DEST = os.path.join(ROOT, 'src-tauri', 'resources', 'bin')
 TAG_FILE = os.path.join(DEST, '.tags.json')
 
 USER_AGENT = 'plip-build'
+
+# The GitHub API answers an unauthenticated request at a rate that a
+# shared build machine runs into easily. A token raises that limit a
+# long way, so one is used when the environment offers it.
+GITHUB_TOKEN = os.environ.get('GITHUB_TOKEN', '')
+
+
+def api_headers() -> dict:
+    headers = {'User-Agent': USER_AGENT, 'Accept': 'application/vnd.github+json'}
+    if GITHUB_TOKEN:
+        headers['Authorization'] = f'Bearer {GITHUB_TOKEN}'
+    return headers
 
 
 def fetch(url: str, dest: str) -> None:
@@ -34,10 +48,25 @@ def fetch(url: str, dest: str) -> None:
 
 
 def latest_release(repo: str) -> dict:
-    req = urllib.request.Request(
-        f'https://api.github.com/repos/{repo}/releases/latest',
-        headers={'User-Agent': USER_AGENT})
-    return json.loads(urllib.request.urlopen(req, timeout=30).read())
+    """The newest release of a repository.
+
+    The API refuses an unauthenticated request that runs into its rate
+    limit, and a build machine shares its address with many others, so
+    a refused request is waited out and tried again.
+    """
+    url = f'https://api.github.com/repos/{repo}/releases/latest'
+    for attempt in range(6):
+        req = urllib.request.Request(url, headers=api_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            if error.code not in (403, 429):
+                raise
+            wait = 30 * (attempt + 1)
+            print(f'{repo}: the API is rate limited, waiting {wait}s', flush=True)
+            time.sleep(wait)
+    raise RuntimeError(f'The GitHub API stayed rate limited for {repo}.')
 
 
 def asset_of(data: dict, name: str) -> dict | None:
