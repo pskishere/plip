@@ -133,7 +133,7 @@ private final class YoutubeLogin: NSObject {
             let header = YoutubeLogin.header(for: cookies)
             DispatchQueue.main.async {
                 self.dismissWindow()
-                if header.isEmpty {
+                if header.isEmpty || !plipYoutubeCookieHasSession(header) {
                     // No session: the user has to sign in first.
                     self.onResult(nil, 2)
                     return
@@ -154,25 +154,52 @@ private final class YoutubeLogin: NSObject {
     }
 
     /// Build the cookie header out of the cookies of the window.
-    ///
-    /// Only the cookies of YouTube and Google are kept: the sign-in
-    /// touches a few more sites, and none of them are of use here.
     private static func header(for cookies: [HTTPCookie]) -> String {
-        let wanted = [
-            "SID", "SSID", "SAPISID", "APISID", "LOGIN_INFO", "PREF",
-            "__Secure-3PAPISID", "__Secure-1PAPISID", "__Secure-3PSID",
-        ]
-        var pairs: [String] = []
-        for name in wanted {
-            // The last cookie of a name wins, the way a browser sends it.
-            if let cookie = cookies.last(where: {
-                $0.name == name
-                    && ($0.domain.contains("youtube.com") || $0.domain.contains("google.com"))
-            }) {
-                pairs.append("\(cookie.name)=\(cookie.value)")
-            }
+        plipYoutubeCookieHeader(cookies)
+    }
+}
+
+/// The cookies the sign-in window keeps, as a header.
+///
+/// Only the cookies of YouTube and Google are kept: the sign-in touches a
+/// few more sites, and none of them are of use here. The last cookie of a
+/// name wins, the way a browser sends it.
+///
+/// These are the names YouTube signs the session with, so the header is
+/// what the app reads the session from.
+func plipYoutubeCookieHeader(_ cookies: [HTTPCookie]) -> String {
+    let wanted = [
+        "SID", "HSID", "SSID", "APISID", "SAPISID", "LOGIN_INFO",
+        "__Secure-1PSID", "__Secure-3PSID",
+        "__Secure-1PAPISID", "__Secure-3PAPISID",
+    ]
+    var pairs: [String] = []
+    for name in wanted {
+        if let cookie = cookies.last(where: {
+            $0.name == name
+                && ($0.domain.contains("youtube.com") || $0.domain.contains("google.com"))
+        }) {
+            pairs.append("\(cookie.name)=\(cookie.value)")
         }
-        return pairs.joined(separator: "; ")
+    }
+    return pairs.joined(separator: "; ")
+}
+
+/// Whether the header carries a real session.
+///
+/// The cookies of a visitor who is not signed in are there too, so the
+/// header can look full without holding a session. The app checks this
+/// before it replaces the session the user has, so the window has to make
+/// the same call.
+func plipYoutubeCookieHasSession(_ header: String) -> Bool {
+    let sessions: Set<String> = [
+        "SID", "HSID", "SSID", "APISID", "SAPISID",
+        "__Secure-1PSID", "__Secure-3PSID",
+        "__Secure-1PAPISID", "__Secure-3PAPISID",
+    ]
+    return header.split(separator: ";").contains { pair in
+        guard let name = pair.split(separator: "=").first else { return false }
+        return sessions.contains(String(name))
     }
 }
 

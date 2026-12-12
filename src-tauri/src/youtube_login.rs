@@ -1363,6 +1363,37 @@ mod tests {
     }
 
     #[test]
+    fn the_header_of_the_iphone_window_becomes_a_signed_in_jar() {
+        // The iPhone window is written in Swift; it hands back the same
+        // shape of header as the Android one. The session cookies are the
+        // ones YouTube signs with, so the jar has to read as signed in.
+        let header = "SID=abc123; HSID=def456; SSID=ghi789; APISID=jkl012; \
+                      SAPISID=mno345; LOGIN_INFO=pqr678; __Secure-3PSID=stu901";
+        let lines = session_cookie_lines(header);
+        assert_eq!(lines.len(), 7);
+        let path = write_jar(&format!(
+            "# Netscape HTTP Cookie File\n{}\n",
+            lines.join("\n")
+        ));
+        assert!(jar_is_signed_in(&path));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_header_without_a_session_is_not_a_signed_in_jar() {
+        // The cookies of a visitor who is not signed in are there too, so a
+        // header can look full without holding a session.
+        let lines = session_cookie_lines("PREF=abc123; VISITOR_INFO1_LIVE=def456");
+        assert_eq!(lines.len(), 2);
+        let path = write_jar(&format!(
+            "# Netscape HTTP Cookie File\n{}\n",
+            lines.join("\n")
+        ));
+        assert!(!jar_is_signed_in(&path));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn a_signed_out_jar_is_not_a_session() {
         let path = write_jar(
             "# Netscape HTTP Cookie File\n\
