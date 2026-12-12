@@ -127,8 +127,23 @@ jobs:
           cp -R src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
           cp src-tauri/android-app/AndroidManifest.xml src-tauri/gen/android/app/src/main/AndroidManifest.xml
           cp src-tauri/android-app/MainActivity.kt src-tauri/gen/android/app/src/main/java/com/pskishere/plip/MainActivity.kt
-          pnpm tauri android build --ci --debug --apk --target aarch64
-          pnpm tauri android build --ci --aab --target aarch64 --config '{"build":{"beforeBuildCommand":null}}'
+          # The Maven repository refuses a machine that asks it too
+          # much, and a build machine shares its address with many
+          # others, so a refused build is waited out and tried again.
+          build_android() {
+            for attempt in 1 2 3 4 5; do
+              if pnpm tauri android build "$@"; then
+                return 0
+              fi
+              if [[ $attempt -eq 5 ]]; then
+                return 1
+              fi
+              echo "The build was refused (attempt $attempt); waiting before trying again."
+              sleep $((attempt * 60))
+            done
+          }
+          build_android --ci --debug --apk --target aarch64
+          build_android --ci --aab --target aarch64 --config '{"build":{"beforeBuildCommand":null}}'
           outputs=src-tauri/gen/android/app/build/outputs
           apk="$(find "$outputs/apk" -name '*.apk' -print -quit)"
           aab="$(find "$outputs/bundle" -name '*.aab' -print -quit)"
