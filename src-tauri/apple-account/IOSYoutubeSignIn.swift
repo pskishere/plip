@@ -128,39 +128,60 @@ private final class YoutubeLogin: NSObject {
     ///
     /// The cookies are read off the main thread, because it is slow.
     private func finish(cancelled: Bool) {
-        guard Self.active === self else { return }
-        Self.active = nil
+        NSLog("[plip-yt] finish called cancelled=\(cancelled)")
+        guard Self.active === self else {
+            NSLog("[plip-yt] finish ignored: not the active window")
+            return
+        }
+        // The window is the only strong reference to this object, so
+        // everything the work needs is taken out of it first.
+        let callback = onResult
+        let controller = self.controller
 
         if cancelled {
-            dismissWindow()
-            onResult(nil, 0)
+            Self.active = nil
+            controller?.dismiss(animated: true)
+            callback(nil, 0)
             return
         }
 
         let store = webView.configuration.websiteDataStore.httpCookieStore
         store.getAllCookies { [weak self] cookies in
-            guard let self else { return }
+            guard let self else {
+                NSLog("[plip-yt] finish ignored: the window was gone")
+                return
+            }
             let header = YoutubeLogin.header(for: cookies)
+            let hasSession = plipYoutubeCookieHasSession(header)
+            NSLog("[plip-yt] cookies=\(cookies.count) header=\(header.count) hasSession=\(hasSession)")
             DispatchQueue.main.async {
-                self.dismissWindow()
-                if header.isEmpty || !plipYoutubeCookieHasSession(header) {
+                Self.active = nil
+                controller?.dismiss(animated: true)
+                if header.isEmpty || !hasSession {
                     // No session: the user has to sign in first.
-                    self.onResult(nil, 2)
+                    NSLog("[plip-yt] no session in the window")
+                    callback(nil, 2)
                     return
                 }
                 let pointer = strdup(header)
                 self.cookiePointer = pointer
-                self.onResult(pointer, 0)
+                NSLog("[plip-yt] handing the session back")
+                callback(pointer, 0)
             }
         }
     }
 
     private func dismissWindow() {
-        var top = controller?.presentingViewController ?? controller?.view.window?.rootViewController
-        while let presented = top?.presentedViewController {
-            top = presented
+        guard let controller else {
+            NSLog("[plip-yt] no controller to dismiss")
+            return
         }
-        top?.dismiss(animated: true)
+        NSLog("[plip-yt] dismissing the window")
+        if controller.presentingViewController != nil {
+            controller.dismiss(animated: true)
+        } else {
+            controller.view.window?.rootViewController?.dismiss(animated: true)
+        }
     }
 
     /// Build the cookie header out of the cookies of the window.
