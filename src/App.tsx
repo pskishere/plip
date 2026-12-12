@@ -71,6 +71,7 @@ import {
   finishDocumentImportInbox,
   hasMacOverlayTitlebar,
   isAndroidRuntime,
+  isIosRuntime,
   isTauriApp,
   nativeBookSources,
   pickNativeBookSources,
@@ -731,7 +732,7 @@ export function App() {
       updatePendingImport(importId, {
         working: false,
         progress: null,
-        status: isAndroidRuntime() && reason
+        status: (isAndroidRuntime() || isIosRuntime()) && reason
           ? localizeNativeError(reason)
           : translate('字幕生成失败，可在阅读页重试'),
       });

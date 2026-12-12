@@ -183,8 +183,8 @@ export const YoutubeImportDrawer = memo(function YoutubeImportDrawer({
   const [presetUrl, setPresetUrl] = useState('');
   // The mobile build has no browser to lift a session from, so it searches
   // for channels instead of reading the subscriptions.
-  const android = isAndroidRuntime();
-  const modes: Mode[] = android ? ['link', 'search', 'following'] : ['link', 'following'];
+  const mobile = isAndroidRuntime() || isIosRuntime();
+  const modes: Mode[] = mobile ? ['link', 'search', 'following'] : ['link', 'following'];
 
   // Show a playlist in the link panel.
   const openPlaylist = (url: string) => {

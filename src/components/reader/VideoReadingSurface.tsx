@@ -8,7 +8,7 @@ import {
   importYoutubeBrowserCookies,
   type YoutubeDownloadProgress,
 } from '../../lib/native/youtube';
-import { isAndroidRuntime } from '../../lib/native/tauriBridge';
+import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import { formatDuration, hasLocalMediaCopy } from '../../lib/native/mediaArchive';
 import { groupCues } from '../../lib/text/cueGroups';
@@ -600,7 +600,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     autoDownloadTriedRef.current = true;
     // The mobile build ships no downloader, so there is no local copy to
     // fetch; the panel says so instead of failing silently.
-    if (isAndroidRuntime()) {
+    if (isAndroidRuntime() || isIosRuntime()) {
       setDownloadPhase('unsupported');
       return;
     }

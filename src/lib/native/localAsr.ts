@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { translate } from '../i18n';
-import { isAndroidRuntime, isTauriApp } from './tauriBridge';
+import { isAndroidRuntime, isIosRuntime, isTauriApp } from './tauriBridge';
 
 /** One recognised sentence with its position in the recording. */
 export interface AsrCue {
@@ -33,7 +33,7 @@ export async function transcribeMediaLocally(bookId: string): Promise<AsrCue[]> 
   }
   // The mobile build ships no ffmpeg and no downloader, so there is no local
   // copy of the video to recognise in the first place.
-  if (isAndroidRuntime()) {
+  if (isAndroidRuntime() || isIosRuntime()) {
     throw new Error(translate('当前平台不支持从 YouTube 视频提取音轨，请改用字幕导入。'));
   }
   const result = await invoke<AsrTranscript>('asr_transcribe_media', { bookId });
@@ -56,7 +56,7 @@ export async function installAsrModel(): Promise<void> {
   if (!isTauriApp()) {
     throw new Error(translate('本地转写目前需要在桌面客户端中使用。'));
   }
-  if (isAndroidRuntime()) {
+  if (isAndroidRuntime() || isIosRuntime()) {
     throw new Error(translate('当前平台不支持从 YouTube 视频提取音轨，请改用字幕导入。'));
   }
   await invoke<boolean>('asr_install_model');

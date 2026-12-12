@@ -651,9 +651,17 @@ mod native_impl {
     #[cfg(target_os = "ios")]
     fn available_memory_bytes() -> Option<u64> {
         extern "C" {
-            fn os_proc_available_memory() -> u64;
+            fn plip_ios_available_memory() -> u64;
         }
-        Some(unsafe { os_proc_available_memory() })
+        // The bridge asks the system, and falls back to the system's own
+        // counters on the simulator, which does not track memory pressure
+        // and would otherwise look like a device with no memory at all.
+        let available = unsafe { plip_ios_available_memory() };
+        if available > 0 {
+            Some(available)
+        } else {
+            None
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

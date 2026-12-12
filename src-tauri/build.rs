@@ -34,6 +34,7 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSGoogleSignIn.swift");
         sources.push("apple-account/IOSChatGptSignIn.swift");
         sources.push("apple-account/IOSYoutubeSignIn.swift");
+        sources.push("apple-account/IOSMemory.swift");
         sources.push("apple-account/IOSMicRecorder.swift");
     } else if target_os == "macos" {
         sources.push("apple-account/MacBackgroundActivity.swift");

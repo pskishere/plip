@@ -893,7 +893,7 @@ pub(crate) fn ytdlp_binary(app: &AppHandle) -> Result<String, String> {
             // import there runs over plain HTTP. Telling the reader that a
             // component is "not ready yet" would send them looking for a
             // reinstall that cannot help.
-            if cfg!(target_os = "android") {
+            if cfg!(any(target_os = "android", target_os = "ios")) {
                 "当前平台没有 YouTube 下载组件，请改用应用内的导入方式。".to_owned()
             } else {
                 "视频下载组件未就绪，请重新安装应用或稍后再试。".to_owned()

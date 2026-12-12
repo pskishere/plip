@@ -4,7 +4,7 @@ import type { YoutubePlaylistInfo, YoutubeSubscribedChannel } from './youtubeSou
 import type { BookBlock, ParsedBookResult } from '../../types/book';
 import { createBookId } from '../parsers/coverGenerator';
 import { cueSections, type SubtitleCue } from '../parsers/subtitleParser';
-import { isTauriApp, isAndroidRuntime } from './tauriBridge';
+import { isTauriApp, isAndroidRuntime, isIosRuntime } from './tauriBridge';
 import { formatClock } from '../utils/clock.ts';
 export { classifyYoutubeSource } from './youtubeSource';
 export type { YoutubePlaylistInfo, YoutubePlaylistItem, YoutubeSubscribedChannel } from './youtubeSource';
@@ -49,7 +49,7 @@ export async function fetchYoutubePlaylist(source: string): Promise<YoutubePlayl
   if (!isTauriApp()) {
     throw new Error(translate('YouTube 合集导入目前需要在桌面客户端中使用。'));
   }
-  if (isAndroidRuntime()) {
+  if (isAndroidRuntime() || isIosRuntime()) {
     return innertube<YoutubePlaylistInfo>('youtube_playlist_info_http', { source });
   }
   return invoke<YoutubePlaylistInfo>('youtube_playlist_info', { source });
@@ -63,7 +63,8 @@ export async function fetchYoutubeSubscriptions(): Promise<YoutubeSubscribedChan
   if (!isTauriApp()) {
     throw new Error(translate('关注频道获取目前需要在桌面客户端中使用。'));
   }
-  if (isAndroidRuntime()) {
+  // The phone has no yt-dlp binary, so the list is read over plain HTTP.
+  if (isAndroidRuntime() || isIosRuntime()) {
     return innertube<YoutubeSubscribedChannel[]>('youtube_subscriptions_http');
   }
   return invoke<YoutubeSubscribedChannel[]>('youtube_subscriptions');
@@ -301,7 +302,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 function placeholderText(
   info: YoutubeVideoInfo,
 ): '该视频暂无字幕文本，可直接播放。' | '这个视频没有可用的字幕，只能直接播放。' | '没能取到这个视频的字幕，可以在阅读页重试。' {
-  if (!isAndroidRuntime()) return '该视频暂无字幕文本，可直接播放。';
+  if (!isAndroidRuntime() && !isIosRuntime()) return '该视频暂无字幕文本，可直接播放。';
   return info.captionTracks.length === 0
     ? '这个视频没有可用的字幕，只能直接播放。'
     : '没能取到这个视频的字幕，可以在阅读页重试。';
@@ -664,7 +665,7 @@ export async function downloadYoutubeVideo(
 ): Promise<YoutubeDownloadResult> {
   // The mobile build ships no downloader, so a local copy of the video is
   // not something it can offer.
-  if (isAndroidRuntime()) {
+  if (isAndroidRuntime() || isIosRuntime()) {
     throw new Error(translate('当前平台不支持下载 YouTube 视频，请改用字幕导入。'));
   }
   return invoke<YoutubeDownloadResult>('youtube_download_video', { videoId, bookId, audioOnly });
