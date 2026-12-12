@@ -84,7 +84,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libxdo-dev patchelf
-          python3 scripts/fetch-ytdlp.py
+          GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" python3 scripts/fetch-ytdlp.py
           update=()
           if [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
             update=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
@@ -107,7 +107,7 @@ jobs:
           PLIP_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.PLIP_GOOGLE_DESKTOP_CLIENT_SECRET }}
           PLIP_APPLE_AUTH_ORIGIN: ${{ vars.PLIP_APPLE_AUTH_ORIGIN }}
         run: |
-          python3 scripts/fetch-ytdlp.py
+          GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" python3 scripts/fetch-ytdlp.py
           pnpm tauri build --ci --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}'
           cp src-tauri/target/release/bundle/dmg/*.dmg packages/
 
