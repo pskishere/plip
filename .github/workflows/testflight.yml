@@ -1,0 +1,67 @@
+name: Upload Plip to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_version:
+        description: 'The build number to upload (a positive number, up to nine digits)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    name: Build and upload to TestFlight
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: rustup default stable && rustup target add aarch64-apple-ios
+
+      - name: Build and export for TestFlight
+        env:
+          PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
+          # The offline voice runtime is linked into the app, and the
+          # phone's slice of it is not in the repository.
+          scripts/prepare-ios-zipvoice.sh
+          # The export method "release-testing" is the one that produces
+          # a package TestFlight accepts.
+          pnpm tauri ios build --ci --target aarch64 --export-method release-testing \
+            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ inputs.bundle_version }}\"}}}"
+
+      - name: Upload to TestFlight
+        env:
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
+          ipa=$(find src-tauri/gen/apple -name '*.ipa' -print -quit)
+          if [ -z "$ipa" ]; then
+            echo 'No ipa was produced by the export.' >&2
+            exit 1
+          fi
+          xcrun altool --upload-app -f "$ipa" \
+            -t ios --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plip-ios-ipa
+          path: src-tauri/gen/apple/**/*.ipa
+          if-no-files-found: error

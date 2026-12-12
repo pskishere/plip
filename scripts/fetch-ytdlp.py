@@ -76,7 +76,7 @@ def make_executable(dest: str) -> None:
     The app bundle itself is signed ad-hoc, so the helpers are signed the
     same way.
     """
-    make_executable(dest)
+    os.chmod(dest, 0o755)
     if platform.system() != 'Darwin':
         return
     subprocess.run(['xattr', '-cr', dest], check=False)
