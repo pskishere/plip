@@ -14,7 +14,7 @@ import type {
 } from '../../lib/native/youtube';
 import type { YoutubePlaylistInfo, YoutubePlaylistItem, YoutubeSourceKind } from '../../lib/native/youtubeSource';
 import { classifyYoutubeSource } from '../../lib/native/youtubeSource';
-import { isAndroidRuntime } from '../../lib/native/tauriBridge';
+import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import { normalizeImageUrl } from '../../lib/utils/imageUrl';
 import { formatClockShort } from '../../lib/utils/clock.ts';
@@ -908,6 +908,8 @@ function FollowingPanel({
     // yt-dlp to lift them with, and the system's browser keeps its own.
     // The session comes from an exported cookies.txt there.
     if (isAndroidRuntime()) return false;
+    // The iPhone build has no browser to ask at all.
+    if (isIosRuntime()) return false;
     // Every browser is asked at once, and each one says why it could not be
     // read: a browser the user never signed in to needs a click, a browser
     // with an encrypted cookie store needs a different browser.
@@ -1045,9 +1047,11 @@ function FollowingPanel({
             {translate('登录后读取你的关注频道')}
           </h3>
           <p className="mt-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-            {isAndroidRuntime()
-              ? translate('关注列表只对已登录的账号可见。点下面的「登录 YouTube」在应用内登录，登录完成后点「完成登录」即可。')
-              : translate('关注列表只对已登录的账号可见。系统会打开浏览器让你登录 YouTube（支持通行密钥），登录完成后回到这里读取登录状态。')}
+            {isIosRuntime()
+              ? translate('关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。')
+              : isAndroidRuntime()
+                ? translate('关注列表只对已登录的账号可见。点下面的「登录 YouTube」在应用内登录，登录完成后点「完成登录」即可。')
+                : translate('关注列表只对已登录的账号可见。系统会打开浏览器让你登录 YouTube（支持通行密钥），登录完成后回到这里读取登录状态。')}
           </p>
 
           {probing && (
@@ -1216,14 +1220,16 @@ function FollowingPanel({
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={() => void signIn()}
-                  disabled={loading || probing}
-                  className="min-h-9 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-3 text-xs font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-60"
-                >
-                  {loading ? translate('正在打开…') : translate('登录 YouTube')}
-                </button>
+                {!isIosRuntime() && (
+                  <button
+                    type="button"
+                    onClick={() => void signIn()}
+                    disabled={loading || probing}
+                    className="min-h-9 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-3 text-xs font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-60"
+                  >
+                    {loading ? translate('正在打开…') : translate('登录 YouTube')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void importCookieFile()}
@@ -1236,9 +1242,11 @@ function FollowingPanel({
             )}
           </div>
           <p className="mt-2 w-full text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-            {isAndroidRuntime()
-              ? translate('登录在应用内的窗口里完成：登录后点「完成登录」，会话就会保存下来。也可以用扩展导出 cookies.txt 后在这里导入。')
-              : translate('Chrome 和 Edge 默认加密 Cookie，按上面的步骤关掉加密就能直接读取；也可以用扩展导出 cookies.txt 后在这里导入。')}
+            {isIosRuntime()
+              ? translate('在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。')
+              : isAndroidRuntime()
+                ? translate('登录在应用内的窗口里完成：登录后点「完成登录」，会话就会保存下来。也可以用扩展导出 cookies.txt 后在这里导入。')
+                : translate('Chrome 和 Edge 默认加密 Cookie，按上面的步骤关掉加密就能直接读取；也可以用扩展导出 cookies.txt 后在这里导入。')}
           </p>
         </div>
       </div>

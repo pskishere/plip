@@ -1922,4 +1922,6 @@ export const traditional = {
 "云盘同步尚未配置客户端凭据。": "雲端同步尚未設定用戶端憑證。",
 "尚未连接云盘。": "尚未連接雲端。",
 "未知的云盘。": "未知的雲端。",
+  "关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。": "訂閱清單僅對已登入的帳號可見。Safari 不允許其他程式讀取它的 Cookie，請用擴充功能匯出 youtube.com 的 cookies.txt，再於下方匯入。",
+  "在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。": "在 Safari 登入 YouTube 後，用擴充功能匯出 youtube.com 的 cookies.txt（須包含 HttpOnly 的 SID），再點「匯入 cookies.txt」。",
 } satisfies Record<Message, string>;

@@ -109,7 +109,18 @@ pub async fn youtube_open_login(app: AppHandle) -> Result<bool, String> {
         store_session(&app, &cookies).await?;
         return Ok(true);
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        // Safari keeps its cookies to itself and the app has no way of
+        // reading them, so there is no session to lift out of a browser. The
+        // sign-in happens in the app's own window on Android; on iOS the
+        // session comes from an exported cookies.txt instead.
+        let _ = app;
+        return Err(
+            "iOS 无法从浏览器读取 YouTube 登录信息，请导出 cookies.txt 后导入。".to_owned(),
+        );
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use tauri_plugin_opener::OpenerExt;
 

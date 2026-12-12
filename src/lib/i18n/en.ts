@@ -1925,6 +1925,8 @@ export const english = {
 "云盘同步尚未配置客户端凭据。": "Cloud sync is not configured with client credentials yet.",
 "尚未连接云盘。": "No cloud is connected yet.",
 "未知的云盘。": "Unknown cloud.",
+  "关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。": "The subscription list is only visible to a signed-in account. Safari does not let another program read its cookies, so export youtube.com's cookies.txt with an extension and import it below.",
+  "在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。": "After signing in to YouTube in Safari, export youtube.com's cookies.txt with an extension (it has to include the HttpOnly SID) and press \"Import cookies.txt\".",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

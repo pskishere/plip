@@ -1922,4 +1922,6 @@ export const japanese = {
 "云盘同步尚未配置客户端凭据。": "クラウド同期のクライアント資格情報はまだ設定されていません。",
 "尚未连接云盘。": "クラウドはまだ接続されていません。",
 "未知的云盘。": "不明なクラウドです。",
+  "关注列表只对已登录的账号可见。Safari 不允许其他程序读取它的 Cookie，所以请用扩展导出 youtube.com 的 cookies.txt，再在下面导入。": "購読リストはログイン中のアカウントにのみ表示されます。Safari は他のプログラムに Cookie を読ませないため、拡張機能で youtube.com の cookies.txt を書き出し、下から読み込んでください。",
+  "在 Safari 里登录 YouTube 后，用扩展导出 youtube.com 的 cookies.txt（包含 HttpOnly 的 SID），再点「导入 cookies.txt」。": "Safari で YouTube にログイン後、拡張機能で youtube.com の cookies.txt（HttpOnly の SID を含む）を書き出し、「cookies.txt を読み込む」を押してください。",
 } satisfies Record<Message, string>;
