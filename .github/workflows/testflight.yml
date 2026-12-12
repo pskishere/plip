@@ -38,8 +38,15 @@ jobs:
         with:
           path: src-tauri/target
           key: ios-build-${{ runner.os }}-${{ runner.arch }}
+          # The libraries are only good for one build number, so the
+          # cache goes when the build number moves on.
+          restore-keys: |
+            ios-build-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build the archive
+        # The cross build of the phone's libraries is slow, so the step
+        # is given room rather than left to run out of time.
+        timeout-minutes: 120
         env:
           PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
           PLIP_IOS_BUNDLE_VERSION: ${{ inputs.bundle_version }}
