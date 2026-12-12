@@ -55,7 +55,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
 
-[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios"))'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios", target_os = "linux"))'.dependencies]
 libloading = "0.8"
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -72,7 +72,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString", "alloc", "objc2"] }
 
-[target.'cfg(any(target_os = "ios", target_os = "windows", target_os = "android", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "ios", target_os = "windows", target_os = "android", target_os = "macos", target_os = "linux"))'.dependencies]
 tar = "0.4"
 # The C decoder streams the archive out; the pure Rust one buffers the whole
 # decompressed payload in memory, which a phone cannot afford.
