@@ -27,32 +27,44 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup default stable && rustup target add aarch64-apple-ios
 
-      - name: Build and export for TestFlight
+      - name: Build the archive
         env:
           PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
-          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
         run: |
-          mkdir -p "$RUNNER_TEMP/asc"
-          printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
-          export APPLE_API_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
           # The offline voice runtime is linked into the app, and the
           # phone's slice of it is not in the repository.
           scripts/prepare-ios-zipvoice.sh
-          # The export method "release-testing" is the one that produces
-          # a package TestFlight accepts.
-          pnpm tauri ios build --ci --target aarch64 --export-method release-testing \
+          pnpm tauri ios build --ci --target aarch64 --no-sign --archive-only \
             --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ inputs.bundle_version }}\"}}}"
+
+      - name: Sign and export for TestFlight
+        env:
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/asc/AuthKey_${{ vars.APPLE_API_KEY }}.p8
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          # The distribution certificate, when it is handed over as a
+          # file. The cloud can sign without it, when the key is
+          # allowed to make profiles.
+          APPLE_DISTRIBUTION_P12: ${{ runner.temp }}/apple-distribution.p12
+          APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$APPLE_API_KEY_PATH"
+          if [ -n '${{ secrets.APPLE_DISTRIBUTION_P12 }}' ]; then
+            printf '%s' '${{ secrets.APPLE_DISTRIBUTION_P12 }}' | base64 --decode > "$APPLE_DISTRIBUTION_P12"
+          fi
+          # The build machine has no distribution certificate of its
+          # own, so the signing is left to Apple's cloud.
+          scripts/export-ios-testflight.sh
 
       - name: Upload to TestFlight
         env:
           APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/asc/AuthKey_${{ vars.APPLE_API_KEY }}.p8
         run: |
-          mkdir -p "$RUNNER_TEMP/asc"
-          printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
-          export APPLE_API_KEY_PATH="$RUNNER_TEMP/asc/AuthKey_${APPLE_API_KEY}.p8"
-          ipa=$(find src-tauri/gen/apple -name '*.ipa' -print -quit)
+          ipa=$(find src-tauri/gen/apple/build/export -name '*.ipa' -print -quit)
           if [ -z "$ipa" ]; then
             echo 'No ipa was produced by the export.' >&2
             exit 1
@@ -63,5 +75,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Plip-ios-ipa
-          path: src-tauri/gen/apple/**/*.ipa
+          path: src-tauri/gen/apple/build/export/*.ipa
           if-no-files-found: error
