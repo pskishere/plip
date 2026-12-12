@@ -1433,4 +1433,132 @@ mod tests {
             error.message
         );
     }
+
+    /// The real YouTube, read with the cookie jar the app keeps.
+    ///
+    /// The jar lives next to the app's data. It is the session the user
+    /// signed in with, so this answers the question the reader asks: does
+    /// the list of subscribed channels actually come back?
+    ///
+    /// ```text
+    /// cargo test --lib youtube_innertube::tests::live -- --ignored --nocapture
+    /// ```
+    mod live {
+        use super::*;
+
+        fn cookie_jar() -> Option<std::path::PathBuf> {
+            let home = std::env::var_os("HOME")?;
+            let jar = std::path::PathBuf::from(home).join(
+                "Library/Application Support/com.pskishere.plip/youtube-cookies.txt",
+            );
+            jar.is_file().then_some(jar)
+        }
+
+        fn cookie_header() -> Option<String> {
+            let jar = cookie_jar()?;
+            // The app has its own reader for the jar; it knows about the
+            // HttpOnly prefix and the domains that matter.
+            crate::youtube::cookie_header_from_jar(&jar)
+        }
+
+        #[test]
+        #[ignore]
+        fn the_signed_in_session_still_lists_the_subscribed_channels() {
+            let cookie = cookie_header().expect("no YouTube cookie jar on this machine");
+            let channels = match tauri::async_runtime::block_on(subscribed_channels(&cookie)) {
+                Ok(channels) => channels,
+                // The jar keeps its cookies long after Google has thrown the
+                // session away, so an expired session is a state of the
+                // account, not a fault in the code.
+                Err(error) if error.code == "session_expired" => {
+                    println!("the session has expired, sign in again to test this");
+                    return;
+                }
+                Err(error) => panic!("the subscription list did not come back: {error:?}"),
+            };
+            assert!(
+                !channels.is_empty(),
+                "the signed-in account has no subscribed channels"
+            );
+            // Every channel has to carry the fields the shelf shows.
+            for channel in &channels {
+                assert!(!channel.channel_id.is_empty(), "a channel without an id");
+                assert!(!channel.title.is_empty(), "a channel without a title");
+            }
+            println!("{} subscribed channels", channels.len());
+        }
+
+        #[test]
+        #[ignore]
+        fn a_playlist_page_carries_its_videos() {
+            // A public playlist, so the test needs no session of its own.
+            let html = tauri::async_runtime::block_on(get_signed_in_page(
+                "https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf",
+                "",
+            ))
+            .expect("the playlist page did not come back");
+            let initial =
+                extract_initial_data(&html).expect("the playlist page carries no data");
+            assert!(
+                initial.get("contents").is_some(),
+                "the playlist page carries no contents"
+            );
+        }
+
+        #[test]
+        #[ignore]
+        fn a_public_channel_page_carries_its_videos() {
+            let html = tauri::async_runtime::block_on(get_signed_in_page(
+                "https://www.youtube.com/@3blue1brown/videos",
+                "",
+            ))
+            .expect("the channel page did not come back");
+            let initial =
+                extract_initial_data(&html).expect("the channel page carries no data");
+            assert!(
+                initial.get("contents").is_some(),
+                "the channel page carries no contents"
+            );
+        }
+
+        #[test]
+        #[ignore]
+        fn the_channel_videos_are_read_without_a_session() {
+            // The InnerTube call that lists a channel's videos does not need
+            // an account, so it works even when the session has expired.
+            let channel = tauri::async_runtime::block_on(resolve_channel("@3blue1brown", None))
+                .expect("the channel was not found");
+            let videos = tauri::async_runtime::block_on(channel_uploads(&channel, None, 10))
+                .expect("the channel's videos did not come back");
+            assert!(
+                !videos.is_empty(),
+                "the channel reported no videos at all"
+            );
+            for video in &videos {
+                assert!(!video.video_id.is_empty(), "a video without an id");
+                assert!(!video.title.is_empty(), "a video without a title");
+            }
+            println!("{} videos on the channel", videos.len());
+        }
+
+        #[test]
+        #[ignore]
+        fn a_signed_out_session_is_reported_as_expired() {
+            // The jar of a signed-out account still carries cookies, so the
+            // request goes out and YouTube sends it to the sign-in page. The
+            // reader has to be told that, not that the network is down.
+            let Some(cookie) = cookie_header() else {
+                return;
+            };
+            let error = match tauri::async_runtime::block_on(subscribed_channels(&cookie)) {
+                Ok(_) => return,
+                Err(error) => error,
+            };
+            assert_eq!(
+                error.code, "session_expired",
+                "unexpected error: {}",
+                error.message
+            );
+        }
+    }
 }

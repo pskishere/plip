@@ -135,7 +135,7 @@ fn extract_player_response(html: &str) -> Option<serde_json::Value> {
 ///
 /// Members-only videos only expose their caption tracks and stream URLs to a
 /// signed-in session, so every watch-page request has to carry the jar.
-fn cookie_header_from_jar(jar_path: &Path) -> Option<String> {
+pub(crate) fn cookie_header_from_jar(jar_path: &Path) -> Option<String> {
     let contents = std::fs::read_to_string(jar_path).ok()?;
     let mut pairs: Vec<String> = Vec::new();
     for line in contents.lines() {

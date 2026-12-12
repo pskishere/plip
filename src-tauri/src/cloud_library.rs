@@ -804,6 +804,312 @@ mod tests {
 /// ```text
 /// cargo test --lib cloud_library::live_tests -- --ignored --nocapture
 /// ```
+
+/// The sync engine, tested between two databases without a cloud account.
+///
+/// The real sync talks to Google Drive or Dropbox through the `Transport`
+/// trait. The trait is small enough that a folder on the disk can stand in
+/// for the cloud, so the whole path — the snapshot, the merge, the
+/// conflicts, the tombstones — can be exercised without a network and
+/// without signing anyone in.
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use crate::db::{init_db, DailyReading, DbState};
+    use crate::library_sync::{read_kv, sync_with, write_kv, SyncTarget, Transport};
+    use rusqlite::{params, Connection, OptionalExtension};
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    const DAY: &str = "2026-12-01";
+
+    /// A cloud that keeps its assets in a folder on the disk.
+    struct FolderTransport {
+        root: PathBuf,
+    }
+
+    impl FolderTransport {
+        fn new(root: &Path) -> Self {
+            std::fs::create_dir_all(root).expect("the folder was not created");
+            Self {
+                root: root.to_path_buf(),
+            }
+        }
+
+        fn path_of(&self, target: &SyncTarget<'_>) -> PathBuf {
+            self.root.join(file_name(target))
+        }
+    }
+
+    impl Transport for FolderTransport {
+        async fn version(
+            &self,
+            target: &SyncTarget<'_>,
+            _path: &Path,
+        ) -> Result<String, String> {
+            let stored = self.path_of(target);
+            if !stored.is_file() {
+                return Ok(String::new());
+            }
+            // The version is the moment the file was written, so a second
+            // write is always a newer version.
+            let written = std::fs::metadata(&stored)
+                .and_then(|meta| meta.modified())
+                .map(|time| {
+                    time.duration_since(std::time::UNIX_EPOCH)
+                        .map(|span| span.as_nanos().to_string())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            Ok(written)
+        }
+
+        async fn fetch(&self, target: &SyncTarget<'_>, path: &Path) -> Result<String, String> {
+            let stored = self.path_of(target);
+            if !stored.is_file() {
+                // The core asks for the cloud's copy on every run, even when
+                // there is none yet. An empty version says "nothing there".
+                return Ok(String::new());
+            }
+            std::fs::copy(&stored, path).map_err(|error| error.to_string())?;
+            self.version(target, path).await
+        }
+
+        async fn save(
+            &self,
+            target: &SyncTarget<'_>,
+            path: &Path,
+            version: Option<&str>,
+        ) -> Result<String, String> {
+            let stored = self.path_of(target);
+            // A version that is not the one the core read means somebody else
+            // wrote in between, and the core has to be told.
+            if let (Some(expected), Some(current)) =
+                (version, self.version(target, path).await.ok())
+            {
+                if !expected.is_empty() && !current.is_empty() && expected != current {
+                    return Err(CONFLICT.to_owned());
+                }
+            }
+            std::fs::copy(path, &stored).map_err(|error| error.to_string())?;
+            self.version(target, path).await
+        }
+    }
+
+    fn open_library(root: &Path) -> DbState {
+        DbState(Arc::new(Mutex::new(
+            init_db(root.to_path_buf()).expect("the library was not opened"),
+        )))
+    }
+
+    fn add_book(conn: &Connection, id: &str, updated: i64) {
+        let chapter = format!("{id}-0");
+        let meta = json!({ "id": id, "totalChapters": 1, "isPrivate": false, "lastReadAt": updated });
+        let body = json!({ "id": chapter, "bookId": id, "index": 0, "blocks": [] });
+        conn.execute(
+            "INSERT OR REPLACE INTO books VALUES (?1, ?2, ?3)",
+            params![id, updated, meta.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO chapters VALUES (?1, ?2, 0, ?3)",
+            params![chapter, id, body.to_string()],
+        )
+        .unwrap();
+    }
+
+    fn book_exists(conn: &Connection, id: &str) -> bool {
+        conn.query_row("SELECT 1 FROM books WHERE id = ?1", [id], |_| Ok(()))
+            .optional()
+            .unwrap()
+            .is_some()
+    }
+
+    fn book_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn seconds(conn: &Connection, stats: &str) -> u64 {
+        read_kv::<Vec<DailyReading>>(conn, stats)
+            .unwrap()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|day| day.date == DAY)
+            .map(|day| day.seconds)
+            .unwrap_or(0)
+    }
+
+    /// Run one sync between the library and the folder that stands in for
+    /// the cloud.
+    async fn sync(
+        db: &DbState,
+        transport: &FolderTransport,
+        stats: &str,
+    ) -> Result<bool, String> {
+        let guard = || Ok(());
+        sync_with(transport, db, stats, "account-1", "test", &guard).await
+    }
+
+    #[test]
+    fn a_book_reaches_the_other_device() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:library";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "book-a", 100);
+        }
+
+        // The first device puts the book into the cloud.
+        tauri::async_runtime::block_on(sync(&first, &transport, stats))
+            .expect("the first sync failed");
+        assert_eq!(book_count(&first.0.lock().unwrap()), 1);
+
+        // The second device picks it up.
+        let changed = tauri::async_runtime::block_on(sync(&second, &transport, stats))
+            .expect("the second sync failed");
+        assert!(changed, "the second device was not told about the change");
+        let conn = second.0.lock().unwrap();
+        assert!(book_exists(&conn, "book-a"), "the book did not arrive");
+    }
+
+    #[test]
+    fn a_book_changed_on_one_device_reaches_the_other() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:library";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "book-a", 100);
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+
+        // The first device changes the book and puts it into the cloud again.
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "book-a", 200);
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+
+        tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+        let conn = second.0.lock().unwrap();
+        let updated: i64 = conn
+            .query_row(
+                "SELECT updated_at FROM books WHERE id = ?1",
+                ["book-a"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(updated, 200, "the change did not reach the other device");
+    }
+
+    #[test]
+    fn a_book_removed_on_one_device_is_removed_on_the_other() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:library";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "book-a", 100);
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+
+        // The first device drops the book.
+        {
+            let conn = first.0.lock().unwrap();
+            conn.execute("DELETE FROM books WHERE id = ?1", ["book-a"])
+                .unwrap();
+            conn.execute("DELETE FROM chapters WHERE book_id = ?1", ["book-a"])
+                .unwrap();
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+
+        tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+        let conn = second.0.lock().unwrap();
+        assert!(
+            !book_exists(&conn, "book-a"),
+            "the book stayed on the other device"
+        );
+    }
+
+    #[test]
+    fn the_reading_time_travels_with_the_library() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:library";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "book-a", 100);
+            write_kv(
+                &conn,
+                stats,
+                &vec![DailyReading {
+                    date: DAY.to_owned(),
+                    seconds: 900,
+                }],
+            )
+            .unwrap();
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+
+        let conn = second.0.lock().unwrap();
+        assert_eq!(
+            seconds(&conn, stats),
+            900,
+            "the reading time did not travel"
+        );
+    }
+
+    #[test]
+    fn a_second_sync_reports_that_nothing_changed() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:library";
+
+        let first = open_library(first_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "book-a", 100);
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+
+        // The second run has nothing new to say.
+        let changed = tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        assert!(!changed, "a sync with nothing to do reported a change");
+    }
+}
+
 #[cfg(test)]
 mod live_tests {
     use super::*;
