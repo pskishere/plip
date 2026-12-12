@@ -15,6 +15,7 @@ skipped when the local copy already matches the latest release tag.
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -51,11 +52,16 @@ def latest_release(repo: str) -> dict:
     """The newest release of a repository.
 
     The API refuses an unauthenticated request that runs into its rate
-    limit, and a build machine shares its address with many others, so
-    a refused request is waited out and tried again.
+    limit, and a build machine shares its address with many others. The
+    release page itself answers with the same information and has no
+    limit, so it is read first and the API is only asked when the page
+    cannot be parsed.
     """
+    data = release_from_page(repo)
+    if data:
+        return data
     url = f'https://api.github.com/repos/{repo}/releases/latest'
-    for attempt in range(6):
+    for attempt in range(4):
         req = urllib.request.Request(url, headers=api_headers())
         try:
             with urllib.request.urlopen(req, timeout=30) as response:
@@ -63,10 +69,59 @@ def latest_release(repo: str) -> dict:
         except urllib.error.HTTPError as error:
             if error.code not in (403, 429):
                 raise
-            wait = 30 * (attempt + 1)
+            wait = 20 * (attempt + 1)
             print(f'{repo}: the API is rate limited, waiting {wait}s', flush=True)
             time.sleep(wait)
     raise RuntimeError(f'The GitHub API stayed rate limited for {repo}.')
+
+
+def release_from_page(repo: str) -> dict | None:
+    """The newest release, read from the pages that show it.
+
+    The pages are not the API, so they answer no matter how many machines
+    share the address. The list of assets is a page of its own, and it
+    carries the name and the address of each of them.
+    """
+    tag = release_tag(repo)
+    if not tag:
+        return None
+    try:
+        req = urllib.request.Request(
+            f'https://github.com/{repo}/releases/expanded_assets/{tag}',
+            headers={'User-Agent': USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            page = response.read().decode('utf-8', 'replace')
+    except (urllib.error.URLError, OSError):
+        return None
+    assets = []
+    for match in re.finditer(
+        r'href="(/' + re.escape(repo) + r'/releases/download/[^"]+)"', page
+    ):
+        href = match.group(1)
+        name = href.rsplit('/', 1)[-1]
+        assets.append({'name': name, 'browser_download_url': f'https://github.com{href}'})
+    if not assets:
+        return None
+    return {'tag_name': tag, 'assets': assets}
+
+
+def release_tag(repo: str) -> str:
+    """The name of the newest release of a repository."""
+    try:
+        req = urllib.request.Request(
+            f'https://github.com/{repo}/releases/latest',
+            headers={'User-Agent': USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            page = response.read().decode('utf-8', 'replace')
+    except (urllib.error.URLError, OSError):
+        return ''
+    # The page carries a template with the same shape, so only a name
+    # that looks like a real tag is taken.
+    for match in re.finditer(r'/releases/tag/([^"\'/?]+)', page):
+        name = match.group(1)
+        if name and name != '*name':
+            return name
+    return ''
 
 
 def asset_of(data: dict, name: str) -> dict | None:
@@ -126,7 +181,7 @@ def install_ytdlp(system: str, tags: dict) -> bool:
             print('yt-dlp_macos not found in the latest release')
             return False
         dest = os.path.join(DEST, binary_name(system, 'yt-dlp'))
-        print(f'downloading yt-dlp {tag} ({asset["size"] // 1024 // 1024}MB)...')
+        print(f'downloading yt-dlp {tag} ({asset.get("size", 0) // 1024 // 1024}MB)...')
         fetch(asset['browser_download_url'], dest)
     elif system == 'win32':
         # The Windows release ships two kinds of build: `yt-dlp_win.zip` is a
@@ -146,7 +201,7 @@ def install_ytdlp(system: str, tags: dict) -> bool:
             print(f'{asset_name} not found in yt-dlp {tag}')
             return False
         dest = os.path.join(DEST, binary_name(system, 'yt-dlp'))
-        print(f'downloading yt-dlp {tag} ({asset["size"] // 1024 // 1024}MB)...')
+        print(f'downloading yt-dlp {tag} ({asset.get("size", 0) // 1024 // 1024}MB)...')
         fetch(asset['browser_download_url'], dest)
     elif system == 'linux':
         # Linux has its own standalone builds. They are what the app
@@ -164,7 +219,7 @@ def install_ytdlp(system: str, tags: dict) -> bool:
             print(f'{asset_name} not found in yt-dlp {tag}')
             return False
         dest = os.path.join(DEST, binary_name(system, 'yt-dlp'))
-        print(f'downloading yt-dlp {tag} ({asset["size"] // 1024 // 1024}MB)...')
+        print(f'downloading yt-dlp {tag} ({asset.get("size", 0) // 1024 // 1024}MB)...')
         fetch(asset['browser_download_url'], dest)
     else:
         print(f'unsupported platform {system}, skipping yt-dlp')
@@ -196,7 +251,7 @@ def install_quickjs(system: str, tags: dict) -> bool:
         print(f'{asset_name} not found in quickjs {tag}')
         return False
     dest = os.path.join(DEST, binary_name(system, 'qjs'))
-    print(f'downloading quickjs {tag} ({asset["size"] // 1024 // 1024}KB)...')
+    print(f'downloading quickjs {tag} ({asset.get("size", 0) // 1024 // 1024}KB)...')
     fetch(asset['browser_download_url'], dest)
     make_executable(dest)
     tags['quickjs'] = tag
@@ -225,7 +280,7 @@ def install_ffmpeg(system: str, tags: dict) -> bool:
         print(f'{asset_name} not found in ffmpeg {tag}')
         return False
     dest = os.path.join(DEST, binary_name(system, 'ffmpeg'))
-    print(f'downloading ffmpeg {tag} ({asset["size"] // 1024 // 1024}MB)...')
+    print(f'downloading ffmpeg {tag} ({asset.get("size", 0) // 1024 // 1024}MB)...')
     fetch(asset['browser_download_url'], dest)
     make_executable(dest)
     tags['ffmpeg'] = tag
