@@ -53,7 +53,20 @@ fi
 mkdir -p -- "$export_dir"
 rm -rf -- "${export_dir:?}"/*
 
-# The method "release-testing" is the one that produces a package
+# The build number has to be a number, and it has to be the same in
+# the archive and in the app inside it. The archive is made with the
+# number that was asked for, but the app keeps the version of the
+# project when the archive was made, and App Store Connect refuses a
+# package whose two halves disagree.
+if [[ -n "${PLIP_IOS_BUNDLE_VERSION:-}" ]]; then
+  plutil -replace ApplicationProperties.CFBundleVersion \
+    -string "$PLIP_IOS_BUNDLE_VERSION" "$archive/Info.plist"
+  plutil -replace CFBundleVersion \
+    -string "$PLIP_IOS_BUNDLE_VERSION" \
+    "$archive/Products/Applications/Plip.app/Info.plist"
+fi
+
+# The method "app-store-connect" is the one that produces a package
 # TestFlight accepts. The signing style "automatic" lets Xcode choose
 # between the cloud and the certificates on this machine.
 cat >"$export_dir/ExportOptions.plist" <<PLIST
@@ -62,7 +75,7 @@ cat >"$export_dir/ExportOptions.plist" <<PLIST
 <plist version="1.0">
 <dict>
 	<key>method</key>
-	<string>release-testing</string>
+	<string>app-store-connect</string>
 	<key>signingStyle</key>
 	<string>automatic</string>
 	<key>teamID</key>
@@ -77,10 +90,10 @@ cat >"$export_dir/ExportOptions.plist" <<PLIST
 </plist>
 PLIST
 
+# The destination "upload" makes Xcode hand the package to App Store
+# Connect itself, with the key that is named here.
 xcodebuild -exportArchive \
 	-archivePath "$archive" \
 	-exportOptionsPlist "$export_dir/ExportOptions.plist" \
 	-exportPath "$export_dir" \
 	-allowProvisioningUpdates
-
-ls -la "$export_dir"

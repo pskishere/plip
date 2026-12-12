@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bundle_version:
-        description: 'The build number to upload (a positive number, up to nine digits)'
+        description: 'The build number to upload (a positive number, higher than the last upload)'
         required: true
         type: string
 
@@ -37,7 +37,7 @@ jobs:
           pnpm tauri ios build --ci --target aarch64 --no-sign --archive-only \
             --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"${{ inputs.bundle_version }}\"}}}"
 
-      - name: Sign and export for TestFlight
+      - name: Sign and upload to TestFlight
         env:
           APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
@@ -48,6 +48,7 @@ jobs:
           # allowed to make profiles.
           APPLE_DISTRIBUTION_P12: ${{ runner.temp }}/apple-distribution.p12
           APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
+          PLIP_IOS_BUNDLE_VERSION: ${{ inputs.bundle_version }}
         run: |
           mkdir -p "$RUNNER_TEMP/asc"
           printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$APPLE_API_KEY_PATH"
@@ -58,22 +59,8 @@ jobs:
           # own, so the signing is left to Apple's cloud.
           scripts/export-ios-testflight.sh
 
-      - name: Upload to TestFlight
-        env:
-          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
-          APPLE_API_KEY_PATH: ${{ runner.temp }}/asc/AuthKey_${{ vars.APPLE_API_KEY }}.p8
-        run: |
-          ipa=$(find src-tauri/gen/apple/build/export -name '*.ipa' -print -quit)
-          if [ -z "$ipa" ]; then
-            echo 'No ipa was produced by the export.' >&2
-            exit 1
-          fi
-          xcrun altool --upload-app -f "$ipa" \
-            -t ios --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
-
       - uses: actions/upload-artifact@v4
         with:
-          name: Plip-ios-ipa
-          path: src-tauri/gen/apple/build/export/*.ipa
+          name: Plip-ios-archive
+          path: src-tauri/gen/apple/build/plip_iOS.xcarchive
           if-no-files-found: error
