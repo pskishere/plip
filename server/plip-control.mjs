@@ -231,6 +231,86 @@ export function createPlipControl({
       return serveWebReader(req, res, readerDirectory, route);
     }
     if (req.method === 'GET' && route === '/healthz') return json(res, 200, { status: 'ok' });
+    if (read && route === '/yt-embed') {
+      const videoId = url.searchParams.get('v') ?? '';
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+        return reply(res, 400, 'Invalid video id');
+      }
+      const bridgeId = (url.searchParams.get('bid') ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+      const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0;display:block}</style>
+</head><body><div id="player"></div><script>
+(function(){
+  var videoId=${JSON.stringify(videoId)};
+  var bid=${JSON.stringify(bridgeId)};
+  var player=null,tickTimer=0;
+  function post(payload){
+    try{window.parent.postMessage(Object.assign({type:'plip-yt-evt',id:bid},payload),'*');}catch(_){}
+  }
+  function sendTick(){
+    if(!player)return;
+    try{
+      post({event:'tick',state:player.getPlayerState?player.getPlayerState():-1,time:player.getCurrentTime?player.getCurrentTime():0,duration:player.getDuration?player.getDuration():0});
+    }catch(_){}
+  }
+  window.addEventListener('message',function(e){
+    var d=e&&e.data;
+    if(!d||d.type!=='plip-yt-cmd'||(bid&&d.id!==bid)||!player)return;
+    try{
+      if(d.cmd==='play')player.playVideo&&player.playVideo();
+      else if(d.cmd==='pause')player.pauseVideo&&player.pauseVideo();
+      else if(d.cmd==='seek'&&typeof d.value==='number')player.seekTo&&player.seekTo(d.value,true);
+      else if(d.cmd==='rate'&&typeof d.value==='number')player.setPlaybackRate&&player.setPlaybackRate(d.value);
+      else if(d.cmd==='mute')player.mute&&player.mute();
+      else if(d.cmd==='unmute')player.unMute&&player.unMute();
+    }catch(_){}
+  });
+  window.onYouTubeIframeAPIReady=function(){
+    try{
+      player=new YT.Player('player',{
+        videoId:videoId,
+        host:'https://www.youtube.com',
+        playerVars:{
+          controls:0,disablekb:1,fs:0,playsinline:1,iv_load_policy:3,modestbranding:1,rel:0,hl:'en',
+          cc_load_policy:0,cc_lang_pref:'en',origin:window.location.origin
+        },
+        events:{
+          onReady:function(){
+            try{player.setOptions&&player.setOptions('captions','track',{});}catch(_){}
+            post({event:'ready',state:player.getPlayerState?player.getPlayerState():-1,time:player.getCurrentTime?player.getCurrentTime():0,duration:player.getDuration?player.getDuration():0});
+            tickTimer=window.setInterval(sendTick,250);
+          },
+          onStateChange:function(ev){
+            post({event:'state',state:ev&&typeof ev.data==='number'?ev.data:(player.getPlayerState?player.getPlayerState():-1),time:player.getCurrentTime?player.getCurrentTime():0,duration:player.getDuration?player.getDuration():0});
+          },
+          onError:function(ev){
+            post({event:'error',code:ev&&typeof ev.data==='number'?ev.data:0});
+          }
+        }
+      });
+    }catch(_){post({event:'error',code:0});}
+  };
+  var s=document.createElement('script');
+  s.src='https://www.youtube.com/iframe_api';
+  s.async=true;
+  s.onerror=function(){post({event:'error',code:0});};
+  document.head.appendChild(s);
+  window.addEventListener('beforeunload',function(){if(tickTimer)window.clearInterval(tickTimer);});
+})();
+</script></body></html>`;
+      const body = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': body.length,
+        'Cache-Control': 'public, max-age=300',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src https://www.youtube.com; img-src https:; frame-ancestors *",
+      });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
     if (read && route === '/style.css') return reply(res, 200, css, 'text/css; charset=utf-8');
     if (read && route === '/plip-site.css') return reply(res, 200, siteCss, 'text/css; charset=utf-8');
     if (read && route === '/plip-library.webp') return reply(res, 200, library, 'image/webp');

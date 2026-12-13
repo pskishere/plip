@@ -317,19 +317,21 @@ export function useMediaPlayback({
   }, []);
 
   // YouTube IFrame adapter: mount the player into #plip-yt-host when the surface renders it.
+  // Inside Tauri custom schemes (`tauri://localhost` / `http://tauri.localhost`), WebKit/Chromium
+  // omits the HTTP Referer header on direct YouTube embeds, causing YouTube Error 153 ("Video player
+  // configuration error"). Hosting the iframe through `https://plip.ycheung.cn/yt-embed` provides
+  // a valid HTTPS Referer while preserving full playback control via postMessage.
   useEffect(() => {
-    if (!enabled || !youtubeMode) return;
+    if (!enabled || !youtubeMode || !book.youtubeVideoId) return;
     let cancelled = false;
     let player: YouTubePlayer | null = null;
     let pollTimer = 0;
     let retryTimer = 0;
-    const tick = () => {
-      // Mount check via DOM (register no longer tracks the host element here).
-      const element = document.getElementById('plip-yt-host');
-      if (!element || cancelled) return;
-      const state = player?.getPlayerState?.();
+    let bridgeCleanup: (() => void) | null = null;
+
+    const applySnapshot = (state: number, time: number, total: number) => {
+      if (cancelled) return;
       setPlaying(state === 1);
-      const time = player?.getCurrentTime?.() ?? 0;
       const loop = abLoopRef.current;
       if (loop && time >= loop.end) {
         player?.seekTo?.(loop.start, true);
@@ -344,60 +346,173 @@ export function useMediaPlayback({
         setChapterIndex(located.chapterIndex);
         onChapterChangeRef.current?.(located.chapterIndex);
       }
-      const total = player?.getDuration?.() ?? 0;
       if (total > 0 && Math.abs(total - durationRef.current) > 0.5) {
         durationRef.current = total;
         setDuration(total);
       }
     };
-    youTubeApi()
-      .then((YT) => {
-        if (cancelled) return;
-        if (!document.getElementById('plip-yt-host')) {
-          // Surface not mounted yet — retry after a frame instead of failing silently.
-          retryTimer = window.setTimeout(() => setRetryVersion((version) => version + 1), 120);
-          return;
-        }
-        player = new YT.Player('plip-yt-host', {
-          // note: instance also stored in ytPlayerInstanceRef onReady
-          videoId: book.youtubeVideoId,
-          playerVars: {
-            controls: 0, disablekb: 1, fs: 0, playsinline: 1,
-            iv_load_policy: 3, modestbranding: 1, rel: 0, hl: 'en',
-            // Our transcript is the reading surface — never show YouTube's own CC.
-            cc_load_policy: 0, cc_lang_pref: 'en',
+
+    const tick = () => {
+      // Mount check via DOM (register no longer tracks the host element here).
+      const element = document.getElementById('plip-yt-host');
+      if (!element || cancelled) return;
+      applySnapshot(
+        player?.getPlayerState?.() ?? -1,
+        player?.getCurrentTime?.() ?? 0,
+        player?.getDuration?.() ?? 0,
+      );
+    };
+
+    const needsHttpsBridge =
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost');
+
+    if (needsHttpsBridge) {
+      const hostEl = document.getElementById('plip-yt-host');
+      if (!hostEl) {
+        retryTimer = window.setTimeout(() => setRetryVersion((version) => version + 1), 120);
+      } else {
+        const bridgeOrigin = 'https://plip.ycheung.cn';
+        const bid = `yt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        const iframe = document.createElement('iframe');
+        iframe.src = `${bridgeOrigin}/yt-embed?v=${encodeURIComponent(book.youtubeVideoId)}&bid=${encodeURIComponent(bid)}`;
+        iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+        iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+        iframe.style.width = '100%';
+        iframe.style.height = '100%';
+        iframe.style.border = '0';
+        iframe.style.display = 'block';
+        hostEl.replaceChildren(iframe);
+
+        let curState = -1;
+        let curTime = resumeTargetRef.current || 0;
+        let curDuration = durationRef.current || 0;
+        const stateListeners = new Set<() => void>();
+        const postCmd = (cmd: string, value?: number) => {
+          try {
+            iframe.contentWindow?.postMessage({ type: 'plip-yt-cmd', id: bid, cmd, value }, bridgeOrigin);
+          } catch { /* iframe not ready */ }
+        };
+        const bridgePlayer: YouTubePlayer = {
+          playVideo: () => postCmd('play'),
+          pauseVideo: () => postCmd('pause'),
+          seekTo: (seconds: number) => {
+            curTime = seconds;
+            postCmd('seek', seconds);
           },
-          events: {
-            onReady: () => {
-              ytPlayerInstanceRef.current = player;
-              if (resumeTargetRef.current > 0) {
-                player?.seekTo?.(resumeTargetRef.current, true);
-              }
-              player?.setPlaybackRate?.(RATES[rateIndexRef.current] ?? 1);
-              // Turn off any auto-selected caption track (cc_load_policy alone
-              // does not suppress captions remembered from the YouTube account).
-              try {
-                player?.setOptions?.('captions', 'track', {});
-              } catch { /* older players ignore this */ }
-              pollTimer = window.setInterval(tick, 250);
-            },
-            onStateChange: () => tick(),
-            onError: (event: { data: number }) => {
-              console.error('YouTube player error', event?.data);
-              setFailureKind(event?.data === 101 || event?.data === 150 ? 'embed-blocked' : 'load');
-              setLoadFailed(true);
-            },
+          setPlaybackRate: (rate: number) => postCmd('rate', rate),
+          mute: () => postCmd('mute'),
+          unMute: () => postCmd('unmute'),
+          getCurrentTime: () => curTime,
+          getDuration: () => curDuration,
+          getPlayerState: () => curState,
+          addEventListener: (event: string, listener: () => void) => {
+            if (event === 'onStateChange') stateListeners.add(listener);
           },
+          removeEventListener: (event: string, listener: () => void) => {
+            if (event === 'onStateChange') stateListeners.delete(listener);
+          },
+          destroy: () => {
+            stateListeners.clear();
+            iframe.remove();
+          },
+        };
+        player = bridgePlayer;
+
+        const onMessage = (event: MessageEvent) => {
+          if (cancelled || event.origin !== bridgeOrigin) return;
+          const data = event.data as {
+            type?: string;
+            id?: string;
+            event?: string;
+            state?: number;
+            time?: number;
+            duration?: number;
+            code?: number;
+          } | null;
+          if (!data || data.type !== 'plip-yt-evt' || data.id !== bid) return;
+          if (typeof data.state === 'number') curState = data.state;
+          if (typeof data.time === 'number') curTime = data.time;
+          if (typeof data.duration === 'number' && data.duration > 0) curDuration = data.duration;
+
+          if (data.event === 'ready') {
+            ytPlayerInstanceRef.current = bridgePlayer;
+            setLoadFailed(false);
+            if (resumeTargetRef.current > 0) {
+              bridgePlayer.seekTo?.(resumeTargetRef.current, true);
+            }
+            bridgePlayer.setPlaybackRate?.(RATES[rateIndexRef.current] ?? 1);
+            applySnapshot(curState, curTime, curDuration);
+          } else if (data.event === 'state') {
+            for (const listener of Array.from(stateListeners)) {
+              try { listener(); } catch { /* ignore */ }
+            }
+            applySnapshot(curState, curTime, curDuration);
+          } else if (data.event === 'tick') {
+            applySnapshot(curState, curTime, curDuration);
+          } else if (data.event === 'error') {
+            console.error('YouTube bridge player error', data.code);
+            setFailureKind(data.code === 101 || data.code === 150 ? 'embed-blocked' : 'load');
+            setLoadFailed(true);
+          }
+        };
+        window.addEventListener('message', onMessage);
+        bridgeCleanup = () => {
+          window.removeEventListener('message', onMessage);
+          iframe.remove();
+        };
+      }
+    } else {
+      youTubeApi()
+        .then((YT) => {
+          if (cancelled) return;
+          if (!document.getElementById('plip-yt-host')) {
+            // Surface not mounted yet — retry after a frame instead of failing silently.
+            retryTimer = window.setTimeout(() => setRetryVersion((version) => version + 1), 120);
+            return;
+          }
+          player = new YT.Player('plip-yt-host', {
+            // note: instance also stored in ytPlayerInstanceRef onReady
+            videoId: book.youtubeVideoId,
+            playerVars: {
+              controls: 0, disablekb: 1, fs: 0, playsinline: 1,
+              iv_load_policy: 3, modestbranding: 1, rel: 0, hl: 'en',
+              // Our transcript is the reading surface — never show YouTube's own CC.
+              cc_load_policy: 0, cc_lang_pref: 'en',
+            },
+            events: {
+              onReady: () => {
+                ytPlayerInstanceRef.current = player;
+                if (resumeTargetRef.current > 0) {
+                  player?.seekTo?.(resumeTargetRef.current, true);
+                }
+                player?.setPlaybackRate?.(RATES[rateIndexRef.current] ?? 1);
+                // Turn off any auto-selected caption track (cc_load_policy alone
+                // does not suppress captions remembered from the YouTube account).
+                try {
+                  player?.setOptions?.('captions', 'track', {});
+                } catch { /* older players ignore this */ }
+                pollTimer = window.setInterval(tick, 250);
+              },
+              onStateChange: () => tick(),
+              onError: (event: { data: number }) => {
+                console.error('YouTube player error', event?.data);
+                setFailureKind(event?.data === 101 || event?.data === 150 ? 'embed-blocked' : 'load');
+                setLoadFailed(true);
+              },
+            },
+          });
+        })
+        .catch((error) => {
+          console.error('Could not load YouTube player', error);
+          if (!cancelled) setLoadFailed(true);
         });
-      })
-      .catch((error) => {
-        console.error('Could not load YouTube player', error);
-        if (!cancelled) setLoadFailed(true);
-      });
+    }
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer);
       window.clearInterval(pollTimer);
+      bridgeCleanup?.();
       try { player?.destroy?.(); } catch { /* player already gone */ }
       ytPlayerInstanceRef.current = null;
     };

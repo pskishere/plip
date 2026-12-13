@@ -34,12 +34,12 @@ function pickEncoding(req, ext, size) {
 
 const policy = [
   "default-src 'self'",
-  "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com",
+  "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com https://www.youtube.com https://s.ytimg.com",
   "style-src 'self' 'unsafe-inline' https://accounts.google.com",
   "img-src 'self' blob: data: https:",
   "font-src 'self' blob: data:",
   "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
-  "frame-src 'self' blob: https://accounts.google.com",
+  "frame-src 'self' blob: https://accounts.google.com https://www.youtube.com https://www.youtube-nocookie.com",
   "media-src 'self' blob: data: https:",
   "worker-src 'self' blob:",
   "base-uri 'self'",

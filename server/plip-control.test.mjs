@@ -250,3 +250,15 @@ test('the landing page supports Accept-Language negotiation, explicit ?lang swit
   })).text();
   assert.match(cookieHtml, /<html lang="ja">/);
 });
+
+test('/yt-embed serves an HTTPS YouTube bridge with Referrer-Policy and validates video ids', async t => {
+  const request = await start(t);
+  assert.equal((await request('/yt-embed?v=invalid')).status, 400);
+  const res = await request('/yt-embed?v=dQw4w9WgXcQ&bid=test123');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  assert.match(res.headers.get('content-security-policy') ?? '', /frame-ancestors \*/);
+  const html = await res.text();
+  assert.match(html, /dQw4w9WgXcQ/);
+  assert.match(html, /youtube\.com\/iframe_api/);
+});
