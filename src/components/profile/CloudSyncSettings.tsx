@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
 import { formatDate, translate, type Message } from '../../lib/i18n';
+import { getCloudSyncApiKeys, saveCloudSyncApiKeys } from '../../lib/storage/db';
 import { RefreshCw } from '../icons/IconfontIcons';
 import { ProviderSignInButton } from '../icons/ProviderLogo';
 
@@ -31,6 +33,13 @@ export function CloudSyncSettings({
   const busy = cloudSync.pending !== null;
   const cloudSyncing = cloudSync.pending === 'sync';
   const connected = cloudSync.connected !== null;
+  const [syncApiKeys, setSyncApiKeys] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getCloudSyncApiKeys().then((val) => { if (active) setSyncApiKeys(val); });
+    return () => { active = false; };
+  }, []);
 
   let title: Message = '云同步';
   let detail = translate('授权 Google Drive 或 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。');
@@ -70,14 +79,35 @@ export function CloudSyncSettings({
           </div>
 
           {connected ? (
-            <button
-              type="button"
-              className="plip-settings-account-action plip-settings-sync-now"
-              disabled={busy}
-              onClick={() => void cloudSync.disconnect()}
-            >
-              {translate('断开连接')}
-            </button>
+            <>
+              <button
+                type="button"
+                className="plip-settings-account-action plip-settings-sync-now"
+                disabled={busy}
+                onClick={() => void cloudSync.disconnect()}
+              >
+                {translate('断开连接')}
+              </button>
+              <label className="mt-2 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--plip-border)]/60 pt-2.5">
+                <div className="min-w-0">
+                  <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate('同步 AI API 密钥')}</span>
+                  <span className="block text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                    {translate('默认仅同步模型偏好，开启后可将 API Key 同步至你的云盘。')}
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={syncApiKeys}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSyncApiKeys(next);
+                    void saveCloudSyncApiKeys(next);
+                  }}
+                  className="plip-setting-switch shrink-0"
+                />
+              </label>
+            </>
           ) : (
             <div className="plip-settings-sign-in">
               {cloudSync.available.drive && (

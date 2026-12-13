@@ -36,7 +36,7 @@ function notifyJobsChanged() {
 }
 
 export function requestCloudSyncWithJobEvent(
-  type?: 'job.requested' | 'job.completed' | 'job.failed',
+  type?: 'job.requested' | 'job.completed' | 'job.failed' | 'job.cancelled',
   payload?: Record<string, unknown>,
 ) {
   if (typeof window === 'undefined') return;
@@ -199,6 +199,7 @@ export async function updateDesktopComputeJobStatus(
     totalChapters?: number;
     totalBytes?: number;
     manifestAssetName?: string;
+    claimedBy?: string;
     completedBy?: string;
     error?: string;
   },
@@ -216,12 +217,44 @@ export async function updateDesktopComputeJobStatus(
     ...(patch.totalChapters !== undefined ? { totalChapters: patch.totalChapters } : {}),
     ...(patch.totalBytes !== undefined ? { totalBytes: patch.totalBytes } : {}),
     ...(patch.manifestAssetName !== undefined ? { manifestAssetName: patch.manifestAssetName } : {}),
+    ...(patch.claimedBy !== undefined ? { claimedBy: patch.claimedBy } : {}),
     ...(patch.completedBy !== undefined ? { completedBy: patch.completedBy } : {}),
     error: patch.status === 'failed' ? patch.error : undefined,
   };
   const next = upsertDesktopComputeJob(store, updated, now);
   await saveDesktopComputeJobsStore(next);
   notifyJobsChanged();
+  return updated;
+}
+
+export async function cancelDesktopComputeJob(jobId: string): Promise<DesktopComputeJob | null> {
+  const updated = await updateDesktopComputeJobStatus(jobId, {
+    status: 'cancelled',
+    claimedBy: '',
+  });
+  if (updated) {
+    requestCloudSyncWithJobEvent('job.cancelled', {
+      jobId: updated.id,
+      kind: updated.kind,
+      bookId: updated.bookId,
+    });
+  }
+  return updated;
+}
+
+export async function retryDesktopComputeJob(jobId: string): Promise<DesktopComputeJob | null> {
+  const updated = await updateDesktopComputeJobStatus(jobId, {
+    status: 'pending',
+    claimedBy: '',
+    error: undefined,
+  });
+  if (updated) {
+    requestCloudSyncWithJobEvent('job.requested', {
+      jobId: updated.id,
+      kind: updated.kind,
+      bookId: updated.bookId,
+    });
+  }
   return updated;
 }
 
@@ -242,10 +275,10 @@ export async function getDesktopComputeJobsForBook(
   return listDesktopComputeJobsForBook(store, bookId, kind);
 }
 
-export async function listClaimableDesktopComputeJobs(): Promise<DesktopComputeJob[]> {
+export async function listClaimableDesktopComputeJobs(localDeviceId?: string): Promise<DesktopComputeJob[]> {
   const store = await loadDesktopComputeJobs();
   const now = Date.now();
   return store.jobs
-    .filter((job) => isClaimableDesktopJob(job, now))
+    .filter((job) => isClaimableDesktopJob(job, now, localDeviceId))
     .sort((a, b) => a.createdAt - b.createdAt);
 }

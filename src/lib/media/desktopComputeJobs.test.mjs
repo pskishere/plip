@@ -135,3 +135,21 @@ test('supports book_translation and book_audiobook jobs alongside youtube_transc
   assert.equal(ab?.totalBytes, 12_345_678);
   assert.equal(ab?.audiobookVoice, 'british-male');
 });
+
+test('running job claimed by the same desktop resumes immediately while cancelled jobs are never claimed', () => {
+  const base = 1_700_000_000_000;
+  const runningJob = {
+    id: desktopComputeJobId('book_audiobook', 'book-2', 'ab_aaaaaaaaaaaaaaaa'),
+    kind: 'book_audiobook',
+    bookId: 'book-2',
+    bookTitle: 'Book 2',
+    audiobookPackId: 'ab_aaaaaaaaaaaaaaaa',
+    status: 'running',
+    claimedBy: 'dev_mac_1',
+    createdAt: base,
+    updatedAt: base,
+  };
+  assert.equal(isClaimableDesktopJob(runningJob, base + 5_000, 'dev_mac_1'), true);
+  assert.equal(isClaimableDesktopJob(runningJob, base + 5_000, 'dev_mac_2'), false);
+  assert.equal(isClaimableDesktopJob({ ...runningJob, status: 'cancelled' }, base + 5_000, 'dev_mac_1'), false);
+});

@@ -146,6 +146,19 @@ export async function listLocalOfflineAudiobookPacks(
   }
 }
 
+export async function getLocalOfflineAudiobookManifest(
+  packId: string,
+): Promise<OfflineAudiobookManifest | null> {
+  if (!isTauriApp()) return null;
+  try {
+    return await invoke<OfflineAudiobookManifest | null>('offline_audiobook_get_manifest', {
+      packId,
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteOfflineAudiobookPack(
   packId: string,
   deleteCloud = false,

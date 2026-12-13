@@ -312,6 +312,7 @@ pub fn run() {
             offline_audiobook::offline_audiobook_save_manifest,
             offline_audiobook::offline_audiobook_download_pack,
             offline_audiobook::offline_audiobook_list_local,
+            offline_audiobook::offline_audiobook_get_manifest,
             offline_audiobook::offline_audiobook_delete_pack,
             offline_audiobook::offline_audiobook_read_sentence,
             local_mt::local_mt_status,

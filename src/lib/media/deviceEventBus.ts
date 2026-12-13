@@ -6,6 +6,7 @@ export type DeviceBusEventType =
   | 'job.progress'
   | 'job.completed'
   | 'job.failed'
+  | 'job.cancelled'
   | 'library.updated';
 
 export type DeviceRole = 'desktop' | 'mobile' | 'web';
@@ -57,8 +58,15 @@ export function resolveDeviceBusOrigin(): string {
   return 'https://plip.ycheung.cn';
 }
 
-export async function deriveDeviceChannelId(provider: string, accountId: string): Promise<string> {
-  const normalized = `plip-device-bus-v1:${provider.trim().toLowerCase()}:${accountId.trim().toLowerCase()}`;
+export async function deriveDeviceChannelId(
+  provider: string,
+  accountId: string,
+  secret?: string | null,
+): Promise<string> {
+  const trimmedSecret = secret?.trim() ?? '';
+  const normalized = trimmedSecret
+    ? `plip-device-bus-v2:${provider.trim().toLowerCase()}:${accountId.trim().toLowerCase()}:${trimmedSecret}`
+    : `plip-device-bus-v1:${provider.trim().toLowerCase()}:${accountId.trim().toLowerCase()}`;
   const data = new TextEncoder().encode(normalized);
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(hashBuffer))
@@ -84,6 +92,7 @@ export function getOrCreateDeviceId(): string {
 interface BusConfig {
   provider: string;
   accountId: string;
+  secret?: string | null;
   role: DeviceRole;
   platform: string;
   capabilities: string[];
@@ -229,7 +238,7 @@ function handleIncomingEvent(event: DeviceBusEvent) {
       });
       rebuildSnapshot(snapshot.connected);
     }
-  } else if (type === 'job.completed' || type === 'job.failed') {
+  } else if (type === 'job.completed' || type === 'job.failed' || type === 'job.cancelled') {
     const jobId = typeof payload?.jobId === 'string' ? payload.jobId : '';
     if (jobId) {
       progressMap.delete(jobId);
@@ -278,6 +287,7 @@ export function startDeviceEventBus(config: BusConfig): () => void {
     activeConfig &&
     activeConfig.provider === config.provider &&
     activeConfig.accountId === config.accountId &&
+    (activeConfig.secret ?? null) === (config.secret ?? null) &&
     activeConfig.role === config.role &&
     activeConfig.platform === config.platform &&
     activeConfig.origin === config.origin;
@@ -290,7 +300,7 @@ export function startDeviceEventBus(config: BusConfig): () => void {
   activeDeviceId = getOrCreateDeviceId();
   const seq = ++connectSeq;
 
-  void deriveDeviceChannelId(config.provider, config.accountId)
+  void deriveDeviceChannelId(config.provider, config.accountId, config.secret)
     .then((channelId) => {
       if (seq !== connectSeq) return;
       activeChannelId = channelId;

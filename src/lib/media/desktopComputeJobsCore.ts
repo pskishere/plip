@@ -1,7 +1,7 @@
 export const DESKTOP_COMPUTE_JOBS_KEY = 'desktop_compute_jobs_v1';
 
 export type DesktopComputeJobKind = 'youtube_transcript' | 'book_translation' | 'book_audiobook';
-export type DesktopComputeJobStatus = 'pending' | 'running' | 'done' | 'failed';
+export type DesktopComputeJobStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
 export type DesktopComputeOrigin = 'ios' | 'android' | 'web' | 'desktop';
 
 export interface DesktopComputeJob {
@@ -13,6 +13,7 @@ export interface DesktopComputeJob {
   createdAt: number;
   updatedAt: number;
   requestedBy?: DesktopComputeOrigin;
+  claimedBy?: string;
   completedBy?: string;
   error?: string;
   // youtube_transcript
@@ -71,7 +72,7 @@ export function normalizeDesktopComputeJobStore(
       typeof candidate.id !== 'string' || !candidate.id ||
       typeof candidate.kind !== 'string' || !VALID_KINDS.has(candidate.kind as DesktopComputeJobKind) ||
       typeof candidate.bookId !== 'string' || !candidate.bookId ||
-      !['pending', 'running', 'done', 'failed'].includes(String(candidate.status))
+      !['pending', 'running', 'done', 'failed', 'cancelled'].includes(String(candidate.status))
     ) {
       continue;
     }
@@ -91,7 +92,7 @@ export function normalizeDesktopComputeJobStore(
       ? Math.max(createdAt, candidate.updatedAt)
       : createdAt;
     if (
-      (candidate.status === 'done' || candidate.status === 'failed') &&
+      (candidate.status === 'done' || candidate.status === 'failed' || candidate.status === 'cancelled') &&
       candidate.kind !== 'book_audiobook' &&
       now - updatedAt > FINISHED_JOB_TTL_MS
     ) {
@@ -106,6 +107,7 @@ export function normalizeDesktopComputeJobStore(
       createdAt,
       updatedAt,
       ...(candidate.requestedBy ? { requestedBy: candidate.requestedBy } : {}),
+      ...(typeof candidate.claimedBy === 'string' && candidate.claimedBy ? { claimedBy: candidate.claimedBy } : {}),
       ...(candidate.completedBy ? { completedBy: candidate.completedBy } : {}),
       ...(typeof candidate.error === 'string' && candidate.error ? { error: candidate.error } : {}),
       ...(typeof candidate.videoId === 'string' && candidate.videoId ? { videoId: candidate.videoId } : {}),
@@ -219,8 +221,15 @@ export function listDesktopComputeJobsForBook(
   return store.jobs.filter((job) => job.bookId === bookId && (!kind || job.kind === kind));
 }
 
-export function isClaimableDesktopJob(job: DesktopComputeJob, now = Date.now()): boolean {
+export function isClaimableDesktopJob(
+  job: DesktopComputeJob,
+  now = Date.now(),
+  localDeviceId?: string,
+): boolean {
   if (job.status === 'pending') return true;
-  if (job.status === 'running' && now - job.updatedAt > STALE_RUNNING_JOB_MS) return true;
+  if (job.status === 'running') {
+    if (localDeviceId && job.claimedBy === localDeviceId) return true;
+    if (now - job.updatedAt > STALE_RUNNING_JOB_MS) return true;
+  }
   return false;
 }

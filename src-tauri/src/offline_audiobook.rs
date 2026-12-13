@@ -720,6 +720,28 @@ pub async fn offline_audiobook_list_local(
     Ok(out)
 }
 
+/// Return the local manifest for a pack filtered to chapters whose `.plipaud`
+/// file actually exists on disk, enabling fast chapter-level resume on desktop.
+#[tauri::command]
+pub async fn offline_audiobook_get_manifest(
+    app: AppHandle,
+    pack_id: String,
+) -> Result<Option<OfflineAudiobookManifest>, String> {
+    validate_pack_id(&pack_id)?;
+    let dir = pack_dir(&app, &pack_id)?;
+    let Some(mut manifest) = read_manifest(&dir) else {
+        return Ok(None);
+    };
+    manifest.chapters.retain(|ch| {
+        let path = local_chapter_path(&dir, ch.chapter_index);
+        fs::metadata(&path)
+            .map(|m| m.is_file() && m.len() == ch.bytes && ch.bytes > 12)
+            .unwrap_or(false)
+    });
+    manifest.total_bytes = manifest.chapters.iter().map(|c| c.bytes).sum();
+    Ok(Some(manifest))
+}
+
 /// Delete a locally downloaded offline audiobook pack (and optionally its cloud assets).
 #[tauri::command]
 pub async fn offline_audiobook_delete_pack(

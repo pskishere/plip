@@ -1003,6 +1003,44 @@ export async function saveDesktopComputeJobsStore(store: unknown) {
   await setKV(DESKTOP_COMPUTE_JOBS_KEY, store);
 }
 
+const DEVICE_BUS_SECRET_KEY = 'device_bus_secret_v1';
+
+interface DeviceBusSecretRecord {
+  secret: string;
+  createdAt: number;
+}
+
+export async function getDeviceBusSecret(): Promise<string | null> {
+  const saved = await getKV<DeviceBusSecretRecord>(DEVICE_BUS_SECRET_KEY).catch(() => undefined);
+  if (saved && typeof saved.secret === 'string' && saved.secret.trim().length >= 16) {
+    return saved.secret.trim();
+  }
+  return null;
+}
+
+export async function ensureDeviceBusSecret(): Promise<string> {
+  const existing = await getDeviceBusSecret();
+  if (existing) return existing;
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const secret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  await setKV<DeviceBusSecretRecord>(DEVICE_BUS_SECRET_KEY, {
+    secret,
+    createdAt: Date.now(),
+  });
+  return secret;
+}
+
+const CLOUD_SYNC_API_KEYS_KEY = 'cloud_sync_api_keys_v1';
+
+export async function getCloudSyncApiKeys(): Promise<boolean> {
+  return Boolean(await getKV<boolean>(CLOUD_SYNC_API_KEYS_KEY).catch(() => false));
+}
+
+export async function saveCloudSyncApiKeys(enabled: boolean): Promise<void> {
+  await setKV<boolean>(CLOUD_SYNC_API_KEYS_KEY, enabled);
+}
+
 function bookTranslationPrefix(bookId: string) {
   return `book_translation_v1:${Array.from(bookId).length}:${bookId}:`;
 }

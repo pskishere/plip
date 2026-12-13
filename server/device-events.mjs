@@ -19,10 +19,11 @@ const ALLOWED_TYPES = new Set([
   'job.progress',
   'job.completed',
   'job.failed',
+  'job.cancelled',
   'library.updated',
 ]);
 
-const MAX_CHANNELS = 500;
+const MAX_CHANNELS = 4000;
 const MAX_CLIENTS_PER_CHANNEL = 8;
 const MAX_BODY_BYTES = 4096;
 const HEARTBEAT_MS = 20_000;

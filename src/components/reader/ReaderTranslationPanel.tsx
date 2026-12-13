@@ -5,6 +5,7 @@ import type { useBookTranslation } from '../../hooks/useBookTranslation';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import {
+  cancelDesktopComputeJob,
   canRunDesktopComputeJobs,
   DESKTOP_JOBS_CHANGED_EVENT,
   enqueueDesktopBookTranslationJob,
@@ -316,13 +317,24 @@ export function ReaderTranslationPanel({
                     </span>
                   </div>
                   {(desktopJob?.status === 'pending' || desktopJob?.status === 'running' || liveDesktopProgress) ? (
-                    <button
-                      type="button"
-                      onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
-                      className={primaryAction}
-                    >
-                      {translate('刷新同步')}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {desktopJob && (
+                        <button
+                          type="button"
+                          onClick={() => void cancelDesktopComputeJob(desktopJob.id)}
+                          className={`${actionButton} bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]`}
+                        >
+                          {translate('取消')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
+                        className={primaryAction}
+                      >
+                        {translate('刷新同步')}
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"

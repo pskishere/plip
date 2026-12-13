@@ -8,10 +8,10 @@
   "bundle": {
     "createUpdaterArtifacts": false,
     "iOS": {
-      "bundleVersion": "67"
+      "bundleVersion": "72"
     },
     "macOS": {
-      "bundleVersion": "67",
+      "bundleVersion": "72",
       "entitlements": "Entitlements.mac-app-store.plist"
     }
   }

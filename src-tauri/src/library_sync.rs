@@ -26,6 +26,8 @@ const MAX_JSON: u64 = 128 * 1024 * 1024;
 const GLOBAL_AGENT_CHAT_KEY: &str = "__global_agent__";
 const AGENT_CONVERSATIONS_KEY: &str = "plip.reader.agent-conversations.v1";
 const DESKTOP_COMPUTE_JOBS_KEY: &str = "desktop_compute_jobs_v1";
+const DEVICE_BUS_SECRET_KEY: &str = "device_bus_secret_v1";
+const CLOUD_SYNC_API_KEYS_KEY: &str = "cloud_sync_api_keys_v1";
 const SYNCED_KV_SETTINGS: &[&str] = &[
     "reader_settings",
     "ai_settings",
@@ -33,6 +35,7 @@ const SYNCED_KV_SETTINGS: &[&str] = &[
     "default_translation_preferences_v1",
     AGENT_CONVERSATIONS_KEY,
     DESKTOP_COMPUTE_JOBS_KEY,
+    DEVICE_BUS_SECRET_KEY,
 ];
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -308,6 +311,43 @@ fn value_fingerprint(value: &Option<String>) -> Result<String> {
     Ok(digest(serde_json::to_vec(value).map_err(invalid)?))
 }
 
+fn strip_ai_api_keys(raw: &str) -> String {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw) else {
+        return raw.to_owned();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("apiKey");
+        obj.remove("embeddingApiKey");
+    }
+    serde_json::to_string(&val).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn preserve_local_ai_api_keys(incoming: &str, existing_local: Option<&str>) -> String {
+    let (Ok(mut next), Some(local_raw)) = (serde_json::from_str::<Value>(incoming), existing_local) else {
+        return incoming.to_owned();
+    };
+    let Ok(local_val) = serde_json::from_str::<Value>(local_raw) else {
+        return incoming.to_owned();
+    };
+    if let (Some(next_obj), Some(local_obj)) = (next.as_object_mut(), local_val.as_object()) {
+        for field in ["apiKey", "embeddingApiKey"] {
+            let incoming_empty = next_obj
+                .get(field)
+                .and_then(Value::as_str)
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true);
+            if incoming_empty {
+                if let Some(local_secret) = local_obj.get(field).and_then(Value::as_str) {
+                    if !local_secret.trim().is_empty() {
+                        next_obj.insert(field.to_owned(), Value::String(local_secret.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::to_string(&next).unwrap_or_else(|_| incoming.to_owned())
+}
+
 fn is_allowed_setting_key(key: &str) -> bool {
     key == GLOBAL_AGENT_CHAT_KEY || SYNCED_KV_SETTINGS.contains(&key)
 }
@@ -493,6 +533,7 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
         }
     }
     // Load synced global settings & agent conversations from kv
+    let sync_api_keys = read_kv::<bool>(conn, CLOUD_SYNC_API_KEYS_KEY)?.unwrap_or(false);
     for &setting_key in SYNCED_KV_SETTINGS {
         let value: Option<String> = conn
             .query_row("SELECT value FROM kv WHERE key = ?1", [setting_key], |row| {
@@ -500,7 +541,12 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
             })
             .optional()
             .map_err(database_error)?;
-        if let Some(value) = value {
+        if let Some(raw_value) = value {
+            let value = if setting_key == "ai_settings" && !sync_api_keys {
+                strip_ai_api_keys(&raw_value)
+            } else {
+                raw_value
+            };
             let revision = json_revision_hint(&value);
             local.settings.insert(
                 setting_key.to_owned(),
@@ -625,6 +671,33 @@ fn merge_desktop_compute_jobs_json(remote_raw: &str, local_raw: &str) -> Option<
     serde_json::to_string(&merged).ok()
 }
 
+/// Deterministically pick one `device_bus_secret_v1` when two devices
+/// independently generated secrets before their first cloud sync.
+fn merge_device_bus_secret_json(a: &str, b: &str) -> Option<String> {
+    let parse = |raw: &str| -> Option<(u64, String, Value)> {
+        let val = serde_json::from_str::<Value>(raw).ok()?;
+        let secret = val.get("secret")?.as_str()?.trim();
+        if secret.len() < 16 {
+            return None;
+        }
+        let created = val.get("createdAt").and_then(Value::as_u64).unwrap_or(u64::MAX);
+        Some((created, secret.to_owned(), val))
+    };
+    match (parse(a), parse(b)) {
+        (Some(left), Some(right)) => {
+            let winner = if (left.0, &left.1) <= (right.0, &right.1) {
+                left.2
+            } else {
+                right.2
+            };
+            serde_json::to_string(&winner).ok()
+        }
+        (Some(left), None) => serde_json::to_string(&left.2).ok(),
+        (None, Some(right)) => serde_json::to_string(&right.2).ok(),
+        (None, None) => None,
+    }
+}
+
 fn merge_settings(
     remote: &SettingEntries,
     local_map: &SettingEntries,
@@ -642,6 +715,27 @@ fn merge_settings(
                 continue;
             }
             candidate.revision = revision;
+        }
+        if key == DEVICE_BUS_SECRET_KEY {
+            if let (Some(other_val), Some(local_val)) = (
+                merged.get(key).and_then(|o| o.value.as_deref()),
+                candidate.value.as_deref(),
+            ) {
+                if let Some(chosen) = merge_device_bus_secret_json(other_val, local_val) {
+                    let rev = merged
+                        .get(key)
+                        .map(|o| o.revision.max(candidate.revision))
+                        .unwrap_or(candidate.revision);
+                    merged.insert(
+                        key.clone(),
+                        SettingEntry {
+                            revision: rev,
+                            value: Some(chosen),
+                        },
+                    );
+                    continue;
+                }
+            }
         }
         if key == DESKTOP_COMPUTE_JOBS_KEY {
             if let (Some(other_val), Some(local_val)) = (
@@ -1079,6 +1173,19 @@ fn apply(
                     tx.execute(
                         "INSERT OR REPLACE INTO ai_chats (book_id, data) VALUES (?1, ?2)",
                         params![GLOBAL_AGENT_CHAT_KEY, value],
+                    )
+                    .map_err(database_error)?;
+                } else if key == "ai_settings" {
+                    let existing_local: Option<String> = tx
+                        .query_row("SELECT value FROM kv WHERE key = 'ai_settings'", [], |row| {
+                            row.get(0)
+                        })
+                        .optional()
+                        .map_err(database_error)?;
+                    let merged_ai = preserve_local_ai_api_keys(value, existing_local.as_deref());
+                    tx.execute(
+                        "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+                        params![key, merged_ai],
                     )
                     .map_err(database_error)?;
                 } else {
@@ -1726,5 +1833,59 @@ mod tests {
         assert_eq!(a["status"], "done");
         assert_eq!(a["cueCount"], 42);
         assert_eq!(b["status"], "pending");
+    }
+
+    #[test]
+    fn converges_device_bus_secret_and_protects_ai_api_keys_by_default() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let mut dev_a = crate::db::init_db(dir_a.path().to_path_buf()).unwrap();
+        let mut dev_b = crate::db::init_db(dir_b.path().to_path_buf()).unwrap();
+        let mut cloud = Snapshot::default();
+        let mut base_a = Baseline::default();
+        let mut base_b = Baseline::default();
+
+        // Both devices independently generate bus secrets and have local AI API keys.
+        write_kv(
+            &dev_a,
+            DEVICE_BUS_SECRET_KEY,
+            &json!({ "secret": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "createdAt": 100 }),
+        )
+        .unwrap();
+        write_kv(
+            &dev_b,
+            DEVICE_BUS_SECRET_KEY,
+            &json!({ "secret": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "createdAt": 200 }),
+        )
+        .unwrap();
+        write_kv(
+            &dev_a,
+            "ai_settings",
+            &json!({ "model": "gpt-5", "apiKey": "sk-secret-from-a" }),
+        )
+        .unwrap();
+        write_kv(
+            &dev_b,
+            "ai_settings",
+            &json!({ "model": "gpt-4o", "apiKey": "sk-local-on-b" }),
+        )
+        .unwrap();
+
+        exchange(&mut dev_a, &mut cloud, &mut base_a, "dev-a");
+        exchange(&mut dev_b, &mut cloud, &mut base_b, "dev-b");
+        exchange(&mut dev_a, &mut cloud, &mut base_a, "dev-a");
+
+        // Both converge on the older deterministic bus secret.
+        let sec_a = read_kv::<Value>(&dev_a, DEVICE_BUS_SECRET_KEY).unwrap().unwrap();
+        let sec_b = read_kv::<Value>(&dev_b, DEVICE_BUS_SECRET_KEY).unwrap().unwrap();
+        assert_eq!(sec_a["secret"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(sec_b["secret"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+        // Cloud snapshot stripped apiKey by default, and device B kept its own local apiKey.
+        let cloud_ai: Value =
+            serde_json::from_str(cloud.settings["ai_settings"].value.as_deref().unwrap()).unwrap();
+        assert!(cloud_ai.get("apiKey").is_none());
+        let local_b_ai = read_kv::<Value>(&dev_b, "ai_settings").unwrap().unwrap();
+        assert_eq!(local_b_ai["apiKey"], "sk-local-on-b");
     }
 }

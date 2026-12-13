@@ -3,6 +3,7 @@ import type { AndroidUpdate } from '../../hooks/useAndroidUpdate';
 import { MacSoftwareUpdate } from './MacSoftwareUpdate';
 import { AndroidSoftwareUpdate } from './AndroidSoftwareUpdate';
 import { CloudSyncSettings } from './CloudSyncSettings';
+import { DesktopTasksAndOfflineSection } from './DesktopTasksAndOfflineSection';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
 import { AgentSettingsFields, ExternalAiSettings } from './AgentSettingsFields';
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings';
@@ -602,6 +603,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
           >
             <div className="plip-profile-settings">
               <CloudSyncSettings cloudSync={cloudSync} />
+              <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
               <section aria-labelledby="profile-language-label">
                 <div className="plip-settings-card">
                   <div className="plip-settings-row">

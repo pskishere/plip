@@ -6,6 +6,7 @@ import { isTauriApp } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import {
   buildAudiobookPackId,
+  cancelDesktopComputeJob,
   canRunDesktopComputeJobs,
   DESKTOP_JOBS_CHANGED_EVENT,
   enqueueDesktopAudiobookPackJob,
@@ -266,15 +267,26 @@ export function OfflineAudiobookPackSection({
                     : translate('已入队，电脑上线后将自动合成…')
                   : translate('正在合成并压缩离线语音包…'))}
             </span>
-            {!isDesktop && (
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
-                className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-accent)]"
-              >
-                {translate('刷新')}
-              </button>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {matchingJob && (
+                <button
+                  type="button"
+                  onClick={() => void cancelDesktopComputeJob(matchingJob.id)}
+                  className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                >
+                  {translate('取消')}
+                </button>
+              )}
+              {!isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
+                  className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-accent)]"
+                >
+                  {translate('刷新')}
+                </button>
+              )}
+            </div>
           </div>
           <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
             <div

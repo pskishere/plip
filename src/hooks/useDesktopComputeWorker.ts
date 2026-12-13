@@ -5,10 +5,16 @@ import {
   canRunDesktopComputeJobs,
   DESKTOP_JOBS_CHANGED_EVENT,
   listClaimableDesktopComputeJobs,
+  loadDesktopComputeJobs,
   updateDesktopComputeJobStatus,
   type DesktopComputeJob,
 } from '../lib/media/desktopComputeJobs';
-import { DEVICE_BUS_EVENT, emitDeviceEvent, type DeviceBusEvent } from '../lib/media/deviceEventBus';
+import {
+  DEVICE_BUS_EVENT,
+  emitDeviceEvent,
+  getOrCreateDeviceId,
+  type DeviceBusEvent,
+} from '../lib/media/deviceEventBus';
 import {
   getAiSettings,
   getBookChapter,
@@ -35,6 +41,7 @@ import { buildChapterSentences } from './useAudiobook';
 import {
   buildAndUploadOfflineAudiobookChapter,
   formatPackBytes,
+  getLocalOfflineAudiobookManifest,
   saveOfflineAudiobookManifest,
   type OfflineAudiobookChapterInfo,
 } from '../lib/audio/offlineAudiobook';
@@ -119,6 +126,7 @@ async function runBookTranslationJob(
   book: BookMeta,
   title: string,
   emitProgress: ReturnType<typeof makeProgressEmitter>,
+  isCancelled: () => Promise<boolean>,
 ) {
   const language = job.targetLanguage as TranslationLanguage;
   const engine = await resolveDesktopTranslationEngine(job.translationEngine);
@@ -158,6 +166,9 @@ async function runBookTranslationJob(
   try {
     let completed = 0;
     for (let chapterIndex = 0; chapterIndex < totalChapters; chapterIndex += 1) {
+      if (await isCancelled()) {
+        return { cancelled: true as const };
+      }
       const chapter = await getBookChapter(book.id, chapterIndex);
       if (!chapter) {
         completed += 1;
@@ -236,6 +247,7 @@ async function runBookAudiobookJob(
   title: string,
   cloudConnected: boolean,
   emitProgress: ReturnType<typeof makeProgressEmitter>,
+  isCancelled: () => Promise<boolean>,
 ) {
   const packId = job.audiobookPackId!;
   const ttsSettings = await getTtsSettings().catch(() => undefined);
@@ -268,11 +280,40 @@ async function runBookAudiobookJob(
     return { ok: false as const, error: translate('本书暂无可朗读章节') };
   }
 
+  // Chapter-level resume: keep already-generated local chapters from prior runs
+  // and skip straight to remaining chapters without redoing hours of TTS.
+  const existingManifest = await getLocalOfflineAudiobookManifest(packId).catch(() => null);
+  const existingByChapter = new Map<number, OfflineAudiobookChapterInfo>();
+  if (existingManifest?.chapters?.length) {
+    for (const ch of existingManifest.chapters) {
+      existingByChapter.set(ch.chapterIndex, ch);
+    }
+  }
   const chapterInfos: OfflineAudiobookChapterInfo[] = [];
   let totalBytes = 0;
 
   for (let pos = 0; pos < totalChapters; pos += 1) {
+    if (await isCancelled()) {
+      return { cancelled: true as const };
+    }
     const chapterIndex = targetIndices[pos];
+    const existingInfo = existingByChapter.get(chapterIndex);
+    if (existingInfo) {
+      chapterInfos.push(existingInfo);
+      totalBytes += existingInfo.bytes;
+      const doneCount = pos + 1;
+      emitProgress(
+        'synthesizing',
+        doneCount / totalChapters,
+        translate('已跳过已完成章节（{current}/{total} 章 · {size}）', {
+          current: doneCount,
+          total: totalChapters,
+          size: formatPackBytes(totalBytes),
+        }),
+      );
+      continue;
+    }
+
     const chapter = await getBookChapter(book.id, chapterIndex);
     if (!chapter) continue;
 
@@ -395,6 +436,7 @@ export function useDesktopComputeWorker({
   const desktop = canRunDesktopComputeJobs();
   const runningRef = useRef(false);
   const rerunRequestedRef = useRef(false);
+  const cancelledJobsRef = useRef<Set<string>>(new Set());
   const booksRef = useRef(books);
   booksRef.current = books;
   const connectedRef = useRef(cloudConnected);
@@ -416,16 +458,27 @@ export function useDesktopComputeWorker({
       try {
         while (!disposed) {
           rerunRequestedRef.current = false;
-          const claimable = await listClaimableDesktopComputeJobs();
+          const localDeviceId = getOrCreateDeviceId();
+          const claimable = await listClaimableDesktopComputeJobs(localDeviceId);
           const bookById = new Map(booksRef.current.map((b) => [b.id, b]));
           const next = claimable.find((job) => bookById.has(job.bookId));
           if (!next) break;
 
           const book = bookById.get(next.bookId)!;
           const title = next.bookTitle || book.title;
-          await updateDesktopComputeJobStatus(next.id, { status: 'running' });
+          cancelledJobsRef.current.delete(next.id);
+          await updateDesktopComputeJobStatus(next.id, {
+            status: 'running',
+            claimedBy: localDeviceId,
+          });
           const emitProgress = makeProgressEmitter(next.id);
           emitProgress('starting', 0.02, title, true);
+          const isCancelled = async () => {
+            if (disposed || cancelledJobsRef.current.has(next.id)) return true;
+            const latest = await loadDesktopComputeJobs().catch(() => null);
+            const current = latest?.jobs.find((j) => j.id === next.id);
+            return current?.status === 'cancelled';
+          };
 
           if (next.kind === 'youtube_transcript') {
             callbacksRef.current.onToast(
@@ -442,11 +495,14 @@ export function useDesktopComputeWorker({
           }
 
           try {
-            let outcome: { ok: true; toast: string } | { ok: false; error: string };
+            let outcome:
+              | { ok: true; toast: string }
+              | { ok: false; error: string }
+              | { cancelled: true };
             if (next.kind === 'youtube_transcript') {
               outcome = await runYoutubeTranscriptJob(next, title, emitProgress);
             } else if (next.kind === 'book_translation') {
-              outcome = await runBookTranslationJob(next, book, title, emitProgress);
+              outcome = await runBookTranslationJob(next, book, title, emitProgress, isCancelled);
             } else {
               outcome = await runBookAudiobookJob(
                 next,
@@ -454,10 +510,13 @@ export function useDesktopComputeWorker({
                 title,
                 connectedRef.current,
                 emitProgress,
+                isCancelled,
               );
             }
 
-            if (outcome.ok) {
+            if ('cancelled' in outcome) {
+              callbacksRef.current.onToast(translate('已取消「{title}」的桌面任务', { title }));
+            } else if (outcome.ok) {
               await callbacksRef.current.onRefreshLibrary();
               if (connectedRef.current) {
                 await callbacksRef.current.onSyncNow();
@@ -517,10 +576,21 @@ export function useDesktopComputeWorker({
     const kick = () => {
       void drainQueue();
     };
+    let wakeTimer: number | undefined;
     const onBusEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<DeviceBusEvent>)?.detail;
+      if (detail?.type === 'job.cancelled') {
+        const jobId = typeof detail.payload?.jobId === 'string' ? detail.payload.jobId : '';
+        if (jobId) cancelledJobsRef.current.add(jobId);
+        return;
+      }
       if (detail?.type === 'job.requested') {
-        void drainQueue();
+        // Small jitter reduces double-claim races when two desktops are online.
+        window.clearTimeout(wakeTimer);
+        wakeTimer = window.setTimeout(() => {
+          wakeTimer = undefined;
+          void drainQueue();
+        }, 150 + Math.floor(Math.random() * 300));
       }
     };
 
@@ -538,6 +608,7 @@ export function useDesktopComputeWorker({
 
     return () => {
       disposed = true;
+      window.clearTimeout(wakeTimer);
       window.clearInterval(pollId);
       window.removeEventListener('plip:library-synced', kick);
       window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, kick);

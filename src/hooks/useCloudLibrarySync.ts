@@ -19,6 +19,7 @@ import {
   type DeviceBusEvent,
 } from '../lib/media/deviceEventBus';
 import { canRunDesktopComputeJobs } from '../lib/media/desktopComputeJobs';
+import { ensureDeviceBusSecret, getDeviceBusSecret } from '../lib/storage/db';
 
 const retryDelay = 5_000;
 const maxAutomaticRetries = 4;
@@ -50,6 +51,7 @@ export function useCloudLibrarySync(
   const retries = useRef(0);
   const [connected, setConnected] = useState<CloudProvider | null>(null);
   const [webAccountId, setWebAccountId] = useState<string | null>(null);
+  const [busSecret, setBusSecret] = useState<string | null>(null);
   const [pending, setPending] = useState<CloudProvider | 'sync' | null>(null);
   const [lastSync, setLastSync] = useState<number>();
   const [error, setError] = useState('');
@@ -201,7 +203,7 @@ export function useCloudLibrarySync(
       if (native && !nativeStatus?.connected) return;
       if (!native && !session.current) return;
       if (navigator.onLine === false) return;
-      const detail = (ev as CustomEvent<{ notifyPeers?: boolean; jobEvent?: { type: 'job.requested' | 'job.completed' | 'job.failed'; payload: Record<string, unknown> } }>)?.detail;
+      const detail = (ev as CustomEvent<{ notifyPeers?: boolean; jobEvent?: { type: 'job.requested' | 'job.completed' | 'job.failed' | 'job.cancelled'; payload: Record<string, unknown> } }>)?.detail;
       const notifyPeers = detail?.notifyPeers !== false;
       void sync(true, notifyPeers).then(() => {
         if (detail?.jobEvent) {
@@ -222,6 +224,30 @@ export function useCloudLibrarySync(
 
   useEffect(() => {
     if (!activeProvider || !activeAccountId) {
+      setBusSecret(null);
+      return;
+    }
+    let cancelled = false;
+    const refreshSecret = () => {
+      void ensureDeviceBusSecret()
+        .then((secret) => { if (!cancelled) setBusSecret(secret); })
+        .catch(() => {});
+    };
+    refreshSecret();
+    const onSynced = () => {
+      void getDeviceBusSecret()
+        .then((secret) => { if (!cancelled && secret) setBusSecret(secret); })
+        .catch(() => {});
+    };
+    window.addEventListener('plip:library-synced', onSynced);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('plip:library-synced', onSynced);
+    };
+  }, [activeAccountId, activeProvider]);
+
+  useEffect(() => {
+    if (!activeProvider || !activeAccountId || !busSecret) {
       stopDeviceEventBus();
       return;
     }
@@ -237,6 +263,7 @@ export function useCloudLibrarySync(
     const dispose = startDeviceEventBus({
       provider: activeProvider,
       accountId: activeAccountId,
+      secret: busSecret,
       role,
       platform,
       capabilities,
@@ -250,6 +277,7 @@ export function useCloudLibrarySync(
         detail.type === 'job.requested' ||
         detail.type === 'job.completed' ||
         detail.type === 'job.failed' ||
+        detail.type === 'job.cancelled' ||
         detail.type === 'library.updated'
       ) {
         if (navigator.onLine === false) return;
@@ -267,7 +295,7 @@ export function useCloudLibrarySync(
       window.removeEventListener(DEVICE_BUS_EVENT, onPeerEvent);
       dispose();
     };
-  }, [activeAccountId, activeProvider, native, sync]);
+  }, [activeAccountId, activeProvider, busSecret, native, sync]);
 
   useEffect(() => {
     if (!webSupported) return;
