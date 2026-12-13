@@ -364,7 +364,7 @@ pub async fn translate(
     }
     let model = CString::new(model.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
     let model_loaded = Arc::clone(&state.model_loaded);
-    let results = tauri::async_runtime::spawn_blocking(move || {
+    let results: Vec<String> = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
         let _operation = operation;
         texts
             .into_iter()

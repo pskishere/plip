@@ -90,7 +90,7 @@ mod native_impl {
     #[cfg(any(target_os = "macos", target_os = "android"))]
     static LOADED_LIB: OnceLock<Library> = OnceLock::new();
 
-    #[cfg(not(any(plip_ios_sherpa_static, target_os = "android")))]
+    #[cfg(not(plip_ios_sherpa_static))]
     const SHERPA_VERSION: &str = "v1.13.8";
 
     #[derive(Clone, Copy)]
