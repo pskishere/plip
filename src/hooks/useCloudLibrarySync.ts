@@ -11,6 +11,14 @@ import {
   type NativeCloudLibraryStatus,
 } from '../lib/native/cloudLibrary';
 import { isTauriApp } from '../lib/native/tauriBridge';
+import {
+  DEVICE_BUS_EVENT,
+  emitDeviceEvent,
+  startDeviceEventBus,
+  stopDeviceEventBus,
+  type DeviceBusEvent,
+} from '../lib/media/deviceEventBus';
+import { canRunDesktopComputeJobs } from '../lib/media/desktopComputeJobs';
 
 const retryDelay = 5_000;
 const maxAutomaticRetries = 4;
@@ -41,6 +49,7 @@ export function useCloudLibrarySync(
   const retryTimer = useRef<number | undefined>(undefined);
   const retries = useRef(0);
   const [connected, setConnected] = useState<CloudProvider | null>(null);
+  const [webAccountId, setWebAccountId] = useState<string | null>(null);
   const [pending, setPending] = useState<CloudProvider | 'sync' | null>(null);
   const [lastSync, setLastSync] = useState<number>();
   const [error, setError] = useState('');
@@ -64,6 +73,7 @@ export function useCloudLibrarySync(
     progress.current = readCloudSyncProgress(authorization);
     retries.current = 0;
     setConnected(provider);
+    setWebAccountId(account);
     setLastSync(progress.current.lastSync);
   }, []);
 
@@ -79,7 +89,7 @@ export function useCloudLibrarySync(
     return () => { active = false; };
   }, [native]);
 
-  const sync = useCallback(async function sync(manual = true) {
+  const sync = useCallback(async function sync(manual = true, notifyPeers = false) {
     if (native) {
       if (nativeRunning.current) return;
       nativeRunning.current = true;
@@ -89,6 +99,7 @@ export function useCloudLibrarySync(
         const status = await nativeCloudLibrarySync();
         setNativeStatus(status);
         if (status.libraryChanged) await onLibraryChanged();
+        if (notifyPeers) void emitDeviceEvent('library.updated', { changed: status.libraryChanged });
       } catch (reason) {
         setNativeError(nativeErrorCode(reason));
       } finally {
@@ -118,6 +129,7 @@ export function useCloudLibrarySync(
       const changed = await syncCloudLibrary(current);
       setProgress({ queued: false, lastSync: Date.now() });
       if (changed) await onLibraryChanged();
+      if (notifyPeers) void emitDeviceEvent('library.updated', { changed });
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : 'cloud_sync_failed';
       if (code === 'cloud_expired') {
@@ -181,6 +193,81 @@ export function useCloudLibrarySync(
       window.removeEventListener('online', resume);
     };
   }, [native, automaticSync]);
+
+  // Allow any feature (such as mobile/desktop compute job handoff) to request
+  // an immediate cloud sync without prop-drilling through the reader tree.
+  useEffect(() => {
+    const onRequestSync = (ev: Event) => {
+      if (native && !nativeStatus?.connected) return;
+      if (!native && !session.current) return;
+      if (navigator.onLine === false) return;
+      const detail = (ev as CustomEvent<{ notifyPeers?: boolean; jobEvent?: { type: 'job.requested' | 'job.completed' | 'job.failed'; payload: Record<string, unknown> } }>)?.detail;
+      const notifyPeers = detail?.notifyPeers !== false;
+      void sync(true, notifyPeers).then(() => {
+        if (detail?.jobEvent) {
+          void emitDeviceEvent(detail.jobEvent.type, detail.jobEvent.payload);
+        }
+      });
+    };
+    window.addEventListener('plip:request-cloud-sync', onRequestSync);
+    return () => window.removeEventListener('plip:request-cloud-sync', onRequestSync);
+  }, [native, nativeStatus?.connected, sync]);
+
+  // Connect to the bidirectional device event bus whenever a cloud account is signed in,
+  // and immediately pull cloud updates when a peer announces a job or library change.
+  const activeProvider = native ? (nativeStatus?.connected ? nativeStatus.provider : null) : connected;
+  const activeAccountId = native
+    ? (nativeStatus?.connected ? (nativeStatus.accountId ?? nativeStatus.account ?? null) : null)
+    : webAccountId;
+
+  useEffect(() => {
+    if (!activeProvider || !activeAccountId) {
+      stopDeviceEventBus();
+      return;
+    }
+    const isDesktopWorker = canRunDesktopComputeJobs();
+    const role = isDesktopWorker ? 'desktop' : native ? 'mobile' : 'web';
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const platform = isDesktopWorker
+      ? (/Mac/i.test(ua) ? 'macos' : /Win/i.test(ua) ? 'windows' : 'desktop')
+      : (/iPhone|iPad|iPod/i.test(ua) ? 'ios' : /Android/i.test(ua) ? 'android' : 'web');
+    const capabilities = isDesktopWorker
+      ? ['youtube_transcript', 'book_translation', 'book_audiobook']
+      : [];
+    const dispose = startDeviceEventBus({
+      provider: activeProvider,
+      accountId: activeAccountId,
+      role,
+      platform,
+      capabilities,
+    });
+
+    let pullTimer: number | undefined;
+    const onPeerEvent = (raw: Event) => {
+      const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
+      if (!detail) return;
+      if (
+        detail.type === 'job.requested' ||
+        detail.type === 'job.completed' ||
+        detail.type === 'job.failed' ||
+        detail.type === 'library.updated'
+      ) {
+        if (navigator.onLine === false) return;
+        window.clearTimeout(pullTimer);
+        pullTimer = window.setTimeout(() => {
+          pullTimer = undefined;
+          // Pull without re-notifying peers to avoid ping-pong loops.
+          void sync(true, false);
+        }, 400);
+      }
+    };
+    window.addEventListener(DEVICE_BUS_EVENT, onPeerEvent);
+    return () => {
+      window.clearTimeout(pullTimer);
+      window.removeEventListener(DEVICE_BUS_EVENT, onPeerEvent);
+      dispose();
+    };
+  }, [activeAccountId, activeProvider, native, sync]);
 
   useEffect(() => {
     if (!webSupported) return;
@@ -279,6 +366,7 @@ export function useCloudLibrarySync(
     session.current = null;
     authorizedAccount.current = null;
     setConnected(null);
+    setWebAccountId(null);
     setLastSync(undefined);
     setError('');
   }
@@ -302,6 +390,7 @@ export function useCloudLibrarySync(
         dropbox: Boolean(nativeStatus?.dropboxSupported),
       },
       connected: nativeStatus?.provider ?? null,
+      accountId: nativeStatus?.accountId ?? nativeStatus?.account ?? null,
       pending: nativePending,
       lastSync: nativeStatus?.lastSync ?? undefined,
       error: nativeError,
@@ -321,6 +410,7 @@ export function useCloudLibrarySync(
       dropbox: webSupported && dropboxConfigured,
     },
     connected,
+    accountId: webAccountId,
     pending,
     lastSync,
     error,

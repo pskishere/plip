@@ -1,0 +1,226 @@
+export const DESKTOP_COMPUTE_JOBS_KEY = 'desktop_compute_jobs_v1';
+
+export type DesktopComputeJobKind = 'youtube_transcript' | 'book_translation' | 'book_audiobook';
+export type DesktopComputeJobStatus = 'pending' | 'running' | 'done' | 'failed';
+export type DesktopComputeOrigin = 'ios' | 'android' | 'web' | 'desktop';
+
+export interface DesktopComputeJob {
+  id: string;
+  kind: DesktopComputeJobKind;
+  bookId: string;
+  bookTitle: string;
+  status: DesktopComputeJobStatus;
+  createdAt: number;
+  updatedAt: number;
+  requestedBy?: DesktopComputeOrigin;
+  completedBy?: string;
+  error?: string;
+  // youtube_transcript
+  videoId?: string;
+  cueCount?: number;
+  // book_translation
+  targetLanguage?: string;
+  translationEngine?: string;
+  // book_audiobook
+  audiobookPackId?: string;
+  audiobookEngine?: 'local_zipvoice' | 'edge';
+  audiobookVoice?: string;
+  audiobookVoiceLabel?: string;
+  audiobookLanguage?: string | null;
+  audiobookChapterIndices?: number[];
+  totalBytes?: number;
+  manifestAssetName?: string;
+  // shared chapter progress (translation & audiobook)
+  completedChapters?: number;
+  totalChapters?: number;
+}
+
+export interface DesktopComputeJobStore {
+  updatedAt: number;
+  jobs: DesktopComputeJob[];
+}
+
+const MAX_STORED_JOBS = 60;
+const FINISHED_JOB_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const STALE_RUNNING_JOB_MS = 30 * 60 * 1000;
+const VALID_KINDS = new Set<DesktopComputeJobKind>([
+  'youtube_transcript',
+  'book_translation',
+  'book_audiobook',
+]);
+
+export function desktopComputeJobId(
+  kind: DesktopComputeJobKind,
+  bookId: string,
+  qualifier?: string,
+): string {
+  return qualifier ? `${kind}:${bookId}:${qualifier}` : `${kind}:${bookId}`;
+}
+
+export function normalizeDesktopComputeJobStore(
+  raw: unknown,
+  now = Date.now(),
+): DesktopComputeJobStore {
+  const input = raw && typeof raw === 'object' ? (raw as Partial<DesktopComputeJobStore>) : null;
+  const rawJobs = Array.isArray(input?.jobs) ? input.jobs : [];
+  const byId = new Map<string, DesktopComputeJob>();
+  for (const item of rawJobs) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<DesktopComputeJob>;
+    if (
+      typeof candidate.id !== 'string' || !candidate.id ||
+      typeof candidate.kind !== 'string' || !VALID_KINDS.has(candidate.kind as DesktopComputeJobKind) ||
+      typeof candidate.bookId !== 'string' || !candidate.bookId ||
+      !['pending', 'running', 'done', 'failed'].includes(String(candidate.status))
+    ) {
+      continue;
+    }
+    if (candidate.kind === 'youtube_transcript' && (typeof candidate.videoId !== 'string' || !candidate.videoId)) {
+      continue;
+    }
+    if (candidate.kind === 'book_translation' && (typeof candidate.targetLanguage !== 'string' || !candidate.targetLanguage)) {
+      continue;
+    }
+    if (candidate.kind === 'book_audiobook' && (typeof candidate.audiobookPackId !== 'string' || !candidate.audiobookPackId)) {
+      continue;
+    }
+    const createdAt = typeof candidate.createdAt === 'number' && Number.isFinite(candidate.createdAt)
+      ? candidate.createdAt
+      : now;
+    const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
+      ? Math.max(createdAt, candidate.updatedAt)
+      : createdAt;
+    if (
+      (candidate.status === 'done' || candidate.status === 'failed') &&
+      candidate.kind !== 'book_audiobook' &&
+      now - updatedAt > FINISHED_JOB_TTL_MS
+    ) {
+      continue;
+    }
+    const normalized: DesktopComputeJob = {
+      id: candidate.id,
+      kind: candidate.kind as DesktopComputeJobKind,
+      bookId: candidate.bookId,
+      bookTitle: typeof candidate.bookTitle === 'string' ? candidate.bookTitle : '',
+      status: candidate.status as DesktopComputeJobStatus,
+      createdAt,
+      updatedAt,
+      ...(candidate.requestedBy ? { requestedBy: candidate.requestedBy } : {}),
+      ...(candidate.completedBy ? { completedBy: candidate.completedBy } : {}),
+      ...(typeof candidate.error === 'string' && candidate.error ? { error: candidate.error } : {}),
+      ...(typeof candidate.videoId === 'string' && candidate.videoId ? { videoId: candidate.videoId } : {}),
+      ...(typeof candidate.cueCount === 'number' ? { cueCount: candidate.cueCount } : {}),
+      ...(typeof candidate.targetLanguage === 'string' && candidate.targetLanguage
+        ? { targetLanguage: candidate.targetLanguage }
+        : {}),
+      ...(typeof candidate.translationEngine === 'string' && candidate.translationEngine
+        ? { translationEngine: candidate.translationEngine }
+        : {}),
+      ...(typeof candidate.audiobookPackId === 'string' && candidate.audiobookPackId
+        ? { audiobookPackId: candidate.audiobookPackId }
+        : {}),
+      ...(candidate.audiobookEngine === 'local_zipvoice' || candidate.audiobookEngine === 'edge'
+        ? { audiobookEngine: candidate.audiobookEngine }
+        : {}),
+      ...(typeof candidate.audiobookVoice === 'string' && candidate.audiobookVoice
+        ? { audiobookVoice: candidate.audiobookVoice }
+        : {}),
+      ...(typeof candidate.audiobookVoiceLabel === 'string' && candidate.audiobookVoiceLabel
+        ? { audiobookVoiceLabel: candidate.audiobookVoiceLabel }
+        : {}),
+      ...(candidate.audiobookLanguage !== undefined
+        ? { audiobookLanguage: candidate.audiobookLanguage }
+        : {}),
+      ...(Array.isArray(candidate.audiobookChapterIndices)
+        ? {
+            audiobookChapterIndices: candidate.audiobookChapterIndices.filter(
+              (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0,
+            ),
+          }
+        : {}),
+      ...(typeof candidate.totalBytes === 'number' && Number.isFinite(candidate.totalBytes)
+        ? { totalBytes: candidate.totalBytes }
+        : {}),
+      ...(typeof candidate.manifestAssetName === 'string' && candidate.manifestAssetName
+        ? { manifestAssetName: candidate.manifestAssetName }
+        : {}),
+      ...(typeof candidate.completedChapters === 'number' && Number.isFinite(candidate.completedChapters)
+        ? { completedChapters: candidate.completedChapters }
+        : {}),
+      ...(typeof candidate.totalChapters === 'number' && Number.isFinite(candidate.totalChapters)
+        ? { totalChapters: candidate.totalChapters }
+        : {}),
+    };
+    const existing = byId.get(normalized.id);
+    if (!existing || normalized.updatedAt > existing.updatedAt) {
+      byId.set(normalized.id, normalized);
+    }
+  }
+  const jobs = Array.from(byId.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_STORED_JOBS);
+  const maxJobUpdated = jobs.reduce((max, job) => Math.max(max, job.updatedAt), 0);
+  const storeUpdated = typeof input?.updatedAt === 'number' && Number.isFinite(input.updatedAt)
+    ? Math.max(input.updatedAt, maxJobUpdated)
+    : maxJobUpdated;
+  return { updatedAt: storeUpdated, jobs };
+}
+
+export function mergeDesktopComputeJobStores(
+  a: unknown,
+  b: unknown,
+  now = Date.now(),
+): DesktopComputeJobStore {
+  const left = normalizeDesktopComputeJobStore(a, now);
+  const right = normalizeDesktopComputeJobStore(b, now);
+  return normalizeDesktopComputeJobStore(
+    {
+      updatedAt: Math.max(left.updatedAt, right.updatedAt),
+      jobs: [...left.jobs, ...right.jobs],
+    },
+    now,
+  );
+}
+
+export function upsertDesktopComputeJob(
+  store: DesktopComputeJobStore,
+  job: DesktopComputeJob,
+  now = Date.now(),
+): DesktopComputeJobStore {
+  return normalizeDesktopComputeJobStore(
+    {
+      updatedAt: Math.max(store.updatedAt, job.updatedAt, now),
+      jobs: [...store.jobs.filter((entry) => entry.id !== job.id), job],
+    },
+    now,
+  );
+}
+
+export function findDesktopComputeJobForBook(
+  store: DesktopComputeJobStore,
+  bookId: string,
+  kind: DesktopComputeJobKind = 'youtube_transcript',
+  qualifier?: string,
+): DesktopComputeJob | undefined {
+  if (qualifier) {
+    const id = desktopComputeJobId(kind, bookId, qualifier);
+    return store.jobs.find((job) => job.id === id);
+  }
+  const exact = store.jobs.find((job) => job.id === desktopComputeJobId(kind, bookId));
+  if (exact) return exact;
+  return store.jobs.find((job) => job.bookId === bookId && job.kind === kind);
+}
+
+export function listDesktopComputeJobsForBook(
+  store: DesktopComputeJobStore,
+  bookId: string,
+  kind?: DesktopComputeJobKind,
+): DesktopComputeJob[] {
+  return store.jobs.filter((job) => job.bookId === bookId && (!kind || job.kind === kind));
+}
+
+export function isClaimableDesktopJob(job: DesktopComputeJob, now = Date.now()): boolean {
+  if (job.status === 'pending') return true;
+  if (job.status === 'running' && now - job.updatedAt > STALE_RUNNING_JOB_MS) return true;
+  return false;
+}

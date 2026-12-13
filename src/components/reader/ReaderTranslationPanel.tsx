@@ -1,9 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatNumber, translate, useLocale } from '../../lib/i18n';
 import { translationLanguages, type TranslationLanguage } from '../../lib/ai/bookTranslation';
 import type { useBookTranslation } from '../../hooks/useBookTranslation';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
+import {
+  canRunDesktopComputeJobs,
+  DESKTOP_JOBS_CHANGED_EVENT,
+  enqueueDesktopBookTranslationJob,
+  getDesktopComputeJobForBook,
+  type DesktopComputeJob,
+} from '../../lib/media/desktopComputeJobs';
+import { useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
   TRANSLATION_TEXT_COLOR_OPTIONS,
   type ReaderTheme, type TranslationTextColor,
@@ -37,10 +45,14 @@ const wholeBookStatus = {
 } as const;
 
 export function ReaderTranslationPanel({
+  bookId, bookTitle, totalChapters,
   translation, narrationLanguage, canListenToTranslation, onListen, onClose,
   wholeBook, onTranslateBook, onStopBookTranslation,
   translationColor = 'default', readerTheme = 'light', onChangeTranslationColor,
 }: {
+  bookId?: string;
+  bookTitle?: string;
+  totalChapters?: number;
   translation: ReturnType<typeof useBookTranslation>;
   narrationLanguage?: TranslationLanguage | null;
   canListenToTranslation: boolean;
@@ -69,6 +81,49 @@ export function ReaderTranslationPanel({
   const [glossaryError, setGlossaryError] = useState('');
   const hunyuanUnavailable = engine === 'hy_mt' && localMtStatus?.supported === false;
   const desktopApp = isTauriApp() && !isIosDevice() && !/Android/i.test(navigator.userAgent);
+  const canDelegateToDesktop = Boolean(bookId && !canRunDesktopComputeJobs());
+  const deviceBus = useDeviceBusState();
+  const [desktopJob, setDesktopJob] = useState<DesktopComputeJob | null>(null);
+  const [desktopBusy, setDesktopBusy] = useState(false);
+
+  useEffect(() => {
+    if (!canDelegateToDesktop || !bookId) {
+      setDesktopJob(null);
+      return;
+    }
+    let active = true;
+    const refresh = () => {
+      void getDesktopComputeJobForBook(bookId, 'book_translation', language)
+        .then((job) => { if (active) setDesktopJob(job ?? null); })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+    window.addEventListener('plip:library-synced', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+      window.removeEventListener('plip:library-synced', refresh);
+    };
+  }, [bookId, canDelegateToDesktop, language]);
+
+  const liveDesktopProgress = desktopJob ? deviceBus.jobProgress[desktopJob.id] : undefined;
+  const dispatchDesktopTranslation = async () => {
+    if (!bookId || desktopBusy) return;
+    setDesktopBusy(true);
+    try {
+      const job = await enqueueDesktopBookTranslationJob({
+        bookId,
+        bookTitle: bookTitle || '',
+        targetLanguage: language,
+        translationEngine: engine,
+        totalChapters,
+      });
+      setDesktopJob(job);
+    } finally {
+      setDesktopBusy(false);
+    }
+  };
   const wholeBookRunning = wholeBook?.phase === 'running';
   const translationSettingsDisabled = !ready || wholeBookRunning;
 
@@ -246,6 +301,94 @@ export function ReaderTranslationPanel({
                   onChange={event => translation.setShowSavedTranslations(event.target.checked)}
                   className="plip-setting-switch shrink-0" />
               </label>
+            )}
+            {canDelegateToDesktop && (
+              <div className="space-y-2 border-t border-[var(--plip-border)]/70 pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--plip-ink)]">
+                    <span
+                      className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
+                      aria-hidden="true"
+                    />
+                    <span>{translate('桌面端离线生成译文')}</span>
+                    <span className="rounded-full bg-[var(--plip-surface-muted)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--plip-ink-soft)]">
+                      {deviceBus.hasOnlineDesktop ? translate('桌面在线') : translate('桌面离线')}
+                    </span>
+                  </div>
+                  {(desktopJob?.status === 'pending' || desktopJob?.status === 'running' || liveDesktopProgress) ? (
+                    <button
+                      type="button"
+                      onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
+                      className={primaryAction}
+                    >
+                      {translate('刷新同步')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={desktopBusy || !ready}
+                      onClick={() => void dispatchDesktopTranslation()}
+                      className={primaryAction}
+                    >
+                      {desktopBusy
+                        ? translate('正在提交…')
+                        : desktopJob?.status === 'failed'
+                          ? translate('重试电脑翻译')
+                          : desktopJob?.status === 'done'
+                            ? translate('重新由电脑翻译')
+                            : deviceBus.hasOnlineDesktop
+                              ? translate('下发给电脑翻译')
+                              : translate('交给电脑翻译整书')}
+                    </button>
+                  )}
+                </div>
+                {(liveDesktopProgress || desktopJob?.status === 'running') && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] text-[var(--plip-accent)]">
+                      {liveDesktopProgress?.message || translate('电脑正在后台翻译整本书…')}
+                    </p>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+                        style={{
+                          width: `${Math.max(
+                            5,
+                            Math.round(
+                              (liveDesktopProgress
+                                ? liveDesktopProgress.progress
+                                : desktopJob?.totalChapters
+                                  ? (desktopJob.completedChapters ?? 0) / desktopJob.totalChapters
+                                  : 0.1) * 100,
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {desktopJob?.status === 'pending' && !liveDesktopProgress && (
+                  <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                    {deviceBus.hasOnlineDesktop
+                      ? translate('已下发给在线桌面端，译文生成后会自动同步到本机离线阅读。')
+                      : translate('已加入桌面队列，电脑上线并云同步后会自动翻译并回传。')}
+                  </p>
+                )}
+                {desktopJob?.status === 'done' && !liveDesktopProgress && (
+                  <p className="text-[11px] leading-relaxed text-emerald-600 dark:text-emerald-400">
+                    {translate('桌面端已翻译完成并同步至本机，断网也可离线阅读。')}
+                  </p>
+                )}
+                {desktopJob?.status === 'failed' && desktopJob.error && (
+                  <p role="alert" className="text-[11px] leading-relaxed text-[var(--plip-danger)]">
+                    {desktopJob.error}
+                  </p>
+                )}
+                {!desktopJob && (
+                  <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                    {translate('由电脑端模型批量翻译整书，完成后自动同步到手机本地，100% 离线可读。')}
+                  </p>
+                )}
+              </div>
             )}
           </div>
         )}

@@ -1,0 +1,330 @@
+import { useEffect, useMemo, useState } from 'react';
+import { translate } from '../../lib/i18n';
+import type { BookMeta, TtsSettings } from '../../types/book';
+import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
+import { isTauriApp } from '../../lib/native/tauriBridge';
+import { localizeNativeError } from '../../lib/native/localizedErrors';
+import {
+  buildAudiobookPackId,
+  canRunDesktopComputeJobs,
+  DESKTOP_JOBS_CHANGED_EVENT,
+  enqueueDesktopAudiobookPackJob,
+  getDesktopComputeJobsForBook,
+  type DesktopComputeJob,
+} from '../../lib/media/desktopComputeJobs';
+import { useDeviceBusState } from '../../lib/media/deviceEventBus';
+import {
+  deleteOfflineAudiobookPack,
+  downloadOfflineAudiobookPack,
+  formatPackBytes,
+  listenOfflineAudiobookDownloadProgress,
+  listLocalOfflineAudiobookPacks,
+  OFFLINE_AUDIOBOOK_CHANGED_EVENT,
+  type LocalAudiobookPackSummary,
+  type OfflineAudiobookDownloadProgress,
+} from '../../lib/audio/offlineAudiobook';
+import { resolveLocalPlaybackVoice } from '../../lib/audio/localVoices';
+import { narrationVoice, supportsLocalZipVoice } from '../../lib/audio/edgeVoices';
+
+interface OfflineAudiobookPackSectionProps {
+  book: BookMeta;
+  ttsSettings: TtsSettings;
+  narrationLanguage: TranslationLanguage | null;
+  activeLanguage?: string | null;
+  voiceLabel: string;
+}
+
+export function OfflineAudiobookPackSection({
+  book,
+  ttsSettings,
+  narrationLanguage,
+  activeLanguage,
+  voiceLabel,
+}: OfflineAudiobookPackSectionProps) {
+  const isDesktop = canRunDesktopComputeJobs();
+  const isNative = isTauriApp();
+  const deviceBus = useDeviceBusState();
+  const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
+  const [localPacks, setLocalPacks] = useState<LocalAudiobookPackSummary[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<OfflineAudiobookDownloadProgress | null>(null);
+  const [actionError, setActionError] = useState('');
+
+  const effectiveLang = narrationLanguage ?? activeLanguage ?? null;
+  const targetEngine: 'local_zipvoice' | 'edge' =
+    ttsSettings.engine === 'local_zipvoice' && supportsLocalZipVoice(effectiveLang)
+      ? 'local_zipvoice'
+      : 'edge';
+  const targetVoice =
+    targetEngine === 'local_zipvoice'
+      ? resolveLocalPlaybackVoice(ttsSettings, effectiveLang)
+      : narrationVoice(ttsSettings.edgeVoice, effectiveLang);
+  const currentPackId = useMemo(
+    () =>
+      buildAudiobookPackId({
+        bookId: book.id,
+        engine: targetEngine,
+        voice: targetVoice,
+        language: narrationLanguage,
+      }),
+    [book.id, targetEngine, targetVoice, narrationLanguage],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void Promise.all([
+        getDesktopComputeJobsForBook(book.id, 'book_audiobook').catch(() => [] as DesktopComputeJob[]),
+        listLocalOfflineAudiobookPacks(book.id).catch(() => [] as LocalAudiobookPackSummary[]),
+      ]).then(([nextJobs, nextPacks]) => {
+        if (!active) return;
+        setJobs(nextJobs);
+        setLocalPacks(nextPacks);
+      });
+    };
+    refresh();
+    window.addEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+    window.addEventListener(OFFLINE_AUDIOBOOK_CHANGED_EVENT, refresh);
+    window.addEventListener('plip:library-synced', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+      window.removeEventListener(OFFLINE_AUDIOBOOK_CHANGED_EVENT, refresh);
+      window.removeEventListener('plip:library-synced', refresh);
+    };
+  }, [book.id]);
+
+  useEffect(() => {
+    if (!isNative) return;
+    let dispose: (() => void) | undefined;
+    let active = true;
+    void listenOfflineAudiobookDownloadProgress((progress) => {
+      if (!active || progress.bookId !== book.id) return;
+      setDownloadProgress(progress);
+    }).then((unlisten) => {
+      if (active) dispose = unlisten;
+      else unlisten();
+    });
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, [book.id, isNative]);
+
+  // Match exact pack first, or any pack for this book & language (so phone can
+  // immediately download/play a pack generated with desktop's preferred voice).
+  const matchingLocalPack =
+    localPacks.find((p) => p.packId === currentPackId) ??
+    localPacks.find((p) => (p.language ?? null) === (narrationLanguage ?? null)) ??
+    null;
+
+  const matchingJob =
+    jobs.find((j) => j.audiobookPackId === currentPackId) ??
+    jobs.find((j) => (j.audiobookLanguage ?? null) === (narrationLanguage ?? null)) ??
+    null;
+
+  const liveProgress = matchingJob ? deviceBus.jobProgress[matchingJob.id] : undefined;
+  const isGenerating =
+    Boolean(liveProgress) || matchingJob?.status === 'pending' || matchingJob?.status === 'running';
+  const downloadablePackId =
+    matchingJob?.status === 'done' && matchingJob.audiobookPackId
+      ? matchingJob.audiobookPackId
+      : matchingLocalPack && !matchingLocalPack.complete
+        ? matchingLocalPack.packId
+        : null;
+  const isDownloading = downloadingPackId != null;
+
+  const handleGenerate = async () => {
+    if (submitting) return;
+    setActionError('');
+    setSubmitting(true);
+    try {
+      await enqueueDesktopAudiobookPackJob({
+        bookId: book.id,
+        bookTitle: book.title,
+        engine: targetEngine,
+        voice: targetVoice,
+        voiceLabel: voiceLabel || targetVoice,
+        language: narrationLanguage,
+        totalChapters: book.totalChapters,
+      });
+    } catch (err) {
+      setActionError(localizeNativeError(err) || translate('提交离线语音包任务失败'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDownload = async (packId: string) => {
+    if (isDownloading) return;
+    setActionError('');
+    setDownloadingPackId(packId);
+    setDownloadProgress(null);
+    try {
+      await downloadOfflineAudiobookPack(packId);
+    } catch (err) {
+      setActionError(localizeNativeError(err) || translate('下载离线语音包失败'));
+    } finally {
+      setDownloadingPackId(null);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleDeleteLocal = async (packId: string) => {
+    setActionError('');
+    try {
+      await deleteOfflineAudiobookPack(packId, false);
+    } catch (err) {
+      setActionError(localizeNativeError(err) || translate('清理离线语音包失败'));
+    }
+  };
+
+  return (
+    <div className="space-y-2 border-t border-[var(--plip-border)]/70 pt-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-[var(--plip-ink)]">{translate('离线语音包')}</span>
+        {!isDesktop && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--plip-ink-soft)]">
+            <span
+              className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
+              aria-hidden="true"
+            />
+            {deviceBus.hasOnlineDesktop ? translate('桌面在线') : translate('桌面离线')}
+          </span>
+        )}
+      </div>
+
+      {matchingLocalPack?.complete ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-500/10 px-2.5 py-2 text-[11px]">
+          <div className="min-w-0">
+            <p className="truncate font-medium text-emerald-700 dark:text-emerald-400">
+              {translate('已离线下载 · {size}', { size: formatPackBytes(matchingLocalPack.localBytes) })}
+            </p>
+            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
+              {matchingLocalPack.voiceLabel} · {translate('{count} 章 · 断网可听', { count: matchingLocalPack.downloadedChapters.length })}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleDeleteLocal(matchingLocalPack.packId)}
+            className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+          >
+            {translate('清理')}
+          </button>
+        </div>
+      ) : isDownloading ? (
+        <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
+          <p className="text-[var(--plip-accent)]">
+            {downloadProgress && downloadProgress.total > 0
+              ? translate('正在下载离线语音（{completed}/{total} 章）…', {
+                  completed: downloadProgress.completed,
+                  total: downloadProgress.total,
+                })
+              : translate('正在连接云盘下载离线语音包…')}
+          </p>
+          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+            <div
+              className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+              style={{
+                width: `${Math.max(
+                  8,
+                  downloadProgress && downloadProgress.total > 0
+                    ? Math.round((downloadProgress.completed / downloadProgress.total) * 100)
+                    : 12,
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      ) : downloadablePackId && isNative ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--plip-ink)]">
+              {translate('桌面已生成语音包')}
+            </p>
+            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
+              {(matchingJob?.audiobookVoiceLabel || matchingLocalPack?.voiceLabel || voiceLabel)} · {formatPackBytes(matchingJob?.totalBytes ?? matchingLocalPack?.totalBytes)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleDownload(downloadablePackId)}
+            className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90"
+          >
+            {translate('离线下载')}
+          </button>
+        </div>
+      ) : isGenerating ? (
+        <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[var(--plip-accent)]">
+              {liveProgress?.message ||
+                (matchingJob?.status === 'pending'
+                  ? deviceBus.hasOnlineDesktop || isDesktop
+                    ? translate('已下发，等待开始合成离线语音…')
+                    : translate('已入队，电脑上线后将自动合成…')
+                  : translate('正在合成并压缩离线语音包…'))}
+            </span>
+            {!isDesktop && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
+                className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-accent)]"
+              >
+                {translate('刷新')}
+              </button>
+            )}
+          </div>
+          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+            <div
+              className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+              style={{
+                width: `${Math.max(
+                  6,
+                  Math.round(
+                    (liveProgress
+                      ? liveProgress.progress
+                      : matchingJob?.totalChapters
+                        ? (matchingJob.completedChapters ?? 0) / matchingJob.totalChapters
+                        : 0.08) * 100,
+                  ),
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => void handleGenerate()}
+            className="flex h-8 w-full cursor-pointer items-center justify-center rounded-xl bg-[var(--plip-accent-soft)] px-3 text-xs font-medium text-[var(--plip-accent)] hover:opacity-90 disabled:opacity-50"
+          >
+            {submitting
+              ? translate('正在提交…')
+              : isDesktop
+                ? translate('生成离线语音包并同步到云盘')
+                : deviceBus.hasOnlineDesktop
+                  ? translate('下发给电脑生成离线语音包')
+                  : translate('交给电脑生成离线语音包')}
+          </button>
+          <p className="text-[10.5px] leading-relaxed text-[var(--plip-ink-muted)]">
+            {matchingJob?.status === 'failed' && matchingJob.error
+              ? matchingJob.error
+              : isDesktop
+                ? translate('在本机批量合成并压成紧凑 MP3 上传云盘，手机可完全离线下载听书。')
+                : translate('由电脑合成并压成紧凑 MP3 上传云盘，下载后断网零耗电听书。')}
+          </p>
+        </div>
+      )}
+
+      {actionError && (
+        <p role="alert" className="text-[11px] text-[var(--plip-danger)]">
+          {actionError}
+        </p>
+      )}
+    </div>
+  );
+}

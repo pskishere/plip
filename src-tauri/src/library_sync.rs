@@ -25,12 +25,14 @@ const MAX_ASSET: u64 = 128 * 1024 * 1024;
 const MAX_JSON: u64 = 128 * 1024 * 1024;
 const GLOBAL_AGENT_CHAT_KEY: &str = "__global_agent__";
 const AGENT_CONVERSATIONS_KEY: &str = "plip.reader.agent-conversations.v1";
+const DESKTOP_COMPUTE_JOBS_KEY: &str = "desktop_compute_jobs_v1";
 const SYNCED_KV_SETTINGS: &[&str] = &[
     "reader_settings",
     "ai_settings",
     "tts_settings",
     "default_translation_preferences_v1",
     AGENT_CONVERSATIONS_KEY,
+    DESKTOP_COMPUTE_JOBS_KEY,
 ];
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -573,6 +575,56 @@ fn merge_book_scoped(
     Ok(merged)
 }
 
+/// Merge two `desktop_compute_jobs_v1` JSON payloads per job ID (keeping the
+/// newer `updatedAt` for each job) so a phone enqueue and a desktop completion
+/// never overwrite each other during concurrent syncs.
+fn merge_desktop_compute_jobs_json(remote_raw: &str, local_raw: &str) -> Option<String> {
+    let remote_val: Value = serde_json::from_str(remote_raw).ok()?;
+    let local_val: Value = serde_json::from_str(local_raw).ok()?;
+    let mut by_id: BTreeMap<String, (u64, Value)> = BTreeMap::new();
+    let mut max_updated = remote_val
+        .get("updatedAt")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .max(
+            local_val
+                .get("updatedAt")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
+    for source in [&remote_val, &local_val] {
+        let Some(jobs) = source.get("jobs").and_then(Value::as_array) else {
+            continue;
+        };
+        for job in jobs {
+            let Some(id) = job.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let ts = job
+                .get("updatedAt")
+                .and_then(Value::as_u64)
+                .or_else(|| job.get("createdAt").and_then(Value::as_u64))
+                .unwrap_or(0);
+            max_updated = max_updated.max(ts);
+            let replace = match by_id.get(id) {
+                Some((prev_ts, _)) => ts > *prev_ts,
+                None => true,
+            };
+            if replace {
+                by_id.insert(id.to_owned(), (ts, job.clone()));
+            }
+        }
+    }
+    let mut jobs: Vec<(u64, Value)> = by_id.into_values().collect();
+    jobs.sort_by(|a, b| b.0.cmp(&a.0));
+    jobs.truncate(50);
+    let merged = serde_json::json!({
+        "updatedAt": max_updated,
+        "jobs": jobs.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+    });
+    serde_json::to_string(&merged).ok()
+}
+
 fn merge_settings(
     remote: &SettingEntries,
     local_map: &SettingEntries,
@@ -590,6 +642,26 @@ fn merge_settings(
                 continue;
             }
             candidate.revision = revision;
+        }
+        if key == DESKTOP_COMPUTE_JOBS_KEY {
+            if let (Some(other_val), Some(local_val)) = (
+                merged.get(key).and_then(|o| o.value.as_deref()),
+                candidate.value.as_deref(),
+            ) {
+                if let Some(combined) = merge_desktop_compute_jobs_json(other_val, local_val) {
+                    let rev = merged
+                        .get(key)
+                        .map_or(candidate.revision, |o| o.revision.max(candidate.revision));
+                    merged.insert(
+                        key.clone(),
+                        SettingEntry {
+                            revision: rev,
+                            value: Some(combined),
+                        },
+                    );
+                    continue;
+                }
+            }
         }
         let take_local = match merged.get(key) {
             Some(other) if candidate.revision == other.revision => {
@@ -1595,5 +1667,64 @@ mod tests {
         let legacy: Snapshot =
             serde_json::from_str(r#"{"version":1,"entries":{},"reading":{}}"#).unwrap();
         assert!(validate(&legacy).is_ok());
+    }
+
+    #[test]
+    fn merges_desktop_compute_jobs_per_job_id_across_devices() {
+        let phone_dir = tempfile::tempdir().unwrap();
+        let desktop_dir = tempfile::tempdir().unwrap();
+        let mut phone = crate::db::init_db(phone_dir.path().into()).unwrap();
+        let mut desktop = crate::db::init_db(desktop_dir.path().into()).unwrap();
+        let mut cloud = Snapshot::default();
+        let mut phone_base = Baseline::default();
+        let mut desktop_base = Baseline::default();
+
+        // Phone enqueues job A and syncs to cloud.
+        let job_a_pending = r#"{"updatedAt":100,"jobs":[{"id":"youtube_transcript:book-a","kind":"youtube_transcript","bookId":"book-a","bookTitle":"A","videoId":"aaaaaaaaaaa","status":"pending","createdAt":100,"updatedAt":100}]}"#;
+        phone
+            .execute(
+                "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+                params![DESKTOP_COMPUTE_JOBS_KEY, job_a_pending],
+            )
+            .unwrap();
+        exchange(&mut phone, &mut cloud, &mut phone_base, "phone");
+        exchange(&mut desktop, &mut cloud, &mut desktop_base, "desktop");
+
+        // Concurrently: desktop marks job A done, while phone enqueues job B.
+        let job_a_done = r#"{"updatedAt":200,"jobs":[{"id":"youtube_transcript:book-a","kind":"youtube_transcript","bookId":"book-a","bookTitle":"A","videoId":"aaaaaaaaaaa","status":"done","createdAt":100,"updatedAt":200,"cueCount":42}]}"#;
+        desktop
+            .execute(
+                "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+                params![DESKTOP_COMPUTE_JOBS_KEY, job_a_done],
+            )
+            .unwrap();
+        let phone_with_b = r#"{"updatedAt":210,"jobs":[{"id":"youtube_transcript:book-a","kind":"youtube_transcript","bookId":"book-a","bookTitle":"A","videoId":"aaaaaaaaaaa","status":"pending","createdAt":100,"updatedAt":100},{"id":"youtube_transcript:book-b","kind":"youtube_transcript","bookId":"book-b","bookTitle":"B","videoId":"bbbbbbbbbbb","status":"pending","createdAt":210,"updatedAt":210}]}"#;
+        phone
+            .execute(
+                "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
+                params![DESKTOP_COMPUTE_JOBS_KEY, phone_with_b],
+            )
+            .unwrap();
+
+        exchange(&mut desktop, &mut cloud, &mut desktop_base, "desktop");
+        exchange(&mut phone, &mut cloud, &mut phone_base, "phone");
+        exchange(&mut desktop, &mut cloud, &mut desktop_base, "desktop");
+
+        let desktop_jobs = read_kv::<Value>(&desktop, DESKTOP_COMPUTE_JOBS_KEY)
+            .unwrap()
+            .unwrap();
+        let list = desktop_jobs["jobs"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        let a = list
+            .iter()
+            .find(|j| j["bookId"] == "book-a")
+            .expect("book-a job");
+        let b = list
+            .iter()
+            .find(|j| j["bookId"] == "book-b")
+            .expect("book-b job");
+        assert_eq!(a["status"], "done");
+        assert_eq!(a["cueCount"], 42);
+        assert_eq!(b["status"], "pending");
     }
 }

@@ -1,0 +1,834 @@
+//! Desktop-generated, cloud-synced, 100% offline audiobook packs.
+//!
+//! Desktop synthesizes chapter sentences (ZipVoice HD compressed via bundled
+//! ffmpeg into 32 kbps MP3, or Edge TTS native MP3) and bundles each chapter
+//! into a single compact binary file (`PLIPAUD1` header + concatenated MP3 clips)
+//! uploaded as an independent cloud asset (Google Drive `appDataFolder` or
+//! Dropbox App Folder) so it never bloats the main library sync snapshot.
+//!
+//! Phones (iOS / Android) and desktops download the manifest + chapter packs
+//! locally into `<app_data_dir>/audiobook_packs/<pack_id>/` and play sentences
+//! in O(1) seek time completely offline, with zero neural inference and full
+//! sentence-level highlight & iOS Lock Screen support.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
+
+const PACK_MAGIC: &[u8; 8] = b"PLIPAUD1";
+const MAX_HEADER_BYTES: usize = 8 * 1024 * 1024;
+const HEADER_CACHE_CAPACITY: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineAudiobookChapterInfo {
+    pub chapter_index: usize,
+    pub title: String,
+    pub sentence_count: usize,
+    pub bytes: u64,
+    pub asset_name: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineAudiobookManifest {
+    pub version: u32,
+    pub pack_id: String,
+    pub book_id: String,
+    pub book_title: String,
+    pub engine: String,
+    pub voice: String,
+    pub voice_label: String,
+    pub language: Option<String>,
+    pub mime: String,
+    pub total_chapters: usize,
+    pub total_bytes: u64,
+    pub updated_at: u64,
+    pub chapters: Vec<OfflineAudiobookChapterInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentenceAudioEntry {
+    pub index: usize,
+    pub block_index: usize,
+    pub text_hash: String,
+    pub offset: u64,
+    pub length: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterPackHeader {
+    pub version: u32,
+    pub pack_id: String,
+    pub book_id: String,
+    pub chapter_index: usize,
+    pub mime: String,
+    pub sentences: Vec<SentenceAudioEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildChapterSentence {
+    pub index: usize,
+    pub block_index: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildChapterRequest {
+    pub pack_id: String,
+    pub book_id: String,
+    pub chapter_index: usize,
+    pub chapter_title: String,
+    pub engine: String,
+    pub voice: String,
+    pub fallback_edge_voice: Option<String>,
+    pub custom_prompt_text: Option<String>,
+    pub num_steps: Option<i32>,
+    pub upload_to_cloud: Option<bool>,
+    pub sentences: Vec<BuildChapterSentence>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAudiobookPackSummary {
+    pub pack_id: String,
+    pub book_id: String,
+    pub book_title: String,
+    pub engine: String,
+    pub voice: String,
+    pub voice_label: String,
+    pub language: Option<String>,
+    pub mime: String,
+    pub downloaded_chapters: Vec<usize>,
+    pub available_chapters: Vec<usize>,
+    pub total_chapters: usize,
+    pub local_bytes: u64,
+    pub total_bytes: u64,
+    pub complete: bool,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineSentenceAudioResult {
+    pub data_url: String,
+    pub mime: String,
+    pub pack_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadProgressPayload {
+    pack_id: String,
+    book_id: String,
+    completed: usize,
+    total: usize,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+}
+
+struct CachedChapterIndex {
+    header: ChapterPackHeader,
+    data_offset: u64,
+    by_hash: HashMap<String, usize>,
+}
+
+#[derive(Default)]
+struct ChapterIndexCache {
+    order: VecDeque<PathBuf>,
+    entries: HashMap<PathBuf, CachedChapterIndex>,
+}
+
+impl ChapterIndexCache {
+    fn get_or_load(&mut self, path: &Path) -> Option<&CachedChapterIndex> {
+        if !self.entries.contains_key(path) {
+            let (header, data_offset) = read_chapter_pack_header(path).ok()?;
+            let mut by_hash = HashMap::with_capacity(header.sentences.len());
+            for (pos, entry) in header.sentences.iter().enumerate() {
+                by_hash.entry(entry.text_hash.clone()).or_insert(pos);
+            }
+            let key = path.to_path_buf();
+            self.order.push_back(key.clone());
+            self.entries.insert(
+                key,
+                CachedChapterIndex {
+                    header,
+                    data_offset,
+                    by_hash,
+                },
+            );
+            while self.order.len() > HEADER_CACHE_CAPACITY {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.entries.remove(&evicted);
+                }
+            }
+        }
+        self.entries.get(path)
+    }
+
+    fn invalidate_prefix(&mut self, dir: &Path) {
+        self.order.retain(|p| !p.starts_with(dir));
+        self.entries.retain(|p, _| !p.starts_with(dir));
+    }
+}
+
+fn index_cache() -> &'static Mutex<ChapterIndexCache> {
+    static CACHE: OnceLock<Mutex<ChapterIndexCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ChapterIndexCache::default()))
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn validate_pack_id(pack_id: &str) -> Result<(), String> {
+    if pack_id.len() < 4
+        || pack_id.len() > 64
+        || !pack_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("无效的离线语音包标识".to_owned());
+    }
+    Ok(())
+}
+
+pub fn normalize_sentence_hash(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut prev_space = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                normalized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            normalized.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = normalized.trim();
+    let digest = Sha256::digest(trimmed.as_bytes());
+    let hex = format!("{:x}", digest);
+    hex[..24].to_owned()
+}
+
+pub fn chapter_asset_name(pack_id: &str, chapter_index: usize) -> String {
+    format!("plip-audiobook-v1-{pack_id}-ch{chapter_index}.plipaud")
+}
+
+pub fn manifest_asset_name(pack_id: &str) -> String {
+    format!("plip-audiobook-v1-{pack_id}-manifest.json")
+}
+
+fn packs_root(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法访问应用数据目录: {e}"))?
+        .join("audiobook_packs");
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音包目录: {e}"))?;
+    Ok(dir)
+}
+
+fn pack_dir(app: &AppHandle, pack_id: &str) -> Result<PathBuf, String> {
+    validate_pack_id(pack_id)?;
+    Ok(packs_root(app)?.join(pack_id))
+}
+
+fn local_chapter_path(pack_dir: &Path, chapter_index: usize) -> PathBuf {
+    pack_dir.join(format!("ch_{chapter_index}.plipaud"))
+}
+
+fn encode_chapter_pack(header: &ChapterPackHeader, audio_blob: &[u8]) -> Result<Vec<u8>, String> {
+    let header_bytes =
+        serde_json::to_vec(header).map_err(|e| format!("语音包索引序列化失败: {e}"))?;
+    let header_len: u32 = header_bytes
+        .len()
+        .try_into()
+        .map_err(|_| "语音包索引过大".to_owned())?;
+    let mut out = Vec::with_capacity(8 + 4 + header_bytes.len() + audio_blob.len());
+    out.extend_from_slice(PACK_MAGIC);
+    out.extend_from_slice(&header_len.to_be_bytes());
+    out.extend_from_slice(&header_bytes);
+    out.extend_from_slice(audio_blob);
+    Ok(out)
+}
+
+fn read_chapter_pack_header(path: &Path) -> Result<(ChapterPackHeader, u64), String> {
+    let mut file = File::open(path).map_err(|e| format!("无法打开离线语音包: {e}"))?;
+    let mut prefix = [0u8; 12];
+    file.read_exact(&mut prefix)
+        .map_err(|_| "离线语音包文件头损坏".to_owned())?;
+    if &prefix[..8] != PACK_MAGIC {
+        return Err("不支持的离线语音包格式".to_owned());
+    }
+    let header_len = u32::from_be_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]) as usize;
+    if header_len == 0 || header_len > MAX_HEADER_BYTES {
+        return Err("离线语音包索引长度异常".to_owned());
+    }
+    let mut header_bytes = vec![0u8; header_len];
+    file.read_exact(&mut header_bytes)
+        .map_err(|_| "离线语音包索引读取失败".to_owned())?;
+    let header: ChapterPackHeader =
+        serde_json::from_slice(&header_bytes).map_err(|_| "离线语音包索引解析失败".to_owned())?;
+    Ok((header, (12 + header_len) as u64))
+}
+
+fn read_sentence_slice(
+    path: &Path,
+    data_offset: u64,
+    entry: &SentenceAudioEntry,
+) -> Result<Vec<u8>, String> {
+    let mut file = File::open(path).map_err(|e| format!("无法读取离线语音: {e}"))?;
+    file.seek(SeekFrom::Start(data_offset + entry.offset))
+        .map_err(|e| format!("无法定位离线语音片段: {e}"))?;
+    let mut buf = vec![0u8; entry.length as usize];
+    file.read_exact(&mut buf)
+        .map_err(|e| format!("离线语音片段读取失败: {e}"))?;
+    Ok(buf)
+}
+
+#[cfg(desktop)]
+fn transcode_wav_to_mp3(app: &AppHandle, wav_bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let ffmpeg = crate::youtube::sidecar_path(app, &["ffmpeg", "ffmpeg.exe"])?;
+    let mut cmd = Command::new(ffmpeg);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "wav",
+            "-i",
+            "pipe:0",
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "32k",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(wav_bytes);
+    }
+    let output = child.wait_with_output().ok()?;
+    if output.status.success() && !output.stdout.is_empty() {
+        Some(output.stdout)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(desktop))]
+fn transcode_wav_to_mp3(_app: &AppHandle, _wav_bytes: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
+fn read_manifest(dir: &Path) -> Option<OfflineAudiobookManifest> {
+    let raw = fs::read_to_string(dir.join("manifest.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn summarize_pack_dir(dir: &Path) -> Option<LocalAudiobookPackSummary> {
+    let manifest = read_manifest(dir)?;
+    let mut downloaded_chapters = Vec::new();
+    let mut local_bytes = 0u64;
+    for ch in &manifest.chapters {
+        let path = local_chapter_path(dir, ch.chapter_index);
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() && meta.len() > 12 {
+                downloaded_chapters.push(ch.chapter_index);
+                local_bytes += meta.len();
+            }
+        }
+    }
+    let available_chapters: Vec<usize> = manifest.chapters.iter().map(|c| c.chapter_index).collect();
+    let complete =
+        !available_chapters.is_empty() && downloaded_chapters.len() >= available_chapters.len();
+    Some(LocalAudiobookPackSummary {
+        pack_id: manifest.pack_id,
+        book_id: manifest.book_id,
+        book_title: manifest.book_title,
+        engine: manifest.engine,
+        voice: manifest.voice,
+        voice_label: manifest.voice_label,
+        language: manifest.language,
+        mime: manifest.mime,
+        downloaded_chapters,
+        available_chapters,
+        total_chapters: manifest.total_chapters,
+        local_bytes,
+        total_bytes: manifest.total_bytes,
+        complete,
+        updated_at: manifest.updated_at,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadSentenceRequest {
+    pub book_id: String,
+    pub chapter_index: usize,
+    pub text: String,
+    pub language: Option<String>,
+    pub preferred_voice: Option<String>,
+    pub preferred_pack_id: Option<String>,
+    pub sentence_index: Option<usize>,
+}
+
+pub struct SentenceLookup<'a> {
+    pub book_id: &'a str,
+    pub chapter_index: usize,
+    pub language: Option<&'a str>,
+    pub preferred_voice: Option<&'a str>,
+    pub preferred_pack_id: Option<&'a str>,
+    pub sentence_index: Option<usize>,
+    pub text: &'a str,
+}
+
+/// Fast O(1) lookup for a sentence's pre-synthesized audio bytes inside any
+/// locally downloaded offline audiobook pack matching the book/chapter/language.
+/// Used by both desktop/mobile WebView playback and iOS native AVAudioPlayer.
+pub fn lookup_local_sentence_audio(
+    app: &AppHandle,
+    query: SentenceLookup<'_>,
+) -> Option<(Vec<u8>, String, String)> {
+    let root = packs_root(app).ok()?;
+    let entries = fs::read_dir(root).ok()?;
+    let mut candidates: Vec<(i32, PathBuf, OfflineAudiobookManifest)> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(manifest) = read_manifest(&dir) else {
+            continue;
+        };
+        if manifest.book_id != query.book_id {
+            continue;
+        }
+        if manifest.language.as_deref() != query.language {
+            continue;
+        }
+        let ch_path = local_chapter_path(&dir, query.chapter_index);
+        if !ch_path.is_file() {
+            continue;
+        }
+        let mut score = 0;
+        if let Some(pid) = query.preferred_pack_id {
+            if manifest.pack_id == pid {
+                score += 100;
+            }
+        }
+        if let Some(voice) = query.preferred_voice {
+            if manifest.voice == voice {
+                score += 50;
+            }
+        }
+        candidates.push((score, ch_path, manifest));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.updated_at.cmp(&a.2.updated_at)));
+    let text_hash = normalize_sentence_hash(query.text);
+
+    for (_score, ch_path, manifest) in candidates {
+        let lookup = {
+            let mut guard = index_cache().lock().ok()?;
+            let cached = guard.get_or_load(&ch_path)?;
+            let matched = query
+                .sentence_index
+                .and_then(|idx| cached.header.sentences.get(idx))
+                .filter(|s| s.text_hash == text_hash)
+                .or_else(|| {
+                    cached
+                        .by_hash
+                        .get(&text_hash)
+                        .and_then(|&pos| cached.header.sentences.get(pos))
+                });
+            matched.map(|entry| (cached.data_offset, entry.clone(), cached.header.mime.clone()))
+        };
+        if let Some((data_offset, entry, mime)) = lookup {
+            if let Ok(bytes) = read_sentence_slice(&ch_path, data_offset, &entry) {
+                if !bytes.is_empty() {
+                    return Some((bytes, mime, manifest.pack_id));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Desktop command: synthesize all sentences of one chapter, compress WAV -> 32kbps MP3
+/// via bundled ffmpeg, write the `.plipaud` chapter bundle locally, and upload it to
+/// the user's connected cloud drive.
+#[tauri::command]
+pub async fn offline_audiobook_build_and_upload_chapter(
+    app: AppHandle,
+    local_tts_state: tauri::State<'_, crate::local_tts::LocalTtsState>,
+    request: BuildChapterRequest,
+) -> Result<OfflineAudiobookChapterInfo, String> {
+    validate_pack_id(&request.pack_id)?;
+    let dir = pack_dir(&app, &request.pack_id)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建语音包目录: {e}"))?;
+
+    let mut entries = Vec::with_capacity(request.sentences.len());
+    let mut blob = Vec::new();
+    let mut has_wav_fallback = false;
+    let use_local = request.engine == "local_zipvoice";
+    let fallback_edge = request
+        .fallback_edge_voice
+        .as_deref()
+        .unwrap_or("zh-CN-XiaoxiaoNeural");
+
+    for sentence in &request.sentences {
+        let trimmed = sentence.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clip_bytes: Vec<u8> = if use_local && !crate::edge_tts::is_non_zh_en_script(trimmed) {
+            let wav = crate::local_tts::synthesize_wav_bytes(
+                &app,
+                &local_tts_state,
+                trimmed,
+                &request.voice,
+                request.custom_prompt_text.as_deref(),
+                request.num_steps,
+            )
+            .await?;
+            let app_clone = app.clone();
+            let (clip, used_fallback) = tauri::async_runtime::spawn_blocking(move || {
+                match transcode_wav_to_mp3(&app_clone, &wav) {
+                    Some(mp3) => (mp3, false),
+                    None => (wav, true),
+                }
+            })
+            .await
+            .map_err(|e| format!("音频压缩失败: {e}"))?;
+            if used_fallback {
+                has_wav_fallback = true;
+            }
+            clip
+        } else {
+            let edge_voice = if use_local {
+                fallback_edge
+            } else {
+                request.voice.as_str()
+            };
+            crate::edge_tts::synthesize_native(trimmed, edge_voice, 1.0).await?
+        };
+        let offset = blob.len() as u64;
+        let length = u32::try_from(clip_bytes.len()).map_err(|_| "单句音频过大".to_owned())?;
+        blob.extend_from_slice(&clip_bytes);
+        entries.push(SentenceAudioEntry {
+            index: sentence.index,
+            block_index: sentence.block_index,
+            text_hash: normalize_sentence_hash(trimmed),
+            offset,
+            length,
+        });
+    }
+
+    let mime = if has_wav_fallback {
+        "audio/wav".to_owned()
+    } else {
+        "audio/mpeg".to_owned()
+    };
+    let header = ChapterPackHeader {
+        version: 1,
+        pack_id: request.pack_id.clone(),
+        book_id: request.book_id.clone(),
+        chapter_index: request.chapter_index,
+        mime,
+        sentences: entries,
+    };
+    let packed = encode_chapter_pack(&header, &blob)?;
+    let bytes = packed.len() as u64;
+    let local_path = local_chapter_path(&dir, request.chapter_index);
+    let tmp_path = dir.join(format!("ch_{}.plipaud.tmp", request.chapter_index));
+    fs::write(&tmp_path, &packed).map_err(|e| format!("写入本地语音包失败: {e}"))?;
+    fs::rename(&tmp_path, &local_path).map_err(|e| format!("保存本地语音包失败: {e}"))?;
+    if let Ok(mut cache) = index_cache().lock() {
+        cache.invalidate_prefix(&dir);
+    }
+
+    let asset_name = chapter_asset_name(&request.pack_id, request.chapter_index);
+    if request.upload_to_cloud.unwrap_or(true) {
+        crate::cloud_library::upload_named_asset(&app, &asset_name, packed).await?;
+    }
+
+    Ok(OfflineAudiobookChapterInfo {
+        chapter_index: request.chapter_index,
+        title: request.chapter_title,
+        sentence_count: header.sentences.len(),
+        bytes,
+        asset_name,
+        updated_at: now_millis(),
+    })
+}
+
+/// Save a pack manifest locally and upload it to the connected cloud drive.
+#[tauri::command]
+pub async fn offline_audiobook_save_manifest(
+    app: AppHandle,
+    manifest: OfflineAudiobookManifest,
+    upload_to_cloud: Option<bool>,
+) -> Result<LocalAudiobookPackSummary, String> {
+    validate_pack_id(&manifest.pack_id)?;
+    let dir = pack_dir(&app, &manifest.pack_id)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建语音包目录: {e}"))?;
+    let json = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("清单序列化失败: {e}"))?;
+    fs::write(dir.join("manifest.json"), &json).map_err(|e| format!("写入语音包清单失败: {e}"))?;
+    if upload_to_cloud.unwrap_or(true) {
+        let name = manifest_asset_name(&manifest.pack_id);
+        crate::cloud_library::upload_named_asset(&app, &name, json).await?;
+    }
+    summarize_pack_dir(&dir).ok_or_else(|| "无法读取离线语音包状态".to_owned())
+}
+
+/// Download a desktop-generated audiobook pack (manifest + chapters) from the
+/// user's cloud drive into local app storage for 100% offline playback.
+#[tauri::command]
+pub async fn offline_audiobook_download_pack(
+    app: AppHandle,
+    pack_id: String,
+    chapter_indices: Option<Vec<usize>>,
+) -> Result<LocalAudiobookPackSummary, String> {
+    validate_pack_id(&pack_id)?;
+    let dir = pack_dir(&app, &pack_id)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音包目录: {e}"))?;
+
+    let remote_manifest_name = manifest_asset_name(&pack_id);
+    let manifest_bytes = crate::cloud_library::download_named_asset(&app, &remote_manifest_name)
+        .await?
+        .ok_or_else(|| "云端尚未找到该离线语音包，请先在电脑端完成生成".to_owned())?;
+    let manifest: OfflineAudiobookManifest =
+        serde_json::from_slice(&manifest_bytes).map_err(|_| "云端离线语音包清单损坏".to_owned())?;
+    fs::write(dir.join("manifest.json"), &manifest_bytes)
+        .map_err(|e| format!("保存本地语音包清单失败: {e}"))?;
+
+    let selected: Vec<&OfflineAudiobookChapterInfo> = match chapter_indices {
+        Some(ref list) if !list.is_empty() => manifest
+            .chapters
+            .iter()
+            .filter(|ch| list.contains(&ch.chapter_index))
+            .collect(),
+        _ => manifest.chapters.iter().collect(),
+    };
+    let total = selected.len();
+    let total_bytes: u64 = selected.iter().map(|c| c.bytes).sum();
+    let mut downloaded_bytes = 0u64;
+
+    let _ = app.emit(
+        "offline-audiobook-download-progress",
+        DownloadProgressPayload {
+            pack_id: pack_id.clone(),
+            book_id: manifest.book_id.clone(),
+            completed: 0,
+            total,
+            downloaded_bytes: 0,
+            total_bytes,
+        },
+    );
+
+    for (idx, ch) in selected.into_iter().enumerate() {
+        let target = local_chapter_path(&dir, ch.chapter_index);
+        let already_present = fs::metadata(&target)
+            .map(|m| m.is_file() && m.len() == ch.bytes && ch.bytes > 12)
+            .unwrap_or(false);
+        if !already_present {
+            let bytes = crate::cloud_library::download_named_asset(&app, &ch.asset_name)
+                .await?
+                .ok_or_else(|| format!("缺少第 {} 章语音包文件", ch.chapter_index + 1))?;
+            let tmp = dir.join(format!("ch_{}.plipaud.tmp", ch.chapter_index));
+            fs::write(&tmp, &bytes).map_err(|e| format!("写入本地章节语音失败: {e}"))?;
+            fs::rename(&tmp, &target).map_err(|e| format!("保存本地章节语音失败: {e}"))?;
+        }
+        downloaded_bytes += ch.bytes;
+        let _ = app.emit(
+            "offline-audiobook-download-progress",
+            DownloadProgressPayload {
+                pack_id: pack_id.clone(),
+                book_id: manifest.book_id.clone(),
+                completed: idx + 1,
+                total,
+                downloaded_bytes,
+                total_bytes,
+            },
+        );
+    }
+
+    if let Ok(mut cache) = index_cache().lock() {
+        cache.invalidate_prefix(&dir);
+    }
+    summarize_pack_dir(&dir).ok_or_else(|| "离线语音包下载后校验失败".to_owned())
+}
+
+/// List all locally downloaded offline audiobook packs (optionally filtered by book_id).
+#[tauri::command]
+pub async fn offline_audiobook_list_local(
+    app: AppHandle,
+    book_id: Option<String>,
+) -> Result<Vec<LocalAudiobookPackSummary>, String> {
+    let root = packs_root(&app)?;
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Some(summary) = summarize_pack_dir(&dir) {
+                if book_id.as_deref().is_none_or(|id| summary.book_id == id) {
+                    out.push(summary);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(out)
+}
+
+/// Delete a locally downloaded offline audiobook pack (and optionally its cloud assets).
+#[tauri::command]
+pub async fn offline_audiobook_delete_pack(
+    app: AppHandle,
+    pack_id: String,
+    delete_cloud: Option<bool>,
+) -> Result<(), String> {
+    validate_pack_id(&pack_id)?;
+    let dir = pack_dir(&app, &pack_id)?;
+    let manifest = read_manifest(&dir);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| format!("删除本地离线语音包失败: {e}"))?;
+    }
+    if let Ok(mut cache) = index_cache().lock() {
+        cache.invalidate_prefix(&dir);
+    }
+    if delete_cloud.unwrap_or(false) {
+        if let Some(manifest) = manifest {
+            for ch in manifest.chapters {
+                let _ = crate::cloud_library::delete_named_asset(&app, &ch.asset_name).await;
+            }
+        }
+        let _ = crate::cloud_library::delete_named_asset(&app, &manifest_asset_name(&pack_id)).await;
+    }
+    Ok(())
+}
+
+/// Read a single sentence's audio clip from a locally downloaded offline audiobook pack
+/// as a data URL for direct `<audio>` playback (works 100% offline with zero TTS inference).
+#[tauri::command]
+pub async fn offline_audiobook_read_sentence(
+    app: AppHandle,
+    request: ReadSentenceRequest,
+) -> Result<Option<OfflineSentenceAudioResult>, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        lookup_local_sentence_audio(
+            &app,
+            SentenceLookup {
+                book_id: &request.book_id,
+                chapter_index: request.chapter_index,
+                language: request.language.as_deref(),
+                preferred_voice: request.preferred_voice.as_deref(),
+                preferred_pack_id: request.preferred_pack_id.as_deref(),
+                sentence_index: request.sentence_index,
+                text: &request.text,
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("读取离线语音失败: {e}"))?;
+
+    Ok(result.map(|(bytes, mime, pack_id)| {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        OfflineSentenceAudioResult {
+            data_url: format!("data:{mime};base64,{encoded}"),
+            mime,
+            pack_id,
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_round_trip_and_random_access_seek() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip_a = b"FAKE_MP3_FRAME_A_1234567890".to_vec();
+        let clip_b = b"FAKE_MP3_FRAME_B_ABCDEFGHIJKLMN".to_vec();
+        let mut blob = Vec::new();
+        let entry_a = SentenceAudioEntry {
+            index: 0,
+            block_index: 1,
+            text_hash: normalize_sentence_hash("Hello   world."),
+            offset: 0,
+            length: clip_a.len() as u32,
+        };
+        blob.extend_from_slice(&clip_a);
+        let entry_b = SentenceAudioEntry {
+            index: 1,
+            block_index: 2,
+            text_hash: normalize_sentence_hash("Second sentence!"),
+            offset: blob.len() as u64,
+            length: clip_b.len() as u32,
+        };
+        blob.extend_from_slice(&clip_b);
+
+        let header = ChapterPackHeader {
+            version: 1,
+            pack_id: "ab_0123456789abcdef".to_owned(),
+            book_id: "book-1".to_owned(),
+            chapter_index: 0,
+            mime: "audio/mpeg".to_owned(),
+            sentences: vec![entry_a.clone(), entry_b.clone()],
+        };
+        let packed = encode_chapter_pack(&header, &blob).unwrap();
+        let file_path = dir.path().join("ch_0.plipaud");
+        fs::write(&file_path, &packed).unwrap();
+
+        let (decoded, data_offset) = read_chapter_pack_header(&file_path).unwrap();
+        assert_eq!(decoded.sentences.len(), 2);
+        assert_eq!(
+            normalize_sentence_hash("Hello world."),
+            decoded.sentences[0].text_hash
+        );
+        let got_b = read_sentence_slice(&file_path, data_offset, &decoded.sentences[1]).unwrap();
+        assert_eq!(got_b, clip_b);
+        let got_a = read_sentence_slice(&file_path, data_offset, &decoded.sentences[0]).unwrap();
+        assert_eq!(got_a, clip_a);
+    }
+}

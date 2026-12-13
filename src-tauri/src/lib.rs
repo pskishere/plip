@@ -28,6 +28,7 @@ mod loopback;
 mod desktop_update;
 mod edge_tts;
 mod local_tts;
+mod offline_audiobook;
 mod library_sync;
 mod local_asr;
 mod sherpa_runtime;
@@ -307,6 +308,12 @@ pub fn run() {
             local_tts::local_tts_mic_start,
             local_tts::local_tts_mic_stop,
             local_tts::local_tts_mic_cancel,
+            offline_audiobook::offline_audiobook_build_and_upload_chapter,
+            offline_audiobook::offline_audiobook_save_manifest,
+            offline_audiobook::offline_audiobook_download_pack,
+            offline_audiobook::offline_audiobook_list_local,
+            offline_audiobook::offline_audiobook_delete_pack,
+            offline_audiobook::offline_audiobook_read_sentence,
             local_mt::local_mt_status,
             local_mt::local_mt_install,
             local_mt::local_mt_remove,

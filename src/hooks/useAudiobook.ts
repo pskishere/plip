@@ -34,6 +34,7 @@ import {
   controlIosAudiobook, iosAudiobookSourceKey, listenToIosAudiobook, maxAudiobookRate, nextIosAudiobookSession,
   startIosAudiobook, usesIosAudiobook,
 } from '../lib/audio/iosAudiobook';
+import { readOfflineAudiobookSentence } from '../lib/audio/offlineAudiobook';
 
 export type AudioCommandResult = { status: 'playing' | 'paused' } | { error: string };
 export type AudioPlaybackStatus = 'idle' | 'playing' | 'paused' | 'loading';
@@ -617,9 +618,20 @@ export function useAudiobook({
       const effectiveItemLang = chapter.language ?? chapter.detectedLanguage;
       const useLocalForItem = local && supportsLocalZipVoice(effectiveItemLang, item.text);
       const localVoiceId = useLocalForItem ? resolveLocalPlaybackVoice(cfg, effectiveItemLang, item.text) : cfg.localVoice;
-      const pending = useLocalForItem
-        ? getLocalAudio(item.text, localVoiceId, resolveLocalPromptText(cfg, localVoiceId), localTtsQualitySteps(cfg.localQuality, localTtsVariantRef.current)).promise
-        : fetchEdgeUrl(item.text, resolveSentenceVoice(cfg.edgeVoice, item.text, effectiveItemLang));
+      const preferredVoice = useLocalForItem ? localVoiceId : resolveSentenceVoice(cfg.edgeVoice, item.text, effectiveItemLang);
+      const pending = readOfflineAudiobookSentence({
+        bookId: book.id,
+        chapterIndex: chapter.chapter.index,
+        text: item.text,
+        language: chapter.language,
+        preferredVoice,
+        sentenceIndex: item.index,
+      }).then((hit) => {
+        if (hit?.dataUrl) return hit.dataUrl;
+        return useLocalForItem
+          ? getLocalAudio(item.text, localVoiceId, resolveLocalPromptText(cfg, localVoiceId), localTtsQualitySteps(cfg.localQuality, localTtsVariantRef.current)).promise
+          : fetchEdgeUrl(item.text, preferredVoice);
+      });
       prefetchInFlight.current = pending;
       try {
         const url = await pending;
@@ -749,12 +761,24 @@ export function useAudiobook({
       };
 
       const useLocalZipVoice = cfg.engine === 'local_zipvoice' && supportsLocalZipVoice(effectiveLanguage, item.text);
-      if (useLocalZipVoice && !localTtsReadyRef.current) {
+      const localVoiceId = useLocalZipVoice ? resolveLocalPlaybackVoice(cfg, effectiveLanguage, item.text) : cfg.localVoice;
+      const preferredVoice = useLocalZipVoice ? localVoiceId : voiceId;
+      const offlineHit = await readOfflineAudiobookSentence({
+        bookId: targetBook.id,
+        chapterIndex: chIdx,
+        text: item.text,
+        language,
+        preferredVoice,
+        sentenceIndex: item.index,
+      });
+      if (runTokenRef.current !== token) return interrupted;
+
+      if (!offlineHit && useLocalZipVoice && !localTtsReadyRef.current) {
         const error = translate("请先在「我的 → 设置 → 语音朗读」下载离线语音包");
         pauseWithError(error);
         return { error };
       }
-      usingLocalAudioRef.current = useLocalZipVoice;
+      usingLocalAudioRef.current = Boolean(offlineHit) || useLocalZipVoice;
 
       if (usesIosAudiobook) {
         setStatus('loading');
@@ -782,12 +806,16 @@ export function useAudiobook({
       }
 
       try {
-        const localVoiceId = useLocalZipVoice ? resolveLocalPlaybackVoice(cfg, effectiveLanguage, item.text) : cfg.localVoice;
-        const cachedAudio = useLocalZipVoice
-          ? getLocalAudio(item.text, localVoiceId, resolveLocalPromptText(cfg, localVoiceId), localTtsQualitySteps(cfg.localQuality, localTtsVariantRef.current))
-          : getEdgeAudio(item.text, voiceId);
-        if (!cachedAudio.ready) setStatus('loading');
-        const audioUrl = cachedAudio.ready ?? await cachedAudio.promise;
+        let audioUrl: string;
+        if (offlineHit?.dataUrl) {
+          audioUrl = offlineHit.dataUrl;
+        } else {
+          const cachedAudio = useLocalZipVoice
+            ? getLocalAudio(item.text, localVoiceId, resolveLocalPromptText(cfg, localVoiceId), localTtsQualitySteps(cfg.localQuality, localTtsVariantRef.current))
+            : getEdgeAudio(item.text, voiceId);
+          if (!cachedAudio.ready) setStatus('loading');
+          audioUrl = cachedAudio.ready ?? await cachedAudio.promise;
+        }
         if (runTokenRef.current !== token) return interrupted;
 
         // Always read the latest desired rate in case the user adjusted speed while loading.

@@ -15,6 +15,7 @@ import { zlibApi } from './zlib-api.mjs';
 import { modelRelay } from './model-relay.mjs';
 import { edgeTtsApi } from './edge-tts.mjs';
 import { translationModelsApi } from './translation-models.mjs';
+import { createDeviceEventBus } from './device-events.mjs';
 import {
   resolveSiteLocale, SITE_LANGUAGE_COOKIE, SITE_LOCALES, siteCopy,
 } from './plip-site-i18n.mjs';
@@ -153,6 +154,7 @@ export function createPlipControl({
   const releases = createReleaseStore(directory);
   const identities = accountStore(directory, identityKey);
   const claudeLinked = createClaudeLinkedBilling({ ...claude, origin, directory });
+  const deviceEvents = createDeviceEventBus();
   const oauth = {
     apple: apple && createAppleSignIn({
       ...apple, callbackUrl: origin + '/api/apple/callback', onSignIn: identities.signIn,
@@ -231,6 +233,9 @@ export function createPlipControl({
       return serveWebReader(req, res, readerDirectory, route);
     }
     if (req.method === 'GET' && route === '/healthz') return json(res, 200, { status: 'ok' });
+    if (route === '/api/device-events/stream' || route === '/api/device-events/emit') {
+      return deviceEvents.handle(req, res, url);
+    }
     if (read && route === '/yt-embed') {
       const videoId = url.searchParams.get('v') ?? '';
       if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
@@ -432,6 +437,7 @@ export function createPlipControl({
     return reply(res, 404, 'Not found');
   };
   handler.close = () => {
+    deviceEvents.close();
     claudeLinked.close();
     identities.close();
   };

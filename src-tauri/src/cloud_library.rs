@@ -74,6 +74,7 @@ pub struct CloudLibraryStatus {
     pub dropbox_supported: bool,
     pub provider: Option<String>,
     pub account: Option<String>,
+    pub account_id: Option<String>,
     pub connected: bool,
     pub last_sync: Option<u64>,
     pub library_changed: bool,
@@ -660,6 +661,7 @@ async fn status(app: &AppHandle, db: &DbState) -> Result<CloudLibraryStatus, Str
             .clone()
             .unwrap_or_else(|| credential.subject.clone()),
     );
+    status.account_id = Some(credential.subject.clone());
     status.connected = true;
     let stats = local::stats_key(db).map_err(|error| error.to_owned())?;
     let key = library_sync::baseline_key(provider.name(), &stats, &credential.subject);
@@ -768,6 +770,243 @@ pub async fn cloud_library_sync(
     let mut status = status(&app, &db).await?;
     status.library_changed = changed;
     Ok(status)
+}
+
+fn validate_audiobook_asset_name(name: &str) -> Result<(), String> {
+    if !name.starts_with("plip-audiobook-v1-") || name.len() > 160 {
+        return Err("invalidAssetName".to_owned());
+    }
+    if name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("invalidAssetName".to_owned());
+    }
+    Ok(())
+}
+
+async fn drive_find_named_file(session: &Session, name: &str) -> Result<Option<DriveFile>, String> {
+    let token = session.access_token().await?;
+    let query = format!("name = '{name}' and trashed = false");
+    let http = oauth_common::http_client(30, FAILED)?;
+    let response = http
+        .get(DRIVE_FILES_URL)
+        .query(&[
+            ("spaces", "appDataFolder"),
+            ("fields", "files(id,name,version,modifiedTime)"),
+            ("q", query.as_str()),
+        ])
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    check_status(response.status(), false)?;
+    let files: DriveFiles = response.json().await.map_err(|_| FAILED.to_owned())?;
+    Ok(files.files.into_iter().next())
+}
+
+/// Upload an independent offline asset (e.g., audiobook chapter pack or manifest)
+/// to the user's connected cloud drive without bloating the library snapshot.
+pub(crate) async fn upload_named_asset(
+    app: &AppHandle,
+    asset_name: &str,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    validate_audiobook_asset_name(asset_name)?;
+    let Some((provider, credential)) = connected_provider(app)? else {
+        return Err(NOT_CONNECTED.to_owned());
+    };
+    let entry = credential_entry(app, provider)?;
+    let session = Session::new(
+        provider,
+        entry,
+        credential,
+        #[cfg(target_os = "android")]
+        app.clone(),
+    );
+    match provider {
+        Provider::Drive => {
+            let token = session.access_token().await?;
+            let existing = drive_find_named_file(&session, asset_name).await?;
+            let http = oauth_common::http_client(180, FAILED)?;
+            let response = if let Some(file) = existing {
+                http.patch(format!("{DRIVE_UPLOAD_URL}/{}", file.id))
+                    .query(&[("uploadType", "media")])
+                    .bearer_auth(&token)
+                    .header("Content-Type", "application/octet-stream")
+                    .body(bytes)
+                    .send()
+                    .await
+                    .map_err(|_| FAILED.to_owned())?
+            } else {
+                let metadata = serde_json::json!({
+                    "name": asset_name,
+                    "parents": ["appDataFolder"],
+                });
+                let form = reqwest::multipart::Form::new()
+                    .part(
+                        "metadata",
+                        reqwest::multipart::Part::text(metadata.to_string())
+                            .mime_str("application/json")
+                            .map_err(|_| FAILED.to_owned())?,
+                    )
+                    .part(
+                        "file",
+                        reqwest::multipart::Part::bytes(bytes)
+                            .mime_str("application/octet-stream")
+                            .map_err(|_| FAILED.to_owned())?,
+                    );
+                http.post(DRIVE_UPLOAD_URL)
+                    .query(&[("uploadType", "multipart")])
+                    .bearer_auth(&token)
+                    .multipart(form)
+                    .send()
+                    .await
+                    .map_err(|_| FAILED.to_owned())?
+            };
+            check_status(response.status(), false)?;
+            Ok(())
+        }
+        Provider::Dropbox => {
+            let token = session.access_token().await?;
+            let argument = serde_json::json!({
+                "path": format!("/{asset_name}"),
+                "mode": "overwrite",
+                "autorename": false,
+                "mute": true,
+            });
+            let http = oauth_common::http_client(180, FAILED)?;
+            let response = http
+                .post(format!("{DROPBOX_CONTENT_URL}/files/upload"))
+                .bearer_auth(&token)
+                .header("Dropbox-API-Arg", argument.to_string())
+                .header("Content-Type", "application/octet-stream")
+                .body(bytes)
+                .send()
+                .await
+                .map_err(|_| FAILED.to_owned())?;
+            check_status(response.status(), false)?;
+            Ok(())
+        }
+    }
+}
+
+/// Download an independent offline asset from the user's connected cloud drive.
+/// Returns `Ok(None)` when the asset does not exist in the cloud yet.
+pub(crate) async fn download_named_asset(
+    app: &AppHandle,
+    asset_name: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    validate_audiobook_asset_name(asset_name)?;
+    let Some((provider, credential)) = connected_provider(app)? else {
+        return Err(NOT_CONNECTED.to_owned());
+    };
+    let entry = credential_entry(app, provider)?;
+    let session = Session::new(
+        provider,
+        entry,
+        credential,
+        #[cfg(target_os = "android")]
+        app.clone(),
+    );
+    match provider {
+        Provider::Drive => {
+            let Some(file) = drive_find_named_file(&session, asset_name).await? else {
+                return Ok(None);
+            };
+            let token = session.access_token().await?;
+            let http = oauth_common::http_client(180, FAILED)?;
+            let response = http
+                .get(format!("{DRIVE_FILES_URL}/{}", file.id))
+                .query(&[("alt", "media")])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|_| FAILED.to_owned())?;
+            let status = response.status();
+            if status.as_u16() == 404 {
+                return Ok(None);
+            }
+            check_status(status, false)?;
+            let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
+            Ok(Some(bytes.to_vec()))
+        }
+        Provider::Dropbox => {
+            let token = session.access_token().await?;
+            let argument = serde_json::json!({ "path": format!("/{asset_name}") });
+            let http = oauth_common::http_client(180, FAILED)?;
+            let response = http
+                .post(format!("{DROPBOX_CONTENT_URL}/files/download"))
+                .bearer_auth(&token)
+                .header("Dropbox-API-Arg", argument.to_string())
+                .send()
+                .await
+                .map_err(|_| FAILED.to_owned())?;
+            let status = response.status();
+            if status.as_u16() == 409 {
+                return Ok(None);
+            }
+            check_status(status, false)?;
+            let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
+            Ok(Some(bytes.to_vec()))
+        }
+    }
+}
+
+/// Delete an independent offline asset from the user's connected cloud drive.
+pub(crate) async fn delete_named_asset(app: &AppHandle, asset_name: &str) -> Result<(), String> {
+    validate_audiobook_asset_name(asset_name)?;
+    let Some((provider, credential)) = connected_provider(app)? else {
+        return Ok(());
+    };
+    let entry = credential_entry(app, provider)?;
+    let session = Session::new(
+        provider,
+        entry,
+        credential,
+        #[cfg(target_os = "android")]
+        app.clone(),
+    );
+    match provider {
+        Provider::Drive => {
+            let Some(file) = drive_find_named_file(&session, asset_name).await? else {
+                return Ok(());
+            };
+            let token = session.access_token().await?;
+            let http = oauth_common::http_client(60, FAILED)?;
+            let response = http
+                .delete(format!("{DRIVE_FILES_URL}/{}", file.id))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|_| FAILED.to_owned())?;
+            let status = response.status();
+            if status.as_u16() == 404 {
+                return Ok(());
+            }
+            check_status(status, false)?;
+            Ok(())
+        }
+        Provider::Dropbox => {
+            let token = session.access_token().await?;
+            let http = oauth_common::http_client(60, FAILED)?;
+            let response = http
+                .post(format!("{DROPBOX_API_URL}/files/delete_v2"))
+                .bearer_auth(&token)
+                .header("Content-Type", "application/json")
+                .body(serde_json::json!({ "path": format!("/{asset_name}") }).to_string())
+                .send()
+                .await
+                .map_err(|_| FAILED.to_owned())?;
+            let status = response.status();
+            if status.as_u16() == 409 {
+                return Ok(());
+            }
+            check_status(status, false)?;
+            Ok(())
+        }
+    }
 }
 
 /// Sign in to Google and keep a token that can call the Drive API.

@@ -5,6 +5,12 @@ use tauri::{AppHandle, Emitter, Manager};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static LOCAL_SPEECH_GENERATION: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_CHAPTER_CTX: OnceLock<std::sync::Mutex<Option<(String, usize, Option<String>)>>> =
+    OnceLock::new();
+
+fn active_chapter_ctx() -> &'static std::sync::Mutex<Option<(String, usize, Option<String>)>> {
+    ACTIVE_CHAPTER_CTX.get_or_init(|| std::sync::Mutex::new(None))
+}
 
 pub fn attach(app: &AppHandle) {
     let _ = APP.set(app.clone());
@@ -42,6 +48,14 @@ unsafe extern "C" fn plip_ios_audiobook_chapter(
 ) {
     let book_id = CStr::from_ptr(book_id).to_string_lossy().into_owned();
     let language = CStr::from_ptr(language).to_string_lossy().into_owned();
+    if let Ok(mut guard) = active_chapter_ctx().lock() {
+        let lang_opt = if language.is_empty() {
+            None
+        } else {
+            Some(language.clone())
+        };
+        *guard = Some((book_id.clone(), index as usize, lang_opt));
+    }
     let context = context as usize;
     tauri::async_runtime::spawn_blocking(move || {
         let chapter = APP.get().and_then(|app| {
@@ -176,7 +190,28 @@ unsafe extern "C" fn plip_ios_audiobook_speech(
                 num_steps,
                 ..
             }) => {
-                if let Some(generation) = local_generation.filter(|_| !crate::edge_tts::is_non_zh_en_script(&text)) {
+                // First check if the user downloaded a desktop-generated offline
+                // audiobook pack for this book & chapter: zero inference, zero
+                // network, instant native AVAudioPlayer playback!
+                let offline_hit = APP.get().and_then(|app| {
+                    let ctx = active_chapter_ctx().lock().ok()?.clone()?;
+                    crate::offline_audiobook::lookup_local_sentence_audio(
+                        app,
+                        crate::offline_audiobook::SentenceLookup {
+                            book_id: &ctx.0,
+                            chapter_index: ctx.1,
+                            language: ctx.2.as_deref(),
+                            preferred_voice: Some(&voice),
+                            preferred_pack_id: None,
+                            sentence_index: None,
+                            text: &text,
+                        },
+                    )
+                    .map(|(bytes, _, _)| bytes)
+                });
+                if let Some(bytes) = offline_hit {
+                    Some(bytes)
+                } else if let Some(generation) = local_generation.filter(|_| !crate::edge_tts::is_non_zh_en_script(&text)) {
                     if let Some(app) = APP.get() {
                         let state = app.state::<crate::local_tts::LocalTtsState>();
                         // Cache hits don't wait for the engine. A superseded generation

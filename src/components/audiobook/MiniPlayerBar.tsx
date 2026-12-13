@@ -31,6 +31,7 @@ import type {
 } from '../../hooks/useAudiobook';
 import { BookCover } from '../common/BookCover';
 import { useMotionClosing } from '../common/MotionPresence';
+import { OfflineAudiobookPackSection } from './OfflineAudiobookPackSection';
 
 interface MiniPlayerBarProps {
   book: BookMeta;
@@ -357,6 +358,13 @@ export const MiniPlayerBar = memo(function MiniPlayerBar({
                       ))}
                 </div>
               </div>
+              <OfflineAudiobookPackSection
+                book={book}
+                ttsSettings={ttsSettings}
+                narrationLanguage={narrationLanguage}
+                activeLanguage={activeLanguage}
+                voiceLabel={voiceName || ''}
+              />
             </div>
           </div>
         )}

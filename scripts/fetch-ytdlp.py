@@ -164,6 +164,11 @@ def make_executable(dest: str) -> None:
     if platform.system() != 'Darwin':
         return
     subprocess.run(['xattr', '-cr', dest], check=False)
+    # Do not clobber a Developer ID signature (applied during release/notarization)
+    # with an ad-hoc signature when build-app.mjs re-runs fetch-ytdlp.py.
+    inspect = subprocess.run(['codesign', '-dvv', dest], capture_output=True, text=True, check=False)
+    if 'Authority=Developer ID Application:' in (inspect.stderr or ''):
+        return
     subprocess.run(['codesign', '--force', '--sign', '-', dest], check=False)
 
 

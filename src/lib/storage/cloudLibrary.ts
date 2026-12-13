@@ -6,6 +6,7 @@ export const SYNCED_SETTING_KEYS = [
   'tts_settings',
   'default_translation_preferences_v1',
   'plip.reader.agent-conversations.v1',
+  'desktop_compute_jobs_v1',
   '__global_agent__',
 ] as const;
 

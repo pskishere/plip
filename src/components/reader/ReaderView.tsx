@@ -59,7 +59,7 @@ import {
   saveAnnotation,
   saveBookmark,
 } from '../../lib/storage/db';
-import { hasMacOverlayTitlebar, isTauriApp, saveNativePngDataUrl, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
+import { hasMacOverlayTitlebar, isAndroidRuntime, isIosRuntime, isTauriApp, saveNativePngDataUrl, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import { saveComicArchivePage } from '../../lib/native/comicArchive';
 import { isIosDevice } from '../../lib/iosKeyboard';
@@ -925,12 +925,14 @@ export const ReaderView = React.memo(function ReaderView({
   // on every render, or the reader would download the video again and again.
   const subtitleRefetchAttempted = useRef<string | null>(null);
   useEffect(() => {
-    if (!inTauri) return;
+    if (!inTauri || isIosRuntime() || isAndroidRuntime()) return;
     if (subtitleRefetchAttempted.current === book.id) return;
     if (book.format !== 'video' || !book.youtubeVideoId) return;
     if (allChapters.length !== 1 || allChapters[0]!.blocks.length !== 1) return;
     const only = allChapters[0]!.blocks[0]!;
-    const isPlaceholder = 'text' in only && only.text === translate('该视频暂无字幕文本，可直接播放。');
+    const isPlaceholder =
+      (only.type === 'paragraph' && Boolean(only.isPlaceholder))
+      || ('text' in only && only.text === translate('该视频暂无字幕文本，可直接播放。'));
     if (!isPlaceholder) return;
     subtitleRefetchAttempted.current = book.id;
     void (async () => {
@@ -5032,6 +5034,9 @@ export const ReaderView = React.memo(function ReaderView({
 
       {activePanel === 'translation' && (
         <ReaderTranslationPanel
+          bookId={book.id}
+          bookTitle={book.title}
+          totalChapters={book.totalChapters}
           translation={pdfOriginalOpen ? {
             ...translation,
             setVisible: (next: boolean) => {

@@ -10,6 +10,14 @@ import {
 } from '../../lib/native/youtube';
 import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
+import {
+  canRunDesktopComputeJobs,
+  DESKTOP_JOBS_CHANGED_EVENT,
+  enqueueDesktopYoutubeTranscriptJob,
+  getDesktopComputeJobForBook,
+  type DesktopComputeJob,
+} from '../../lib/media/desktopComputeJobs';
+import { useDeviceBusState } from '../../lib/media/deviceEventBus';
 import { formatDuration, hasLocalMediaCopy } from '../../lib/native/mediaArchive';
 import { groupCues } from '../../lib/text/cueGroups';
 import type { MediaPlaybackController } from '../../hooks/useMediaPlayback';
@@ -134,7 +142,7 @@ function ProgressBar({
 
 const TranscriptListInner = function TranscriptList({
   chapters, chapterIndex, activeCueIndex, seekToCue, followResumeTick,
-  renderCueRef, contentRef, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue,
+  renderCueRef, contentRef, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue, desktopJobSlot,
 }: {
   chapters: MediaPlaybackController['chapters'];
   chapterIndex: number;
@@ -153,6 +161,7 @@ const TranscriptListInner = function TranscriptList({
   lineHeight?: number;
   onToggleControls: () => void;
   ttsActiveCue?: VideoReadingSurfaceProps['ttsActiveCue'];
+  desktopJobSlot?: ReactNode;
 }) {
   const activeRef = useRef<HTMLDivElement | null>(null);
   // Same follow model as AI 听书: while the video plays, the active cue is kept
@@ -261,14 +270,17 @@ const TranscriptListInner = function TranscriptList({
                 return (
                   <div
                     key={`${chapter.index}:${firstCue.blockIndex}`}
-                    className="flex items-start gap-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-2.5"
+                    className="flex flex-col gap-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-2.5"
                   >
-                    <span className="mt-[0.15em] shrink-0 select-none text-[10px] font-medium tabular-nums leading-5 text-[var(--plip-ink-muted)]">
-                      {formatDuration(firstCue.cueStart)}
-                    </span>
-                    <p className="min-w-0 flex-1 text-[12px] leading-[1.6] text-[var(--plip-ink-soft)]">
-                      {group.text}
-                    </p>
+                    <div className="flex items-start gap-2.5">
+                      <span className="mt-[0.15em] shrink-0 select-none text-[10px] font-medium tabular-nums leading-5 text-[var(--plip-ink-muted)]">
+                        {formatDuration(firstCue.cueStart)}
+                      </span>
+                      <p className="min-w-0 flex-1 text-[12px] leading-[1.6] text-[var(--plip-ink-soft)]">
+                        {group.text}
+                      </p>
+                    </div>
+                    {desktopJobSlot}
                   </div>
                 );
               }
@@ -759,6 +771,138 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   };
 
 
+  const [desktopJob, setDesktopJob] = useState<DesktopComputeJob | null>(null);
+  const [desktopJobBusy, setDesktopJobBusy] = useState(false);
+  const canDelegateToDesktop = Boolean(bookId && controller.youtubeVideoId && !canRunDesktopComputeJobs());
+  const deviceBus = useDeviceBusState();
+  const liveProgress = desktopJob ? deviceBus.jobProgress[desktopJob.id] : undefined;
+
+  useEffect(() => {
+    if (!canDelegateToDesktop || !bookId) {
+      setDesktopJob(null);
+      return;
+    }
+    let active = true;
+    const refresh = () => {
+      void getDesktopComputeJobForBook(bookId)
+        .then((job) => { if (active) setDesktopJob(job ?? null); })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+    window.addEventListener('plip:library-synced', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+      window.removeEventListener('plip:library-synced', refresh);
+    };
+  }, [bookId, canDelegateToDesktop]);
+
+  const queueDesktopTranscript = async () => {
+    if (!bookId || !controller.youtubeVideoId || desktopJobBusy) return;
+    setDesktopJobBusy(true);
+    try {
+      const job = await enqueueDesktopYoutubeTranscriptJob({
+        bookId,
+        bookTitle,
+        videoId: controller.youtubeVideoId,
+      });
+      setDesktopJob(job);
+    } finally {
+      setDesktopJobBusy(false);
+    }
+  };
+
+  const triggerCloudSync = () => {
+    window.dispatchEvent(new Event('plip:request-cloud-sync'));
+  };
+
+  const desktopJobSlot = canDelegateToDesktop ? (
+    <div className="space-y-2 border-t border-[var(--plip-border)] pt-2 text-[11px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--plip-ink-soft)]">
+          <span
+            className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
+            aria-hidden="true"
+          />
+          {deviceBus.hasOnlineDesktop ? translate('桌面在线') : translate('桌面离线')}
+        </span>
+        {desktopJob?.status === 'pending' ? (
+          <>
+            <span className="text-[var(--plip-ink-soft)]">
+              {deviceBus.hasOnlineDesktop
+                ? translate('已下发给在线桌面端，正在等待接单…')
+                : translate('已交给电脑队列，电脑端打开并云同步后会自动识别回传字幕。')}
+            </span>
+            <button
+              type="button"
+              onClick={triggerCloudSync}
+              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+            >
+              {translate('立即同步')}
+            </button>
+          </>
+        ) : desktopJob?.status === 'running' || liveProgress ? (
+          <>
+            <span className="text-[var(--plip-ink-soft)]">
+              {liveProgress?.message || translate('电脑端正在识别生成字幕…')}
+            </span>
+            <button
+              type="button"
+              onClick={triggerCloudSync}
+              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+            >
+              {translate('刷新同步')}
+            </button>
+          </>
+        ) : desktopJob?.status === 'done' ? (
+          <>
+            <span className="text-[var(--plip-ink-soft)]">
+              {translate('电脑端已完成字幕生成，点击同步即可拉取最新字幕。')}
+            </span>
+            <button
+              type="button"
+              onClick={triggerCloudSync}
+              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+            >
+              {translate('拉取字幕')}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={desktopJobBusy}
+              onClick={() => void queueDesktopTranscript()}
+              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent)] px-3 font-medium text-white disabled:opacity-50 cursor-pointer hover:opacity-90"
+            >
+              {desktopJobBusy
+                ? translate('正在提交…')
+                : desktopJob?.status === 'failed'
+                  ? translate('重试交给电脑生成字幕')
+                  : deviceBus.hasOnlineDesktop
+                    ? translate('立即下发给电脑生成字幕')
+                    : translate('交给电脑生成字幕')}
+            </button>
+            <span className="text-[var(--plip-ink-muted)]">
+              {desktopJob?.status === 'failed' && desktopJob.error
+                ? desktopJob.error
+                : translate('通过云同步通知电脑端自动跑本地语音识别并回传')}
+            </span>
+          </>
+        )}
+      </div>
+      {liveProgress && (
+        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+          <div
+            className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+            style={{ width: `${Math.max(5, Math.round(liveProgress.progress * 100))}%` }}
+          />
+        </div>
+      )}
+    </div>
+  ) : null;
+
   const hasCues = controller.chapters.some((chapter) => chapter.cues.length > 0);
 
   // The surface is a named container so the HUD can shrink with the floating
@@ -1110,6 +1254,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
               fontClass={fontClass}
               lineHeight={lineHeight}
               ttsActiveCue={ttsActiveCue}
+              desktopJobSlot={desktopJobSlot}
             />
           ) : (
             <div className="m-auto max-w-[260px] px-5 pt-10 text-center text-[11px] leading-5 text-[var(--plip-ink-muted)]">

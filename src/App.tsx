@@ -104,6 +104,8 @@ import { getLocalVoiceById, resolveLocalPlaybackVoice } from './lib/audio/localV
 import type { TranslationLanguage } from './lib/ai/bookTranslation';
 import { wholeBookTranslationManager } from './lib/ai/wholeBookTranslationManager';
 import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
+import { useDesktopComputeWorker } from './hooks/useDesktopComputeWorker';
+import { canRunDesktopComputeJobs, enqueueDesktopYoutubeTranscriptJob } from './lib/media/desktopComputeJobs';
 import { downloadTextFile } from './lib/utils';
 import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
 import { maxAudiobookRate } from './lib/audio/iosAudiobook';
@@ -712,7 +714,24 @@ export function App() {
   // A video that carries no captions at all has to be downloaded and
   // recognised on the device. That takes a while, so it runs on the shelf
   // with a progress bar instead of waiting inside the reader.
-  const prepareTranscript = useCallback(async (importId: string, videoId: string, bookId: string) => {
+  const prepareTranscript = useCallback(async (importId: string, videoId: string, bookId: string, bookTitle = '') => {
+    if (!canRunDesktopComputeJobs()) {
+      try {
+        await enqueueDesktopYoutubeTranscriptJob({ bookId, bookTitle, videoId });
+        updatePendingImport(importId, {
+          working: false,
+          progress: null,
+          status: translate('已交给电脑队列，电脑端同步后将自动生成字幕'),
+        });
+      } catch {
+        updatePendingImport(importId, {
+          working: false,
+          progress: null,
+          status: translate('当前平台不支持下载 YouTube 视频，请改用字幕导入。'),
+        });
+      }
+      return;
+    }
     const { prepareVideoTranscript } = await import('./lib/media/prepareVideoTranscript');
     try {
       updatePendingImport(importId, { working: true, progress: 0, status: translate('正在准备字幕…') });
@@ -904,6 +923,13 @@ export function App() {
     handleCloudLibraryChanged,
     canAutoSync,
   );
+  useDesktopComputeWorker({
+    books,
+    cloudConnected: Boolean(cloudSync.connected),
+    onRefreshLibrary: refreshLibrary,
+    onSyncNow: () => cloudSync.sync(true, false),
+    onToast: showToast,
+  });
   const macUpdate = useMacUpdate(() =>
     !activeReader && !openingBook && !importBusy.current && !nativePickerPending.current &&
     !pendingImports.length && !importReport && !cloudSync.pending && !isOfflineModelDownloading() &&
@@ -1222,7 +1248,7 @@ export function App() {
         // A video without captions needs the local recogniser. It runs here,
         // on the shelf, so the user does not have to open the reader first.
         if (!cues.length && info.videoId) {
-          await prepareTranscript(entry.id, info.videoId, parsed.meta.id);
+          await prepareTranscript(entry.id, info.videoId, parsed.meta.id, parsed.meta.title);
         }
       } finally {
         onStage('');
@@ -1254,7 +1280,7 @@ export function App() {
         // A video without captions needs the local recogniser. It runs here,
         // on the shelf, so the user does not have to open the reader first.
         if (!cues.length && info.videoId) {
-          await prepareTranscript(entry.id, info.videoId, parsed.meta.id);
+          await prepareTranscript(entry.id, info.videoId, parsed.meta.id, parsed.meta.title);
         }
       } finally {
         removePendingImports([entry.id]);

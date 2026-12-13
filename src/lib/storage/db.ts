@@ -982,6 +982,7 @@ async function setKV<T>(key: string, value: T): Promise<void> {
 }
 
 const DEFAULT_TRANSLATION_PREFERENCES_KEY = 'default_translation_preferences_v1';
+const DESKTOP_COMPUTE_JOBS_KEY = 'desktop_compute_jobs_v1';
 
 export function getDefaultTranslationPreferences() {
   return getKV<DefaultTranslationPreferences>(DEFAULT_TRANSLATION_PREFERENCES_KEY);
@@ -992,6 +993,14 @@ export async function saveDefaultTranslationPreferences(preferences: DefaultTran
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('plip:translation-defaults-changed'));
   }
+}
+
+export function getDesktopComputeJobsStore() {
+  return getKV<unknown>(DESKTOP_COMPUTE_JOBS_KEY);
+}
+
+export async function saveDesktopComputeJobsStore(store: unknown) {
+  await setKV(DESKTOP_COMPUTE_JOBS_KEY, store);
 }
 
 function bookTranslationPrefix(bookId: string) {

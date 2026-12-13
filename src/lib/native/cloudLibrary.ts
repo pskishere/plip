@@ -13,6 +13,7 @@ export interface NativeCloudLibraryStatus {
   dropboxSupported: boolean;
   provider: NativeCloudProvider | null;
   account: string | null;
+  accountId: string | null;
   connected: boolean;
   lastSync: number | null;
   libraryChanged: boolean;
