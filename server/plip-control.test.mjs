@@ -257,7 +257,8 @@ test('/yt-embed serves an HTTPS YouTube bridge with Referrer-Policy and validate
   const res = await request('/yt-embed?v=dQw4w9WgXcQ&bid=test123');
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
-  assert.match(res.headers.get('content-security-policy') ?? '', /frame-ancestors \*/);
+  assert.doesNotMatch(res.headers.get('content-security-policy') ?? '', /frame-ancestors/i);
+  assert.equal(res.headers.get('x-frame-options'), null);
   const html = await res.text();
   assert.match(html, /dQw4w9WgXcQ/);
   assert.match(html, /youtube\.com\/iframe_api/);

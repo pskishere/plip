@@ -270,6 +270,8 @@ export function createPlipControl({
   window.onYouTubeIframeAPIReady=function(){
     try{
       player=new YT.Player('player',{
+        width:'100%',
+        height:'100%',
         videoId:videoId,
         host:'https://www.youtube.com',
         playerVars:{
@@ -307,7 +309,7 @@ export function createPlipControl({
         'Cache-Control': 'public, max-age=300',
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src https://www.youtube.com; img-src https:; frame-ancestors *",
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src https://www.youtube.com; img-src https:",
       });
       return res.end(req.method === 'HEAD' ? undefined : body);
     }
