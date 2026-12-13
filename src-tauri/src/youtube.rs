@@ -681,13 +681,19 @@ async fn innertube_caption_cues(app: &AppHandle, html: &str, video_id: &str) -> 
         "racyCheckOk": true,
     });
     let client = http_client::no_redirect(15, FETCH_TIMEOUT_SECS).map_err(|e| e.to_string())?;
-    let response = client
+    let mut request = client
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
         .header("Content-Type", "application/json")
         .header("User-Agent", VISIONOS_UA)
         .header("X-YouTube-Client-Name", "101")
         .header("X-YouTube-Client-Version", "1.02")
-        .header("X-Goog-Visitor-Id", &visitor)
+        .header("X-Goog-Visitor-Id", &visitor);
+    if let Some(value) = cookie.as_deref() {
+        request = request
+            .header("Cookie", value)
+            .header("Origin", "https://www.youtube.com");
+    }
+    let response = request
         .json(&payload)
         .send()
         .await
