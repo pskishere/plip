@@ -81,6 +81,47 @@ struct DesktopUpdateInfo {
     can_update: bool,
 }
 
+fn release_idle_native_caches(app: &tauri::AppHandle) {
+    app.state::<LocalTtsState>().release_if_idle();
+    // Release the idle local MT model/server across desktop & Android without
+    // interrupting in-flight translations (iOS already listens to memory warnings
+    // directly inside IOSLocalMT.swift).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    app.state::<LocalMtState>().release_if_idle();
+    #[cfg(target_os = "android")]
+    app.state::<LocalMtState>().shutdown();
+    app.state::<comic_archive::ComicArchiveState>().release_reader();
+    db::release_memory_under_pressure(&app.state::<DbState>());
+    edge_tts::clear_cache();
+}
+
+#[tauri::command]
+fn release_memory_under_pressure(app: tauri::AppHandle) {
+    release_idle_native_caches(&app);
+}
+
+#[cfg(target_os = "ios")]
+mod ios_memory_pressure {
+    use std::sync::OnceLock;
+    use tauri::AppHandle;
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    extern "C" {
+        fn plip_ios_install_memory_warning_observer(callback: extern "C" fn());
+    }
+
+    extern "C" fn on_memory_warning() {
+        let Some(app) = APP.get() else { return };
+        super::release_idle_native_caches(app);
+    }
+
+    pub fn install(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+        unsafe { plip_ios_install_memory_warning_observer(on_memory_warning) };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -141,6 +182,7 @@ pub fn run() {
             }
             #[cfg(target_os = "ios")]
             {
+                ios_memory_pressure::install(app.handle());
                 local_mt::resume_ios_download(app.handle());
                 local_tts::resume_pending_download(app.handle());
             }
@@ -151,6 +193,7 @@ pub fn run() {
                 window.state::<EdgeTtsState>().shutdown();
                 window.state::<LocalTtsState>().shutdown();
                 window.state::<LocalMtState>().shutdown();
+                db::optimize_on_shutdown(&window.state::<DbState>());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -270,6 +313,7 @@ pub fn run() {
             local_mt::local_mt_translate,
             background_activity::begin_background_activity,
             background_activity::end_background_activity,
+            release_memory_under_pressure,
             fs_bridge::read_book_file,
             book_conversion::book_conversion_support,
             book_conversion::convert_book_file,
@@ -279,9 +323,7 @@ pub fn run() {
             comic_archive::read_comic_page,
             comic_archive::discard_comic_archive,
             youtube::youtube_download_video,
-            youtube::youtube_save_cookies,
             youtube::youtube_has_cookies,
-            youtube::youtube_clear_cookies,
             youtube::youtube_has_local_video,
             media_archive::prepare_media_archive,
             media_archive::media_archive_info,

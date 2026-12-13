@@ -115,7 +115,10 @@ fn translated_chapter(chapter: &str, cache: Option<&str>) -> Option<String> {
         source_indices.contains(index) && !text.trim_matches(is_javascript_whitespace).is_empty()
     });
     let untranslated: Vec<_> = source.iter()
-        .filter_map(|part| (!paragraphs.contains_key(&part.index)).then_some(part.index))
+        .filter_map(|part| {
+            (part.text.chars().any(char::is_alphanumeric) && !paragraphs.contains_key(&part.index))
+                .then_some(part.index)
+        })
         .collect();
     for (index, block) in blocks.iter_mut().enumerate() {
         let Some(fields) = block.as_object_mut() else {
@@ -193,7 +196,15 @@ unsafe extern "C" fn plip_ios_audiobook_speech(
                         None
                     }
                 } else {
-                    crate::edge_tts::synthesize_native(&text, &voice, 1.0)
+                    // When a local ZipVoice session encounters a non-zh/en sentence
+                    // (e.g. Japanese or Korean quote), `voice` is a ZipVoice voice ID
+                    // rather than an Edge TTS voice name; fall back to a multilingual Edge voice.
+                    let edge_voice = if local_generation.is_some() {
+                        "en-US-AvaMultilingualNeural"
+                    } else {
+                        voice.as_str()
+                    };
+                    crate::edge_tts::synthesize_native(&text, edge_voice, 1.0)
                         .await
                         .ok()
                 }

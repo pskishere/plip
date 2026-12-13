@@ -92,8 +92,26 @@ PLIST
 
 # The destination "upload" makes Xcode hand the package to App Store
 # Connect itself, with the key that is named here.
+# A build machine has no Xcode account of its own, so the export is
+# told about the key when there is one to tell it about. Without it
+# xcodebuild looks for an account to sign with and fails with "Failed to
+# Use Accounts". The key only helps when it may use the certificates of
+# the team, so the choice is left to the caller.
+auth_args=()
+if [[ "${PLIP_APPLE_USE_AUTH_KEY:-0}" == "1" \
+      && -n "${APPLE_API_KEY_PATH:-}" \
+      && -n "${APPLE_API_KEY:-}" \
+      && -n "${APPLE_API_ISSUER:-}" ]]; then
+  auth_args=(
+    -authenticationKeyPath "$APPLE_API_KEY_PATH"
+    -authenticationKeyID "${APPLE_API_KEY:-}"
+    -authenticationKeyIssuerID "${APPLE_API_ISSUER:-}"
+  )
+fi
+
 xcodebuild -exportArchive \
 	-archivePath "$archive" \
 	-exportOptionsPlist "$export_dir/ExportOptions.plist" \
 	-exportPath "$export_dir" \
-	-allowProvisioningUpdates
+	-allowProvisioningUpdates \
+	${auth_args[@]+"${auth_args[@]}"}

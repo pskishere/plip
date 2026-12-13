@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "ios", allow(dead_code))]
+
 use std::io::Write;
 use std::path::Path;
 

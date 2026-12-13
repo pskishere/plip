@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { translate } from '../../lib/i18n';
 import {
   downloadYoutubeVideo,
@@ -132,14 +132,21 @@ function ProgressBar({
   );
 }
 
-/** The text the placeholder block carries; it marks a book without a transcript. */
-const PLACEHOLDER_TEXT = translate('该视频暂无字幕文本，可直接播放。');
-
-const TranscriptList = memo(function TranscriptList({
-  controller, renderCue, contentRef, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue,
+const TranscriptListInner = function TranscriptList({
+  chapters, chapterIndex, activeCueIndex, seekToCue, followResumeTick,
+  renderCueRef, contentRef, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue,
 }: {
-  controller: MediaPlaybackController;
-  renderCue?: VideoReadingSurfaceProps['renderCue'];
+  chapters: MediaPlaybackController['chapters'];
+  chapterIndex: number;
+  activeCueIndex: number | null;
+  seekToCue: MediaPlaybackController['seekToCue'];
+  followResumeTick: number;
+  /**
+   * The cue renderer lives in a ref because it is an inline arrow in the
+   * reader: passing it as a plain prop would change its identity on every
+   * render and defeat the memo of this list.
+   */
+  renderCueRef: React.MutableRefObject<VideoReadingSurfaceProps['renderCue']>;
   contentRef?: VideoReadingSurfaceProps['contentRef'];
   fontSize: number;
   fontClass?: string;
@@ -155,23 +162,31 @@ const TranscriptList = memo(function TranscriptList({
   // root that hosts the pinned top bar and floating bottom HUD.
   const followActiveRef = useRef(true);
   const lastAutoFollowAtRef = useRef(0);
-  const lastTimeRef = useRef(controller.currentTime);
-  const wasPlayingRef = useRef(controller.playing);
-  const [seekTick, setSeekTick] = useState(0);
+  const prevFollowResumeRef = useRef(followResumeTick);
+  if (followResumeTick !== prevFollowResumeRef.current) {
+    prevFollowResumeRef.current = followResumeTick;
+    followActiveRef.current = true;
+  }
 
-  // A seek (large jump in playback time) means the user wants to see that
-  // position — resume following even if an earlier manual scroll suspended it.
-  // Pressing play from pause does the same: jump back to the current line.
-  useEffect(() => {
-    const previous = lastTimeRef.current;
-    lastTimeRef.current = controller.currentTime;
-    const justStarted = controller.playing && !wasPlayingRef.current;
-    wasPlayingRef.current = controller.playing;
-    if (justStarted || Math.abs(controller.currentTime - previous) > 3) {
-      followActiveRef.current = true;
-      setSeekTick((tick) => tick + 1);
-    }
-  }, [controller.currentTime, controller.playing]);
+  // Group cues once per chapters update instead of re-running regex/grouping on every active-cue tick.
+  const groupedChapters = useMemo(
+    () => chapters.map((chapter) => ({
+      index: chapter.index,
+      groups: groupCues(chapter.cues).map((group) => {
+        const blockIndices = group.cues.map((cue) => cue.blockIndex);
+        return {
+          group,
+          firstCue: group.cues[0]!,
+          blockIndices,
+          blockIndexSet: new Set(blockIndices),
+        };
+      }),
+    })),
+    [chapters],
+  );
+  const hasAnyCues = useMemo(() => chapters.some((chapter) => chapter.cues.length > 0), [chapters]);
+  const placeholderText = translate('该视频暂无字幕文本，可直接播放。');
+  const activeCue = chapters[chapterIndex]?.cues[activeCueIndex ?? -1];
 
   useEffect(() => {
     const container = contentRef?.current;
@@ -206,7 +221,7 @@ const TranscriptList = memo(function TranscriptList({
     if (Math.abs(nextTop - container.scrollTop) <= 4) return;
     lastAutoFollowAtRef.current = performance.now();
     container.scrollTo({ top: nextTop, behavior: 'smooth' });
-  }, [controller.chapterIndex, controller.activeCueIndex, seekTick, contentRef]);
+  }, [chapterIndex, activeCueIndex, followResumeTick, contentRef]);
 
   return (
     <>
@@ -222,19 +237,16 @@ const TranscriptList = memo(function TranscriptList({
         style={{ fontSize: `${fontSize}px`, lineHeight }}
         className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2 plip-content plip-reading-width ${fontClass ?? ''}`}
       >
-        {controller.chapters.every((chapter) => chapter.cues.length === 0) && (
+        {!hasAnyCues && (
           <p className="px-3 py-10 text-center text-[12px] leading-[1.7] text-[var(--plip-ink-muted)]">
             {translate('该媒体暂无字幕文本，可直接播放。')}
           </p>
         )}
-        {controller.chapters.map((chapter) => (
+        {groupedChapters.map((chapter) => (
           <section key={chapter.index}>
-            {groupCues(chapter.cues).map((group) => {
-              const firstCue = group.cues[0]!;
-              const blockIndices = group.cues.map((cue) => cue.blockIndex);
-              const activeCue = controller.chapters[controller.chapterIndex]?.cues[controller.activeCueIndex ?? -1];
-              const active = chapter.index === controller.chapterIndex && activeCue != null
-                && blockIndices.includes(activeCue.blockIndex);
+            {chapter.groups.map(({ group, firstCue, blockIndices, blockIndexSet }) => {
+              const active = chapter.index === chapterIndex && activeCue != null
+                && blockIndexSet.has(activeCue.blockIndex);
               // isFlashing stays false: the row background already marks the active cue.
               // A book without a transcript holds one placeholder block. It is
               // a note about the video, not a line to read, so it gets a
@@ -243,7 +255,7 @@ const TranscriptList = memo(function TranscriptList({
               // placeholder as a plain cue that spans the whole video.
               const isPlaceholder = group.cues.every((cue) => (
                 cue.isPlaceholder
-                || (cue.cueStart === 0 && cue.cueEnd >= 0 && cue.text.trim() === PLACEHOLDER_TEXT)
+                || (cue.cueStart === 0 && cue.cueEnd >= 0 && cue.text.trim() === placeholderText)
               ));
               if (isPlaceholder) {
                 return (
@@ -260,16 +272,16 @@ const TranscriptList = memo(function TranscriptList({
                   </div>
                 );
               }
-              const rendered = renderCue?.(chapter.index, firstCue.blockIndex, group.text, false, blockIndices);
+              const rendered = renderCueRef.current?.(chapter.index, firstCue.blockIndex, group.text, false, blockIndices);
               if (rendered) {
                 return (
                   <div
                     key={`${chapter.index}:${firstCue.blockIndex}`}
                     ref={active ? (activeRef as React.RefObject<HTMLDivElement | null>) : undefined}
                     data-media-cue=""
-                    onClick={() => controller.seekToCue(chapter.index, firstCue.blockIndex)}
+                    onClick={() => seekToCue(chapter.index, firstCue.blockIndex)}
                     className={`group flex w-full cursor-pointer items-start gap-3 rounded-xl px-3 py-0.5 transition ${
-                      active && !(ttsActiveCue?.chapterIndex === chapter.index && blockIndices.includes(ttsActiveCue.blockIndex))
+                      active && !(ttsActiveCue?.chapterIndex === chapter.index && blockIndexSet.has(ttsActiveCue.blockIndex))
                         ? 'plip-tts-active'
                         : 'hover:bg-[var(--plip-surface-hover)]'
                     }`}
@@ -291,7 +303,7 @@ const TranscriptList = memo(function TranscriptList({
                   key={`${chapter.index}:${firstCue.blockIndex}`}
                   ref={active ? (activeRef as React.RefObject<HTMLButtonElement | null>) : undefined}
                   type="button"
-                  onClick={() => controller.seekToCue(chapter.index, firstCue.blockIndex)}
+                  onClick={() => seekToCue(chapter.index, firstCue.blockIndex)}
                   className={`flex w-full items-baseline gap-2.5 rounded-lg px-2 py-1.5 text-left transition ${
                     active ? 'plip-tts-active' : 'hover:bg-[var(--plip-surface-hover)]'
                   }`}
@@ -314,7 +326,14 @@ const TranscriptList = memo(function TranscriptList({
       </div>
     </>
   );
-});
+};
+
+/**
+ * The transcript list is memoized: it only re-renders when the cue positions
+ * change, which keeps it out of the 4 Hz playback clock ticks.
+ */
+const TranscriptList = memo(TranscriptListInner);
+
 
 /** Persisted floating-video bounds (same pattern as the AI window geometry). */
 const FLOAT_BOUNDS_KEY = 'plip.media.floatBounds.v1';
@@ -496,6 +515,11 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
 }: VideoReadingSurfaceProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const hideTimer = useRef(0);
+  // The cue renderer is an inline arrow in the reader, so its identity changes
+  // on every render of the reader. Keeping it in a ref lets the memoized
+  // transcript list ignore it, which keeps the list out of the clock ticks.
+  const renderCueRef = useRef(renderCue);
+  renderCueRef.current = renderCue;
   // HUD shows while paused, on pointer hover, and for a few seconds after any tap.
   const [hudVisible, setHudVisible] = useState(true);
   const [, forceRender] = useState(0);
@@ -514,11 +538,27 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   const [restrictedVideo, setRestrictedVideo] = useState(false);
   const [loginWindowOpen, setLoginWindowOpen] = useState(false);
 
+  const [followResumeTick, setFollowResumeTick] = useState(0);
+  const lastPlaybackTimeRef = useRef(controller.currentTime);
+  const wasPlaybackActiveRef = useRef(controller.playing);
+  // A seek (large jump in playback time) or pressing play from pause means the
+  // user wants the transcript to re-center on the active line; keeping this
+  // counter here lets TranscriptList stay decoupled from 250ms currentTime ticks.
+  useEffect(() => {
+    const previous = lastPlaybackTimeRef.current;
+    lastPlaybackTimeRef.current = controller.currentTime;
+    const justStarted = controller.playing && !wasPlaybackActiveRef.current;
+    wasPlaybackActiveRef.current = controller.playing;
+    if (justStarted || Math.abs(controller.currentTime - previous) > 3) {
+      setFollowResumeTick((tick) => tick + 1);
+    }
+  }, [controller.currentTime, controller.playing]);
+
   useEffect(() => {
     if (controller.youtubeVideoId && hostRef.current) {
       controller.register(hostRef.current as unknown as HTMLMediaElement);
     }
-  }, [controller, controller.youtubeVideoId]);
+  }, [controller.register, controller.youtubeVideoId]);
 
   const wasVideoPlayingRef = useRef(controller.playing);
   useEffect(() => {
@@ -527,7 +567,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   }, [controller.playing, onPlaybackStart]);
   useEffect(() => {
     if (audioNarrationPlaying && controller.playing) controller.pause();
-  }, [audioNarrationPlaying, controller]);
+  }, [audioNarrationPlaying, controller.pause, controller.playing]);
 
   // Without cookies yt-dlp cannot read member-only videos; point the user at
   // the sign-in flow instead of showing a raw error.
@@ -1056,10 +1096,21 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
             content height, so the reader root scrolled instead of the list —
             dragging the pinned top bar and floating bottom HUD off screen. */}
         <div className="flex min-h-0 flex-1 flex-col">
-          {hasCues && !floatCollapsed ? (
-            <TranscriptList controller={controller} renderCue={renderCue} contentRef={contentRef} fontSize={fontSize} onToggleControls={onToggleControls} fontClass={fontClass} lineHeight={lineHeight} ttsActiveCue={ttsActiveCue} />
-          ) : hasCues ? (
-            <TranscriptList controller={controller} renderCue={renderCue} contentRef={contentRef} fontSize={fontSize} onToggleControls={onToggleControls} fontClass={fontClass} lineHeight={lineHeight} ttsActiveCue={ttsActiveCue} />
+          {hasCues ? (
+            <TranscriptList
+              chapters={controller.chapters}
+              chapterIndex={controller.chapterIndex}
+              activeCueIndex={controller.activeCueIndex}
+              seekToCue={controller.seekToCue}
+              followResumeTick={followResumeTick}
+              renderCueRef={renderCueRef}
+              contentRef={contentRef}
+              fontSize={fontSize}
+              onToggleControls={onToggleControls}
+              fontClass={fontClass}
+              lineHeight={lineHeight}
+              ttsActiveCue={ttsActiveCue}
+            />
           ) : (
             <div className="m-auto max-w-[260px] px-5 pt-10 text-center text-[11px] leading-5 text-[var(--plip-ink-muted)]">
               {translate('该媒体暂无字幕文本，可直接播放。')}
@@ -1074,7 +1125,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                     {addingSubtitle ? translate('正在解析字幕…') : translate('添加字幕文件')}
                   </button>
                   {subtitleError && (
-                    <p role="alert" className="mt-2 text-[10px] text-red-600 dark:text-red-400">{subtitleError}</p>
+                    <p role="alert" className="mt-2 text-[10px] text-[var(--plip-danger)]">{subtitleError}</p>
                   )}
                 </div>
               )}

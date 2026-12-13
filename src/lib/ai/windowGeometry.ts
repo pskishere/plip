@@ -7,7 +7,7 @@ export interface AgentWindowBounds {
 
 export type AgentWindowEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
-export const AGENT_WINDOW_STORAGE_KEY = 'plip-agent-window:v1';
+const AGENT_WINDOW_STORAGE_KEY = 'plip-agent-window:v1';
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(Math.max(min, max), value));

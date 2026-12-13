@@ -92,38 +92,6 @@ function* visibleBlocks(track: HTMLElement, left: number, right: number) {
   }
 }
 
-export function paperContentBounds(viewport: HTMLElement) {
-  const bounds = viewport.getBoundingClientRect();
-  let top = bounds.bottom, bottom = bounds.top;
-  const include = (y: number, h: number) => {
-    if (h <= 0 || y >= bounds.bottom || y + h <= bounds.top) return;
-    top = Math.min(top, y);
-    bottom = Math.max(bottom, y + h);
-  };
-  const track = viewport.querySelector<HTMLElement>(':scope > .plip-dual-track');
-  if (track) {
-    for (const { visible } of visibleBlocks(track, bounds.left, bounds.right)) {
-      for (const rect of visible) include(rect.top, rect.height);
-    }
-  } else {
-    const spread = viewport.querySelector('[data-image-active-spread]');
-    for (const element of spread?.querySelectorAll('img, figcaption') ?? []) {
-      const rect = element.getBoundingClientRect();
-      if (element instanceof HTMLImageElement && element.naturalWidth) {
-        // A landscape scan can occupy only the middle of its object-fit box.
-        const height = Math.min(rect.height, rect.width * element.naturalHeight / element.naturalWidth);
-        include(rect.top + (rect.height - height) / 2, height);
-      } else {
-        include(rect.top, rect.height);
-      }
-    }
-  }
-  return bottom > top ? {
-    top: Math.max(0, Math.floor(top - bounds.top)),
-    bottom: Math.min(bounds.height, Math.ceil(bottom - bounds.top)),
-  } : null;
-}
-
 interface ChromeSnapshot {
   source: HTMLElement;
   left: number;
@@ -503,7 +471,7 @@ function clearInterruptibleStage(host: HTMLElement): boolean {
   return false;
 }
 
-export function beginMobilePaperDrag(
+function beginMobilePaperDrag(
   host: HTMLElement,
   sheetEl: HTMLElement,
   viewport: HTMLElement,

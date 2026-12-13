@@ -39,6 +39,16 @@ interface BlockRendererProps {
 }
 
 const NO_SEARCH_RANGES: SearchRange[] = [];
+let lastRawSearchQuery = '';
+let lastFoldedSearchQuery = '';
+
+function cachedFoldSearchQuery(query: string): string {
+  if (query !== lastRawSearchQuery) {
+    lastRawSearchQuery = query;
+    lastFoldedSearchQuery = foldSearchText(query.trim());
+  }
+  return lastFoldedSearchQuery;
+}
 
 type MarkActions = Pick<BlockRendererProps, 'labels' | 'onClickAnnotation' | 'onOpenThought'>;
 
@@ -292,10 +302,13 @@ export const BlockRenderer = React.memo(function BlockRenderer({
     () => convertZhText(rawBlockText, settings.zhConvert),
     [rawBlockText, settings.zhConvert]
   );
-  const searchRanges = useMemo(
-    () => searchHighlight ? Array.from(findSearchRanges(rawBlockText, foldSearchText(searchHighlight.trim()))) : NO_SEARCH_RANGES,
-    [rawBlockText, searchHighlight],
-  );
+  const searchRanges = useMemo(() => {
+    if (!searchHighlight) return NO_SEARCH_RANGES;
+    const folded = cachedFoldSearchQuery(searchHighlight);
+    if (!folded) return NO_SEARCH_RANGES;
+    const ranges = Array.from(findSearchRanges(rawBlockText, folded));
+    return ranges.length ? ranges : NO_SEARCH_RANGES;
+  }, [rawBlockText, searchHighlight]);
 
   // Locate the exact currently spoken sentence range inside the intact displayed paragraph
   const ttsRange = useMemo<{ start: number; end: number } | null>(() => {

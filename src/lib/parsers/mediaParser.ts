@@ -28,16 +28,6 @@ export async function parseMediaBookFile(
   return mediaBook(file, subtitles, probe);
 }
 
-const MEDIA_MIMES: Record<string, string> = {
-  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', avi: 'video/x-msvideo',
-  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
-  flac: 'audio/flac', ogg: 'audio/ogg', opus: 'audio/ogg', aac: 'audio/mp4',
-};
-
-export function mediaMimeOf(fileName: string): string | undefined {
-  return MEDIA_MIMES[fileName.toLowerCase().split('.').at(-1) ?? ''];
-}
-
 /** Read duration/size hints by loading metadata in a detached media element. */
 export function probeMediaMetadata(
   file: Blob,

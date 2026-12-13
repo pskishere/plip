@@ -60,27 +60,89 @@ export interface MediaPlaybackController {
 
 const RATES = [0.75, 1, 1.25, 1.5, 2, 2.5];
 
+/**
+ * How often the playback clock reaches React state.
+ *
+ * The progress bar and the time label only need a readable resolution, and
+ * the raw media events fire four times a second, so the UI is updated at
+ * roughly twice that rate instead of on every event.
+ */
+const CLOCK_PUBLISH_MS = 250;
+
 // --- YouTube IFrame adapter ----------------------------------------------
-let ytApiPromise: Promise<any> | null = null;
-function youTubeApi(): Promise<any> {
-  ytApiPromise ??= new Promise((resolve, reject) => {
-    const existing = (window as any).YT;
-    if (existing?.Player) return resolve(existing);
-    const previous = (window as any).onYouTubeIframeAPIReady;
-    (window as any).onYouTubeIframeAPIReady = () => {
+interface YouTubePlayer {
+  playVideo?: () => void;
+  pauseVideo?: () => void;
+  seekTo?: (seconds: number, allowSeekAhead?: boolean) => void;
+  getPlayerState?: () => number;
+  getCurrentTime?: () => number;
+  getDuration?: () => number;
+  setPlaybackRate?: (rate: number) => void;
+  setOptions?: (module: string, option: string, value: Record<string, unknown>) => void;
+  mute?: () => void;
+  unMute?: () => void;
+  addEventListener?: (event: string, listener: () => void) => void;
+  removeEventListener?: (event: string, listener: () => void) => void;
+  destroy?: () => void;
+}
+
+interface YouTubePlayerOptions {
+  videoId?: string;
+  playerVars?: Record<string, number | string>;
+  events?: {
+    onReady?: () => void;
+    onStateChange?: () => void;
+    onError?: (event: { data: number }) => void;
+  };
+}
+
+interface YouTubeIframeApi {
+  Player: new (elementId: string, options: YouTubePlayerOptions) => YouTubePlayer;
+}
+
+interface YouTubeWindow extends Window {
+  YT?: YouTubeIframeApi;
+  onYouTubeIframeAPIReady?: () => void;
+}
+
+let ytApiPromise: Promise<YouTubeIframeApi> | null = null;
+function youTubeApi(): Promise<YouTubeIframeApi> {
+  if (ytApiPromise) return ytApiPromise;
+  const promise = new Promise<YouTubeIframeApi>((resolve, reject) => {
+    const win = window as YouTubeWindow;
+    if (win.YT?.Player) return resolve(win.YT);
+    let settled = false;
+    let timeoutId = 0;
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      cb();
+    };
+    const previous = win.onYouTubeIframeAPIReady;
+    win.onYouTubeIframeAPIReady = () => {
       previous?.();
-      resolve((window as any).YT);
+      const api = win.YT;
+      if (api?.Player) finish(() => resolve(api));
     };
     const script = document.createElement('script');
     script.src = 'https://www.youtube.com/iframe_api';
     script.async = true;
-    script.onerror = () => reject(new Error('YouTube IFrame API failed to load'));
+    script.onerror = () => finish(() => {
+      ytApiPromise = null;
+      reject(new Error('YouTube IFrame API failed to load'));
+    });
     document.head.appendChild(script);
-    window.setTimeout(() => {
-      if (!(window as any).YT?.Player) reject(new Error('YouTube IFrame API timed out'));
+    timeoutId = window.setTimeout(() => {
+      if (win.YT?.Player) return finish(() => resolve(win.YT!));
+      finish(() => {
+        ytApiPromise = null;
+        reject(new Error('YouTube IFrame API timed out'));
+      });
     }, 15000);
   });
-  return ytApiPromise;
+  ytApiPromise = promise;
+  return promise;
 }
 
 function chapterCues(chapter: ChapterData): MediaCue[] {
@@ -105,12 +167,22 @@ function findCueAt(chapters: MediaChapter[], time: number): { chapterIndex: numb
     if (!cues.length) continue;
     const chapterEnd = cues[cues.length - 1]!.cueEnd;
     if (index < chapters.length - 1 && time > chapterEnd + 1) continue;
-    for (let cueIndex = 0; cueIndex < cues.length; cueIndex++) {
+
+    // Binary search for the first cue whose cueStart > time + 0.2, then scan the immediate neighborhood.
+    let lo = 0;
+    let hi = cues.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cues[mid]!.cueStart <= time + 0.2) lo = mid + 1;
+      else hi = mid;
+    }
+    const candidateStart = Math.max(0, lo - 2);
+    for (let cueIndex = candidateStart; cueIndex < Math.min(cues.length, lo + 1); cueIndex++) {
       const cue = cues[cueIndex]!;
       if (time >= cue.cueStart - 0.2 && time < cue.cueEnd + 0.2) {
         return { chapterIndex: index, cueIndex };
       }
-      if (cue.cueStart > time) break;
+      if (cue.cueStart > time + 0.2) break;
     }
     // Past the transcript's end (e.g. video outro): stay on the last cue so
     // the highlight and follow target never disappear.
@@ -141,13 +213,20 @@ export function useMediaPlayback({
   const youtubeMode = Boolean(book.youtubeVideoId) && !localVideoMode;
   // The actual YT.Player instance: toggle/seek must call the player API,
   // not the host div (an HTMLElement has no playVideo).
-  const ytPlayerInstanceRef = useRef<any>(null);
+  const ytPlayerInstanceRef = useRef<YouTubePlayer | null>(null);
+  const unmuteTimerRef = useRef<number | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   /** 'embed-blocked': YouTube refuses embedding (error 101/150); 'load': generic failure. */
   const [failureKind, setFailureKind] = useState<'load' | 'embed-blocked'>('load');
   const [retryVersion, setRetryVersion] = useState(0);
   const [playing, setPlaying] = useState(false);
+  // The clock ticks about four times a second while playing. Keeping it in one
+  // state re-renders the whole reader surface on every tick, so the time is
+  // kept in a ref and published to the UI at a slower, fixed cadence.
+  const currentTimeRef = useRef(0);
   const [currentTime, setCurrentTime] = useState(0);
+  const publishTimeRef = useRef<number | null>(null);
+  const publishedTimeRef = useRef(0);
   const [duration, setDuration] = useState(book.mediaDuration ?? 0);
   const [rateIndex, setRateIndex] = useState(1);
   const rateIndexRef = useRef(1);
@@ -172,6 +251,26 @@ export function useMediaPlayback({
   useLatest(onChapterChangeRef, onChapterChange);
   useLatest(onProgressRef, onProgress);
 
+  /**
+   * Publish the playback clock.
+   *
+   * The media element fires `timeupdate` about four times a second and the
+   * YouTube poll runs at 250 ms, so the raw time is written to a ref on every
+   * tick and only pushed into React state every `CLOCK_PUBLISH_MS`, which
+   * keeps the reader surface from re-rendering on every media event.
+   */
+  const publishClock = useCallback((time: number) => {
+    currentTimeRef.current = time;
+    const now = performance.now();
+    const last = publishTimeRef.current;
+    if (last !== null && now - last < CLOCK_PUBLISH_MS && Math.abs(time - publishedTimeRef.current) < 1) {
+      return;
+    }
+    publishTimeRef.current = now;
+    publishedTimeRef.current = time;
+    setCurrentTime(time);
+  }, []);
+
   // Resolve the playable source once per book (Tauri protocol URL or web blob).
   useEffect(() => {
     if (!enabled || youtubeMode) return;
@@ -185,6 +284,9 @@ export function useMediaPlayback({
         if (cancelled) {
           if (url.startsWith('blob:')) URL.revokeObjectURL(url);
           return;
+        }
+        if (objectUrlRef.current && objectUrlRef.current !== url) {
+          URL.revokeObjectURL(objectUrlRef.current);
         }
         objectUrlRef.current = url.startsWith('blob:') ? url : null;
         setSourceUrl(url);
@@ -202,7 +304,14 @@ export function useMediaPlayback({
   }, [book.id, book.fileName, enabled, localVideoMode, retryVersion]);
 
   useEffect(() => () => {
-    if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    if (unmuteTimerRef.current !== null) {
+      window.clearTimeout(unmuteTimerRef.current);
+      unmuteTimerRef.current = null;
+    }
     mediaCleanupRef.current?.();
     mediaCleanupRef.current = null;
   }, []);
@@ -211,8 +320,9 @@ export function useMediaPlayback({
   useEffect(() => {
     if (!enabled || !youtubeMode) return;
     let cancelled = false;
-    let player: any = null;
+    let player: YouTubePlayer | null = null;
     let pollTimer = 0;
+    let retryTimer = 0;
     const tick = () => {
       // Mount check via DOM (register no longer tracks the host element here).
       const element = document.getElementById('plip-yt-host');
@@ -222,10 +332,10 @@ export function useMediaPlayback({
       const time = player?.getCurrentTime?.() ?? 0;
       const loop = abLoopRef.current;
       if (loop && time >= loop.end) {
-        player?.seekTo(loop.start, true);
+        player?.seekTo?.(loop.start, true);
         return;
       }
-      setCurrentTime(time);
+      publishClock(time);
       latestPosition.current = { ...latestPosition.current, time };
       const located = findCueAt(chaptersRef.current, time);
       setActiveCueIndex(located.cueIndex);
@@ -241,11 +351,11 @@ export function useMediaPlayback({
       }
     };
     youTubeApi()
-      .then((YT: any) => {
+      .then((YT) => {
         if (cancelled) return;
         if (!document.getElementById('plip-yt-host')) {
           // Surface not mounted yet — retry after a frame instead of failing silently.
-          window.setTimeout(() => setRetryVersion((version) => version + 1), 120);
+          retryTimer = window.setTimeout(() => setRetryVersion((version) => version + 1), 120);
           return;
         }
         player = new YT.Player('plip-yt-host', {
@@ -261,9 +371,9 @@ export function useMediaPlayback({
             onReady: () => {
               ytPlayerInstanceRef.current = player;
               if (resumeTargetRef.current > 0) {
-                player?.seekTo(resumeTargetRef.current, true);
+                player?.seekTo?.(resumeTargetRef.current, true);
               }
-              player?.setPlaybackRate(RATES[rateIndexRef.current] ?? 1);
+              player?.setPlaybackRate?.(RATES[rateIndexRef.current] ?? 1);
               // Turn off any auto-selected caption track (cc_load_policy alone
               // does not suppress captions remembered from the YouTube account).
               try {
@@ -286,6 +396,7 @@ export function useMediaPlayback({
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(retryTimer);
       window.clearInterval(pollTimer);
       try { player?.destroy?.(); } catch { /* player already gone */ }
       ytPlayerInstanceRef.current = null;
@@ -299,7 +410,7 @@ export function useMediaPlayback({
     const time = (book.progress as BookMeta['progress'] & { mediaTime?: number }).mediaTime;
     if (typeof time === 'number' && time > 0) {
       resumeTargetRef.current = time;
-      setCurrentTime(time);
+      publishClock(time);
     }
     resumedRef.current = true;
   }, [book.progress, enabled]);
@@ -329,7 +440,7 @@ export function useMediaPlayback({
     const onLoaded = () => {
       if (resumedRef.current && resumeTargetRef.current > 0 && resumeTargetRef.current < element.duration) {
         element.currentTime = resumeTargetRef.current;
-        setCurrentTime(resumeTargetRef.current);
+        publishClock(resumeTargetRef.current);
         latestPosition.current = { ...latestPosition.current, time: resumeTargetRef.current };
       }
     };
@@ -341,7 +452,7 @@ export function useMediaPlayback({
         element.currentTime = loop.start;
         time = loop.start;
       }
-      setCurrentTime(time);
+      publishClock(time);
       latestPosition.current = { ...latestPosition.current, time };
       const located = findCueAt(chaptersRef.current, time);
       setActiveCueIndex(located.cueIndex);
@@ -408,18 +519,22 @@ export function useMediaPlayback({
       // lifts the restriction; once playback really starts we restore sound.
       try {
         if (playerInstance.getPlayerState?.() !== 1) {
-          playerInstance.mute();
-          playerInstance.playVideo();
+          playerInstance.mute?.();
+          playerInstance.playVideo?.();
           const restore = () => {
-            playerInstance.unMute();
+            playerInstance.removeEventListener?.('onStateChange', restore);
+            playerInstance.unMute?.();
           };
           playerInstance.addEventListener?.('onStateChange', restore);
-          window.setTimeout(() => {
+          if (unmuteTimerRef.current !== null) window.clearTimeout(unmuteTimerRef.current);
+          unmuteTimerRef.current = window.setTimeout(() => {
+            unmuteTimerRef.current = null;
+            if (ytPlayerInstanceRef.current !== playerInstance) return;
             playerInstance.removeEventListener?.('onStateChange', restore);
-            if (playerInstance.getPlayerState?.() === 1) playerInstance.unMute();
+            if (playerInstance.getPlayerState?.() === 1) playerInstance.unMute?.();
           }, 1500);
         } else {
-          playerInstance.playVideo();
+          playerInstance.playVideo?.();
         }
       } catch { /* player not ready yet */ }
       return;
@@ -448,18 +563,24 @@ export function useMediaPlayback({
 
   const seek = useCallback((seconds: number) => {
     if (youtubeMode) {
-      ytPlayerInstanceRef.current?.seekTo?.(Math.max(0, seconds), true);
-      setCurrentTime(seconds);
-      latestPosition.current = { ...latestPosition.current, time: seconds };
-      const located = findCueAt(chapters, seconds);
+      const target = Math.max(0, seconds);
+      ytPlayerInstanceRef.current?.seekTo?.(target, true);
+      publishClock(target);
+      latestPosition.current = { ...latestPosition.current, time: target };
+      const located = findCueAt(chapters, target);
       setActiveCueIndex(located.cueIndex);
+      if (located.chapterIndex !== latestPosition.current.chapterIndex) {
+        latestPosition.current.chapterIndex = located.chapterIndex;
+        setChapterIndex(located.chapterIndex);
+        onChapterChangeRef.current?.(located.chapterIndex);
+      }
       return;
     }
     const element = mediaRef.current;
     if (!element) return;
     const target = Math.max(0, Math.min(element.duration || durationRef.current, seconds));
     element.currentTime = target;
-    setCurrentTime(target);
+    publishClock(target);
     latestPosition.current = { ...latestPosition.current, time: target };
     const located = findCueAt(chapters, target);
     setActiveCueIndex(located.cueIndex);
@@ -468,7 +589,7 @@ export function useMediaPlayback({
       setChapterIndex(located.chapterIndex);
       onChapterChangeRef.current?.(located.chapterIndex);
     }
-  }, [chapters]);
+  }, [chapters, youtubeMode]);
 
   const seekToCue = useCallback((chapter: number, blockIndex: number) => {
     const cue = chapters[chapter]?.cues.find((entry) => entry.blockIndex === blockIndex);
@@ -483,7 +604,7 @@ export function useMediaPlayback({
     const next = Math.max(0, RATES.indexOf(rate) >= 0 ? RATES.indexOf(rate) : 1);
     setRateIndex(next);
     rateIndexRef.current = next;
-    if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(RATES[next]);
+    if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(RATES[next]!);
     else if (mediaRef.current) mediaRef.current.playbackRate = RATES[next]!;
   }, [youtubeMode]);
 
@@ -526,36 +647,47 @@ export function useMediaPlayback({
     }
   }, [chapters, destination, enabled, seek]);
 
-  if (!enabled) return null;
-  return {
-    chapters,
-    chapterIndex,
-    activeCueIndex,
-    currentTime,
-    duration: duration || book.mediaDuration || 0,
-    playing,
-    rate: RATES[rateIndex]!,
-    sourceUrl,
-    // Undefined once the video is downloaded: the surface then plays the local
-    // file and must not mount the YouTube host alongside it.
-    youtubeVideoId: youtubeMode ? book.youtubeVideoId : undefined,
-    unavailable: loadFailed,
-    embedBlocked: loadFailed && failureKind === 'embed-blocked',
-    restricted: Boolean(book.youtubeRestricted),
-    retry,
-    register,
-    toggle,
-    play,
-    pause,
-    seek,
-    seekToCue,
-    setRate,
-    skip,
-    abLoop,
-    toggleAbPoint,
-    clearAbLoop,
-    getPosition: () => latestPosition.current,
-  };
+  const getPosition = useCallback(() => latestPosition.current, []);
+
+  const controller = useMemo<MediaPlaybackController | null>(() => {
+    if (!enabled) return null;
+    return {
+      chapters,
+      chapterIndex,
+      activeCueIndex,
+      currentTime,
+      duration: duration || book.mediaDuration || 0,
+      playing,
+      rate: RATES[rateIndex]!,
+      sourceUrl,
+      // Undefined once the video is downloaded: the surface then plays the local
+      // file and must not mount the YouTube host alongside it.
+      youtubeVideoId: youtubeMode ? book.youtubeVideoId : undefined,
+      unavailable: loadFailed,
+      embedBlocked: loadFailed && failureKind === 'embed-blocked',
+      restricted: Boolean(book.youtubeRestricted),
+      retry,
+      register,
+      toggle,
+      play,
+      pause,
+      seek,
+      seekToCue,
+      setRate,
+      skip,
+      abLoop,
+      toggleAbPoint,
+      clearAbLoop,
+      getPosition,
+    };
+  }, [
+    abLoop, activeCueIndex, book.mediaDuration, book.youtubeRestricted, book.youtubeVideoId,
+    chapterIndex, chapters, clearAbLoop, currentTime, duration, enabled, failureKind,
+    getPosition, loadFailed, pause, play, playing, rateIndex, register, retry, seek,
+    seekToCue, setRate, skip, sourceUrl, toggle, toggleAbPoint, youtubeMode,
+  ]);
+
+  return controller;
 }
 
 function useLatest<T>(ref: { current: T }, value: T) {

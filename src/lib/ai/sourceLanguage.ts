@@ -34,7 +34,7 @@ function chineseScript(sample: string, preferred?: 'zh' | 'zh_hant'): 'zh' | 'zh
   return preferred ?? 'zh';
 }
 
-export function languageTag(hint: string | undefined, sample: string) {
+function languageTag(hint: string | undefined, sample: string) {
   const tag = hint?.trim().toLowerCase().replaceAll('_', '-') ?? '';
   const primary = tag.split('-')[0];
   const language = detectedLanguageTags[primary] ?? (/^[a-z]{2}$/.test(primary) ? primary : undefined);

@@ -18,12 +18,14 @@ export interface ZipArchive {
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let binary = '';
+  // Keep each spread small enough for WebKit/iOS WKWebView call-stack limits
+  // and join once instead of quadratic string concatenation.
+  const chunkSize = 0x2000;
+  const chunks: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 function makeEntry(name: string, data: Uint8Array): ZipEntry {
@@ -41,9 +43,12 @@ function makeEntry(name: string, data: Uint8Array): ZipEntry {
       return copy.buffer;
     },
     blob: (type?: string) => {
-      const copy = new Uint8Array(data.byteLength);
-      copy.set(data);
-      return new Blob([copy], type ? { type } : undefined);
+      // Avoid an intermediate full-buffer copy when backed by a standard ArrayBuffer;
+      // the Blob constructor already snapshots the view's bytes internally.
+      const part: BlobPart = data.buffer instanceof ArrayBuffer
+        ? (data as Uint8Array<ArrayBuffer>)
+        : new Uint8Array(data);
+      return new Blob([part], type ? { type } : undefined);
     },
     base64: () => uint8ToBase64(data),
   };

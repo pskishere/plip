@@ -39,7 +39,7 @@ export const CollectionPendingList = memo(function CollectionPendingList({
     }
     if (error) {
       return (
-        <p role="alert" className="rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-3 text-center text-[11px] leading-relaxed text-red-500">
+        <p role="alert" className="rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-3 text-center text-[11px] leading-relaxed text-[var(--plip-danger)]">
           {error}
         </p>
       );
@@ -71,7 +71,7 @@ export const CollectionPendingList = memo(function CollectionPendingList({
   return (
     <div>
       {error && (
-        <p role="alert" className="mb-1.5 px-2 text-[11px] leading-relaxed text-red-500">{error}</p>
+        <p role="alert" className="mb-1.5 px-2 text-[11px] leading-relaxed text-[var(--plip-danger)]">{error}</p>
       )}
       <ul className="space-y-0.5">
         {items.map((item) => (

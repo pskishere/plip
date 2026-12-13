@@ -5,12 +5,11 @@ import { useAndroidUpdate } from './hooks/useAndroidUpdate';
 import { isOfflineModelDownloading } from './hooks/useOfflineModelDownload';
 import { isIosDevice, observeIosKeyboard } from './lib/iosKeyboard';
 import { observeFoldableViewport, useFoldableViewport } from './lib/foldable';
-import { MacSoftwareUpdate } from './components/profile/MacSoftwareUpdate';
 import { localizeNativeError } from './lib/native/localizedErrors';
 import type { YoutubeCaptionTrack } from './lib/native/youtube';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
 import { IS_WEB_PLATFORM, ZLIBRARY_ENABLED } from './lib/distribution';
-import { lazy, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
   BookOpen,
@@ -102,7 +101,7 @@ import {
   supportsLocalZipVoice,
 } from './lib/audio/edgeVoices';
 import { getLocalVoiceById, resolveLocalPlaybackVoice } from './lib/audio/localVoices';
-import { translationLanguages } from './lib/ai/bookTranslation';
+import type { TranslationLanguage } from './lib/ai/bookTranslation';
 import { wholeBookTranslationManager } from './lib/ai/wholeBookTranslationManager';
 import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
 import { downloadTextFile } from './lib/utils';
@@ -114,7 +113,6 @@ import {
   findChannelCollection,
   findCollectionForSource,
 } from './lib/collections/collectionSource';
-import { CommandPalette } from './components/common/CommandPalette';
 import { DeferredView, DeferredViewStatus } from './components/common/DeferredView';
 import { Drawer, DrawerHeader } from './components/common/Drawer';
 import { PlipLogo } from './components/common/PlipLogo';
@@ -123,16 +121,27 @@ import type { PendingBookImport } from './components/bookshelf/ShelfBookCards';
 import { editionFilename, editionId } from './lib/native/zlibAccount';
 import type { ZlibBook } from './lib/native/zlibSearch';
 import { FloatingPlayerContext } from './components/audiobook/FloatingPlayerContext';
-import { MiniPlayerBar } from './components/audiobook/MiniPlayerBar';
 import type { ActivePageContext, AgentLaunchPayload } from './components/agent/PlipAgentDrawer';
 import { DEFAULT_NOTES_FILTERS } from './components/notes/notesFilters';
 import { prepareWebGoogle, webGoogleReady } from './lib/googleWebSignIn';
 import { DISMISS_DRAWER_EVENT, useIosBackGesture } from './hooks/useIosBackGesture';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
-import { BookMindMapDrawer } from './components/reader/BookMindMapDrawer';
 import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
 import { startsWithOriginalPdf } from './components/reader/pdfPageLocations';
 import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
+
+const CommandPalette = lazy(() =>
+  import('./components/common/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const BookMindMapDrawer = lazy(() =>
+  import('./components/reader/BookMindMapDrawer').then((m) => ({ default: m.BookMindMapDrawer })),
+);
+const MiniPlayerBar = lazy(() =>
+  import('./components/audiobook/MiniPlayerBar').then((m) => ({ default: m.MiniPlayerBar })),
+);
+const MacSoftwareUpdate = lazy(() =>
+  import('./components/profile/MacSoftwareUpdate').then((m) => ({ default: m.MacSoftwareUpdate })),
+);
 
 const TAB_LOADING_DELAY_MS = 150;
 
@@ -976,9 +985,11 @@ export function App() {
     const { subtitleMatchesMedia, subtitleFormatOf } = await import('./lib/parsers/subtitleParser');
     const results: { name: string; content: string }[] = [];
     for (const candidate of sources) {
-      if (!(candidate instanceof File)) continue;
       if (!subtitleFormatOf(candidate.name) || !subtitleMatchesMedia(mediaName, candidate.name)) continue;
-      results.push({ name: candidate.name, content: await candidate.text() });
+      const content = candidate instanceof File
+        ? await candidate.text()
+        : await (await candidate.read()).text();
+      results.push({ name: candidate.name, content });
     }
     return results;
   };
@@ -1148,6 +1159,17 @@ export function App() {
       document.removeEventListener('visibilitychange', reloadWhenVisible);
     };
   }, [nativeDocumentImport, showToast]);
+
+  // Forward Android `onTrimMemory` notifications to Rust so idle native caches
+  // (ZipVoice ONNX, Hy-MT3 llama.cpp, open comic ZIPs, SQLite pool) are shed before LMK.
+  useEffect(() => {
+    if (!inTauri) return;
+    const onMemoryPressure = () => {
+      void invoke('release_memory_under_pressure').catch(() => {});
+    };
+    window.addEventListener('plip:memory-pressure', onMemoryPressure);
+    return () => window.removeEventListener('plip:memory-pressure', onMemoryPressure);
+  }, [inTauri]);
 
   const importZlibBook = async (book: ZlibBook, loadFile: () => Promise<File>) => {
     const source = editionId(book);
@@ -1792,34 +1814,36 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
 
   const readerFloatingPlayer = useMemo(() => (
     showMiniPlayer && audiobook.book ? (
-      <MiniPlayerBar
-        book={audiobook.book}
-        chapterIndex={audiobook.chapterIndex}
-        chapterTitle={audiobook.currentChapter?.title ?? ''}
-        currentSentence={audiobook.currentSentence}
-        voiceName={activeVoiceName}
-        ttsSettings={ttsSettings}
-        localTtsSupported={audiobook.localTtsStatus.supported}
-        localTtsReady={audiobook.localTtsStatus.ready}
-        narrationLanguage={audiobook.translationLanguage}
-        activeLanguage={audiobook.effectiveLanguage}
-        sleepTimer={audiobook.sleepTimer}
-        sleepRemainingSec={audiobook.sleepRemainingSec}
-        status={audiobook.status}
-        rate={audiobook.rate}
-        inReader
-        inReaderToolbar
-        onExpand={goToNarration}
-        onTogglePlay={audiobook.togglePlay}
-        onSkipSeconds={audiobook.skipSeconds}
-        onCycleRate={handleCycleMiniRate}
-        onCycleSleep={handleCycleMiniSleep}
-        onSelectEngine={audiobook.setEngine}
-        onSelectEdgeVoice={audiobook.setEdgeVoice}
-        onSelectLocalVoice={audiobook.setLocalVoice}
-        onSwitchNarrationLanguage={audiobook.switchNarrationLanguage}
-        onStop={audiobook.stop}
-      />
+      <Suspense fallback={null}>
+        <MiniPlayerBar
+          book={audiobook.book}
+          chapterIndex={audiobook.chapterIndex}
+          chapterTitle={audiobook.currentChapter?.title ?? ''}
+          currentSentence={audiobook.currentSentence}
+          voiceName={activeVoiceName}
+          ttsSettings={ttsSettings}
+          localTtsSupported={audiobook.localTtsStatus.supported}
+          localTtsReady={audiobook.localTtsStatus.ready}
+          narrationLanguage={audiobook.translationLanguage}
+          activeLanguage={audiobook.effectiveLanguage}
+          sleepTimer={audiobook.sleepTimer}
+          sleepRemainingSec={audiobook.sleepRemainingSec}
+          status={audiobook.status}
+          rate={audiobook.rate}
+          inReader
+          inReaderToolbar
+          onExpand={goToNarration}
+          onTogglePlay={audiobook.togglePlay}
+          onSkipSeconds={audiobook.skipSeconds}
+          onCycleRate={handleCycleMiniRate}
+          onCycleSleep={handleCycleMiniSleep}
+          onSelectEngine={audiobook.setEngine}
+          onSelectEdgeVoice={audiobook.setEdgeVoice}
+          onSelectLocalVoice={audiobook.setLocalVoice}
+          onSwitchNarrationLanguage={audiobook.switchNarrationLanguage}
+          onStop={audiobook.stop}
+        />
+      </Suspense>
     ) : null
   ), [
     showMiniPlayer,
@@ -1832,6 +1856,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     audiobook.localTtsStatus.supported,
     audiobook.localTtsStatus.ready,
     audiobook.translationLanguage,
+    audiobook.effectiveLanguage,
     audiobook.sleepTimer,
     audiobook.sleepRemainingSec,
     audiobook.status,
@@ -1851,7 +1876,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   const handleOpenDefaultAiSettings = useCallback(() => openAiSettings(), [openAiSettings]);
 
   const handleStartReaderListening = useCallback(
-    (chIdx: number, blockIdx?: number, translationLanguage?: keyof typeof translationLanguages | null, textOffset?: number) => {
+    (chIdx: number, blockIdx?: number, translationLanguage?: TranslationLanguage | null, textOffset?: number) => {
       if (!activeBookForReader) return;
       openBookForListening(activeBookForReader, {
         chapterIndex: chIdx,
@@ -2222,41 +2247,43 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                 ref={bindBottomChrome}
                 className={`pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col gap-3 ${showTabMiniPlayer ? 'sm:pb-4' : ''}`}
               >
-                <MotionPresence key={privateLockRevision}>{showTabMiniPlayer && audiobook.book && (
-                  <MiniPlayerBar
-                    book={audiobook.book}
-                    chapterIndex={audiobook.chapterIndex}
-                    chapterTitle={audiobook.currentChapter?.title ?? ''}
-                    currentSentence={audiobook.currentSentence}
-                    sentenceIndex={audiobook.sentenceIndex}
-                    totalSentences={audiobook.sentences.length}
-                    voiceName={activeVoiceName}
-                    ttsSettings={ttsSettings}
-                    localTtsSupported={audiobook.localTtsStatus.supported}
-                    localTtsReady={audiobook.localTtsStatus.ready}
-                    narrationLanguage={audiobook.translationLanguage}
-                    sleepTimer={audiobook.sleepTimer}
-                    sleepRemainingSec={audiobook.sleepRemainingSec}
-                    status={audiobook.status}
-                    rate={audiobook.rate}
-                    onExpand={() => {
-                      if (!audiobook.book) return;
-                      openBook(audiobook.book, {
-                        chapterIndex: audiobook.chapterIndex,
-                        blockIndex: audiobook.currentSentence?.blockIndex,
-                      });
-                    }}
-                    onTogglePlay={audiobook.togglePlay}
-                    onSkipSeconds={audiobook.skipSeconds}
-                    onCycleRate={handleCycleMiniRate}
-                    onCycleSleep={handleCycleMiniSleep}
-                    onSelectEngine={audiobook.setEngine}
-                    onSelectEdgeVoice={audiobook.setEdgeVoice}
-                    onSelectLocalVoice={audiobook.setLocalVoice}
-                    onSwitchNarrationLanguage={audiobook.switchNarrationLanguage}
-                    onStop={audiobook.stop}
-                  />
-                )}</MotionPresence>
+                <Suspense fallback={null}>
+                  <MotionPresence key={privateLockRevision}>{showTabMiniPlayer && audiobook.book && (
+                    <MiniPlayerBar
+                      book={audiobook.book}
+                      chapterIndex={audiobook.chapterIndex}
+                      chapterTitle={audiobook.currentChapter?.title ?? ''}
+                      currentSentence={audiobook.currentSentence}
+                      sentenceIndex={audiobook.sentenceIndex}
+                      totalSentences={audiobook.sentences.length}
+                      voiceName={activeVoiceName}
+                      ttsSettings={ttsSettings}
+                      localTtsSupported={audiobook.localTtsStatus.supported}
+                      localTtsReady={audiobook.localTtsStatus.ready}
+                      narrationLanguage={audiobook.translationLanguage}
+                      sleepTimer={audiobook.sleepTimer}
+                      sleepRemainingSec={audiobook.sleepRemainingSec}
+                      status={audiobook.status}
+                      rate={audiobook.rate}
+                      onExpand={() => {
+                        if (!audiobook.book) return;
+                        openBook(audiobook.book, {
+                          chapterIndex: audiobook.chapterIndex,
+                          blockIndex: audiobook.currentSentence?.blockIndex,
+                        });
+                      }}
+                      onTogglePlay={audiobook.togglePlay}
+                      onSkipSeconds={audiobook.skipSeconds}
+                      onCycleRate={handleCycleMiniRate}
+                      onCycleSleep={handleCycleMiniSleep}
+                      onSelectEngine={audiobook.setEngine}
+                      onSelectEdgeVoice={audiobook.setEdgeVoice}
+                      onSelectLocalVoice={audiobook.setLocalVoice}
+                      onSwitchNarrationLanguage={audiobook.switchNarrationLanguage}
+                      onStop={audiobook.stop}
+                    />
+                  )}</MotionPresence>
+                </Suspense>
 
                 {!foldable.isDuoRightRail && (
                 <div className={`relative z-30 flex justify-center ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
@@ -2340,58 +2367,69 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
           )}
         </div>
       {/* Bookshelf Mind Map Drawer */}
-      <MotionPresence key={`mind-map-${privateLockRevision}`}>{mindMapTarget && (canReadPrivate || !mindMapTarget.book.isPrivate) && (
-        <BookMindMapDrawer
-          book={mindMapTarget.book}
-          chapters={mindMapTarget.chapters}
-          currentChapterIndex={mindMapTarget.book.progress.chapterIndex}
-          onJumpChapter={(chIdx) => {
-            const bookId = mindMapTarget.book.id;
-            setMindMapTarget(null);
-            const book = accessibleBooks.find((item) => item.id === bookId);
-            if (book) openBook(book, { chapterIndex: chIdx });
-          }}
-          onClose={() => setMindMapTarget(null)}
-          onToast={showToast}
-        />
-      )}</MotionPresence>
+      <Suspense fallback={null}>
+        <MotionPresence key={`mind-map-${privateLockRevision}`}>{mindMapTarget && (canReadPrivate || !mindMapTarget.book.isPrivate) && (
+          <BookMindMapDrawer
+            book={mindMapTarget.book}
+            chapters={mindMapTarget.chapters}
+            currentChapterIndex={mindMapTarget.book.progress.chapterIndex}
+            onJumpChapter={(chIdx) => {
+              const bookId = mindMapTarget.book.id;
+              setMindMapTarget(null);
+              const book = accessibleBooks.find((item) => item.id === bookId);
+              if (book) openBook(book, { chapterIndex: chIdx });
+            }}
+            onClose={() => setMindMapTarget(null)}
+            onToast={showToast}
+          />
+        )}</MotionPresence>
+      </Suspense>
 
       {/* Global ⌘K Command Palette */}
-      <MotionPresence key={`palette-${privateLockRevision}`}>{commandPaletteOpen && (
-        <CommandPalette
-          books={accessibleBooks}
-          libraryRevision={libraryRevision}
-          appAppearance={settings.appAppearance}
-          onToggleAppearance={() => handleUpdateSettings({ appAppearance: isDark ? 'light' : 'dark' })}
-          readingTheme={activeBookForReader ? settings.theme : undefined}
-          activeEdgeVoice={ttsSettings.edgeVoice}
-          onClose={() => setCommandPaletteOpen(false)}
-          onOpenBook={openBook}
-          onListenBook={async (book) => {
-            if (!(await openBook(book, {
-              chapterIndex: book.progress.chapterIndex,
-              blockIndex: book.progress.blockIndex,
-            }))) return;
-            audiobook.openBookForListening(book, { autoPlay: true });
-          }}
-          onTriggerImport={handleTriggerImport}
-          onSwitchTab={(tab) => {
-            if (tab === 'agent' && activeBookForReader) {
-              setAgentDrawerOpen(true);
-              return;
-            }
-            setActiveReader(null);
-            setActiveTab(tab);
-          }}
-          onChangeTheme={(theme) => handleUpdateSettings({ theme })}
-          onSelectVoice={(voiceId) => {
-            audiobook.setEdgeVoice(voiceId);
-            showToast(translate("已切换 AI 主播：{name}", { name: localizeLabel(getEdgeVoiceById(voiceId).name) }));
-          }}
-        />
-      )}</MotionPresence>
+      <Suspense fallback={null}>
+        <MotionPresence key={`palette-${privateLockRevision}`}>{commandPaletteOpen && (
+          <CommandPalette
+            books={accessibleBooks}
+            libraryRevision={libraryRevision}
+            appAppearance={settings.appAppearance}
+            onToggleAppearance={() => handleUpdateSettings({ appAppearance: isDark ? 'light' : 'dark' })}
+            readingTheme={activeBookForReader ? settings.theme : undefined}
+            activeEdgeVoice={ttsSettings.edgeVoice}
+            onClose={() => setCommandPaletteOpen(false)}
+            onOpenBook={openBook}
+            onListenBook={async (book) => {
+              if (!(await openBook(book, {
+                chapterIndex: book.progress.chapterIndex,
+                blockIndex: book.progress.blockIndex,
+              }))) return;
+              audiobook.openBookForListening(book, { autoPlay: true });
+            }}
+            onTriggerImport={handleTriggerImport}
+            onSwitchTab={(tab) => {
+              if (tab === 'agent' && activeBookForReader) {
+                setAgentDrawerOpen(true);
+                return;
+              }
+              setActiveReader(null);
+              setActiveTab(tab);
+            }}
+            onChangeTheme={(theme) => handleUpdateSettings({ theme })}
+            onSelectVoice={(voiceId) => {
+              audiobook.setEdgeVoice(voiceId);
+              showToast(translate("已切换 AI 主播：{name}", { name: localizeLabel(getEdgeVoiceById(voiceId).name) }));
+            }}
+          />
+        )}</MotionPresence>
+      </Suspense>
 
-      {(activeBookForReader || activeTab !== 'profile' || profileSection !== 'settings') && <MacSoftwareUpdate update={macUpdate} notice />}
+      {!macUpdate.dismissed && Boolean(macUpdate.currentVersion)
+        && (macUpdate.phase === 'downloading' || macUpdate.phase === 'ready' || macUpdate.phase === 'installing'
+          || macUpdate.phase === 'downloadFailed' || macUpdate.phase === 'installFailed' || macUpdate.phase === 'restart')
+        && (activeBookForReader || activeTab !== 'profile' || profileSection !== 'settings') && (
+          <Suspense fallback={null}>
+            <MacSoftwareUpdate update={macUpdate} notice />
+          </Suspense>
+        )}
       {(agentOpen || agentWasOpened) && (
         <DeferredView fallback={renderAgentFallback}>
           <PlipAgentDrawer

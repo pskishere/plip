@@ -149,7 +149,17 @@ pub async fn asr_model_ready(app: AppHandle) -> Result<bool, String> {
 /// Whether the runtime the recognizer needs is available.
 #[command]
 pub async fn asr_runtime_ready(app: AppHandle) -> Result<bool, String> {
-    Ok(runtime_library(&app)?.is_file())
+    #[cfg(target_os = "android")]
+    {
+        // Android resolves `libsherpa-onnx-c-api.so` from the APK's nativeLibraryDir
+        // via dlopen, not from a filesystem path in the working directory.
+        let _ = app;
+        Ok(unsafe { libloading::Library::new("libsherpa-onnx-c-api.so").is_ok() })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(runtime_library(&app)?.is_file())
+    }
 }
 
 /// Download the recognition model, so a video without captions can still be
@@ -165,6 +175,7 @@ pub async fn asr_install_model(app: AppHandle) -> Result<bool, String> {
     let archive = models_root.join(MODEL_ARCHIVE_NAME);
 
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|error| error.to_string())?;
     emit_progress(&app, "", "model", 0.02, "正在下载离线识别模型…");
@@ -278,7 +289,7 @@ fn ffmpeg_binary(app: &AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| {
             // The mobile build ships no binary at all, so the audio track
             // cannot be taken out of a video there.
-            if cfg!(target_os = "android") {
+            if cfg!(any(target_os = "android", target_os = "ios")) {
                 "当前平台不支持从 YouTube 视频提取音轨，请改用字幕导入。".to_owned()
             } else {
                 "未找到音频解码组件，无法提取音轨。".to_owned()
@@ -1005,9 +1016,10 @@ mod tests {
 
     #[test]
     fn the_config_fits_the_c_layout() {
-        assert!(RECOGNIZER_CONFIG_SIZE >= RECOGNIZER_BLANK_PENALTY_OFFSET + 4);
-        assert!(MODEL_CONFIG_SIZE >= MODEL_TYPE_OFFSET + std::mem::size_of::<*const u8>());
-        assert!(SENSE_VOICE_SIZE >= SENSE_VOICE_USE_ITN_OFFSET + 4);
+        const _: () = assert!(RECOGNIZER_CONFIG_SIZE >= RECOGNIZER_BLANK_PENALTY_OFFSET + 4);
+        const _: () =
+            assert!(MODEL_CONFIG_SIZE >= MODEL_TYPE_OFFSET + std::mem::size_of::<*const u8>());
+        const _: () = assert!(SENSE_VOICE_SIZE >= SENSE_VOICE_USE_ITN_OFFSET + 4);
     }
 
     /// Read a 16-bit mono WAV file into float samples.

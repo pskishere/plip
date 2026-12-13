@@ -61,8 +61,14 @@ function cleanText(raw: string): string {
   return raw.replace(/\s+/g, ' ').replace(/^\u3000+/, '').trim();
 }
 
+let sharedParser: DOMParser | null = null;
+function domParser(): DOMParser {
+  sharedParser ??= new DOMParser();
+  return sharedParser;
+}
+
 function parseXml(xmlString: string): Document {
-  const parser = new DOMParser();
+  const parser = domParser();
   const doc = parser.parseFromString(xmlString, 'application/xml');
   if (doc.querySelector('parsererror')) {
     return parser.parseFromString(xmlString, 'text/html');
@@ -71,9 +77,13 @@ function parseXml(xmlString: string): Document {
 }
 
 function parseHtml(htmlString: string): Document {
-  const parser = new DOMParser();
-  return parser.parseFromString(htmlString, 'text/html');
+  return domParser().parseFromString(htmlString, 'text/html');
 }
+
+const BLOCK_TAGS = new Set([
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  'P', 'BLOCKQUOTE', 'PRE', 'LI', 'HR', 'IMG', 'SVG', 'FIGURE', 'TABLE',
+]);
 
 function findFirstText(doc: Document, localNames: string[]): string | undefined {
   for (const name of localNames) {
@@ -234,6 +244,7 @@ export async function extractHtmlBlocks(
   });
 
   const collectFootnotesInEl = (el: Element): Array<{ label: string; content: string }> | undefined => {
+    if (footnoteMap.size === 0) return undefined;
     const found: Array<{ label: string; content: string }> = [];
     el.querySelectorAll('a[href^="#"]').forEach((a) => {
       const targetId = (a.getAttribute('href') || '').slice(1);
@@ -248,11 +259,6 @@ export async function extractHtmlBlocks(
 
   // Remove non-content elements
   body.querySelectorAll('script, style, noscript, iframe, link, meta, object, embed, template, title, base').forEach((n) => n.remove());
-
-  const BLOCK_TAGS = new Set([
-    'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
-    'P', 'BLOCKQUOTE', 'PRE', 'LI', 'HR', 'IMG', 'SVG', 'FIGURE', 'TABLE',
-  ]);
 
   const walk = async (el: Element): Promise<void> => {
     const tag = el.tagName.toUpperCase();

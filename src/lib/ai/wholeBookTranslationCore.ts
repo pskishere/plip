@@ -3,7 +3,7 @@ import type {
 } from './bookTranslation';
 import type { AiSettings, ChapterData } from '../../types/book';
 
-export const WHOLE_BOOK_LLM_PROMPT_VERSION = 2;
+const WHOLE_BOOK_LLM_PROMPT_VERSION = 2;
 
 export type TranslationProblem =
   | 'same'
@@ -47,12 +47,12 @@ export interface StartWholeBookTranslationOptions {
   bookContext?: Pick<BookTranslationContext, 'bookTitle' | 'bookAuthor' | 'glossary'>;
 }
 
-export interface ChapterSourceEntry {
+interface ChapterSourceEntry {
   index: number;
   text: string;
 }
 
-export interface ChapterTranslatorHandle {
+interface ChapterTranslatorHandle {
   translate: (
     source: ChapterSourceEntry[],
     translateOptions?: TranslateBatchOptions,
@@ -60,7 +60,7 @@ export interface ChapterTranslatorHandle {
   dispose: () => void;
 }
 
-export interface WholeBookTranslationDeps {
+interface WholeBookTranslationDeps {
   getBookChapter: (bookId: string, chapterIndex: number) => Promise<ChapterData | undefined>;
   getChapterTranslation: (bookId: string, chapterIndex: number, language: TranslationLanguage) => Promise<ChapterTranslation | undefined>;
   saveChapterTranslation: (bookId: string, chapterIndex: number, language: TranslationLanguage, translation: ChapterTranslation) => Promise<unknown>;

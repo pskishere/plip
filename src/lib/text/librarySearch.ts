@@ -10,8 +10,20 @@ export interface SearchRange {
 }
 
 export function* findSearchRanges(text: string, foldedQuery: string): Generator<SearchRange> {
-  if (!foldedQuery) return;
+  if (!foldedQuery || text.length < foldedQuery.length) return;
   const foldedText = foldSearchText(text);
+  // Fast path: no Unicode code point shrinks in UTF-16 length under toLowerCase(),
+  // so equal lengths guarantee 1:1 UTF-16 offsets without per-character scanning.
+  if (foldedText.length === text.length) {
+    let from = 0;
+    for (let index = foldedText.indexOf(foldedQuery, from); index >= 0; index = foldedText.indexOf(foldedQuery, from)) {
+      const end = index + foldedQuery.length;
+      yield { start: index, end };
+      from = end;
+    }
+    return;
+  }
+
   let foldedOffset = 0;
   let offset = 0;
 

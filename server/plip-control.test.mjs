@@ -42,6 +42,21 @@ test('the website links to the reader and serves its assets under /app without e
   assert.equal(await script.text(), 'export {};');
   assert.equal((await request('/app/.env')).status, 404);
   assert.equal((await request('/app/api/zlib/account')).status, 405);
+
+  // Compressible assets >= 1 KiB negotiate Brotli/Gzip with Vary and ETag 304 support.
+  const largeBundle = 'export const payload = ' + JSON.stringify('plip-reader-'.repeat(200)) + ';\n';
+  writeFileSync(join(readerDirectory, 'assets', 'bundle-large.js'), largeBundle);
+  const brRes = await request('/app/assets/bundle-large.js', { headers: { 'accept-encoding': 'gzip, br' } });
+  assert.equal(brRes.status, 200);
+  assert.equal(brRes.headers.get('content-encoding'), 'br');
+  assert.equal(brRes.headers.get('vary'), 'Accept-Encoding');
+  const etag = brRes.headers.get('etag');
+  assert.ok(etag && etag.includes('-br'));
+  assert.equal(await brRes.text(), largeBundle);
+  const notModified = await request('/app/assets/bundle-large.js', {
+    headers: { 'accept-encoding': 'br', 'if-none-match': etag },
+  });
+  assert.equal(notModified.status, 304);
 });
 
 test('only authenticated same-origin administrators can publish a desktop update', async t => {

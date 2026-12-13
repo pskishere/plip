@@ -711,7 +711,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                         </div>
                       )}
                       {localMtError && (
-                        <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">{localMtError}</p>
+                        <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localMtError}</p>
                       )}
                     </div>
                   )}
@@ -806,7 +806,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                           })}
                         </div>
                         {modelSwitchError && (
-                          <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">{modelSwitchError}</p>
+                          <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{modelSwitchError}</p>
                         )}
                       </div>
                       {!localTtsStatus.ready ? (
@@ -840,7 +840,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                             </div>
                           )}
                           {localTtsError && (
-                            <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">{localTtsError}</p>
+                            <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localTtsError}</p>
                           )}
                         </div>
                       ) : (
@@ -933,7 +933,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                             aria-label={translate("删除 {name}", { name: voice.name })}
                                             title={translate("删除 {name}", { name: voice.name })}
                                             onClick={() => handleDeleteCustomVoice(voice.id)}
-                                            className="grid size-7 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                                            className="grid size-7 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
                                           >
                                             <Trash2 className="size-3.5" aria-hidden="true" />
                                           </button>
@@ -979,7 +979,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                   type="button"
                                   aria-label={translate("取消")}
                                   onClick={closeCloneComposer}
-                                  className="grid size-6 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer"
+                                  className="plip-close-button plip-press-control grid size-6 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
                                 >
                                   <X className="size-3.5" aria-hidden="true" />
                                 </button>
@@ -1040,7 +1040,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                               />
 
                               {cloneError && (
-                                <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+                                <p role="alert" className="text-[11px] text-[var(--plip-danger)]">
                                   {cloneError}
                                 </p>
                               )}

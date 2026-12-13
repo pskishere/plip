@@ -10,9 +10,10 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -91,6 +92,8 @@ impl Backend {
 pub struct LocalMtState {
     model_access: Arc<tokio::sync::RwLock<()>>,
     installing: AtomicBool,
+    model_loaded: Arc<AtomicBool>,
+    idle_generation: Arc<AtomicU64>,
     progress: Mutex<Option<LocalMtProgress>>,
 }
 
@@ -98,15 +101,31 @@ impl LocalMtState {
     pub fn shutdown(&self) {
         // An in-flight request keeps its own model access guard.
         if let Ok(_operation) = self.model_access.try_write() {
-            unload_model();
+            unload_model(&self.model_loaded);
         }
     }
 }
 
-fn unload_model() {
+/// Minimum free/reclaimable RAM required before mapping the 1.35 GB GGUF model
+/// on Android, matching the guard in `IOSLocalMT.swift` so low-RAM phones get
+/// a clear message instead of an Android LMK crash.
+const MIN_AVAILABLE_RAM_BYTES: u64 = 1_280 * 1024 * 1024;
+const IDLE_UNLOAD_SECONDS: u64 = 60;
+
+fn android_available_ram_bytes() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    info.lines().find_map(|line| {
+        let rest = line.strip_prefix("MemAvailable:")?;
+        let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+        Some(kb * 1024)
+    })
+}
+
+fn unload_model(model_loaded: &AtomicBool) {
     if let Some(backend) = Backend::get() {
         unsafe { (backend.unload)() };
     }
+    model_loaded.store(false, Ordering::Release);
 }
 
 fn model_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -181,6 +200,7 @@ async fn download_model(app: &AppHandle, staged: &Path) -> Result<(), String> {
         received = 0;
     }
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
         .user_agent("Plip-LocalMT/1.0")
         .build()
         .map_err(|error| format!("创建混元模型下载客户端失败: {error}"))?;
@@ -297,9 +317,10 @@ pub async fn remove(
         .try_write_owned()
         .map_err(|_| MODEL_BUSY.to_string())?;
     let model = model_path(&app)?;
+    let model_loaded = Arc::clone(&state.model_loaded);
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
-        unload_model();
+        unload_model(&model_loaded);
         remove_model_files(&model)
     })
     .await
@@ -324,12 +345,26 @@ pub async fn translate(
     let operation = Arc::clone(&state.model_access)
         .try_read_owned()
         .map_err(|_| MODEL_BUSY.to_string())?;
+    // Cancel any pending idle unload while a translation batch is running.
+    state.idle_generation.fetch_add(1, Ordering::AcqRel);
     let model = model_path(&app)?;
     if !is_model_ready(&model) {
         return Err("尚未下载混元 Hy-MT3-1.8B 模型".to_string());
     }
+    if !state.model_loaded.load(Ordering::Acquire) {
+        if let Some(available) = android_available_ram_bytes() {
+            if available < MIN_AVAILABLE_RAM_BYTES {
+                return Err(format!(
+                    "设备可用内存不足（当前约 {} MB，混元本地翻译需至少 {} MB），请切换到「本地离线」或「在线翻译」",
+                    available / (1024 * 1024),
+                    MIN_AVAILABLE_RAM_BYTES / (1024 * 1024),
+                ));
+            }
+        }
+    }
     let model = CString::new(model.as_os_str().as_bytes()).map_err(|error| error.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let model_loaded = Arc::clone(&state.model_loaded);
+    let results = tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
         texts
             .into_iter()
@@ -338,11 +373,33 @@ pub async fn translate(
                 if clean.is_empty() {
                     Ok(String::new())
                 } else {
-                    backend.translate(&model, &build_hy_mt_prompt(clean, &target_language))
+                    let out = backend.translate(&model, &build_hy_mt_prompt(clean, &target_language))?;
+                    model_loaded.store(true, Ordering::Release);
+                    Ok(out)
                 }
             })
             .collect()
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())??;
+
+    // Release the ~1.35 GB llama.cpp model after idle inactivity, mirroring
+    // IOSLocalMT.swift so switching to TTS or heavy books won't hit LMK.
+    let gen = state.idle_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let idle_gen = Arc::clone(&state.idle_generation);
+    let model_access = Arc::clone(&state.model_access);
+    let loaded_flag = Arc::clone(&state.model_loaded);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(IDLE_UNLOAD_SECONDS)).await;
+        if idle_gen.load(Ordering::Acquire) != gen {
+            return;
+        }
+        if let Ok(_guard) = model_access.try_write() {
+            if idle_gen.load(Ordering::Acquire) == gen && loaded_flag.load(Ordering::Acquire) {
+                unload_model(&loaded_flag);
+            }
+        }
+    });
+
+    Ok(results)
 }

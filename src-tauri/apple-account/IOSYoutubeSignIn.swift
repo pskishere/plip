@@ -8,7 +8,7 @@ import WebKit
 /// web view of its own, and the session it ends up with is handed back to
 /// the app as a cookie header.
 @MainActor
-private final class YoutubeLogin: NSObject {
+private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDelegate {
     /// The page the sign-in starts at.
     private static let loginURL = URL(
         string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com%2F"
@@ -72,6 +72,7 @@ private final class YoutubeLogin: NSObject {
         let login = YoutubeLogin(onResult: onResult)
         active = login
         let controller = login.buildController()
+        controller.presentationController?.delegate = login
         login.controller = controller
         presenter.present(controller, animated: true) {
             login.webView.load(URLRequest(url: YoutubeLogin.loginURL))
@@ -182,6 +183,16 @@ private final class YoutubeLogin: NSObject {
         } else {
             controller.view.window?.rootViewController?.dismiss(animated: true)
         }
+    }
+
+    deinit {
+        if let pointer = cookiePointer {
+            free(pointer)
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(cancelled: true)
     }
 
     /// Build the cookie header out of the cookies of the window.

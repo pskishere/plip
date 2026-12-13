@@ -101,12 +101,12 @@ function matchMediaSafe(query: string): boolean {
   }
 }
 
-export function isTouchPrimaryDevice(): boolean {
+function isTouchPrimaryDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return matchMediaSafe('(pointer: coarse)') || isIosDevice();
 }
 
-export function getFoldableViewportState(): FoldableViewportState {
+function getFoldableViewportState(): FoldableViewportState {
   if (typeof window === 'undefined') {
     return {
       isTouchDevice: false,

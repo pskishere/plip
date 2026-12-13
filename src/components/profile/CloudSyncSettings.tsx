@@ -96,7 +96,7 @@ export function CloudSyncSettings({
       </div>
       <div
         role="status"
-        className={`plip-settings-account-meta plip-settings-account-status empty:hidden ${statusError ? 'text-red-600 dark:text-red-400' : 'text-[var(--plip-ink-soft)]'}`}
+        className={`plip-settings-account-meta plip-settings-account-status empty:hidden ${statusError ? 'text-[var(--plip-danger)]' : 'text-[var(--plip-ink-soft)]'}`}
       >
         {statusError ?? (busy && !cloudSyncing ? translate('正在处理…') : null)}
       </div>

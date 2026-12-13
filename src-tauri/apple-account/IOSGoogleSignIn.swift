@@ -8,6 +8,7 @@ private let googleClientID = "603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9.apps
 private let googleScheme = "com.googleusercontent.apps.603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9"
 private let googleRedirect = googleScheme + ":/oauthredirect"
 private let cloudScope = "https://www.googleapis.com/auth/cloud-platform"
+private let driveScope = "openid https://www.googleapis.com/auth/drive.appdata"
 
 private final class GoogleOAuthRedirectGuard: NSObject, URLSessionTaskDelegate {
     func urlSession(
@@ -47,7 +48,7 @@ private final class GoogleBrowserSession: NSObject, ASWebAuthenticationPresentat
         self.reply = reply
     }
 
-    static func start(reply: @escaping (Int32, String) -> Void) {
+    static func start(scope: String = cloudScope, reply: @escaping (Int32, String) -> Void) {
         guard pending == nil,
               let anchor = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
                 .first(where: { $0.activationState == .foregroundActive && $0.keyWindow != nil })?.keyWindow,
@@ -61,7 +62,7 @@ private final class GoogleBrowserSession: NSObject, ASWebAuthenticationPresentat
             .init(name: "client_id", value: googleClientID),
             .init(name: "redirect_uri", value: googleRedirect),
             .init(name: "response_type", value: "code"),
-            .init(name: "scope", value: cloudScope),
+            .init(name: "scope", value: scope),
             .init(name: "state", value: state),
             .init(name: "code_challenge", value: base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))),
             .init(name: "code_challenge_method", value: "S256"),
@@ -156,7 +157,19 @@ public func plipIOSGoogleGeminiAuthorize(
     _ callback: @escaping @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>) -> Void
 ) {
     DispatchQueue.main.async {
-        GoogleBrowserSession.start { status, message in
+        GoogleBrowserSession.start(scope: cloudScope) { status, message in
+            message.withCString { callback(context, status, $0) }
+        }
+    }
+}
+
+@_cdecl("plip_ios_google_drive_authorize")
+public func plipIOSGoogleDriveAuthorize(
+    _ context: UnsafeMutableRawPointer?,
+    _ callback: @escaping @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<CChar>) -> Void
+) {
+    DispatchQueue.main.async {
+        GoogleBrowserSession.start(scope: driveScope) { status, message in
             message.withCString { callback(context, status, $0) }
         }
     }

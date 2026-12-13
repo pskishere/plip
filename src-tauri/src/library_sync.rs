@@ -19,7 +19,6 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_ASSET: u64 = 128 * 1024 * 1024;
@@ -216,10 +215,7 @@ struct Local {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    crate::oauth_common::now_millis()
 }
 
 fn digest(data: impl AsRef<[u8]>) -> String {
@@ -325,11 +321,13 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
         ..Local::default()
     };
     let mut books = conn
-        .prepare("SELECT id, updated_at, data FROM books")
+        .prepare_cached("SELECT id, updated_at, data FROM books")
         .map_err(database_error)?;
-    let mut chapters = conn.prepare(
-        "SELECT id, chapter_index, data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index, id"
-    ).map_err(database_error)?;
+    let mut chapters = conn
+        .prepare_cached(
+            "SELECT id, chapter_index, data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index, id",
+        )
+        .map_err(database_error)?;
     let rows = books
         .query_map([], |row| {
             Ok((
@@ -379,11 +377,12 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
             },
         );
     }
+    let mut book_key = String::new();
     for (kind, sql) in [
         ("a", "SELECT id, book_id, data FROM annotations"),
         ("m", "SELECT id, book_id, data FROM bookmarks"),
     ] {
-        let mut stmt = conn.prepare(sql).map_err(database_error)?;
+        let mut stmt = conn.prepare_cached(sql).map_err(database_error)?;
         let rows = stmt
             .query_map([], |row| {
                 Ok((
@@ -395,7 +394,10 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
             .map_err(database_error)?;
         for row in rows {
             let (id, book, json) = row.map_err(database_error)?;
-            if !local.entries.contains_key(&format!("b:{book}")) {
+            book_key.clear();
+            book_key.push_str("b:");
+            book_key.push_str(&book);
+            if !local.entries.contains_key(&book_key) {
                 continue;
             }
             let meta: ChildMeta = serde_json::from_str(&json).map_err(invalid)?;
@@ -414,10 +416,13 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
             );
         }
     }
-    // Load per-book translations & translation preferences from kv
+    // Load per-book translations & translation preferences from kv.
+    // Use an exact ASCII range scan instead of LIKE so SQLite uses the PRIMARY KEY index.
     {
         let mut stmt = conn
-            .prepare("SELECT key, value FROM kv WHERE key LIKE 'book_translation_v1:%'")
+            .prepare_cached(
+                "SELECT key, value FROM kv WHERE key >= 'book_translation_v1:' AND key < 'book_translation_v1;'",
+            )
             .map_err(database_error)?;
         let rows = stmt
             .query_map([], |row| {
@@ -429,7 +434,10 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
             let Some(book) = parse_translation_book_id(&key).map(str::to_owned) else {
                 continue;
             };
-            if !local.entries.contains_key(&format!("b:{book}")) {
+            book_key.clear();
+            book_key.push_str("b:");
+            book_key.push_str(&book);
+            if !local.entries.contains_key(&book_key) {
                 continue;
             }
             let revision = json_revision_hint(&value);
@@ -446,7 +454,7 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
     // Load per-book AI chats and legacy global agent chat from ai_chats
     {
         let mut stmt = conn
-            .prepare("SELECT book_id, data FROM ai_chats")
+            .prepare_cached("SELECT book_id, data FROM ai_chats")
             .map_err(database_error)?;
         let rows = stmt
             .query_map([], |row| {
@@ -466,7 +474,10 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
                 );
                 continue;
             }
-            if !local.entries.contains_key(&format!("b:{book_id}")) {
+            book_key.clear();
+            book_key.push_str("b:");
+            book_key.push_str(&book_id);
+            if !local.entries.contains_key(&book_key) {
                 continue;
             }
             local.ai_chats.insert(

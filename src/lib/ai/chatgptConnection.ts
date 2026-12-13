@@ -7,10 +7,6 @@ export function isMobileModelApp() {
   return isTauriApp() && (isIosDevice() || /Android/i.test(navigator.userAgent));
 }
 
-export function supportsDesktopModelAccounts() {
-  return isTauriApp() && !isMobileModelApp();
-}
-
 export const supportsChatGptLogin = isTauriApp;
 
 export type ChatGptStatus = { connected: boolean; email: string | null; enrollmentCode?: string | null };

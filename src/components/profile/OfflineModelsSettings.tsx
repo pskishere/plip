@@ -134,7 +134,7 @@ export function OfflineModelsSettings({ speech, speechProgress, translation, tra
                         if (confirm) void remove(model);
                         else { setSelected(model.id); setNotice(null); }
                       }}
-                      className={`${button} ${confirm ? 'text-red-600 dark:text-red-400' : 'text-[var(--plip-ink-soft)]'}`}>
+                      className={`${button} ${confirm ? 'text-[var(--plip-danger)]' : 'text-[var(--plip-ink-soft)]'}`}>
                       {translate(confirm ? removing ? '正在删除…' : '确认删除' : '删除')}
                     </button>
                   </div>}
@@ -147,7 +147,7 @@ export function OfflineModelsSettings({ speech, speechProgress, translation, tra
           })}
         </ul>
       )}
-      {notice === 'failed' && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{translate('删除失败，请稍后重试。')}</p>}
+      {notice === 'failed' && <p role="alert" className="text-xs text-[var(--plip-danger)]">{translate('删除失败，请稍后重试。')}</p>}
       {notice === 'removed' && <p role="status" className="text-xs text-[var(--plip-ink-soft)]">{translate('已删除所选离线包')}</p>}
     </SettingsModule>
   );

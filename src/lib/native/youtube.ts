@@ -150,39 +150,6 @@ async function innertube<T>(command: string, args?: Record<string, unknown>): Pr
   }
 }
 
-/** Extract a YouTube video id from any common URL shape (or a bare id). */
-export function youtubeVideoIdOf(source: string): string | undefined {
-  const trimmed = source.trim();
-  if (/^[\w-]{11}$/.test(trimmed) && !trimmed.includes('/') && !trimmed.includes('.')) {
-    return trimmed;
-  }
-  let host = '';
-  let path = '';
-  let params: URLSearchParams | null = null;
-  try {
-    const url = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
-    host = url.hostname.toLowerCase();
-    path = url.pathname.replace(/^\//, '');
-    params = url.searchParams;
-  } catch {
-    return undefined;
-  }
-  const idFrom = (value: string | null | undefined) => {
-    if (!value) return undefined;
-    const id = value.split('&')[0]!;
-    return /^[\w-]{11}$/.test(id) ? id : undefined;
-  };
-  if (host === 'youtu.be') return idFrom(path);
-  if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
-    const fromQuery = idFrom(params?.get('v'));
-    if (fromQuery) return fromQuery;
-    for (const kind of ['shorts/', 'embed/', 'live/']) {
-      if (path.startsWith(kind)) return idFrom(path.slice(kind.length));
-    }
-  }
-  return undefined;
-}
-
 /** Resolve metadata + caption tracks via the Rust backend (watch page scrape). */
 export async function fetchYoutubeInfo(source: string): Promise<YoutubeVideoInfo> {
   if (!isTauriApp()) {
@@ -256,25 +223,6 @@ export async function fetchYoutubeCues(track: YoutubeCaptionTrack): Promise<Yout
     return fetchCachedCues(videoId, summary.count);
   }
   return [];
-}
-
-/**
- * Re-fetch a video book's transcript and rebuild its chapters.
- *
- * The transcript is captured through the InnerTube (visionOS client) flow,
- * which mints caption URLs without the browser PO-Token gate; the plain
- * timedtext URL from the watch page often comes back empty or rate-limited.
- * Returns the number of cues written, or 0 when nothing could be fetched.
- */
-export async function refreshYoutubeSubtitles(
-  videoId: string,
-): Promise<number> {
-  const info = await fetchYoutubeInfo(videoId);
-  if (info.captionTracks.length === 0) return 0;
-  const english = info.captionTracks.findIndex((track) => track.languageCode.startsWith('en'));
-  const track = info.captionTracks[english >= 0 ? english : 0]!;
-  const cues = await fetchYoutubeCues(track);
-  return cues.length;
 }
 
 function extractIdFromBaseUrl(baseUrl: string): string | undefined {
@@ -641,10 +589,6 @@ export async function pickYoutubeCookieFile(): Promise<string | null> {
   return typeof picked === 'string' ? picked : null;
 }
 
-export async function saveYoutubeCookies(): Promise<boolean> {
-  return invoke<boolean>('youtube_save_cookies');
-}
-
 export async function hasYoutubeCookies(): Promise<boolean> {
   if (!('__TAURI_INTERNALS__' in window)) return false;
   try {
@@ -652,10 +596,6 @@ export async function hasYoutubeCookies(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export async function clearYoutubeCookies(): Promise<void> {
-  await invoke('youtube_clear_cookies');
 }
 
 export async function downloadYoutubeVideo(

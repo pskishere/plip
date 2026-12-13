@@ -1411,7 +1411,7 @@ mod tests {
         find_channel_renderers(&found, &mut renderers);
         let channels: Vec<YoutubeSubscribedChannel> = renderers
             .iter()
-            .filter_map(|renderer| channel_from_renderer(renderer))
+            .filter_map(channel_from_renderer)
             .collect();
         assert!(!channels.is_empty(), "the search finds no channel");
     }

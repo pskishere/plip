@@ -159,6 +159,21 @@ pub(super) fn cleanup_tts_punctuation(mut text: String, contains_cjk: bool) -> S
     }
     text = text.replace(" ,", ",");
     if contains_cjk {
+        // Collapse stray spaces directly between two CJK characters (common in PDFs/OCR/formatted EPUBs)
+        // which otherwise cause ZipVoice to insert awkward word-by-word pauses.
+        let chars: Vec<char> = text.chars().collect();
+        let mut compacted = String::with_capacity(text.len());
+        for (idx, &c) in chars.iter().enumerate() {
+            if c == ' '
+                && idx > 0
+                && is_cjk_char(chars[idx - 1])
+                && chars.get(idx + 1).is_some_and(|&next| is_cjk_char(next))
+            {
+                continue;
+            }
+            compacted.push(c);
+        }
+        text = compacted;
         let pairs = [
             ("，，", "，"),
             ("，,", "，"),
@@ -224,7 +239,10 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
     let mut chars = input.chars().peekable();
     let mut previous = ' ';
     while let Some(c) = chars.next() {
-        text.push(match c {
+        if matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
+            continue;
+        }
+        let mapped = match c {
             '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32).unwrap_or(c),
             '％' => '%',
             '’' if previous.is_ascii_alphabetic()
@@ -232,9 +250,11 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
             {
                 '\''
             }
+            ch if ch.is_whitespace() => ' ',
             _ => c,
-        });
-        previous = c;
+        };
+        text.push(mapped);
+        previous = mapped;
     }
 
     // Replace punctuation that ZipVoice's lexicon treats as OOV (which causes timing/buzz artifacts).
@@ -269,6 +289,7 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
         (")", comma),
         ("“", ""),
         ("”", ""),
+        ("\"", ""),
         ("‘", ""),
         ("’", ""),
         ("·", ""),
@@ -276,6 +297,16 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
         ("•", ""),
         ("●", ""),
         ("※", ""),
+        ("★", ""),
+        ("☆", ""),
+        ("◆", ""),
+        ("◇", ""),
+        ("■", ""),
+        ("□", ""),
+        ("▲", ""),
+        ("△", ""),
+        ("▶", ""),
+        ("►", ""),
         ("*", ""),
     ];
     for (from, to) in replacements {
@@ -290,16 +321,17 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        // Currency prefix before a number: ¥100 / ￥200 / $50
-        let currency_suffix = if matches!(c, '¥' | '￥' | '$')
+        // Currency prefix before a number: ¥100 / ￥200 / $50 / €80 / £30
+        let currency_suffix = if matches!(c, '¥' | '￥' | '$' | '€' | '£')
             && i + 1 < chars.len()
             && chars[i + 1].is_ascii_digit()
         {
             i += 1;
-            if c == '$' {
-                Some("美元")
-            } else {
-                Some("元")
+            match c {
+                '$' => Some("美元"),
+                '€' => Some("欧元"),
+                '£' => Some("英镑"),
+                _ => Some("元"),
             }
         } else {
             None
@@ -375,7 +407,7 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
             ));
 
             if let Some(unit) = currency_suffix {
-                if !matches!(next_char, Some('元' | '块' | '美' | '刀' | '万' | '亿')) {
+                if !matches!(next_char, Some('元' | '块' | '美' | '欧' | '英' | '刀' | '万' | '亿')) {
                     out.push_str(unit);
                 }
             } else if next_char == Some('℃') {
@@ -384,6 +416,12 @@ pub(crate) fn normalize_tts_text(input: &str) -> String {
             } else if next_char == Some('℉') {
                 out.push_str("华氏度");
                 i += 1;
+            } else if next_char == Some('°') && chars.get(i + 1).is_some_and(|ch| matches!(ch, 'C' | 'c')) {
+                out.push_str("摄氏度");
+                i += 2;
+            } else if next_char == Some('°') && chars.get(i + 1).is_some_and(|ch| matches!(ch, 'F' | 'f')) {
+                out.push_str("华氏度");
+                i += 2;
             } else if next_char == Some('.') {
                 // Strip heading-numbering dot like "4.肌肉" -> "四，肌肉"
                 out.push('，');
@@ -424,39 +462,55 @@ pub(super) fn is_latin_word_char(c: char) -> bool {
 pub(super) fn char_clause_weight(c: char) -> usize {
     if is_cjk_char(c) {
         37
+    } else if c.is_whitespace() {
+        2
     } else {
-        10
+        8
     }
 }
 
 /// Keep clauses short enough for ZipVoice to render cleanly. Uses a weighted
-/// syllable budget (pure Chinese ~38 chars, pure English ~140 chars, mixed
-/// Chinese-English scales smoothly) while preferring punctuation and word boundaries.
+/// syllable budget (desktop: pure Chinese ~38 chars, pure English ~140 chars;
+/// mobile: ~20 Chinese chars / ~74 English chars to cap flow-matching attention
+/// peak RAM and avoid iOS Jetsam OOM kills).
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 pub(super) fn split_for_zipvoice(text: &str) -> Vec<(String, usize)> {
-    const MAX_CLAUSE_WEIGHT: usize = 1_400;
-    const MIN_CLAUSE_WEIGHT: usize = 560;
+    split_for_zipvoice_with_budget(text, 1_400, 560)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+pub(super) fn split_for_zipvoice_mobile(text: &str) -> Vec<(String, usize)> {
+    split_for_zipvoice_with_budget(text, 740, 320)
+}
+
+fn split_for_zipvoice_with_budget(
+    text: &str,
+    max_clause_weight: usize,
+    min_clause_weight: usize,
+) -> Vec<(String, usize)> {
     const MIN_TAIL_WEIGHT: usize = 210;
 
     let chars: Vec<char> = text.trim().chars().collect();
     let mut remaining = chars.as_slice();
     let mut chunks = Vec::new();
+    let mut prefix_weights = Vec::with_capacity(remaining.len() + 1);
     loop {
-        let mut prefix_weights = Vec::with_capacity(remaining.len() + 1);
+        prefix_weights.clear();
         prefix_weights.push(0usize);
+        let mut total_weight = 0usize;
         for &ch in remaining {
-            let prev = *prefix_weights.last().unwrap();
-            prefix_weights.push(prev + char_clause_weight(ch));
+            total_weight += char_clause_weight(ch);
+            prefix_weights.push(total_weight);
         }
-        let total_weight = *prefix_weights.last().unwrap();
-        if total_weight <= MAX_CLAUSE_WEIGHT {
+        if total_weight <= max_clause_weight {
             break;
         }
 
         let max_clause_chars = (1..=remaining.len())
-            .rfind(|&idx| prefix_weights[idx] <= MAX_CLAUSE_WEIGHT)
+            .rfind(|&idx| prefix_weights[idx] <= max_clause_weight)
             .unwrap_or(1);
         let min_clause_chars = (0..max_clause_chars)
-            .find(|&idx| prefix_weights[idx] >= MIN_CLAUSE_WEIGHT)
+            .find(|&idx| prefix_weights[idx] >= min_clause_weight)
             .unwrap_or(max_clause_chars);
 
         let sentence_end = (0..max_clause_chars)

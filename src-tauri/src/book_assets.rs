@@ -28,10 +28,7 @@ fn root(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|_| READ_FAILED.into())
 }
 
-/// A book id is only used to build a path, so it must not escape it.
-fn valid_book_id(id: &str) -> bool {
-    crate::book_id::valid_book_id(id)
-}
+use crate::book_id::valid_book_id;
 
 /// The file a picture lives in.
 fn asset_path(app: &AppHandle, book_id: &str, name: &str) -> Result<PathBuf, String> {
@@ -81,6 +78,9 @@ fn mime_for(name: &str) -> Option<&'static str> {
 /// The bytes arrive as a data URL, because that is how the parsers build
 /// them.
 pub fn store_data_url(app: &AppHandle, book_id: &str, data_url: &str) -> Result<String, String> {
+    if !valid_book_id(book_id) {
+        return Err(BAD_REQUEST.into());
+    }
     let (mime, payload) = data_url
         .split_once(',')
         .ok_or_else(|| BAD_REQUEST.to_string())?;
@@ -197,13 +197,14 @@ pub mod migrate_embedded_images {
     pub fn run(app: &AppHandle) -> Result<MigrationReport, String> {
         let mut report = MigrationReport::default();
         let state = app.state::<crate::db::DbState>();
-        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        let mut conn = state.0.lock().map_err(|e| e.to_string())?;
 
         let book_ids = query_book_ids(&conn)?;
         report.books = book_ids.len();
 
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
         for book_id in book_ids {
-            let rows = query_chapters(&conn, &book_id)?;
+            let rows = query_chapters(&tx, &book_id)?;
             for (chapter_id, _chapter_index, data) in rows {
                 let before = data.len() as i64;
                 let Some(rewritten) = rewrite_chapter(app, &book_id, &data) else {
@@ -212,7 +213,7 @@ pub mod migrate_embedded_images {
                 if rewritten == data {
                     continue;
                 }
-                conn.execute(
+                tx.execute(
                     "UPDATE chapters SET data = ?1 WHERE id = ?2 AND book_id = ?3",
                     rusqlite::params![rewritten, chapter_id, book_id],
                 )
@@ -221,6 +222,7 @@ pub mod migrate_embedded_images {
                 report.bytes_saved += before - rewritten.len() as i64;
             }
         }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(report)
     }
 
@@ -301,11 +303,14 @@ pub fn serve(
 }
 
 fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
-    if request.method() != Method::GET {
-        responder.respond(tauri::http::Response::builder()
-            .status(405)
-            .body(Vec::new())
-            .unwrap_or_default());
+    let is_head = request.method() == Method::HEAD;
+    if request.method() != Method::GET && !is_head {
+        responder.respond(
+            tauri::http::Response::builder()
+                .status(405)
+                .body(Vec::new())
+                .unwrap_or_default(),
+        );
         return;
     }
     let path = request.uri().path();
@@ -336,18 +341,53 @@ fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeRe
         );
         return;
     };
-    let Ok(bytes) = fs::read(file) else {
-        responder.respond(
-            tauri::http::Response::builder()
-                .status(404)
-                .body(Vec::new())
-                .unwrap_or_default(),
-        );
-        return;
+    let (len, bytes) = if is_head {
+        let Ok(meta) = fs::metadata(&file) else {
+            responder.respond(
+                tauri::http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap_or_default(),
+            );
+            return;
+        };
+        (meta.len() as usize, Vec::new())
+    } else {
+        let Ok(bytes) = fs::read(&file) else {
+            responder.respond(
+                tauri::http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap_or_default(),
+            );
+            return;
+        };
+        (bytes.len(), bytes)
     };
+    // Asset filenames are derived from the content hash, so they are immutable.
     let response = tauri::http::Response::builder()
         .header(tauri::http::header::CONTENT_TYPE, mime)
+        .header(tauri::http::header::CONTENT_LENGTH, len)
+        .header(
+            tauri::http::header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        )
+        .header(tauri::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(bytes)
         .unwrap_or_default();
     responder.respond(response);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_digest_is_stable_and_distinguishes_inputs() {
+        let a = short_digest(b"image-a");
+        let b = short_digest(b"image-b");
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, short_digest(b"image-a"));
+        assert_ne!(a, b);
+    }
 }

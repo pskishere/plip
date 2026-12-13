@@ -1,4 +1,9 @@
 import { localizeNativeError } from '../lib/native/localizedErrors';
+
+// Mobile WebViews are killed aggressively under memory pressure; keep fewer
+// decoded sentence clips around there.
+const AUDIO_CACHE_LIMIT = typeof navigator !== 'undefined'
+  && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 16 : 36;
 import { translate } from '../lib/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -75,9 +80,11 @@ const UNKNOWN_LOCAL_TTS: LocalTtsStatus = {
   message: '',
 };
 
-// Keep the boundaries and short-sentence merge rules in sync with IOSAudiobook.swift.
-const narrationBoundary = /[。！？!?；;؟؛।.]+[”"’'）】》〉」』)\]}]*|[\r\n\u2028\u2029]+/g;
-const narrationAbbreviation = /(?:^|[^a-z0-9])(?:mr|mrs|ms|mx|dr|prof|sr|jr|rev|st|vs|fig|no|vol|ph\.d|[a-z](?:\.[a-z])*)$/;
+import {
+  estimateSentenceDurationSec,
+  hasSpeakableText,
+  segmentNarration,
+} from '../lib/audio/narrationSegments';
 
 export function buildChapterSentences(chapter: ChapterData | undefined, paragraphs?: Record<number, string>): SyncedSentence[] {
   if (!chapter) return [];
@@ -86,39 +93,13 @@ export function buildChapterSentences(chapter: ChapterData | undefined, paragrap
     if (!('text' in block) || (paragraphs && block.type === 'code')) return;
     const raw = paragraphs ? paragraphs[blockIndex] ?? '' : block.text;
     const clean = raw.trim();
-    if (!clean) return;
+    if (!clean || !hasSpeakableText(clean)) return;
     const leading = raw.length - raw.trimStart().length;
     if (block.type === 'heading') {
       out.push({ index: out.length, blockIndex, text: clean, isHeading: true, startOffset: leading });
       return;
     }
-    const merged: { text: string; startOffset: number }[] = [];
-    let start = 0;
-    let lastStart = 0;
-    const append = (end: number) => {
-      const part = clean.slice(start, end);
-      const sentence = part.trim();
-      if (!sentence) return;
-      const last = merged.length - 1;
-      if (last >= 0 && merged[last].text.length < 22 && sentence.length < 34) {
-        // Keep the original separator so merged sentences still match the reader text.
-        merged[last].text = clean.slice(lastStart, end).trim();
-      } else {
-        merged.push({ text: sentence, startOffset: leading + start + part.length - part.trimStart().length });
-        lastStart = start;
-      }
-    };
-    for (const match of clean.matchAll(narrationBoundary)) {
-      const boundary = match[0];
-      const end = match.index + boundary.length;
-      if (boundary.startsWith('.') && !/[。！？!?；;]/.test(boundary)) {
-        if (end < clean.length && !/\s/.test(clean[end])) continue;
-        if (!boundary.startsWith('..') && narrationAbbreviation.test(clean.slice(start, match.index).toLowerCase())) continue;
-      }
-      append(/[\r\n\u2028\u2029]/.test(boundary) ? match.index : end);
-      start = end;
-    }
-    append(clean.length);
+    const merged = segmentNarration(clean, leading);
     for (const sentence of merged) {
       out.push({ index: out.length, blockIndex, ...sentence, isHeading: false });
     }
@@ -130,7 +111,12 @@ class MissingNarrationTranslation extends Error {}
 
 function isSpokenBlock(narration: NarrationChapter, index: number): boolean {
   const block = narration.chapter.blocks[index];
-  return Boolean(block && 'text' in block && block.text.trim() && (!narration.language || block.type !== 'code'));
+  return Boolean(
+    block
+      && 'text' in block
+      && hasSpeakableText(block.text)
+      && (!narration.language || block.type !== 'code')
+  );
 }
 
 function firstSpokenBlock(narration: NarrationChapter, start: number): number | undefined {
@@ -218,12 +204,6 @@ async function loadNarration(book: BookMeta, index: number, language: Translatio
   const detectedLanguage =
     (await detectSourceLanguage(language ?? book.language, sample).catch(() => undefined)) ?? null;
   return { bookId: book.id, chapter, sentences, language, detectedLanguage };
-}
-
-function estimateSentenceDurationSec(text: string, rate: number): number {
-  const safeRate = Math.max(0.5, Math.min(3.0, rate || 1.0));
-  const chars = Math.max(4, text.replace(/\s+/g, '').length);
-  return Math.max(1.2, chars / (4.4 * safeRate));
 }
 
 interface UseAudiobookOptions {
@@ -327,6 +307,11 @@ export function useAudiobook({
     nativeSession.current = null;
     setNativeSentence(null);
   }, [sendNative]);
+
+  useEffect(() => {
+    if (!usesIosAudiobook) return;
+    sendNative('sentencePause', { sentencePauseMs: ttsSettings.sentencePauseMs ?? 0 });
+  }, [sendNative, ttsSettings.sentencePauseMs]);
 
   useEffect(() => {
     if (!usesIosAudiobook) return;
@@ -527,10 +512,20 @@ export function useAudiobook({
   const cacheAudioPromise = useCallback((key: string, factory: () => Promise<string>) => {
     const cache = prefetchCacheRef.current;
     const existing = cache.get(key);
-    if (existing) return existing;
+    if (existing) {
+      // Refresh LRU order so replayed sentences stay hot in the cache.
+      cache.delete(key);
+      cache.set(key, existing);
+      return existing;
+    }
     const entry: CachedAudio = {
       promise: factory().then((url) => {
         entry.ready = url;
+        // Finished after being evicted while pending: nobody reads it from the
+        // cache any more, so release it once the current consumer is done.
+        if (cache.get(key) !== entry && url.startsWith('blob:')) {
+          window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+        }
         return url;
       }, (error) => {
         if (cache.get(key) === entry) cache.delete(key);
@@ -538,16 +533,20 @@ export function useAudiobook({
       }),
     };
     cache.set(key, entry);
-    if (cache.size > 36) {
+    if (cache.size > AUDIO_CACHE_LIMIT) {
       const firstKey = cache.keys().next().value;
-      if (firstKey) cache.delete(firstKey);
+      if (firstKey) {
+        const evicted = cache.get(firstKey);
+        cache.delete(firstKey);
+        if (evicted?.ready?.startsWith('blob:')) URL.revokeObjectURL(evicted.ready);
+      }
     }
     return entry;
   }, []);
 
   const getEdgeAudio = useCallback(
     (text: string, voice: string): CachedAudio => {
-      const key = `edge|${JSON.stringify([voice, text])}`;
+      const key = `edge|${voice}\0${text}`;
       return cacheAudioPromise(key, async () => {
         try {
           return await synthesizeEdgeAudio(text, voice, 1.0);
@@ -1240,8 +1239,11 @@ export function useAudiobook({
       pause();
     }
     const cache = prefetchCacheRef.current;
-    for (const key of cache.keys()) {
-      if (key.startsWith('local|')) cache.delete(key);
+    for (const [key, entry] of cache.entries()) {
+      if (key.startsWith('local|')) {
+        if (entry.ready?.startsWith('blob:')) URL.revokeObjectURL(entry.ready);
+        cache.delete(key);
+      }
     }
     await speechModelDownload.remove();
   }, [closeNative, pause]);
@@ -1250,8 +1252,11 @@ export function useAudiobook({
     try {
       const fileName = await pickAndImportLocalVoicePrompt();
       if (!fileName) return;
-      for (const key of prefetchCacheRef.current.keys()) {
-        if (key.startsWith('local|["custom",')) prefetchCacheRef.current.delete(key);
+      for (const [key, entry] of prefetchCacheRef.current.entries()) {
+        if (key.startsWith('local|["custom",')) {
+          if (entry.ready?.startsWith('blob:')) URL.revokeObjectURL(entry.ready);
+          prefetchCacheRef.current.delete(key);
+        }
       }
       onUpdateTtsSettings({ localVoice: 'custom', localPromptName: fileName });
       settingsRef.current = { ...settingsRef.current, localVoice: 'custom', localPromptName: fileName };

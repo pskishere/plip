@@ -314,13 +314,20 @@ async function models(kind, cookies) {
 
 /* ==================== Sign-in flows ==================== */
 
+const MAX_PENDING_SIGNINS = 1000;
 const pendingSignIns = new Map(); // state -> { kind, verifier, expires, deviceCode?, oauthHost? }
 
 function rememberPending(state, value) {
-  pendingSignIns.set(state, { expires: Date.now() + 10 * 60 * 1000, ...value });
+  const now = Date.now();
   for (const [key, entry] of pendingSignIns) {
-    if (entry.expires <= Date.now()) pendingSignIns.delete(key);
+    if (entry.expires <= now) pendingSignIns.delete(key);
   }
+  while (pendingSignIns.size >= MAX_PENDING_SIGNINS) {
+    const oldest = pendingSignIns.keys().next().value;
+    if (oldest === undefined) break;
+    pendingSignIns.delete(oldest);
+  }
+  pendingSignIns.set(state, { expires: now + 10 * 60 * 1000, ...value });
 }
 
 function startDeviceFlow(kind, spec) {

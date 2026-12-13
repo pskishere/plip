@@ -1,18 +1,32 @@
 package com.pskishere.plip
 
+import android.Manifest
+import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.provider.OpenableColumns
 import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -29,6 +43,20 @@ class MainActivity : TauriActivity() {
   private var customDarkBars: Boolean? = null
   private var safeBottomInsetPx: Int = 0
   private var activeWebView: WebView? = null
+  private var pendingAudioPermissionRequest: PermissionRequest? = null
+
+  private val recordAudioPermissionLauncher =
+    registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      val request = pendingAudioPermissionRequest
+      pendingAudioPermissionRequest = null
+      if (request != null) {
+        if (granted) {
+          request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } else {
+          request.deny()
+        }
+      }
+    }
 
   private val backCallback = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
@@ -116,11 +144,122 @@ class MainActivity : TauriActivity() {
       "__plipAndroidBars"
     )
     updateSafeBottomInset(safeBottomInsetPx)
+    installAudioPermissionWebChromeClient(webView)
+  }
+
+  /**
+   * Forward WebView microphone permission requests (used by voice cloning
+   * recording via `getUserMedia`) to Android's runtime `RECORD_AUDIO` prompt,
+   * while delegating all other WebChromeClient hooks to Tauri's default client.
+   */
+  private fun installAudioPermissionWebChromeClient(webView: WebView) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val delegate = webView.webChromeClient ?: return
+    webView.webChromeClient = object : WebChromeClient() {
+      override fun onPermissionRequest(request: PermissionRequest) {
+        val origin = request.origin
+        val isAppOrigin = origin != null && (
+          (origin.scheme == "http" || origin.scheme == "https") &&
+            (origin.host == "tauri.localhost" || origin.host == "localhost" || origin.host == "127.0.0.1")
+          || origin.scheme == "tauri"
+        )
+        val asksAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+        if (!isAppOrigin || !asksAudio) {
+          delegate.onPermissionRequest(request)
+          return
+        }
+        runOnUiThread {
+          if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+          ) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+          } else {
+            pendingAudioPermissionRequest?.deny()
+            pendingAudioPermissionRequest = request
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        }
+      }
+
+      override fun onPermissionRequestCanceled(request: PermissionRequest) {
+        if (pendingAudioPermissionRequest === request) {
+          pendingAudioPermissionRequest = null
+        }
+        delegate.onPermissionRequestCanceled(request)
+      }
+
+      override fun onShowFileChooser(
+        webView: WebView?,
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: FileChooserParams?,
+      ): Boolean = delegate.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+
+      override fun onShowCustomView(view: View?, callback: CustomViewCallback?) =
+        delegate.onShowCustomView(view, callback)
+
+      override fun onHideCustomView() = delegate.onHideCustomView()
+
+      override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean =
+        delegate.onConsoleMessage(consoleMessage)
+
+      override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+        delegate.onJsAlert(view, url, message, result)
+
+      override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+        delegate.onJsConfirm(view, url, message, result)
+
+      override fun onJsPrompt(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?,
+      ): Boolean = delegate.onJsPrompt(view, url, message, defaultValue, result)
+
+      override fun onProgressChanged(view: WebView?, newProgress: Int) =
+        delegate.onProgressChanged(view, newProgress)
+
+      override fun onReceivedTitle(view: WebView?, title: String?) =
+        delegate.onReceivedTitle(view, title)
+
+      override fun onGeolocationPermissionsShowPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?,
+      ) = delegate.onGeolocationPermissionsShowPrompt(origin, callback)
+
+      override fun onCreateWindow(
+        view: WebView?,
+        isDialog: Boolean,
+        isUserGesture: Boolean,
+        resultMsg: Message?,
+      ): Boolean = delegate.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
+
+      override fun onCloseWindow(window: WebView?) = delegate.onCloseWindow(window)
+
+      override fun getDefaultVideoPoster(): Bitmap? = delegate.defaultVideoPoster
+
+      override fun getVideoLoadingProgressView(): View? = delegate.videoLoadingProgressView
+    }
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     applySystemBarAppearance(newConfig)
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    @Suppress("DEPRECATION")
+    val underPressure = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+      level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+    if (!underPressure) return
+    val webView = activeWebView ?: return
+    webView.post {
+      webView.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('plip:memory-pressure',{detail:{level:${level}}}));",
+        null
+      )
+    }
   }
 
   private fun updateSafeBottomInset(cssPx: Int) {

@@ -23,7 +23,7 @@ export interface CueGroup {
 }
 
 /** Upper bound for one merged paragraph, in characters. */
-export const GROUP_MAX_CHARS = 120;
+const GROUP_MAX_CHARS = 120;
 
 const SENTENCE_END = /[.!?]['"”’)]?$/;
 

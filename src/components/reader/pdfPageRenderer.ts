@@ -9,8 +9,18 @@ interface PageCanvas {
   cancel: () => void;
 }
 
+/**
+ * The page cache of the PDF reader.
+ *
+ * The renderer object is created once per document and stays alive while the
+ * reader is open. The viewport size changes on every mobile URL-bar show/hide
+ * and every rotation, so the size is applied through `updateViewport()` rather
+ * than through the constructor: recreating the renderer would throw away every
+ * rendered page and re-rasterize the whole document.
+ */
 export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, height: number, density: number) {
   const pages = new Map<number, PageCanvas>();
+  let viewport = { width, height, density };
 
   const remove = (page: number) => {
     pages.get(page)?.cancel();
@@ -18,6 +28,30 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
   };
 
   return {
+    /**
+     * Apply a new viewport size.
+     *
+     * Returns the pages whose scale changed and therefore have to be drawn
+     * again. Pages that are still cached are discarded so the next `get()`
+     * renders them at the new size.
+     */
+    async updateViewport(nextWidth: number, nextHeight: number, nextDensity: number) {
+      if (nextWidth <= 0 || nextHeight <= 0) return [];
+      if (
+        nextWidth === viewport.width &&
+        nextHeight === viewport.height &&
+        nextDensity === viewport.density
+      ) {
+        return [];
+      }
+      viewport = { width: nextWidth, height: nextHeight, density: nextDensity };
+      const stale: number[] = [];
+      for (const page of pages.keys()) {
+        stale.push(page);
+      }
+      for (const page of stale) remove(page);
+      return stale;
+    },
     get(page: number): PageCanvas {
       const cached = pages.get(page);
       if (cached) return cached;
@@ -43,15 +77,23 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
           active = false;
           task?.cancel();
           textTask?.cancel();
+          // Explicitly release the WebKit/iOS GPU canvas backing store so flipping
+          // through long PDFs never exhausts the browser canvas memory budget.
+          canvas.width = 0;
+          canvas.height = 0;
+          textLayer.replaceChildren();
         },
         ready: pdf.getPage(page).then(async (source) => {
-          if (!active) return;
+          if (!active) {
+            source.cleanup();
+            return;
+          }
           const base = source.getViewport({ scale: 1 });
-          const scale = Math.min(width / base.width, height / base.height);
+          const scale = Math.min(viewport.width / base.width, viewport.height / base.height);
           const cssView = source.getViewport({ scale });
-          const view = source.getViewport({ scale: scale * density });
-          const cssWidth = view.width / density;
-          const cssHeight = view.height / density;
+          const view = source.getViewport({ scale: scale * viewport.density });
+          const cssWidth = view.width / viewport.density;
+          const cssHeight = view.height / viewport.density;
           element.style.width = `${cssWidth}px`;
           element.style.height = `${cssHeight}px`;
           textLayer.style.setProperty('--total-scale-factor', String(scale));

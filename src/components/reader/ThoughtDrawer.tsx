@@ -1,7 +1,7 @@
 import { formatDate, localizeLabel, translate, type Message } from '../../lib/i18n';
-import { Drawer } from '../common/Drawer';
+import { Drawer, DrawerCloseButton } from '../common/Drawer';
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { Pencil, Send, Sparkles, Trash2, X } from '../icons/IconfontIcons';
+import { Pencil, Send, Sparkles, Trash2 } from '../icons/IconfontIcons';
 import type { Annotation } from '../../types/book';
 import { uid } from '../../lib/utils';
 import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from './SelectionToolbar';
@@ -136,14 +136,7 @@ export function ThoughtDrawer({
             <Sparkles className="h-3.5 w-3.5" />
             <span>{translate("AI 解读")}</span>
           </button>
-          <button
-            disabled={busy}
-            onClick={onClose}
-            aria-label={translate("关闭想法抽屉")}
-            className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] transition cursor-pointer plip-close-button"
-          >
-            <X className="size-3.5" />
-          </button>
+          <DrawerCloseButton onClose={busy ? undefined : onClose} />
         </div>
       </div>
 
@@ -265,7 +258,7 @@ export function ThoughtDrawer({
                           disabled={busy}
                           onClick={() => handleDeleteThought(t.id)}
                           aria-label={translate("删除想法")}
-                          className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                          className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -284,7 +277,7 @@ export function ThoughtDrawer({
 
       {/* Unified Modern Inline Composer (Zero Duplicate Footer Buttons) */}
       <div className="px-4 sm:px-5 pb-4 pt-2">
-        {error && <p role="alert" className="mb-2 text-xs text-red-500">{translate(error)}</p>}
+        {error && <p role="alert" className="mb-2 text-xs text-[var(--plip-danger)]">{translate(error)}</p>}
         <div className="rounded-2xl bg-[var(--plip-surface-muted)]/55 focus-within:outline-2 focus-within:outline-[var(--plip-accent)] focus-within:bg-[var(--plip-surface)] transition">
           <textarea
             value={draft}
@@ -305,7 +298,7 @@ export function ThoughtDrawer({
                   const deleted = await commit(() => onDeleteAnnotation(annotation.id), '笔记删除失败，请重试。');
                   if (deleted) onClose();
                 }}
-                className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 transition cursor-pointer"
+                className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] transition cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
                 <span>{annotation.thoughts.length ? translate("删除笔记") : translate("删除划线")}</span>

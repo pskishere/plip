@@ -1,15 +1,83 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use std::borrow::Cow;
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::Manager;
 
 pub struct DbState(pub Arc<Mutex<Connection>>);
 const DB_FILE: &str = "plip.db";
+const MAX_IDLE_READ_CONNECTIONS: usize = if cfg!(any(target_os = "ios", target_os = "android")) {
+    2
+} else {
+    4
+};
+
+fn read_pool() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
+    static POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn open_read_connection(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let pragmas = if cfg!(any(target_os = "ios", target_os = "android")) {
+        "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -4000;
+         PRAGMA mmap_size = 16777216;"
+    } else {
+        "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;
+         PRAGMA mmap_size = 67108864;"
+    };
+    let _ = conn.execute_batch(pragmas);
+    Ok(conn)
+}
+
+/// Drop cached read-only connections and shrink SQLite page caches when the
+/// OS signals memory pressure.
+pub fn release_memory_under_pressure(state: &DbState) {
+    if let Ok(mut guard) = read_pool().try_lock() {
+        guard.clear();
+    }
+    if let Ok(conn) = state.0.try_lock() {
+        let _ = conn.execute_batch("PRAGMA shrink_memory;");
+    }
+}
+
+/// Let SQLite refresh query-planner statistics on clean shutdown without
+/// blocking app exit if another thread holds the connection.
+pub fn optimize_on_shutdown(state: &DbState) {
+    if let Ok(mut guard) = read_pool().try_lock() {
+        guard.clear();
+    }
+    if let Ok(conn) = state.0.try_lock() {
+        let _ = conn.execute_batch("PRAGMA optimize;");
+    }
+}
+
+fn checkout_read_connection(path: &Path) -> rusqlite::Result<Connection> {
+    if let Ok(mut guard) = read_pool().lock() {
+        if let Some(conn) = guard.get_mut(path).and_then(Vec::pop) {
+            return Ok(conn);
+        }
+    }
+    open_read_connection(path)
+}
+
+fn return_read_connection(path: PathBuf, conn: Connection) {
+    if let Ok(mut guard) = read_pool().lock() {
+        let bucket = guard.entry(path).or_default();
+        if bucket.len() < MAX_IDLE_READ_CONNECTIONS {
+            bucket.push(conn);
+        }
+    }
+}
 
 pub(crate) async fn read_database<T: Send + 'static>(
     app: &tauri::AppHandle,
@@ -21,10 +89,12 @@ pub(crate) async fn read_database<T: Send + 'static>(
         .map_err(|e| e.to_string())?
         .join(DB_FILE);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
-        let _ = conn.busy_timeout(Duration::from_secs(5));
-        read(&mut conn).map_err(|e| e.to_string())
+        let mut conn = checkout_read_connection(&path).map_err(|e| e.to_string())?;
+        let outcome = read(&mut conn);
+        if outcome.is_ok() {
+            return_read_connection(path, conn);
+        }
+        outcome.map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -49,7 +119,7 @@ fn read_json_rows(
     query: &str,
     arguments: impl rusqlite::Params,
 ) -> rusqlite::Result<Response> {
-    let mut statement = conn.prepare(query)?;
+    let mut statement = conn.prepare_cached(query)?;
     let mut rows = statement.query(arguments)?;
     // The rows already contain JSON. Return the array as raw UTF-8 to avoid
     // escaping each row as a JSON string and parsing it again in the webview.
@@ -70,20 +140,29 @@ pub fn init_db(app_dir: PathBuf) -> Result<Connection, String> {
     let db_path = app_dir.join(DB_FILE);
     let mut conn = Connection::open(db_path).map_err(|e| format!("Failed to open SQLite DB: {e}"))?;
 
+    let writer_memory_pragmas = if cfg!(any(target_os = "ios", target_os = "android")) {
+        "PRAGMA cache_size = -12000;
+         PRAGMA mmap_size = 33554432;"
+    } else {
+        "PRAGMA cache_size = -32000;
+         PRAGMA mmap_size = 134217728;"
+    };
+    conn.execute_batch(writer_memory_pragmas)
+        .map_err(|e| format!("Failed to configure SQLite memory pragmas: {e}"))?;
+
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA busy_timeout = 5000;
         PRAGMA temp_store = MEMORY;
-        PRAGMA cache_size = -32000;
-        PRAGMA mmap_size = 134217728;
 
         CREATE TABLE IF NOT EXISTS books (
             id TEXT PRIMARY KEY,
             updated_at INTEGER NOT NULL,
             data TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_books_updated_at ON books(updated_at DESC, id);
 
         CREATE TABLE IF NOT EXISTS chapters (
             id TEXT PRIMARY KEY,
@@ -98,6 +177,7 @@ pub fn init_db(app_dir: PathBuf) -> Result<Connection, String> {
             updated_at INTEGER NOT NULL,
             data TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_collections_updated_at ON collections(updated_at DESC, id);
 
         CREATE TABLE IF NOT EXISTS pending_book_imports (
             book_id TEXT PRIMARY KEY,
@@ -278,7 +358,7 @@ fn save_book_batch(
         }
     }
     {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "INSERT INTO chapters (id, book_id, chapter_index, data) VALUES (?1, ?2, ?3, ?4)",
         )?;
         for (id, index, json) in chapters {
@@ -859,7 +939,7 @@ fn read_comic_page_blocks(
     chapter_count: usize,
 ) -> rusqlite::Result<Option<Vec<Vec<usize>>>> {
     let mut statement =
-        conn.prepare("SELECT chapter_index, data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index")?;
+        conn.prepare_cached("SELECT chapter_index, data FROM chapters WHERE book_id = ?1 ORDER BY chapter_index")?;
     let mut rows = statement.query([book_id])?;
     let mut index = Vec::with_capacity(chapter_count.min(4096));
     let mut pages = 0usize;
@@ -926,12 +1006,12 @@ fn select_chapter(
     book_id: &str,
     chapter_index: usize,
 ) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
+    let mut statement = conn.prepare_cached(
         "SELECT data FROM chapters WHERE book_id = ?1 AND chapter_index = ?2",
-        params![book_id, chapter_index],
-        |row| row.get(0),
-    )
-    .optional()
+    )?;
+    statement
+        .query_row(params![book_id, chapter_index], |row| row.get(0))
+        .optional()
 }
 
 #[tauri::command]
@@ -1025,13 +1105,8 @@ pub async fn db_delete_bookmark(app: tauri::AppHandle, id: String) -> Result<(),
 #[tauri::command]
 pub async fn db_get_ai_chat(app: tauri::AppHandle, book_id: String) -> Result<Response, String> {
     read_database(&app, move |conn| {
-        let json: Option<String> = conn
-            .query_row(
-                "SELECT data FROM ai_chats WHERE book_id = ?1",
-                [book_id],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let mut statement = conn.prepare_cached("SELECT data FROM ai_chats WHERE book_id = ?1")?;
+        let json: Option<String> = statement.query_row([book_id], |row| row.get(0)).optional()?;
         Ok(Response::new(json.unwrap_or_default().into_bytes()))
     })
     .await
@@ -1057,10 +1132,8 @@ pub async fn db_save_ai_chat(
 #[tauri::command]
 pub async fn db_get_kv(app: tauri::AppHandle, key: String) -> Result<Option<String>, String> {
     read_database(&app, move |conn| {
-        conn.query_row("SELECT value FROM kv WHERE key = ?1", params![key], |row| {
-            row.get(0)
-        })
-        .optional()
+        let mut statement = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
+        statement.query_row(params![key], |row| row.get(0)).optional()
     })
     .await
 }
@@ -1174,7 +1247,40 @@ fn fold_search_text(text: &str) -> String {
     }
 }
 
+fn find_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() || needle_lower.len() > haystack.len() {
+        return None;
+    }
+    let first = needle_lower[0];
+    let last_start = haystack.len() - needle_lower.len();
+    (0..=last_start).find(|&start| {
+        haystack[start].to_ascii_lowercase() == first
+            && haystack[start..start + needle_lower.len()].eq_ignore_ascii_case(needle_lower)
+    })
+}
+
 fn find_search_match(text: &str, folded_query: &str) -> Option<(usize, String)> {
+    if text.len() < folded_query.len() {
+        return None;
+    }
+    // Fast path: avoid lowercasing and Vec<char> allocation on pure-ASCII paragraphs
+    // (the common case when scanning English/code books across a large library).
+    if text.is_ascii() && folded_query.is_ascii() {
+        let match_start = find_ascii_case_insensitive(text.as_bytes(), folded_query.as_bytes())?;
+        let match_end = match_start + folded_query.len();
+        let start = match_start.saturating_sub(24);
+        let end = (match_end + 48).min(text.len());
+        let mut snippet = String::with_capacity((end - start) + 6);
+        if start > 0 {
+            snippet.push('…');
+        }
+        snippet.push_str(&text[start..end]);
+        if end < text.len() {
+            snippet.push('…');
+        }
+        return Some((match_start, snippet));
+    }
+
     let match_start = fold_search_text(text).find(folded_query)?;
     let match_end = match_start + folded_query.len();
     // Locate the original characters even when lowercasing expands a character such as İ.
@@ -1219,12 +1325,13 @@ fn search_chapters(
     let ids = match book_ids {
         Some(ids) => ids,
         None => {
-            let mut stmt = conn.prepare("SELECT id FROM books ORDER BY updated_at DESC, id")?;
+            let mut stmt =
+                conn.prepare_cached("SELECT id FROM books ORDER BY updated_at DESC, id")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         }
     };
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT chapter_index,
                 CASE WHEN json_valid(chapters.data) THEN
                     CASE WHEN json_type(chapters.data, '$.title') = 'text'
@@ -1531,5 +1638,52 @@ mod tests {
         tx.commit()?;
         assert!(update_book(&conn, "book", r#"{"lastReadAt":20}"#, 15, None)?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn read_pool_reuses_read_only_connections_and_blocks_writes() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let conn = init_db(directory.path().to_path_buf())?;
+        conn.execute("INSERT INTO kv VALUES ('k', 'v')", [])?;
+        let db_path = directory.path().join(DB_FILE);
+
+        let reader = checkout_read_connection(&db_path)?;
+        let val: String = reader.query_row("SELECT value FROM kv WHERE key = 'k'", [], |r| r.get(0))?;
+        assert_eq!(val, "v");
+        assert!(reader.execute("INSERT INTO kv VALUES ('w', 'x')", []).is_err());
+        return_read_connection(db_path.clone(), reader);
+
+        let pooled_count = read_pool().lock().unwrap().get(&db_path).map_or(0, Vec::len);
+        assert_eq!(pooled_count, 1);
+
+        let reused = checkout_read_connection(&db_path)?;
+        let val2: String = reused.query_row("SELECT value FROM kv WHERE key = 'k'", [], |r| r.get(0))?;
+        assert_eq!(val2, "v");
+        drop(reused);
+        read_pool().lock().unwrap().remove(&db_path);
+        Ok(())
+    }
+
+    #[test]
+    fn find_search_match_handles_ascii_cjk_greek_and_expanding_case() {
+        let (off, snip) = find_search_match("Hello World from Plip", &fold_search_text("world"))
+            .expect("ascii match");
+        assert_eq!(off, 6);
+        assert_eq!(snip, "Hello World from Plip");
+
+        let (off_cjk, snip_cjk) = find_search_match("本地离线阅读体验", &fold_search_text("离线"))
+            .expect("cjk match");
+        assert_eq!(off_cjk, 2);
+        assert_eq!(snip_cjk, "本地离线阅读体验");
+
+        let (off_greek, _) = find_search_match("λόγος", &fold_search_text("ΛΌΓΟΣ"))
+            .expect("greek final sigma match");
+        assert_eq!(off_greek, 0);
+
+        let (off_exp, _) = find_search_match("İSTANBUL city", &fold_search_text("city"))
+            .expect("expanding lowercase match");
+        assert_eq!(off_exp, 9);
+
+        assert!(find_search_match("short", &fold_search_text("much longer query")).is_none());
     }
 }

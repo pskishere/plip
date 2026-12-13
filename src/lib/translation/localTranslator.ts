@@ -27,7 +27,7 @@ type Registry = { models: Record<string, { releaseStatus: string | null; files: 
 type WorkerReply<T> = { id: number; result?: T; error?: { message?: string } };
 type WorkerTranslation = { target: { text: string } };
 
-export class LocalTranslationError extends Error {
+class LocalTranslationError extends Error {
   constructor(readonly code: 'unsupported' | 'download' | 'engine', message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = 'LocalTranslationError';
@@ -123,6 +123,17 @@ async function fetchModelAsset(url: URL, signal: AbortSignal, cache: RequestCach
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response;
 }
+
+/**
+ * The worker that runs the offline translation models.
+ *
+ * The worker holds the loaded Bergamot models in its own heap, which the page
+ * cannot see and cannot free. The page therefore asks the worker to drop the
+ * models it no longer needs, and asks it to go idle when the reader is left
+ * alone for a while, so a phone does not keep tens of megabytes of model data
+ * alive behind a closed translation panel.
+ */
+const WORKER_IDLE_UNLOAD_MS = 120_000;
 
 async function loadRegistry(signal: AbortSignal) {
   try {
@@ -255,12 +266,18 @@ export async function createLocalTranslator(signal: AbortSignal): Promise<{
   let registry: Map<string, Model> | undefined;
   let operation: Promise<void> = Promise.resolve();
   const loaded = new Map<string, Pick<Model, 'from' | 'to'>>();
+  /** The models the worker still holds; emptied when the worker goes idle. */
+  const workerModels = new Map<string, Pick<Model, 'from' | 'to'>>();
+  let idleTimer = 0;
 
   const dispose = () => {
     signal.removeEventListener('abort', dispose);
     controller.abort(signal.reason);
+    window.clearTimeout(idleTimer);
+    idleTimer = 0;
     worker?.terminate();
     loaded.clear();
+    workerModels.clear();
   };
   signal.addEventListener('abort', dispose, { once: true });
 
@@ -319,6 +336,7 @@ export async function createLocalTranslator(signal: AbortSignal): Promise<{
         if (wanted.has(key)) continue;
         await callWorker(currentWorker, 'freeTranslationModel', [model]);
         loaded.delete(key);
+        workerModels.delete(key);
       }
       for (const model of models) {
         const key = pairKey(model.from, model.to);
@@ -327,6 +345,7 @@ export async function createLocalTranslator(signal: AbortSignal): Promise<{
         const pair = { from: model.from, to: model.to };
         await callWorker(currentWorker, 'loadTranslationModel', [pair, files], [files.model, files.shortlist, ...files.vocabs]);
         loaded.set(key, pair);
+        workerModels.set(key, pair);
       }
       const responses = await callWorker<WorkerTranslation[]>(currentWorker, 'translate', [{
         models: models.map(({ from, to }) => ({ from, to })),
@@ -336,6 +355,22 @@ export async function createLocalTranslator(signal: AbortSignal): Promise<{
       if (translations.length !== texts.length || translations.some(text => typeof text !== 'string' || !text.trim())) {
         throw new Error('Incomplete local translation');
       }
+      // The worker keeps the models in its own heap. When the reader leaves the
+      // translation alone for a while, they are freed so a phone does not keep
+      // tens of megabytes of model data behind a closed panel.
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        if (!worker) return;
+        for (const model of workerModels.values()) {
+          try {
+            worker.postMessage({ id: ++sequence, name: 'freeTranslationModel', args: [model] });
+          } catch {
+            // The worker is gone; nothing to release.
+          }
+        }
+        workerModels.clear();
+        loaded.clear();
+      }, WORKER_IDLE_UNLOAD_MS);
       return translations;
     } catch (cause) {
       if (cause instanceof LocalTranslationError && cause.code === 'download') throw cause;

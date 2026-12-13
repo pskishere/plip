@@ -105,7 +105,7 @@ export function CommandPalette({
           <button
             onClick={() => setQuery('')}
             aria-label={translate("清空输入")}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
+            className="plip-close-button plip-press-control flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
           >
             <X className="size-3.5" />
           </button>
@@ -186,7 +186,7 @@ export function CommandPalette({
                 {isDark ? (
                   <Sun className="h-3.5 w-3.5 text-amber-400" />
                 ) : (
-                  <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                  <Moon className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
                 )}
                 <span>{isDark ? translate("切至日间") : translate("切至深色")}</span>
               </button>

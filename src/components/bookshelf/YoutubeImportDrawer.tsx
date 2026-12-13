@@ -462,7 +462,7 @@ function LinkPanel({
         )}
 
         {error && (
-          <p role="alert" className="text-xs leading-relaxed text-red-500">{localizeNativeError(error)}</p>
+          <p role="alert" className="text-xs leading-relaxed text-[var(--plip-danger)]">{localizeNativeError(error)}</p>
         )}
 
         {video && (
@@ -1203,7 +1203,7 @@ function FollowingPanel({
           )}
 
           {error && (
-            <p role="alert" className="mt-3 w-full text-xs leading-relaxed text-red-500">{localizeNativeError(error)}</p>
+            <p role="alert" className="mt-3 w-full text-xs leading-relaxed text-[var(--plip-danger)]">{localizeNativeError(error)}</p>
           )}
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -1273,7 +1273,7 @@ function FollowingPanel({
         </div>
 
         {error && (
-          <p role="alert" className="mt-3 text-xs text-red-500">{localizeNativeError(error)}</p>
+          <p role="alert" className="mt-3 text-xs text-[var(--plip-danger)]">{localizeNativeError(error)}</p>
         )}
 
         {visible.length === 0 ? (
@@ -1443,7 +1443,7 @@ function ChannelSearchPanel({
         </div>
 
         {error && (
-          <p role="alert" className="mt-3 text-xs text-red-500">{localizeNativeError(error)}</p>
+          <p role="alert" className="mt-3 text-xs text-[var(--plip-danger)]">{localizeNativeError(error)}</p>
         )}
 
         {results && results.length === 0 && (

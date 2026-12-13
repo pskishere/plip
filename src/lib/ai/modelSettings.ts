@@ -33,7 +33,7 @@ export function missingChatField(settings: AiSettings): 'baseUrl' | 'model' | 'a
   return null;
 }
 
-export function sharesChatOrigin(settings: AiSettings) {
+function sharesChatOrigin(settings: AiSettings) {
   const origin = serviceOrigin(settings.embeddingBaseUrl);
   return origin !== null && origin === serviceOrigin(settings.baseUrl);
 }

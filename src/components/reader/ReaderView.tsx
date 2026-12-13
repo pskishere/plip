@@ -479,6 +479,7 @@ export const ReaderView = React.memo(function ReaderView({
   const swipeClickUntil = useRef(0);
   const audioFollowActiveRef = useRef(true);
   const lastAutoFollowScrollAtRef = useRef(0);
+  const activeTtsRangeRef = useRef<Range | null>(null);
   const lastFollowedAudioPageRef = useRef<number | null>(null);
   const prevAudioChapterRef = useRef<number | null>(null);
   const prevAudioPlayingRef = useRef(false);
@@ -857,6 +858,12 @@ export const ReaderView = React.memo(function ReaderView({
   // Recognise the audio of the local copy on the device. This is the
   // fallback for videos that carry no captions on YouTube at all.
   const transcribeLocally = useCallback(async (): Promise<number> => {
+    const { isAndroidRuntime, isIosRuntime } = await import('../../lib/native/tauriBridge');
+    // Mobile builds ship neither yt-dlp nor ffmpeg; return early so we never
+    // waste 163 MB downloading the SenseVoice model only to fail on extraction.
+    if (isAndroidRuntime() || isIosRuntime()) {
+      return 0;
+    }
     const { transcribeMediaLocally, installAsrModel, asrModelReady, onAsrProgress } =
       await import('../../lib/native/localAsr');
     if (!(await asrModelReady())) {
@@ -1318,7 +1325,8 @@ export const ReaderView = React.memo(function ReaderView({
         ? root.querySelector<HTMLElement>(`[data-translation-for="${audioActiveBlockIndex}"]`)
         : null;
       const sourceBlock = root.querySelector<HTMLElement>(`[data-block-idx="${audioActiveBlockIndex}"]`);
-      const targetEl = highlight ?? translatedBlock ?? sourceBlock;
+      const activeRange = activeTtsRangeRef.current?.startContainer.isConnected ? activeTtsRangeRef.current : null;
+      const targetEl = highlight ?? activeRange ?? translatedBlock ?? sourceBlock;
       if (!targetEl) return;
 
       if (!isPaginatedMode) {
@@ -2869,7 +2877,9 @@ export const ReaderView = React.memo(function ReaderView({
             performance.now() - lastAutoFollowScrollAtRef.current > 850
           ) {
             const root = readerContentRef.current;
+            const activeRange = activeTtsRangeRef.current?.startContainer.isConnected ? activeTtsRangeRef.current : null;
             const mark = root?.querySelector<HTMLElement>('[data-tts-highlight="true"]') ??
+              activeRange ??
               (audioActiveBlockIndex !== null ? root?.querySelector<HTMLElement>(`[data-block-idx="${audioActiveBlockIndex}"]`) : null);
             if (mark) {
               const vpRect = el.getBoundingClientRect();
@@ -3319,7 +3329,7 @@ export const ReaderView = React.memo(function ReaderView({
           annotations={chapterAnnotationsByBlock.get(bIdx) ?? EMPTY_ANNOTATIONS}
           settings={blockFormatting}
           labels={blockLabels}
-          isTtsActive={highlightsSource}
+          isTtsActive={highlightsSource && !useNativeHighlights}
           ttsActiveSentenceText={highlightsSource && !useNativeHighlights ? narration?.sentence ?? null : null}
           ttsActiveSentenceOffset={highlightsSource && !useNativeHighlights ? narration?.startOffset ?? null : null}
           isFlashing={isFlashing}
@@ -3340,7 +3350,7 @@ export const ReaderView = React.memo(function ReaderView({
             paragraphSpacing={blockFormatting.paragraphSpacing}
             showInlineThoughts={blockFormatting.showInlineThoughts}
             collapseNewlines={collapseNewlines}
-            isNarrated={highlightsTranslation}
+            isNarrated={highlightsTranslation && !useNativeHighlights}
             ttsActiveSentenceText={highlightsTranslation && !useNativeHighlights ? narration?.sentence ?? null : null}
             ttsActiveSentenceOffset={highlightsTranslation && !useNativeHighlights ? narration?.startOffset ?? null : null}
             labels={blockLabels}
@@ -3359,18 +3369,19 @@ export const ReaderView = React.memo(function ReaderView({
   const narratedBlock = audioChapterIndex === chapterIndex && (isAudioPlayingForThisBook || isAudioPausedForThisBook)
     ? audioActiveBlockIndex : null;
   const renderedBlocks = useMemo(() => {
-    if (!baseBlocks || !chapterBlocks || (narratedBlock === null && flashingBlock === null)) return baseBlocks;
+    const activeDomNarrationBlock = useNativeHighlights ? null : narratedBlock;
+    if (!baseBlocks || !chapterBlocks || (activeDomNarrationBlock === null && flashingBlock === null)) return baseBlocks;
     const blocks = baseBlocks.slice();
     // Reuse the other React elements when narration or a jump changes one paragraph.
-    for (const index of new Set([narratedBlock, flashingBlock])) {
+    for (const index of new Set([activeDomNarrationBlock, flashingBlock])) {
       if (index === null || !chapterBlocks[index]) continue;
-      const narration = index === narratedBlock
+      const narration = index === activeDomNarrationBlock
         ? { language: audioTranslationLanguage ?? null, sentence: audioSentenceText, startOffset: audioSentenceStartOffset }
         : undefined;
       blocks[index] = renderBlock(chapterBlocks[index], index, index === flashingBlock, narration);
     }
     return blocks;
-  }, [audioSentenceStartOffset, audioSentenceText, audioTranslationLanguage, baseBlocks, chapterBlocks, flashingBlock, narratedBlock, renderBlock]);
+  }, [audioSentenceStartOffset, audioSentenceText, audioTranslationLanguage, baseBlocks, chapterBlocks, flashingBlock, narratedBlock, renderBlock, useNativeHighlights]);
 
   // Group long scroll-mode chapters into content-visibility chunks (skipping the first fold and active blocks).
   const scrollBlocks = useMemo(() => {
@@ -3430,23 +3441,34 @@ export const ReaderView = React.memo(function ReaderView({
     if (!useNativeHighlights) return;
     const root = readerContentRef.current;
     if (narratedBlock === null || !audioSentenceText || !root) {
+      activeTtsRangeRef.current = null;
       clearCustomHighlight('plip-tts-sentence');
       return;
     }
     const targetEl = getReaderTextBlock(root, narratedBlock, audioTranslationLanguage ?? undefined);
     const plain = targetEl?.dataset.plainText;
     if (!targetEl || !plain) {
+      activeTtsRangeRef.current = null;
       clearCustomHighlight('plip-tts-sentence');
       return;
     }
-    const match = findTtsSentenceRange(plain, audioSentenceText, audioSentenceStartOffset);
+    const sentenceToMatch = audioTranslationLanguage
+      ? audioSentenceText
+      : convertZhText(audioSentenceText, settings.zhConvert);
+    const match = findTtsSentenceRange(plain, sentenceToMatch, audioSentenceStartOffset);
     if (!match) {
+      activeTtsRangeRef.current = null;
       clearCustomHighlight('plip-tts-sentence');
       return;
     }
-    setCustomHighlight('plip-tts-sentence', buildRangesInBlock(targetEl, [match]));
-    return () => clearCustomHighlight('plip-tts-sentence');
-  }, [useNativeHighlights, narratedBlock, audioSentenceText, audioSentenceStartOffset, audioTranslationLanguage, chapterIndex, renderedBlocks]);
+    const ranges = buildRangesInBlock(targetEl, [match]);
+    activeTtsRangeRef.current = ranges[0] ?? null;
+    setCustomHighlight('plip-tts-sentence', ranges);
+    return () => {
+      activeTtsRangeRef.current = null;
+      clearCustomHighlight('plip-tts-sentence');
+    };
+  }, [useNativeHighlights, narratedBlock, audioSentenceText, audioSentenceStartOffset, audioTranslationLanguage, settings.zhConvert, chapterIndex, renderedBlocks]);
 
   // Preload & async-decode upcoming illustrations/comic pages to prevent white flashes on turn.
   useEffect(() => {
@@ -4854,7 +4876,7 @@ export const ReaderView = React.memo(function ReaderView({
             <DrawerCloseButton onClose={() => setPreviewImage(null)} />
           </div>
           <div className="min-h-0 flex-1 overflow-auto overscroll-contain bg-[var(--plip-surface-muted)] p-3 sm:p-5">
-            <img src={previewImage.src} alt={previewImage.caption || translate("书中插图")} className="mx-auto h-auto max-w-full rounded-lg" />
+            <img src={previewImage.src} alt={previewImage.caption || translate("书中插图")} decoding="async" className="mx-auto h-auto max-w-full rounded-lg" />
           </div>
         </Drawer>
       )}</MotionPresence>

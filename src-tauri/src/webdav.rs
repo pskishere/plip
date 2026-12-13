@@ -1,6 +1,6 @@
-use reqwest::{redirect::Policy, Client, Method, Response, StatusCode, Url};
+use crate::http_client;
+use reqwest::{Client, Method, Response, StatusCode, Url};
 use serde::Deserialize;
-use std::time::Duration;
 use tauri::ipc;
 
 pub(crate) const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
@@ -48,15 +48,14 @@ impl WebDav {
                 .map_err(|_| "无效的 WebDAV 地址。")?
                 .push("");
         }
-        let mut client = Client::builder()
-            .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(120))
-            .redirect(Policy::none());
-        if loopback {
-            client = client.no_proxy();
+        let client = if loopback {
+            http_client::loopback_no_proxy(12, 120, true)
+        } else {
+            http_client::https_only_no_redirect(12, 120)
         }
+        .map_err(network_error)?;
         Ok(Self {
-            client: client.build().map_err(network_error)?,
+            client,
             folder,
             config,
         })

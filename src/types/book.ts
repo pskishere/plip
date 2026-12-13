@@ -336,7 +336,15 @@ export type TtsEngine = 'edge' | 'local_zipvoice';
 export type LocalTtsQuality = 'fast' | 'balanced' | 'high';
 export type TtsSentencePauseMs = 0 | 120 | 300;
 
+const isMobileAudioDevice = typeof navigator !== 'undefined'
+  && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+
 export function localTtsQualitySteps(quality?: LocalTtsQuality, _variant?: LocalTtsModelVariant): number {
+  // On mobile CPU, the distilled ZipVoice model's 4-step profile keeps lookahead ahead of playback.
+  if (isMobileAudioDevice) {
+    if (quality === 'high') return 6;
+    return 4;
+  }
   if (quality === 'high') return 8;
   if (quality === 'fast') return 4;
   return 6;

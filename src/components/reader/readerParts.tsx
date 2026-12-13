@@ -96,8 +96,8 @@ export function annotationBlockKey(blockIndex: number, translationLanguage?: Tra
 }
 
 export const EMPTY_ANNOTATIONS: Annotation[] = [];
-export const NOOP_ANNOTATION = () => {};
-export const NOOP_FOOTNOTE = () => {};
+const NOOP_ANNOTATION = () => {};
+const NOOP_FOOTNOTE = () => {};
 
 export const AdjacentChapterSection = React.memo(function AdjacentChapterSection({
   chapter,

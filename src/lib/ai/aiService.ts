@@ -1,8 +1,8 @@
 import { formatBookAuthor } from '../i18n/libraryLabels';
 import { translate } from '../i18n';
 import type { AiChatMessage, AiSettings, BookMeta, ChapterData } from '../../types/book';
-import { streamLangChainLcelRagChain } from './langchainStack';
-import { createLangChainRetriever } from './ragService';
+import { streamRagCompletion } from './modelRuntime';
+import { createRagSearcher } from './ragService';
 
 function extractPlainText(chapter: ChapterData): string {
   return chapter.blocks
@@ -46,16 +46,16 @@ export async function streamApiAiCompletion(params: {
     ? translate("【我在书中选中了这段原文】\n“{quote}”\n\n【我的问题】\n{userPrompt}", { quote, userPrompt })
     : userPrompt;
 
-  const retriever = await createLangChainRetriever({
+  const search = createRagSearcher({
     bookIds: [book.id],
     topK: 4,
     aiSettings: settings,
     signal,
   });
 
-  return streamLangChainLcelRagChain({
+  return streamRagCompletion({
     aiSettings: settings,
-    retriever,
+    search,
     systemGuidance,
     question: fullQuestion,
     extraContext: chapterExcerpt,

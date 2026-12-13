@@ -1,4 +1,6 @@
-use tauri::ipc::{InvokeBody, Request, Response};
+#[cfg(desktop)]
+use tauri::ipc::InvokeBody;
+use tauri::ipc::{Request, Response};
 
 #[cfg(desktop)]
 mod desktop {

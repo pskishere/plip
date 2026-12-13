@@ -1,4 +1,5 @@
-import { useMotionClosing } from '../common/MotionPresence';
+import { DrawerCloseButton } from '../common/Drawer';
+import { ReaderSlideDrawer, readerDrawerHeaderPadding } from './ReaderSlideDrawer';
 import { chatModelName, missingChatField } from '../../lib/ai/modelSettings';
 import { translate } from '../../lib/i18n';
 import React, { useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -12,7 +13,6 @@ import {
   X,
 } from '../icons/IconfontIcons';
 import type { AiChatMessage, AiSettings, BookMeta, ChapterData } from '../../types/book';
-import { hasMacOverlayTitlebar } from '../../lib/native/tauriBridge';
 import { uid } from '../../lib/utils';
 
 interface AiCompanionDrawerProps {
@@ -246,66 +246,45 @@ export function AiCompanionDrawer({
     }
   };
 
-  const closing = useMotionClosing();
   return (
-    <div
-      data-motion-state={closing ? 'closing' : 'open'}
-      inert={closing}
-      aria-hidden={closing || undefined}
-      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-end bg-black/30 backdrop-blur-[1px] ${
-        hasMacOverlayTitlebar() ? 'pointer-fine:sm:pt-9' : ''
-      }`}
-      onClick={onClose}
-    >
-      <aside
-        data-ios-back-reader-panel={closing ? undefined : ''}
-        onClick={(e) => e.stopPropagation()}
-        className="plip-motion-panel plip-motion-panel-right flex h-full w-full max-w-[440px] flex-col overflow-hidden sm:rounded-2xl border-l sm:border border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)] plip-safe-bottom"
+    <ReaderSlideDrawer side="right" label={translate("AI")} maxWidth="max-w-[440px]" onClose={onClose}>
+      {/* Header */}
+      <div
+        className={`flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 pb-3.5 ${readerDrawerHeaderPadding('sm:pt-3.5')}`}
       >
-        {/* Header */}
-        <div
-          className={`flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 pb-3.5 ${
-            hasMacOverlayTitlebar()
-              ? 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] pointer-fine:pt-9 sm:pt-3.5 sm:pointer-fine:pt-3.5'
-              : 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] sm:pt-3.5'
-          }`}
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-[#1B88EE] text-white">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <h3 className="text-sm font-bold shrink-0">{translate("AI")}</h3>
-                <button type="button" onClick={onOpenAiSettings} aria-haspopup="dialog" title={translate("AI 设置")}
-                  className="cursor-pointer truncate rounded-md px-2 py-0.5 text-[10px] font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]">
-                  {chatReady ? chatModelName(aiSettings) : translate("配置对话模型")}
-                </button>
-              </div>
-              <p className="text-[11px] text-[var(--plip-ink-muted)] truncate">
-                {translate("当前章节：")}{currentChapter.title}
-              </p>
-            </div>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-[var(--plip-accent)] text-white">
+            <Sparkles className="h-4 w-4" />
           </div>
-
-          <div className="flex items-center gap-1">
-            {messages.length > 0 && (
-              <button
-                onClick={() => onUpdateMessages([])}
-                title={translate("清空对话")}
-                className="rounded-full p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-red-500 cursor-pointer"
-              >
-                <Trash2 className="h-4 w-4" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-[15px] font-bold shrink-0">{translate("AI")}</h3>
+              <button type="button" onClick={onOpenAiSettings} aria-haspopup="dialog" title={translate("AI 设置")}
+                className="cursor-pointer truncate rounded-md px-2 py-0.5 text-[10px] font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]">
+                {chatReady ? chatModelName(aiSettings) : translate("配置对话模型")}
               </button>
-            )}
-            <button
-              onClick={onClose}
-              className="rounded-full p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
-            >
-              <X className="size-3.5" />
-            </button>
+            </div>
+            <p className="text-[11px] text-[var(--plip-ink-muted)] truncate">
+              {translate("当前章节：")}{currentChapter.title}
+            </p>
           </div>
         </div>
+
+        <div className="flex items-center gap-1">
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onUpdateMessages([])}
+              aria-label={translate("清空对话")}
+              title={translate("清空对话")}
+              className="flex size-6 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          )}
+          <DrawerCloseButton onClose={onClose} />
+        </div>
+      </div>
 
         {/* Quick Action Chips */}
         <div className="flex flex-wrap gap-1.5 border-b border-[var(--plip-border)] px-4 py-2.5">
@@ -470,7 +449,6 @@ export function AiCompanionDrawer({
             )}
           </div>
         </div>
-      </aside>
-    </div>
+    </ReaderSlideDrawer>
   );
 }

@@ -13,7 +13,7 @@ export function isTauriApp(): boolean {
 }
 
 export function hasMacOverlayTitlebar(): boolean {
-  return isTauriApp() && typeof navigator !== 'undefined' && /Macintosh/i.test(navigator.userAgent);
+  return isTauriApp() && typeof navigator !== 'undefined' && !isIosRuntime() && /Macintosh/i.test(navigator.userAgent);
 }
 
 /**
@@ -56,7 +56,7 @@ export function syncNativeLanguage(locale: Locale): void {
   nativeLanguageUpdate = nativeLanguageUpdate.then(async () => {
     if (locale !== getLocale()) return;
     await getCurrentWindow().setTitle('Plip');
-    if (navigator.userAgent.includes('Macintosh')) {
+    if (!isIosRuntime() && navigator.userAgent.includes('Macintosh')) {
       await invoke('sync_macos_menu', { locale });
     }
   }).catch((error) => console.error('Could not update the native app language', error));
@@ -177,7 +177,7 @@ export async function saveNativeTextFile(
     filters: [{ name: translate("文档"), extensions }],
   });
   if (!targetPath) return 'cancelled';
-  if (targetPath.startsWith('content://')) {
+  if (targetPath.startsWith('content://') || targetPath.startsWith('file://')) {
     await writeFile(targetPath, new TextEncoder().encode(content));
   } else {
     await invoke('write_text_path', { path: targetPath, content });
@@ -196,7 +196,7 @@ export async function saveNativePngDataUrl(
     filters: [{ name: translate("PNG 图片"), extensions: ['png'] }],
   });
   if (!targetPath) return true;
-  if (targetPath.startsWith('content://')) {
+  if (targetPath.startsWith('content://') || targetPath.startsWith('file://')) {
     const clean = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
     const raw = atob(clean);
     const bytes = new Uint8Array(raw.length);
@@ -306,6 +306,16 @@ export function subscribeLocalTtsProgress(
 
 export async function pickAndImportLocalVoicePrompt(voiceId?: string): Promise<string | null> {
   if (!isTauriApp()) return null;
+  // On Android the Rust backend has no system audio converter, so pick via WebView
+  // and transcode m4a/mp3/wav/aac/flac into 24 kHz mono 16-bit PCM WAV via Web Audio.
+  if (isAndroidRuntime()) {
+    const { decodeAudioFileTo24kMonoWav, pickAudioFileViaWebView } = await import('../audio/micRecorder');
+    const file = await pickAudioFileViaWebView();
+    if (!file) return null;
+    const { wavBase64 } = await decodeAudioFileTo24kMonoWav(file);
+    await saveRecordedLocalVoicePrompt(voiceId ?? 'custom', wavBase64);
+    return file.name || 'custom.wav';
+  }
   const selected = await open({
     title: translate("选择参考人声音频"),
     multiple: false,

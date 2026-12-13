@@ -53,6 +53,16 @@ impl Default for ComicArchiveState {
     }
 }
 
+impl ComicArchiveState {
+    /// Drop the cached open ZIP reader handle and its central directory buffer
+    /// when the OS signals memory pressure.
+    pub fn release_reader(&self) {
+        if let Ok(mut guard) = self.reader.try_lock() {
+            guard.archive = None;
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicArchive {
@@ -72,9 +82,7 @@ struct ComicPage {
     mime: &'static str,
 }
 
-fn valid_book_id(id: &str) -> bool {
-    crate::book_id::valid_book_id(id)
-}
+use crate::book_id::valid_book_id;
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()

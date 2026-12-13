@@ -1,6 +1,5 @@
 import { translate } from '../i18n';
 import { MEDIA_FORMATS, bookFileType } from '../parsers/bookFormats';
-import type { ParsedBookResult } from '../../types/book';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { isTauriApp } from './tauriBridge';
 import { formatClock } from '../utils/clock.ts';
@@ -35,7 +34,7 @@ export async function importNativeMedia(
  * - Tauri (desktop + mobile): plipmedia:// custom protocol backed by the Rust media archive.
  * - Web: File stored in IndexedDB by the importer; blob URL resolved on demand.
  */
-export function mediaSourceUrl(bookId: string, fileName: string): string {
+function mediaSourceUrl(bookId: string, fileName: string): string {
   const url = new URL(convertFileSrc(`${bookId}/media`, mediaProtocol));
   url.searchParams.set('name', encodeURIComponent(fileName));
   return url.href;
@@ -68,10 +67,6 @@ export async function hasLocalMediaCopy(bookId: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export function isMediaParsedBook(parsed: ParsedBookResult): boolean {
-  return MEDIA_FORMATS.has(parsed.meta.format);
 }
 
 /** Web only: store the picked media file for playback after reload. */

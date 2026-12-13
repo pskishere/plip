@@ -292,7 +292,7 @@ export function ReaderTranslationPanel({
                   </button>
                 </div>
                 {glossaryError && (
-                  <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">{glossaryError}</p>
+                  <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{glossaryError}</p>
                 )}
                 {glossary.length > 0 && (
                   <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
@@ -391,7 +391,7 @@ export function ReaderTranslationPanel({
                 </div>
               )}
               {localMtError && (
-                <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">{localMtError}</p>
+                <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localMtError}</p>
               )}
             </div>
           )}

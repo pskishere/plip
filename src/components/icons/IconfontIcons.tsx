@@ -51,6 +51,11 @@ function getOpticalViewBox(displayName: string, rawViewBox: string): string {
 
 function createIconfontGlyph(displayName: string, def: GlyphDef): IconComponent {
   const opticalViewBox = getOpticalViewBox(displayName, def.viewBox);
+  // Pre-normalize SVG attributes once per glyph instead of allocating a new
+  // attrs object on every icon render.
+  const prebuiltChildren = def.elements.map((el, idx) =>
+    React.createElement(el.tag, { key: idx, ...toReactAttrs(el.attrs) }),
+  );
   const Icon: IconComponent = ({ size, strokeWidth: _sw, className, style, ...rest }) => (
     <svg
       viewBox={opticalViewBox}
@@ -63,9 +68,7 @@ function createIconfontGlyph(displayName: string, def: GlyphDef): IconComponent 
       style={style}
       {...rest}
     >
-      {def.elements.map((el, idx) =>
-        React.createElement(el.tag, { key: idx, ...toReactAttrs(el.attrs) })
-      )}
+      {prebuiltChildren}
     </svg>
   );
   Icon.displayName = `Iconfont(${displayName})`;

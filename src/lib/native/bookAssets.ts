@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { isTauriApp } from './tauriBridge';
 import type { BookBlock } from '../../types/book';
 
@@ -13,11 +13,6 @@ import type { BookBlock } from '../../types/book';
  */
 
 const assetProtocol = 'plipasset';
-
-/** Whether a picture is already on the device. */
-export function isStoredAsset(source: string): boolean {
-  return source.startsWith(`${assetProtocol}:`) || source.startsWith(`${assetProtocol}.localhost`);
-}
 
 /**
  * Put the pictures of a book on the device and return the blocks again.
@@ -39,11 +34,16 @@ export async function externalizeBookImages(
   await Promise.all(pending.map(async ({ block, index }) => {
     if (block.type !== 'image') return;
     try {
-      const name = await invoke<string>('store_book_asset', {
+      // `store_book_asset` returns a `plipasset://{bookId}/{name}` URL which
+      // `ReaderImage` resolves through `convertFileSrc` at render time.
+      const stored = await invoke<string>('store_book_asset', {
         bookId,
         dataUrl: block.src,
       });
-      replaced[index] = { ...block, src: assetSrc(bookId, name) };
+      const src = stored.startsWith(`${assetProtocol}://`)
+        ? stored
+        : `${assetProtocol}://${bookId}/${stored}`;
+      replaced[index] = { ...block, src };
     } catch (error) {
       // A picture that cannot be stored stays where it is: the reader can
       // still show it, the database is only a little bigger.
@@ -51,43 +51,4 @@ export async function externalizeBookImages(
     }
   }));
   return replaced;
-}
-
-/**
- * The URL the reader uses for a stored picture.
- *
- * The WebView cannot load a custom scheme on its own, so it has to go
- * through the asset protocol the same way a local file does.
- */
-export function assetSrc(bookId: string, name: string): string {
-  return convertFileSrc(`${bookId}/${name}`, assetProtocol);
-}
-
-/** The URL the reader uses for a stored picture. */
-export function storedAssetSrc(bookId: string, name: string): string {
-  return convertFileSrc(`${bookId}/${name}`, assetProtocol);
-}
-
-export interface EmbeddedImageMigration {
-  /** The books that were walked. */
-  books: number;
-  /** The chapters that were rewritten. */
-  chapters: number;
-  /** The pictures that were moved onto the device. */
-  images: number;
-  /** How many bytes the database gave back. */
-  bytesSaved: number;
-}
-
-/**
- * Move the pictures that were embedded in a book onto the device.
- *
- * Books that were imported before the pictures were kept on the disk still
- * carry them as base64 in their chapter records, which makes the database
- * enormous. The migration walks the chapters and rewrites them, so the
- * database can be small again.
- */
-export async function migrateEmbeddedImages(): Promise<EmbeddedImageMigration | null> {
-  if (!isTauriApp()) return null;
-  return invoke<EmbeddedImageMigration>('migrate_embedded_images');
 }

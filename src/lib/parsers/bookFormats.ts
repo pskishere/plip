@@ -2,7 +2,7 @@ import formats from './book-formats.json';
 
 export type BookFormat = keyof typeof formats;
 
-export const BOOK_FORMATS = Object.keys(formats) as BookFormat[];
+const BOOK_FORMATS = Object.keys(formats) as BookFormat[];
 export const COMIC_FORMATS = new Set<BookFormat>(['cbz', 'cbr', 'cb7', 'cbt']);
 export const IMAGE_SPREAD_FORMATS = new Set<BookFormat>(['djvu', 'cbc', ...COMIC_FORMATS]);
 export const MEDIA_FORMATS = new Set<BookFormat>(['video', 'audio']);

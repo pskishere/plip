@@ -15,7 +15,7 @@ interface RagChunkForEmbed {
   text: string;
 }
 
-export function isEmbeddingConfigured(aiSettings?: AiSettings): boolean {
+function isEmbeddingConfigured(aiSettings?: AiSettings): boolean {
   if (!aiSettings?.embeddingEnabled) return false;
   if (!aiSettings.embeddingPreset || aiSettings.embeddingPreset === 'none') return false;
   const base = (aiSettings.embeddingBaseUrl || '').trim();
@@ -27,44 +27,47 @@ export function isEmbeddingConfigured(aiSettings?: AiSettings): boolean {
 /**
  * Generates dense vectors through a compatible embeddings endpoint.
  */
-export async function fetchEmbeddings(
+async function fetchEmbeddings(
   aiSettings: AiSettings,
   inputs: string[],
   signal?: AbortSignal
 ): Promise<number[][]> {
-  const { createLangChainEmbeddings } = await import('./langchainStack');
+  const [{ createEmbeddingModel }, { embed, embedMany }] = await Promise.all([
+    import('./modelRuntime'),
+    import('ai'),
+  ]);
   signal?.throwIfAborted();
-  const embeddings = createLangChainEmbeddings(aiSettings);
+  const model = createEmbeddingModel(aiSettings);
   const cleaned = inputs.map((t) => t.slice(0, 1500));
   if (cleaned.length === 1) {
-    const vec = await embeddings.embedQuery(cleaned[0]);
-    return [vec];
+    const { embedding } = await embed({ model, value: cleaned[0], abortSignal: signal });
+    return [embedding];
   }
-  return embeddings.embedDocuments(cleaned);
+  const { embeddings } = await embedMany({ model, values: cleaned, abortSignal: signal });
+  return embeddings;
 }
 
 /**
- * Returns a standard LangChain BaseRetriever backed by our native SQLite Hybrid BM25 + Vector RRF engine.
+ * Creates a lightweight RAG search callback backed by our native SQLite Hybrid BM25 + Vector RRF engine.
  */
-export async function createLangChainRetriever(options?: {
+export function createRagSearcher(options?: {
   bookIds?: string[];
   topK?: number;
   aiSettings?: AiSettings;
   signal?: AbortSignal;
   onHits?: (hits: RagSearchResult[]) => void;
 }) {
-  const { PlipSqliteRetriever } = await import('./langchainStack');
-  options?.signal?.throwIfAborted();
-  return new PlipSqliteRetriever({
-    searchFn: (query) =>
-      hybridRagSearch(query, {
-        bookIds: options?.bookIds,
-        topK: options?.topK ?? 6,
-        aiSettings: options?.aiSettings,
-        signal: options?.signal,
-      }),
-    onHits: options?.onHits,
-  });
+  return async (query: string): Promise<RagSearchResult[]> => {
+    options?.signal?.throwIfAborted();
+    const hits = await hybridRagSearch(query, {
+      bookIds: options?.bookIds,
+      topK: options?.topK ?? 6,
+      aiSettings: options?.aiSettings,
+      signal: options?.signal,
+    });
+    options?.onHits?.(hits);
+    return hits;
+  };
 }
 
 export async function indexBookForRag(bookId: string): Promise<number> {
@@ -256,7 +259,7 @@ async function browserFallbackRagSearch(
 /**
  * Executes Hybrid BM25 + Dense Vector RRF retrieval against the native SQLite RAG store.
  */
-export async function hybridRagSearch(
+async function hybridRagSearch(
   query: string,
   options?: {
     bookIds?: string[];

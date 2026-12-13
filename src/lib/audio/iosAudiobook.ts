@@ -10,7 +10,7 @@ import { isTauriApp } from '../native/tauriBridge';
 export const usesIosAudiobook = typeof navigator !== 'undefined' && isTauriApp() && isIosDevice();
 export const maxAudiobookRate = usesIosAudiobook ? 2 : 3;
 
-type Operation = 'play' | 'pause' | 'stop' | 'skip' | 'rate' | 'timer' | 'publish';
+type Operation = 'play' | 'pause' | 'stop' | 'skip' | 'rate' | 'sentencePause' | 'timer' | 'publish';
 
 export interface IosAudiobookSnapshot {
   session: number;
@@ -81,6 +81,7 @@ export function startIosAudiobook(session: number, book: BookMeta, cfg: TtsSetti
   return invoke<void>('ios_audiobook_command', {
     request: {
       kind: 'start', session, ...position, timerMode, seconds, rate: cfg.rate,
+      sentencePauseMs: cfg.sentencePauseMs ?? 0,
       book: {
         id: book.id, title: book.isPrivate ? 'Plip' : book.title, author: book.isPrivate ? '' : book.author,
         totalChapters: book.totalChapters, privateBook: Boolean(book.isPrivate),
@@ -98,7 +99,7 @@ export function startIosAudiobook(session: number, book: BookMeta, cfg: TtsSetti
 }
 
 export function controlIosAudiobook(session: number, kind: Operation,
-  options?: { rate?: number; seconds?: number; timerMode?: number }) {
+  options?: { rate?: number; sentencePauseMs?: number; seconds?: number; timerMode?: number }) {
   return invoke<void>('ios_audiobook_command', { request: { session, kind, ...options } });
 }
 

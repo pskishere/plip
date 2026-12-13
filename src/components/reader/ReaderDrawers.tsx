@@ -1,8 +1,8 @@
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
 import { formatDate, formatNumber, localizeLabel, translate, useLocale } from '../../lib/i18n';
 import { chapterTitle } from '../../lib/utils/chapterTitles.ts';
-import { Drawer, DrawerHeader } from '../common/Drawer';
-import { useMotionClosing } from '../common/MotionPresence';
+import { Drawer, DrawerCloseButton, DrawerHeader } from '../common/Drawer';
+import { ReaderSlideDrawer, readerDrawerHeaderPadding } from './ReaderSlideDrawer';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
@@ -44,7 +44,6 @@ import { DEFAULT_READER_SETTINGS } from '../../types/book';
 import { PaperColorPicker } from './PaperColorPicker';
 import { ReaderControlDrawer, READER_CONTROL_BODY, READER_CONTROL_SECTION, READER_CONTROL_TITLE } from './ReaderControlDrawer';
 import { HIGHLIGHT_COLORS } from './SelectionToolbar';
-import { hasMacOverlayTitlebar } from '../../lib/native/tauriBridge';
 import { searchBookText } from '../../lib/text/librarySearch';
 import { formatCharCount } from '../../lib/utils';
 import { BookMindMapContent } from './BookMindMapDrawer';
@@ -110,45 +109,19 @@ export function TocDrawer({
     container.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
   }, [tab, hasFilter, currentChapterIndex, book.id]);
 
-  const closing = useMotionClosing();
   return (
-    <div
-      data-motion-state={closing ? 'closing' : 'open'}
-      inert={closing}
-      aria-hidden={closing || undefined}
-      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-start bg-black/22 backdrop-blur-[2px] ${
-        hasMacOverlayTitlebar() ? 'pointer-fine:sm:pt-9' : ''
-      }`}
-      onClick={onClose}
-    >
-      <aside
-        role="dialog"
-        aria-label={translate("目录与书签")}
-        data-ios-back-reader-panel={closing ? undefined : ''}
-        onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-sm flex-col overflow-hidden sm:rounded-2xl border-r sm:border border-[var(--plip-border-strong)]/80 bg-[var(--plip-surface)]/95 backdrop-blur-2xl shadow-[0_18px_50px_rgba(15,23,42,0.16)] plip-safe-bottom plip-motion-panel plip-motion-panel-left"
+    <ReaderSlideDrawer side="left" label={translate("目录与书签")} maxWidth="max-w-sm" onClose={onClose}>
+      <div
+        className={`flex items-center justify-between border-b border-[var(--plip-border)] px-4 sm:px-5 pb-3.5 ${readerDrawerHeaderPadding('sm:pt-4')}`}
       >
-        <div
-          className={`flex items-center justify-between border-b border-[var(--plip-border)] px-4 sm:px-5 pb-3.5 ${
-            hasMacOverlayTitlebar()
-              ? 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] pointer-fine:pt-9 sm:pt-4 sm:pointer-fine:pt-4'
-              : 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] sm:pt-4'
-          }`}
-        >
-          <div className="min-w-0 pr-2">
-            <h3 className="truncate text-[15px] font-bold">{book.title}</h3>
-            <p className="mt-0.5 truncate text-xs text-[var(--plip-ink-muted)]">
-              {formatBookAuthor(book.author)} · {translate("{count} 章", { count: book.totalChapters })} · {formatCharCount(book.totalChars)}
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label={translate("关闭")}
-            className="flex size-6 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
-          >
-            <X className="size-3.5" />
-          </button>
+        <div className="min-w-0 pr-2">
+          <h3 className="truncate text-[15px] font-bold">{book.title}</h3>
+          <p className="mt-0.5 truncate text-xs text-[var(--plip-ink-muted)]">
+            {formatBookAuthor(book.author)} · {translate("{count} 章", { count: book.totalChapters })} · {formatCharCount(book.totalChars)}
+          </p>
         </div>
+        <DrawerCloseButton onClose={onClose} />
+      </div>
 
         <div role="group" aria-label={translate("目录")} className="grid shrink-0 grid-cols-3 border-b border-[var(--plip-border)] px-3">
           {tabs.map(({ id, label, icon: Icon }) => (
@@ -226,7 +199,7 @@ export function TocDrawer({
                         e.stopPropagation();
                         onDeleteBookmark(bm.id);
                       }}
-                      className="rounded p-1 text-[var(--plip-ink-muted)] opacity-0 group-hover:opacity-100 hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                      className="rounded p-1 text-[var(--plip-ink-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -247,8 +220,7 @@ export function TocDrawer({
             onToast={onToast}
           />
         )}
-      </aside>
-    </div>
+    </ReaderSlideDrawer>
   );
 }
 
@@ -311,68 +283,44 @@ export function NotesDrawer({
     return [...map.entries()].sort((a, b) => a[0] - b[0]);
   }, [locale, filtered]);
 
-  const closing = useMotionClosing();
   return (
-    <div
-      data-motion-state={closing ? 'closing' : 'open'}
-      inert={closing}
-      aria-hidden={closing || undefined}
-      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-end bg-black/22 backdrop-blur-[2px] ${
-        hasMacOverlayTitlebar() ? 'pointer-fine:sm:pt-9' : ''
-      }`}
-      onClick={onClose}
-    >
-      <aside
-        data-ios-back-reader-panel={closing ? undefined : ''}
-        onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-md flex-col overflow-hidden sm:rounded-2xl border-l sm:border border-[var(--plip-border-strong)]/80 bg-[var(--plip-surface)]/95 backdrop-blur-2xl shadow-[0_18px_50px_rgba(15,23,42,0.16)] plip-safe-bottom plip-motion-panel plip-motion-panel-right"
+    <ReaderSlideDrawer side="right" label={translate("笔记与想法")} maxWidth="max-w-md" onClose={onClose}>
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 sm:px-5 pb-3.5 ${readerDrawerHeaderPadding('sm:pt-4')}`}
       >
-        <div
-          className={`flex flex-wrap items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 sm:px-5 pb-3.5 ${
-            hasMacOverlayTitlebar()
-              ? 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] pointer-fine:pt-9 sm:pt-4 sm:pointer-fine:pt-4'
-              : 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] sm:pt-4'
-          }`}
-        >
-          <div className="min-w-0">
-            <h3 className="text-[15px] font-bold">{translate("笔记与想法")}</h3>
-            <p className="truncate text-xs text-[var(--plip-ink-muted)]">
-              {translate("《{title}》 · 共 {count} 条记录", { title: book.title, count: annotations.length })}
-            </p>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              disabled={copying}
-              onClick={async () => {
-                setCopying(true);
-                setCopied(false);
-                try {
-                  setCopied(await onCopyMarkdown());
-                } finally {
-                  setCopying(false);
-                }
-              }}
-              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? translate("已复制") : translate("复制")}</span>
-            </button>
-            <button
-              onClick={onExportMarkdown}
-              className="flex items-center gap-1 rounded-full bg-[var(--plip-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>{translate("导出 MD")}</span>
-            </button>
-            <button
-              onClick={onClose}
-              aria-label={translate("关闭")}
-              className="flex size-6 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
+        <div className="min-w-0">
+          <h3 className="text-[15px] font-bold">{translate("笔记与想法")}</h3>
+          <p className="truncate text-xs text-[var(--plip-ink-muted)]">
+            {translate("《{title}》 · 共 {count} 条记录", { title: book.title, count: annotations.length })}
+          </p>
         </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            disabled={copying}
+            onClick={async () => {
+              setCopying(true);
+              setCopied(false);
+              try {
+                setCopied(await onCopyMarkdown());
+              } finally {
+                setCopying(false);
+              }
+            }}
+            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copied ? translate("已复制") : translate("复制")}</span>
+          </button>
+          <button
+            onClick={onExportMarkdown}
+            className="flex items-center gap-1 rounded-full bg-[var(--plip-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{translate("导出 MD")}</span>
+          </button>
+          <DrawerCloseButton onClose={onClose} />
+        </div>
+      </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 sm:px-5 py-2.5">
           <div className="flex items-center gap-1 text-xs">
@@ -478,7 +426,7 @@ export function NotesDrawer({
                             <button
                               onClick={() => onDeleteAnnotation(item.id)}
                               aria-label={translate("删除笔记")}
-                              className="hover:text-red-500 cursor-pointer"
+                              className="hover:text-[var(--plip-danger)] cursor-pointer"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -492,8 +440,7 @@ export function NotesDrawer({
             ))
           )}
         </div>
-      </aside>
-    </div>
+    </ReaderSlideDrawer>
   );
 }
 
@@ -816,57 +763,35 @@ export function SearchDrawer({
     onClose();
   };
 
-  const closing = useMotionClosing();
   return (
-    <div
-      data-motion-state={closing ? 'closing' : 'open'}
-      inert={closing}
-      aria-hidden={closing || undefined}
-      className={`plip-motion-overlay plip-reader-drawer-overlay fixed inset-0 z-40 flex justify-end bg-black/22 backdrop-blur-[2px] ${
-        hasMacOverlayTitlebar() ? 'pointer-fine:sm:pt-9' : ''
-      }`}
-      onClick={close}
-    >
-      <aside
-        data-ios-back-reader-panel={closing ? undefined : ''}
-        onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-md flex-col overflow-hidden sm:rounded-2xl border-l sm:border border-[var(--plip-border-strong)]/80 bg-[var(--plip-surface)]/95 backdrop-blur-2xl shadow-[0_18px_50px_rgba(15,23,42,0.16)] plip-safe-bottom plip-motion-panel plip-motion-panel-right"
+    <ReaderSlideDrawer side="right" label={translate("搜索全书正文内容...")} maxWidth="max-w-md" onClose={close}>
+      <div
+        className={`flex items-center gap-2 border-b border-[var(--plip-border)] px-4 pb-3.5 ${readerDrawerHeaderPadding('sm:pt-3.5')}`}
       >
-        <div
-          className={`flex items-center gap-2 border-b border-[var(--plip-border)] px-4 pb-3.5 ${
-            hasMacOverlayTitlebar()
-              ? 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] pointer-fine:pt-9 sm:pt-3.5 sm:pointer-fine:pt-3.5'
-              : 'pt-[max(14px,calc(env(safe-area-inset-top,0px)+8px))] sm:pt-3.5'
-          }`}
-        >
-          <Search className="h-4 w-4 shrink-0 text-[var(--plip-ink-muted)]" />
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={translate("搜索全书正文内容...")}
-            autoFocus
-            className="flex-1 bg-transparent text-sm outline-none"
-          />
-          {input && (
-            <button
-              onClick={() => {
-                setInput('');
-                setQuery('');
-                onQueryChange('');
-              }}
-              aria-label={translate("清空搜索")}
-              className="rounded-full p-1 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+        <Search className="h-4 w-4 shrink-0 text-[var(--plip-ink-muted)]" />
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder={translate("搜索全书正文内容...")}
+          autoFocus
+          className="flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--plip-ink-muted)]"
+        />
+        {input && (
           <button
-            onClick={close}
-            className="rounded-full px-2 py-1 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+            type="button"
+            onClick={() => {
+              setInput('');
+              setQuery('');
+              onQueryChange('');
+            }}
+            aria-label={translate("清空搜索")}
+            className="plip-close-button flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
           >
-            {translate("关闭")}
+            <X className="size-3.5" />
           </button>
-        </div>
+        )}
+        <DrawerCloseButton onClose={close} />
+      </div>
 
         <div role="status" className="px-4 py-2 text-[11px] text-[var(--plip-ink-muted)] border-b border-[var(--plip-border)]">
           {searching ? translate("检索中…") : query
@@ -896,8 +821,7 @@ export function SearchDrawer({
             </button>
           ))}
         </div>
-      </aside>
-    </div>
+    </ReaderSlideDrawer>
   );
 }
 

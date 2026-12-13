@@ -122,12 +122,12 @@ const NoteCard = memo(function NoteCard({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {deleteFailed && <span role="alert" className="text-[11px] text-red-500">{translate("笔记删除失败，请重试。")}</span>}
+          {deleteFailed && <span role="alert" className="text-[11px] text-[var(--plip-danger)]">{translate("笔记删除失败，请重试。")}</span>}
           <button
             type="button"
             aria-label={translate("删除笔记")}
             onClick={() => void onDelete(note.id)}
-            className="flex h-6.5 w-6.5 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 transition cursor-pointer"
+            className="flex h-6.5 w-6.5 items-center justify-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] transition cursor-pointer"
           >
             <Trash2 className="size-4" />
           </button>

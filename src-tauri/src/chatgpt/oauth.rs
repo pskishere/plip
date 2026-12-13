@@ -7,7 +7,7 @@ use reqwest::{Client, Url};
 use ring::signature;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tauri::AppHandle;
 #[cfg(not(target_os = "ios"))]
 use tauri_plugin_opener::OpenerExt;
@@ -55,12 +55,7 @@ pub struct Identity {
     nonce: Option<String>,
 }
 
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+pub use crate::oauth_common::now_secs as now;
 
 pub fn random_bytes() -> Result<[u8; 32], &'static str> {
     let mut bytes = [0; 32];

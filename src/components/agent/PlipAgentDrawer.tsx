@@ -2,6 +2,7 @@ import { PopoverPresence } from '../common/MotionPresence';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { useFoldableViewport } from '../../lib/foldable';
 import { chatModelName, missingChatField } from '../../lib/ai/modelSettings';
+import { createSteeringChannel, type SteeringChannel } from '../../lib/ai/harness/types';
 import { useLocale, translate } from '../../lib/i18n';
 import { createPortal } from 'react-dom';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -248,6 +249,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
   const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const steeringChannelsRef = useRef<Map<string, SteeringChannel>>(new Map());
   const scrollWrapRef = useRef<HTMLDivElement>(null);
   const lastChatMessageRef = useRef<{ conversationId: string | null; messageId?: string } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -319,12 +321,15 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
     setScopeBookId(readerBookId ?? 'all');
   }, [readerBookId]);
 
+  const scrollRafRef = useRef<number | null>(null);
   const scrollToBottom = useCallback((force = false) => {
     if (force) {
       setFollowLatest(true);
       setHasUnreadBelow(false);
     }
-    requestAnimationFrame(() => {
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
       const el = scrollWrapRef.current;
       if (!el) return;
       if (force || followLatest) {
@@ -332,6 +337,10 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
       }
     });
   }, [followLatest]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+  }, []);
 
   useEffect(() => {
     if (!open || (panelView !== 'chat' && !wideHistory)) return;
@@ -456,9 +465,15 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
       }));
 
       const controller = new AbortController();
+      const steeringChannel = createSteeringChannel();
       abortControllersRef.current.set(tabKey, controller);
+      steeringChannelsRef.current.set(tabKey, steeringChannel);
 
       let latestSteps: AgentToolStep[] = [];
+      // The stream and the tool steps share one animation frame, so a fast
+      // model cannot flood React with one update per token.
+      const pendingStreamRef = { current: null as string | null };
+      const streamFrameRef = { current: null as number | null };
       try {
         const { runReadingAgent } = await import('../../lib/ai/agentEngine');
         controller.signal.throwIfAborted();
@@ -491,10 +506,23 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
             updateTab(tabKey, (t) => ({ ...t, liveSteps: st }));
           },
           onStreamText: (text) => {
-            updateTab(tabKey, (t) => (t.liveContent === text ? t : { ...t, liveContent: text }));
+            // Streamed deltas arrive far faster than the screen refreshes.
+            // Coalescing them into one animation frame keeps the drawer from
+            // re-rendering the whole message list on every token.
+            pendingStreamRef.current = text;
+            if (streamFrameRef.current === null) {
+              streamFrameRef.current = requestAnimationFrame(() => {
+                streamFrameRef.current = null;
+                const latest = pendingStreamRef.current;
+                if (latest === null) return;
+                pendingStreamRef.current = null;
+                updateTab(tabKey, (t) => (t.liveContent === latest ? t : { ...t, liveContent: latest }));
+              });
+            }
           },
           imageDataUrl: imageToUse ?? undefined,
           signal: controller.signal,
+          steering: steeringChannel,
         });
 
         const assistantMsg: AgentMessage = {
@@ -521,8 +549,24 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
         }
       } finally {
         abortControllersRef.current.delete(tabKey);
+        steeringChannelsRef.current.delete(tabKey);
+        // Cancel the pending frame so a late token cannot resurrect the
+        // answer after the run has already been finalized.
+        if (streamFrameRef.current !== null) {
+          cancelAnimationFrame(streamFrameRef.current);
+          streamFrameRef.current = null;
+        }
+        pendingStreamRef.current = null;
+        const remainingSteers = steeringChannel.drain();
         updateTab(tabKey, t => ({
-          ...t, running: false, liveSteps: [], liveContent: '', unread: activeTabKeyRef.current !== tabKey || t.unread,
+          ...t,
+          running: false,
+          liveSteps: [],
+          liveContent: '',
+          unread: activeTabKeyRef.current !== tabKey || t.unread,
+          pendingQueue: remainingSteers.length > 0
+            ? [...remainingSteers.map((content) => ({ id: uid('pq'), content, mode: 'steer' as const })), ...t.pendingQueue]
+            : t.pendingQueue,
         }));
       }
     },
@@ -752,14 +796,21 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
     }
 
     if (activeTab.running) {
-      // Follow-up steer/queue while Agent is busy (exact UniApp-personal pattern!)
+      // Live in-turn steering (Pi / Codex harness pattern): inject guidance directly
+      // into the running harness without aborting gathered RAG citations or tool results.
       if (sendMode === 'steer') {
-        abortControllersRef.current.get(activeTab.key)?.abort();
-        updateTab(activeTab.key, (t) => ({
-          ...t,
-          draft: '',
-          pendingQueue: [{ id: uid('pq'), content: text, mode: 'steer' }, ...t.pendingQueue],
-        }));
+        const channel = steeringChannelsRef.current.get(activeTab.key);
+        if (channel) {
+          channel.push(text);
+          updateTab(activeTab.key, (t) => ({ ...t, draft: '' }));
+        } else {
+          abortControllersRef.current.get(activeTab.key)?.abort();
+          updateTab(activeTab.key, (t) => ({
+            ...t,
+            draft: '',
+            pendingQueue: [{ id: uid('pq'), content: text, mode: 'steer' }, ...t.pendingQueue],
+          }));
+        }
         showFeedback(translate("已发送引导，正在调整当前任务"));
       } else {
         updateTab(activeTab.key, (t) => ({
@@ -1179,7 +1230,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
                           type="button"
                           onClick={() => setConfirmDeleteId(item.id)}
                           aria-label={translate("删除对话 {title}", { title: item.title })}
-                          className="mr-1.5 rounded p-1.5 text-[var(--plip-ink-muted)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                          className="mr-1.5 rounded p-1.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1308,7 +1359,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
               onClick={onClose}
               aria-label={translate("收起 AI 对话框")}
               title={translate("收起对话框")}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer plip-close-button"
+              className="plip-close-button plip-press-control flex size-6 items-center justify-center rounded-md text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
             >
               <X className="size-3.5" />
             </button>
@@ -1397,14 +1448,14 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
         {errorBanner && (
           <div
             role="alert"
-            className="flex shrink-0 items-center gap-2 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+            className="flex shrink-0 items-center gap-2 rounded-lg bg-[var(--plip-danger-soft)] px-3 py-2 text-xs text-[var(--plip-danger)]"
           >
             <CircleAlert className="h-4 w-4 shrink-0" />
             <span className="flex-1 min-w-0 break-words">{errorBanner}</span>
             <button
               type="button"
               onClick={() => setErrorBanner('')}
-              className="rounded p-0.5 hover:bg-red-500/15 cursor-pointer plip-close-button"
+              className="rounded p-0.5 hover:bg-[var(--plip-danger-soft)] cursor-pointer plip-close-button"
             >
               <X className="size-3.5" />
             </button>
@@ -1574,7 +1625,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
                                     pendingQueue: t.pendingQueue.filter((q) => q.id !== item.id),
                                   }))
                                 }
-                                className="rounded p-0.5 text-[var(--plip-ink-muted)] hover:text-red-500 cursor-pointer plip-close-button"
+                                className="rounded p-0.5 text-[var(--plip-ink-muted)] hover:text-[var(--plip-danger)] cursor-pointer plip-close-button"
                               >
                                 <X className="size-3.5" />
                               </button>
@@ -1656,7 +1707,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
                               <button
                                 type="button"
                                 onClick={() => setAttachedQuote(null)}
-                                className="shrink-0 hover:text-red-500 cursor-pointer plip-close-button"
+                                className="shrink-0 hover:text-[var(--plip-danger)] cursor-pointer plip-close-button"
                               >
                                 <X className="size-3.5" />
                               </button>
@@ -1711,7 +1762,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
                           <img
                             src={attachedImage}
                             alt={translate("附带图片")}
-                            className="h-12 w-12 shrink-0 rounded-md border border-black/10 object-cover dark:border-white/15"
+                            className="h-12 w-12 shrink-0 rounded-md border border-[var(--plip-border)] object-cover"
                           />
                           <div className="min-w-0 flex-1 text-[11.5px] text-[var(--plip-ink-soft)]">
                             <p className="truncate font-medium text-[var(--plip-ink)]">{translate("已附带图片")}</p>

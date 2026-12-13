@@ -71,7 +71,7 @@ mod native_impl {
     use base64::Engine;
     #[cfg(not(plip_ios_sherpa_static))]
     use libloading::Library;
-    #[cfg(test)]
+    #[cfg(any(unix, test))]
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::ffi::{c_void, CString};
@@ -79,7 +79,7 @@ mod native_impl {
     use std::path::{Path, PathBuf};
     #[cfg(target_os = "macos")]
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     #[cfg(not(target_os = "windows"))]
     use std::sync::OnceLock;
     use std::sync::{Arc, Mutex};
@@ -90,6 +90,7 @@ mod native_impl {
     #[cfg(any(target_os = "macos", target_os = "android"))]
     static LOADED_LIB: OnceLock<Library> = OnceLock::new();
 
+    #[cfg(not(any(plip_ios_sherpa_static, target_os = "android")))]
     const SHERPA_VERSION: &str = "v1.13.8";
 
     #[derive(Clone, Copy)]
@@ -203,11 +204,21 @@ mod native_impl {
         }
     }
 
+    /// Unload the resident ZipVoice ONNX engine after inactivity on every platform:
+    /// 90s on mobile (tight Jetsam/LMK budget) and 5 min on desktop (keeps pauses
+    /// instant while reclaiming ~350 MB – 1.1 GB when left idle in the background).
+    const ENGINE_IDLE_UNLOAD_SECS: u64 = if cfg!(any(target_os = "ios", target_os = "android")) {
+        90
+    } else {
+        300
+    };
+
     pub struct LocalTtsState {
         engine: Arc<Mutex<Option<LoadedZipVoice>>>,
         installing: Arc<AtomicBool>,
         files: Arc<RwLock<()>>,
         progress: Mutex<Option<LocalTtsProgress>>,
+        idle_generation: Arc<AtomicU64>,
     }
 
     impl Default for LocalTtsState {
@@ -217,6 +228,7 @@ mod native_impl {
                 installing: Arc::new(AtomicBool::new(false)),
                 files: Arc::new(RwLock::new(())),
                 progress: Mutex::new(None),
+                idle_generation: Arc::new(AtomicU64::new(0)),
             }
         }
     }
@@ -224,6 +236,14 @@ mod native_impl {
     impl LocalTtsState {
         pub fn shutdown(&self) {
             if let Ok(mut guard) = self.engine.lock() {
+                *guard = None;
+            }
+        }
+
+        /// Drop the resident ZipVoice ONNX engine if no synthesis is currently
+        /// running, handing 350–1,000 MB back to the OS under memory pressure.
+        pub fn release_if_idle(&self) {
+            if let Ok(mut guard) = self.engine.try_lock() {
                 *guard = None;
             }
         }
@@ -556,18 +576,27 @@ mod native_impl {
     /// reporting the problem, so a small phone never starts the HD engine at all.
     const HD_MODEL_MIN_DEVICE_RAM_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 
-    /// The RAM an engine needs for a given set of model weights.
+    /// Peak RAM the engine needs while loaded and synthesizing a mobile-bounded clause.
     ///
-    /// The fp32 model measured at roughly 660 MB in the heap for 549 MB of files.
-    /// The int8 model is quantized on disk, but the runtime works on float copies
-    /// of it and measured roughly 376 MB for 184 MB of files, so it needs more
-    /// than its files weigh as well.
+    /// Measured against real sherpa-onnx ZipVoice weights on Apple Silicon:
+    /// - fp32 HD (509 MB weights): ~692 MB loaded + ~360 MB inference arena (~2.0x weights).
+    /// - int8 compact (176 MB weights): ~401 MB loaded + ~350 MB inference arena (~2.1x+ weights).
     fn engine_memory_estimate_bytes(weight_bytes: u64, quantized: bool) -> u64 {
         if quantized {
             weight_bytes * 2 + weight_bytes / 10
         } else {
-            weight_bytes + weight_bytes / 3
+            weight_bytes * 2
         }
+    }
+
+    /// Extra headroom needed while running a synthesis pass on an already-loaded engine.
+    fn synthesis_headroom_bytes(is_compact: bool) -> u64 {
+        let inference_peak = if is_compact {
+            320 * 1024 * 1024
+        } else {
+            420 * 1024 * 1024
+        };
+        inference_peak + 128 * 1024 * 1024
     }
 
     /// The weight files the engine loads: encoder, decoder and the vocoder.
@@ -653,15 +682,7 @@ mod native_impl {
         extern "C" {
             fn plip_ios_available_memory() -> u64;
         }
-        // The bridge asks the system, and falls back to the system's own
-        // counters on the simulator, which does not track memory pressure
-        // and would otherwise look like a device with no memory at all.
-        let available = unsafe { plip_ios_available_memory() };
-        if available > 0 {
-            Some(available)
-        } else {
-            None
-        }
+        Some(unsafe { plip_ios_available_memory() })
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -675,7 +696,16 @@ mod native_impl {
         meminfo_bytes("MemTotal:")
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    fn device_ram_bytes() -> Option<u64> {
+        extern "C" {
+            fn plip_ios_physical_memory() -> u64;
+        }
+        let ram = unsafe { plip_ios_physical_memory() };
+        (ram > 0).then_some(ram)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn device_ram_bytes() -> Option<u64> {
         None
     }
@@ -720,6 +750,79 @@ mod native_impl {
             return Err(memory_budget_message(required, available.unwrap_or_default()));
         }
         Ok(())
+    }
+
+    /// `espeak-ng` bundled inside sherpa-onnx copies `data_dir` into a fixed
+    /// `N_PATH_HOME = 160` byte buffer and appends internal subpaths such as
+    /// `"/phontab"` or `"/voices/!v/..."`. When the model directory exceeds
+    /// that limit — which happens on every real iOS device (~184 bytes) and
+    /// iOS Simulator (~278 bytes) — `espeak-ng` falls back to
+    /// `/usr/share/espeak-ng-data/phontab` and calls `exit(1)`, terminating
+    /// the app with no crash report.
+    ///
+    /// Keep the FFI path <= 110 bytes via a short symlink in `temp_dir()`
+    /// (real iOS ~96 bytes, Android ~45 bytes), falling back to `/tmp` when
+    /// `temp_dir()` itself is deep (iOS Simulator).
+    const ESPEAK_DATA_DIR_MAX_BYTES: usize = 110;
+
+    fn resolve_espeak_data_dir(espeak_dir: &Path) -> Result<PathBuf, String> {
+        if !espeak_dir.join("phontab").is_file() {
+            return Err("离线语音音素数据缺失（espeak-ng-data），请重新下载语音包".to_string());
+        }
+        let raw = espeak_dir.to_string_lossy();
+        if raw.len() <= ESPEAK_DATA_DIR_MAX_BYTES {
+            return Ok(espeak_dir.to_path_buf());
+        }
+
+        #[cfg(unix)]
+        {
+            let mut hasher = Sha256::new();
+            hasher.update(raw.as_bytes());
+            let digest = hasher.finalize();
+            let tag = format!("e{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2]);
+
+            let candidates = [
+                std::env::temp_dir().join(&tag),
+                PathBuf::from("/tmp").join(format!("p{tag}")),
+            ];
+            for candidate in candidates {
+                if candidate.to_string_lossy().len() > ESPEAK_DATA_DIR_MAX_BYTES {
+                    continue;
+                }
+                if let Some(parent) = candidate.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let already_valid = std::fs::symlink_metadata(&candidate).is_ok_and(|meta| {
+                    meta.file_type().is_symlink()
+                        && std::fs::read_link(&candidate)
+                            .is_ok_and(|target| target == espeak_dir)
+                });
+                if !already_valid {
+                    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+                        if meta.file_type().is_dir() {
+                            let _ = std::fs::remove_dir_all(&candidate);
+                        } else {
+                            let _ = std::fs::remove_file(&candidate);
+                        }
+                    }
+                    if std::os::unix::fs::symlink(espeak_dir, &candidate).is_err() {
+                        continue;
+                    }
+                }
+                if candidate.join("phontab").is_file() {
+                    return Ok(candidate);
+                }
+            }
+            Err(format!(
+                "离线语音数据路径过长（{} 字节）且无法建立短链接",
+                raw.len()
+            ))
+        }
+
+        #[cfg(not(unix))]
+        {
+            Ok(espeak_dir.to_path_buf())
+        }
     }
 
     fn load_engine_with_providers(
@@ -802,7 +905,8 @@ mod native_impl {
             .map_err(|e| e.to_string())?;
         let c_lexicon = CString::new(dir.join("lexicon.txt").to_string_lossy().as_ref())
             .map_err(|e| e.to_string())?;
-        let c_data_dir = CString::new(dir.join("espeak-ng-data").to_string_lossy().as_ref())
+        let espeak_dir = resolve_espeak_data_dir(&dir.join("espeak-ng-data"))?;
+        let c_data_dir = CString::new(espeak_dir.to_string_lossy().as_ref())
             .map_err(|e| e.to_string())?;
         let is_compact = decoder_path
             .file_name()
@@ -906,6 +1010,14 @@ mod native_impl {
             if samples.is_empty() || sample_rate <= 0 {
                 return Err("参考音频内容为空或格式不受支持".to_string());
             }
+            // Trim dead leading/trailing silence from prompt waves so ZipVoice doesn't
+            // spend attention frames on silent padding or imitate a silent intro.
+            let trimmed_prompt = trim_silence_margins(&samples, sample_rate as u32, 40, 60);
+            let samples = if trimmed_prompt.len() < samples.len() {
+                trimmed_prompt.to_vec()
+            } else {
+                samples
+            };
             engine.prompt_cache.insert(
                 wav_path.to_path_buf(),
                 CachedPromptWave {
@@ -1332,6 +1444,7 @@ mod native_impl {
     async fn install_macos(app: &AppHandle, base: &Path) -> Result<(), String> {
         std::fs::create_dir_all(base.join("runtime")).map_err(|e| e.to_string())?;
         let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
             .user_agent(format!("Plip-LocalTTS/{SHERPA_VERSION}"))
             .build()
             .map_err(|e| format!("创建网络客户端失败: {e}"))?;
@@ -1539,6 +1652,7 @@ mod native_impl {
         resident_library(base)?;
         let staging = portable_install_dir(base);
         let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
             .user_agent(format!("Plip-LocalTTS/{SHERPA_VERSION}"))
             .build()
             .map_err(|error| format!("创建网络客户端失败: {error}"))?;
@@ -1773,7 +1887,7 @@ mod native_impl {
                     }
                     sample_rate = Some(u32::from_le_bytes(body[4..8].try_into().ok()?));
                 }
-                b"data" if size > 0 && size % 2 == 0 => data_length = Some(size),
+                b"data" if size > 0 && size.is_multiple_of(2) => data_length = Some(size),
                 _ => {}
             }
             chunks = chunks.get(8..)?.get(size + size % 2..)?;
@@ -1928,7 +2042,12 @@ mod native_impl {
     ) -> Result<String, String> {
         use base64::Engine as _;
         let base = base_dir(&app)?;
-        let dest = named_custom_prompt_path(&base, &voice_id)?;
+        let trimmed_id = voice_id.trim();
+        let dest = if trimmed_id.is_empty() || trimmed_id == "custom" {
+            custom_prompt_path(&base)
+        } else {
+            named_custom_prompt_path(&base, trimmed_id)?
+        };
         let raw_b64 = wav_base64
             .split_once(",")
             .map(|(_, rhs)| rhs)
@@ -2084,8 +2203,10 @@ mod native_impl {
         std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
         let engine_arc = Arc::clone(&state.engine);
+        // Cancel any pending idle unload while a synthesis pass is running.
+        state.idle_generation.fetch_add(1, Ordering::AcqRel);
 
-        tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
             let check_current = || {
                 is_current()
                     .then_some(())
@@ -2117,6 +2238,22 @@ mod native_impl {
             }
             if guard.is_none() {
                 *guard = Some(load_engine(&base)?);
+            }
+            // Re-check live headroom right before inference; if the device cannot hold
+            // the flow-matching activation spike, unload the resident engine cleanly
+            // instead of letting iOS Jetsam / Android LMK kill the process.
+            let loaded_is_compact = guard
+                .as_ref()
+                .ok_or_else(|| "本地离线语音引擎未就绪".to_string())?
+                .is_compact;
+            let synth_required = synthesis_headroom_bytes(loaded_is_compact);
+            let live_available = available_memory_bytes();
+            if !memory_budget_satisfied(synth_required, live_available) {
+                *guard = None;
+                return Err(memory_budget_message(
+                    synth_required,
+                    live_available.unwrap_or_default(),
+                ));
             }
             let engine = guard
                 .as_mut()
@@ -2159,6 +2296,9 @@ mod native_impl {
                 extra: c_extra.as_ptr(),
             };
 
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let clauses = split_for_zipvoice_mobile(&clean);
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             let clauses = split_for_zipvoice(&clean);
             let mut combined: Vec<f32> = Vec::new();
             let mut out_sr = 24_000u32;
@@ -2247,7 +2387,31 @@ mod native_impl {
             Ok(wav_bytes)
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+        // Release the resident ZipVoice ONNX engine after idle inactivity across
+        // all platforms (90s mobile, 5 min desktop) without interrupting active synthesis.
+        {
+            let gen = state
+                .idle_generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            let idle_gen = Arc::clone(&state.idle_generation);
+            let engine_for_idle = Arc::clone(&state.engine);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(ENGINE_IDLE_UNLOAD_SECS)).await;
+                if idle_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                if let Ok(mut guard) = engine_for_idle.try_lock() {
+                    if idle_gen.load(Ordering::Acquire) == gen {
+                        *guard = None;
+                    }
+                }
+            });
+        }
+
+        result
     }
 
     pub async fn synthesize(
@@ -2517,24 +2681,24 @@ mod native_impl {
 
             // Fast English prompt reading Chinese should be stretched > 2.0x to avoid rushed playback.
             let bm_zh = zipvoice_prompt_stretch_factor(3.77, british_male_prompt, zh);
-            assert!(bm_zh >= 2.0 && bm_zh <= 2.35, "bm_zh={bm_zh}");
+            assert!((2.0..=2.35).contains(&bm_zh), "bm_zh={bm_zh}");
             // Naturally paced Chinese prompt reading Chinese stays 1.0x.
             assert_eq!(zipvoice_prompt_stretch_factor(5.35, calm_male_prompt, zh), 1.0);
             // Slow Chinese prompt reading English should be compressed ~0.5x to avoid dragging.
             let gf_en = zipvoice_prompt_stretch_factor(3.48, gentle_female_prompt, en);
-            assert!(gf_en >= 0.45 && gf_en <= 0.60, "gf_en={gf_en}");
+            assert!((0.45..=0.60).contains(&gf_en), "gf_en={gf_en}");
 
             // WSOLA stretch preserves finiteness and scales length smoothly.
             let sr = 16_000;
             let wave: Vec<f32> = (0..sr * 2)
                 .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr as f32).sin() * 0.5)
                 .collect();
-            let stretched = wsola_time_stretch(&wave, sr as i32, 1.8);
+            let stretched = wsola_time_stretch(&wave, sr, 1.8);
             assert!(stretched.iter().all(|s| s.is_finite()));
             let ratio = stretched.len() as f32 / wave.len() as f32;
             assert!((ratio - 1.8).abs() < 0.1, "ratio={ratio}");
 
-            let compressed = wsola_time_stretch(&wave, sr as i32, 0.55);
+            let compressed = wsola_time_stretch(&wave, sr, 0.55);
             assert!(compressed.iter().all(|s| s.is_finite()));
             let ratio_c = compressed.len() as f32 / wave.len() as f32;
             assert!((ratio_c - 0.55).abs() < 0.1, "ratio_c={ratio_c}");
@@ -2591,6 +2755,15 @@ mod native_impl {
             assert_eq!(
                 normalize_tts_text("他说：“好吧……”（其实并不是），然后走了。――见〔注1〕"),
                 "他说：好吧，其实并不是，然后走了。见注一"
+            );
+            assert_eq!(
+                normalize_tts_text("票价€50或£30，室温22.5°C，最高98°F，\"不错\"★"),
+                "票价五十欧元或三十英镑，室温二十二点五摄氏度，最高九十八华氏度，不错"
+            );
+            // Collapse NBSP, full-width spaces, newlines, and stray inter-CJK spaces while keeping English spaces.
+            assert_eq!(
+                normalize_tts_text("叶\u{00A0}文　洁\n看着  雷达   天线，读到  Hello\u{00A0}world。"),
+                "叶文洁看着雷达天线，读到 Hello world。"
             );
         }
 
@@ -2703,15 +2876,77 @@ mod native_impl {
 
         #[test]
         fn engine_memory_estimate_covers_the_weights_and_the_room_around_them() {
-            // The fp32 runtime holds the weights and a third more on top of them.
-            assert_eq!(engine_memory_estimate_bytes(300, false), 400);
+            // The fp32 runtime holds the weights plus inference activation arenas (~2x).
+            assert_eq!(engine_memory_estimate_bytes(300, false), 600);
             assert_eq!(engine_memory_estimate_bytes(0, false), 0);
             // The int8 runtime works on float copies and needs more than the files weigh.
             assert_eq!(engine_memory_estimate_bytes(300, true), 630);
             assert_eq!(
                 required_memory_bytes(300, false),
-                400 + MEMORY_RESERVE_BYTES
+                600 + MEMORY_RESERVE_BYTES
             );
+            assert!(synthesis_headroom_bytes(false) > synthesis_headroom_bytes(true));
+        }
+
+        #[test]
+        fn mobile_clause_splitting_caps_clause_length_for_low_peak_memory() {
+            let long_zh = "这是一段较长的中文测试文本，用来模拟真实阅读器里一整段需要连续合成的句子，检验高清版离线语音在生成音频时的真实峰值内存占用情况。";
+            let desktop = split_for_zipvoice(long_zh);
+            let mobile = split_for_zipvoice_mobile(long_zh);
+            assert!(mobile.len() > desktop.len());
+            assert!(mobile.iter().all(|(clause, _)| clause.chars().count() <= 24));
+
+            // Normal English sentences with spaces stay intact on mobile instead of splitting mid-sentence.
+            let en = "He had always intended to visit him, though to the last always assuring his wife that he should not go.";
+            assert_eq!(split_for_zipvoice_mobile(en).len(), 1);
+            let en2 = "We are not in a way to know what Mr. Bingley likes, said her mother resentfully.";
+            assert_eq!(split_for_zipvoice_mobile(en2).len(), 1);
+        }
+
+        #[test]
+        fn trim_silence_margins_removes_excess_padding_and_keeps_breath() {
+            let sr = 24_000u32;
+            let mut clip = vec![0.0_f32; sr as usize]; // 1.0s
+            // Speech burst from 0.40s to 0.60s
+            for s in &mut clip[9_600..14_400] {
+                *s = 0.25;
+            }
+            let trimmed = trim_silence_margins(&clip, sr, 25, 55);
+            // Expect ~0.025 + 0.20 + 0.055 = 0.28s (±0.02s window quantization)
+            let dur = trimmed.len() as f32 / sr as f32;
+            assert!((0.26..=0.31).contains(&dur), "dur={dur}");
+            // Pure silence stays intact rather than collapsing to empty.
+            let silent = vec![0.0_f32; sr as usize / 2];
+            assert_eq!(trim_silence_margins(&silent, sr, 25, 55).len(), silent.len());
+        }
+
+        #[test]
+        fn espeak_data_dir_shortens_deep_ios_paths_within_espeak_buffer() {
+            let root = tempfile::tempdir().expect("tempdir");
+            let deep = root
+                .path()
+                .join("Containers/Data/Application/12345678-1234-1234-1234-1234567890AB")
+                .join("Library/Application Support/com.pskishere.plip/local-tts/models")
+                .join("sherpa-onnx-zipvoice-distill-fp32-zh-en-emilia/espeak-ng-data");
+            std::fs::create_dir_all(&deep).expect("mkdir deep");
+
+            // Missing phontab must fail cleanly instead of letting espeak-ng call exit(1).
+            assert!(resolve_espeak_data_dir(&deep).is_err());
+
+            std::fs::write(deep.join("phontab"), b"phontab").expect("write phontab");
+            assert!(deep.to_string_lossy().len() > 160);
+
+            let resolved = resolve_espeak_data_dir(&deep).expect("resolve deep espeak path");
+            #[cfg(unix)]
+            {
+                assert!(
+                    resolved.to_string_lossy().len() <= ESPEAK_DATA_DIR_MAX_BYTES,
+                    "resolved path too long: {}",
+                    resolved.display()
+                );
+                assert!(resolved.join("phontab").is_file());
+                let _ = std::fs::remove_file(&resolved);
+            }
         }
 
         #[test]
@@ -2848,6 +3083,9 @@ mod native_impl {
             };
 
             let t1 = Instant::now();
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let clauses = split_for_zipvoice_mobile(&clean);
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             let clauses = split_for_zipvoice(&clean);
             let mut combined: Vec<f32> = Vec::new();
             let mut out_sr = 24_000u32;
@@ -2913,6 +3151,7 @@ mod fallback_impl {
 
     impl LocalTtsState {
         pub fn shutdown(&self) {}
+        pub fn release_if_idle(&self) {}
     }
 
     pub fn status(_app: &AppHandle, _state: &LocalTtsState) -> LocalTtsStatus {

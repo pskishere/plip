@@ -5,6 +5,7 @@ import {
   completeDropbox, connectDrive, connectDropbox, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
   readCloudSyncProgress, syncCloudLibrary, writeCloudSyncProgress, type CloudSession, type CloudSyncProgress,
 } from '../lib/cloudSync';
+import { webGoogleConfigured } from '../lib/googleWebSignIn';
 import {
   nativeCloudLibraryConnect, nativeCloudLibraryDisconnect, nativeCloudLibraryStatus, nativeCloudLibrarySync,
   type NativeCloudLibraryStatus,
@@ -315,7 +316,10 @@ export function useCloudLibrarySync(
     web,
     native,
     supported: webSupported,
-    available: { drive: webSupported && googleReady, dropbox: webSupported && dropboxConfigured },
+    available: {
+      drive: webSupported && (googleReady || webGoogleConfigured()),
+      dropbox: webSupported && dropboxConfigured,
+    },
     connected,
     pending,
     lastSync,

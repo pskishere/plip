@@ -148,7 +148,7 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
         {!native && (
           <p className="text-xs text-[var(--plip-ink-muted)]">{translate("网页版可通过浏览器的密码管理器保存密码。")}</p>
         )}
-        {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+        {error && <p role="alert" className="text-sm text-[var(--plip-danger)]">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <a href="https://z-lib.sk/" target="_blank" rel="noopener noreferrer" aria-disabled={busy}
             className="flex min-h-8 w-fit items-center text-xs font-medium text-[var(--plip-accent)] hover:underline"

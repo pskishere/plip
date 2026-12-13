@@ -1,7 +1,7 @@
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Serialize;
-use std::time::Duration;
 
+use crate::http_client;
 use crate::zlib_sites::site_host;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -17,10 +17,7 @@ pub async fn zlib_cover(url: String) -> Result<String, &'static str> {
     {
         return Err("invalid_cover");
     }
-    let mut image = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
+    let mut image = http_client::https_only_no_redirect(5, 5)
         .map_err(|_| "network")?
         .get(url)
         .send()
@@ -75,12 +72,7 @@ pub async fn search_zlib_books(
         return Err("invalid_query");
     }
 
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|_| "network")?;
+    let client = http_client::https_only_no_redirect(5, 12).map_err(|_| "network")?;
     let response = client
         .post(format!("https://{host}/eapi/book/search"))
         .header("source", "android")

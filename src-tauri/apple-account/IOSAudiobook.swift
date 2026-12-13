@@ -30,7 +30,8 @@ private struct Chapter: Decodable {
 
     func sentences() -> [Sentence] {
         blocks.enumerated().flatMap { index, block -> [Sentence] in
-            guard let text = block.text?.trimmingCharacters(in: Self.whitespace), !text.isEmpty else { return [] }
+            guard let text = block.text?.trimmingCharacters(in: Self.whitespace), !text.isEmpty,
+                  Self.hasSpeakableText(text) else { return [] }
             if block.type == "heading" { return [Sentence(block: index, text: text)] }
             let source = text as NSString
             var merged: [String] = []
@@ -40,8 +41,8 @@ private struct Chapter: Decodable {
             func append(through end: Int) {
                 let sentence = source.substring(with: NSRange(location: start, length: end - start))
                     .trimmingCharacters(in: Self.whitespace)
-                guard !sentence.isEmpty else { return }
-                if let last = merged.last, last.utf16.count < 22, sentence.utf16.count < 34 {
+                guard !sentence.isEmpty, Self.hasSpeakableText(sentence) else { return }
+                if let last = merged.last, Self.narrationWeight(last) < 22, Self.narrationWeight(sentence) < 34 {
                     merged[merged.count - 1] = source.substring(with: NSRange(location: lastStart, length: end - lastStart))
                         .trimmingCharacters(in: Self.whitespace)
                 } else {
@@ -72,9 +73,25 @@ private struct Chapter: Decodable {
     }
 
     // Keep the boundaries and short-sentence merge rules in sync with buildChapterSentences.
-    private static let sentencePattern = try! NSRegularExpression(pattern: #"[。！？!?；;.]+[”"’'）】》〉」』)\]}]*|[\r\n\u2028\u2029]+"#)
-    private static let abbreviation = try! NSRegularExpression(pattern: #"(?:^|[^a-z0-9])(?:mr|mrs|ms|mx|dr|prof|sr|jr|rev|st|vs|fig|no|vol|ph\.d|[a-z](?:\.[a-z])*)$"#)
-    private static let hardPunctuation = CharacterSet(charactersIn: "。！？!?；;")
+    private static let sentencePattern = try! NSRegularExpression(pattern: #"[。！？!?；;؟؛।.]+[”"’'）】》〉」』)\]}]*|[\r\n\u2028\u2029]+"#)
+    private static let abbreviation = try! NSRegularExpression(pattern: #"(?:^|[^a-z0-9])(?:mr|mrs|ms|mx|dr|prof|sr|jr|rev|st|vs|fig|no|vol|inc|ltd|co|corp|dept|est|jan|feb|mar|apr|aug|sep|sept|oct|nov|dec|pp|ch|ed|eq|al|ph\.d|[a-z](?:\.[a-z])*)$"#)
+    /// Keep in sync with hasSpeakableText() in src/lib/audio/narrationSegments.ts.
+    private static func hasSpeakableText(_ text: String) -> Bool {
+        text.rangeOfCharacter(from: .alphanumerics) != nil
+    }
+    /// Keep in sync with narrationWeight() in src/lib/audio/narrationSegments.ts.
+    fileprivate static func wideCharCount(_ text: String) -> Int {
+        text.unicodeScalars.reduce(0) { count, scalar in
+            switch scalar.value {
+            case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF: return count + 1
+            default: return count
+            }
+        }
+    }
+    private static func narrationWeight(_ text: String) -> Int {
+        text.utf16.count + wideCharCount(text)
+    }
+    private static let hardPunctuation = CharacterSet(charactersIn: "。！？!?；;؟؛।")
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n\u{2028}\u{2029}")
     private static let whitespace: CharacterSet = {
         var characters = CharacterSet.whitespacesAndNewlines
@@ -89,7 +106,10 @@ private struct Sentence {
     let text: String
 
     var estimatedSeconds: Double {
-        max(1.2, Double(max(4, text.filter { !$0.isWhitespace }.utf16.count)) / 4.4)
+        let nonWs = text.filter { !$0.isWhitespace }
+        let wide = Chapter.wideCharCount(nonWs)
+        let other = max(0, nonWs.utf16.count - wide)
+        return max(1.2, Double(wide) / 4.4 + Double(other) / 14.0)
     }
 }
 
@@ -185,6 +205,7 @@ private struct AudioRequest: Decodable {
     let sentenceText: String?
     let sentenceInBlock: Int?
     let rate: Float?
+    let sentencePauseMs: Int?
     let seconds: Double?
     let timerMode: Int?
 }
@@ -282,6 +303,7 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
     private var bufferedStartDeadline: Task<Void, Never>?
     private var scheduledHandoff: ScheduledHandoff?
     private var handoffRetry: Task<Void, Never>?
+    private var sentencePauseTask: Task<Void, Never>?
     private var reachedEnd = false
     private var wantsPlayback = false
     private var resumeAfterInterruption = false
@@ -292,6 +314,7 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
     private var configured = false
     private var audioSessionActive = false
     private var rate = defaultRate
+    private var sentencePauseMs = 0
     private var timerMode = 0
     private var sleepSeconds: Double = 0
     private var totalListening = 0.0
@@ -314,6 +337,7 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
             self.source = source
             artwork = makeArtwork(book.coverDataUrl)
             rate = max(0.5, min(request.rate ?? Self.defaultRate, 2))
+            sentencePauseMs = max(0, min(request.sentencePauseMs ?? 0, 2000))
             setTimer(request.timerMode ?? 0, seconds: request.seconds)
             configureControls()
             let anchor = request.blockIndex.map {
@@ -341,6 +365,10 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
             player?.rate = rate
             scheduleNextClip()
             publish()
+        case "sentencePause":
+            cancelScheduledHandoff()
+            sentencePauseMs = max(0, min(request.sentencePauseMs ?? sentencePauseMs, 2000))
+            scheduleNextClip()
         case "timer":
             setTimer(request.timerMode ?? 0, seconds: request.seconds)
             publish()
@@ -763,9 +791,10 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
         }
         let remaining = (current.duration - position) / Double(rate)
         guard remaining > minimumLead else { return }
-        let start = current.deviceCurrentTime + remaining
+        let pauseDelay = Double(sentencePauseMs) / 1000.0
+        let start = current.deviceCurrentTime + remaining + pauseDelay
         let unrecorded = max(0, position - (observedPlaybackTime ?? position)) / Double(rate)
-        let timerAtHandoff = sleepSeconds - unrecorded - remaining
+        let timerAtHandoff = sleepSeconds - unrecorded - remaining - pauseDelay
         if timerMode > 0 && timerAtHandoff <= 0 { return }
         let audio = next.player
         audio.delegate = self
@@ -783,6 +812,8 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
     private func cancelScheduledHandoff() {
         handoffRetry?.cancel()
         handoffRetry = nil
+        sentencePauseTask?.cancel()
+        sentencePauseTask = nil
         if let handoff = scheduledHandoff {
             scheduledHandoff = nil
             handoff.player.delegate = nil
@@ -990,14 +1021,31 @@ private final class IOSAudiobook: NSObject, AVAudioPlayerDelegate {
                 if handoff != nil { scheduledHandoff = nil }
                 else { cancelScheduledHandoff() }
                 upcoming.removeFirst()
-                do {
-                    try play(next, alreadyScheduled: handoff != nil)
-                    fillBuffer()
-                    if let complete = handoff?.completed {
-                        audioPlayerDidFinishPlaying(next.player, successfully: complete)
+                if handoff == nil && sentencePauseMs > 0 {
+                    let generation = playbackGeneration
+                    let delayNs = UInt64(sentencePauseMs) * 1_000_000
+                    beginBuffering()
+                    sentencePauseTask = Task {
+                        try? await Task.sleep(nanoseconds: delayNs)
+                        guard !Task.isCancelled, generation == playbackGeneration, wantsPlayback else { return }
+                        sentencePauseTask = nil
+                        do {
+                            try play(next, alreadyScheduled: false)
+                            fillBuffer()
+                        } catch {
+                            pause(error: errorCode(error))
+                        }
                     }
-                } catch {
-                    pause(error: errorCode(error))
+                } else {
+                    do {
+                        try play(next, alreadyScheduled: handoff != nil)
+                        fillBuffer()
+                        if let complete = handoff?.completed {
+                            audioPlayerDidFinishPlaying(next.player, successfully: complete)
+                        }
+                    } catch {
+                        pause(error: errorCode(error))
+                    }
                 }
             } else if !upcoming.isEmpty, let narration {
                 loadNext(after: narration)

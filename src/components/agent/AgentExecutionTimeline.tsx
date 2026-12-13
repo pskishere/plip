@@ -103,7 +103,7 @@ export function AgentExecutionTimeline({
       >
         <span
           className={`flex shrink-0 items-center gap-1.5 font-medium ${
-            view.status === 'error' ? 'text-red-500' : 'text-[var(--plip-accent)]'
+            view.status === 'error' ? 'text-[var(--plip-danger)]' : 'text-[var(--plip-accent)]'
           }`}
         >
           {view.status === 'running' ? (
@@ -161,7 +161,7 @@ export function AgentExecutionTimeline({
                   aria-hidden="true"
                   className={`relative z-[1] mt-0.5 flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full ${
                     step.status === 'error'
-                      ? 'bg-red-500/15 text-red-500'
+                      ? 'bg-[var(--plip-danger-soft)] text-[var(--plip-danger)]'
                       : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                   }`}
                 >
@@ -192,7 +192,7 @@ export function AgentExecutionTimeline({
                     <span
                       className={`ml-auto text-[11px] whitespace-nowrap ${
                         step.status === 'error'
-                          ? 'text-red-500'
+                          ? 'text-[var(--plip-danger)]'
                           : step.status === 'running'
                           ? 'text-[var(--plip-accent)]'
                           : 'text-[var(--plip-ink-muted)]'
@@ -209,7 +209,7 @@ export function AgentExecutionTimeline({
                   {(step.resultSummary || step.argsSummary) && (
                     <p
                       className={`mt-0.5 text-[11.5px] leading-relaxed break-words ${
-                        step.status === 'error' ? 'text-red-500' : 'text-[var(--plip-ink-muted)]'
+                        step.status === 'error' ? 'text-[var(--plip-danger)]' : 'text-[var(--plip-ink-muted)]'
                       }`}
                     >
                       {step.resultSummary || step.argsSummary}

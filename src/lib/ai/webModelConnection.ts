@@ -80,37 +80,6 @@ export function openVerifyWindow(verifyUrl: string): () => void {
   return () => popup?.close();
 }
 
-/**
- * Chat fetch bound to the server relay. Produces the same SSE Response shape as the
- * native `nativeModelFetch`, so langchainStack needs no per-platform branches.
- */
-export function createWebModelFetch(provider: WebModelProvider, chatPathBody?: (body: unknown) => unknown): typeof fetch {
-  return retainToolHistoryWeb(async (request, rawBody) => {
-    const body = chatPathBody ? chatPathBody(rawBody) : rawBody;
-    const response = await fetch(`/app/api/model/${provider}/chat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify(body),
-      signal: request.signal,
-    });
-    if (!response.ok) {
-      const info = await response.json().catch(() => ({ error: 'network' }));
-      return Response.json({ error: { message: webModelError(info?.error) } }, { status: response.status >= 400 ? response.status : 502 });
-    }
-    return response;
-  }, 'reasoning');
-}
-
-function retainToolHistoryWeb(send: (request: Request, body: unknown) => Promise<Response>, _mode: string): typeof fetch {
-  // The server relay forwards OpenAI-compatible payloads as-is; history handling on
-  // the web relies on the client trimming messages, same as key-based providers.
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
-    return request.json().then(body => send(request, body));
-  }) as typeof fetch;
-}
-
 export function webModelError(code: unknown): string {
   switch (String(code)) {
     case 'login_required': return '请先连接此模型账号。';

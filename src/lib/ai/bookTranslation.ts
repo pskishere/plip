@@ -42,6 +42,9 @@ export interface ChapterTranslation {
   paragraphs: Record<number, string>;
 }
 
+import { protectGlossaryTerms } from './glossaryGuard';
+export { protectGlossaryTerms };
+
 export const LLM_TRANSLATION_PROMPT_VERSION = 2;
 
 export interface TranslationGlossaryEntry {
@@ -114,13 +117,12 @@ export async function extractBookGlossaryWithLlm(params: {
   }
   const trimmed = sample.trim().slice(0, 3600);
   if (!trimmed) return [];
-  const [{ createLangChainChatModel }, { StringOutputParser }] = await Promise.all([
-    import('./langchainStack'),
-    import('@langchain/core/output_parsers'),
+  const [{ createChatLanguageModel }, { generateText }] = await Promise.all([
+    import('./modelRuntime'),
+    import('ai'),
   ]);
   signal?.throwIfAborted();
-  const chatModel = createLangChainChatModel(aiSettings, { temperature: 0.2, streaming: false });
-  const chain = chatModel.pipe(new StringOutputParser());
+  const resolved = createChatLanguageModel(aiSettings, { temperature: 0.2 });
   const targetName = translationLanguages[targetLanguage];
   const meta = buildBookContextLineEn(bookContext);
   const systemPrompt = [
@@ -128,13 +130,16 @@ export async function extractBookGlossaryWithLlm(params: {
     meta ? `Context: ${meta}.` : '',
     'Return ONLY a JSON array of objects like [{"source":"...","target":"..."}]. No markdown fences or extra commentary.',
   ].filter(Boolean).join('\n');
-  const raw = await chain.invoke(
-    [
-      ['system', systemPrompt],
-      ['human', trimmed],
-    ],
-    { signal },
-  );
+  const { text: raw } = await generateText({
+    model: resolved.model,
+    system: systemPrompt,
+    prompt: trimmed,
+    temperature: resolved.temperature,
+    maxOutputTokens: resolved.maxOutputTokens,
+    maxRetries: resolved.maxRetries,
+    providerOptions: resolved.providerOptions,
+    abortSignal: signal,
+  });
   const cleaned = stripReasoningAndFences(raw);
   const match = cleaned.match(/\[[\s\S]*\]/);
   if (!match) return [];
@@ -262,7 +267,7 @@ function formatGlossaryBlock(
   return `Book glossary (keep these proper nouns and terms consistently translated):\n${items.join('\n')}`;
 }
 
-export function buildLlmTranslationSystemPrompt(
+function buildLlmTranslationSystemPrompt(
   targetLanguage: TranslationLanguage,
   batchMode: boolean,
   bookContext?: BookTranslationContext,
@@ -345,9 +350,66 @@ function parseTaggedBatch(raw: string, expectedCount: number): string[] | null {
   return null;
 }
 
+/**
+ * Read whatever the model did return out of a tagged batch.
+ *
+ * The entries that carry a usable id are kept, and the others stay empty so
+ * the caller can ask for just those again.
+ */
+function parsePartialBatch(raw: string, expectedCount: number): string[] {
+  const cleaned = stripReasoningAndFences(raw);
+  const results = new Array<string>(expectedCount).fill('');
+  const pattern = /<p\s+id=["']?(\d+)["']?\s*>([\s\S]*?)<\/p>/gi;
+  for (const match of cleaned.matchAll(pattern)) {
+    const id = Number(match[1]);
+    if (Number.isInteger(id) && id >= 0 && id < expectedCount) {
+      const text = match[2].trim();
+      if (text && !results[id]) results[id] = text;
+    }
+  }
+  return results;
+}
+
 export interface TranslateBatchOptions {
   contextBefore?: TranslationContextItem[];
   chapterTitle?: string;
+}
+
+/**
+ * How often a translation request is repeated before it is given up on.
+ *
+ * A chapter is translated in batches, so a single failed request would cost
+ * the reader a whole batch of work. Two retries with a growing backoff cover
+ * the transient failures (gateway hiccup, rate limit, dropped connection)
+ * without hammering a provider that is genuinely down.
+ */
+const TRANSLATION_ATTEMPTS = 3;
+const TRANSLATION_RETRY_DELAY_MS = 600;
+
+function isNonRetryableTranslationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const status = (error as { statusCode?: number; status?: number }).statusCode
+    ?? (error as { status?: number }).status;
+  if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message.toLowerCase() : '';
+  return /\b(401|403|invalid[_ ]api[_ ]key|incorrect api key|unauthorized|forbidden|insufficient_quota)\b/.test(msg);
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 async function createLlmBatchTranslator(
@@ -359,33 +421,58 @@ async function createLlmBatchTranslator(
   if (!aiSettings || missingChatField(aiSettings) !== null) {
     throw new TranslationConfigError();
   }
-  const [{ createLangChainChatModel }, { StringOutputParser }] = await Promise.all([
-    import('./langchainStack'),
-    import('@langchain/core/output_parsers'),
+  const [{ createChatLanguageModel }, { streamText }] = await Promise.all([
+    import('./modelRuntime'),
+    import('ai'),
   ]);
   signal.throwIfAborted();
-  const chatModel = createLangChainChatModel(aiSettings, { temperature: 0.35, streaming: true });
-  const parser = new StringOutputParser();
-  const chain = chatModel.pipe(parser);
-
-  const invokeOnce = async (systemPrompt: string, userPrompt: string): Promise<string> => {
-    const stream = await chain.stream(
-      [
-        ['system', systemPrompt],
-        ['human', userPrompt],
-      ],
-      { signal },
-    );
-    let full = '';
-    for await (const chunk of stream) {
-      if (chunk) full += chunk;
-    }
-    return full;
-  };
+  const resolved = createChatLanguageModel(aiSettings, { temperature: 0.35 });
 
   const mergedContext = (chapterTitle?: string): BookTranslationContext | undefined => {
     if (!bookContext && !chapterTitle) return undefined;
     return { ...bookContext, chapterTitle: chapterTitle ?? bookContext?.chapterTitle };
+  };
+
+  /**
+   * Call the model once, with a bounded retry for transient failures.
+   *
+   * A gateway hiccup, a rate limit or a dropped connection must not abort a
+   * whole chapter of translation: the request is simply repeated, and the
+   * first failure is re-thrown so the original error is not lost.
+   */
+  const invokeOnce = async (systemPrompt: string, userPrompt: string): Promise<string> => {
+    let firstError: unknown;
+    for (let attempt = 0; attempt < TRANSLATION_ATTEMPTS; attempt += 1) {
+      signal.throwIfAborted();
+      try {
+        const result = streamText({
+          model: resolved.model,
+          system: systemPrompt,
+          prompt: userPrompt,
+          temperature: resolved.temperature,
+          maxOutputTokens: resolved.maxOutputTokens,
+          maxRetries: resolved.maxRetries,
+          providerOptions: resolved.providerOptions,
+          abortSignal: signal,
+        });
+        let full = '';
+        for await (const chunk of result.textStream) {
+          if (chunk) full += chunk;
+        }
+        if (full.trim()) return full;
+        firstError ??= new Error('Empty translation response');
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        firstError ??= error;
+        if (isNonRetryableTranslationError(error)) throw error;
+      }
+      if (attempt < TRANSLATION_ATTEMPTS - 1) {
+        // A short, growing backoff keeps a failing provider from being hammered.
+        await sleepAbortable(TRANSLATION_RETRY_DELAY_MS * (attempt + 1), signal);
+      }
+    }
+    throw firstError instanceof Error ? firstError : new Error('Translation failed');
   };
 
   const translateSingle = async (
@@ -412,15 +499,32 @@ async function createLlmBatchTranslator(
     const raw = await invokeOnce(systemPrompt, payload);
     const parsed = parseTaggedBatch(raw, texts.length);
     if (parsed) return parsed;
-    const fallback: string[] = [];
-    const rolling: TranslationContextItem[] = [...(options?.contextBefore ?? [])];
-    for (const text of texts) {
-      signal.throwIfAborted();
-      const translated = await translateSingle(text, { contextBefore: rolling, chapterTitle: options?.chapterTitle });
-      fallback.push(translated);
-      rolling.push({ source: text, translated });
+
+    // The batch came back in a shape the tags could not be read from. Only the
+    // paragraphs that are actually missing are asked for again, so a single
+    // malformed tag does not cost the whole batch.
+    const partial = parsePartialBatch(raw, texts.length);
+    const missing: number[] = [];
+    for (let index = 0; index < texts.length; index += 1) {
+      if (!partial[index]) missing.push(index);
     }
-    return fallback;
+    if (missing.length === 0) return partial;
+
+    for (const index of missing) {
+      signal.throwIfAborted();
+      const contextBefore: TranslationContextItem[] = [...(options?.contextBefore ?? [])];
+      for (let prev = 0; prev < index; prev += 1) {
+        if (partial[prev]) {
+          contextBefore.push({ source: texts[prev], translated: partial[prev] });
+        }
+      }
+      const translated = await translateSingle(texts[index], {
+        contextBefore: contextBefore.slice(-3),
+        chapterTitle: options?.chapterTitle,
+      });
+      partial[index] = translated;
+    }
+    return partial;
   };
 }
 
@@ -472,11 +576,17 @@ export async function createChapterTranslator(
     if (!status.ready) {
       throw new TranslationLocalMtNotReadyError();
     }
-    translateBatch = texts => translateWithLocalMt(texts, language);
+    translateBatch = async texts => {
+      const guard = protectGlossaryTerms(texts, options?.bookContext?.glossary);
+      return guard.restore(await translateWithLocalMt(guard.texts, language));
+    };
   } else {
     const { createLocalTranslator } = await import('../translation/localTranslator');
     const localEngine = await createLocalTranslator(signal);
-    translateBatch = texts => localEngine.translate(from!, to, texts);
+    translateBatch = async texts => {
+      const guard = protectGlossaryTerms(texts, options?.bookContext?.glossary);
+      return guard.restore(await localEngine.translate(from!, to, guard.texts));
+    };
     dispose = () => localEngine.dispose();
   }
 

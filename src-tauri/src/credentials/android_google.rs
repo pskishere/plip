@@ -50,6 +50,40 @@ pub(crate) async fn gemini_token(
         .ok_or("geminiUnavailable")
 }
 
+/// Request a Google Drive AppData token on Android via Google Play Services
+/// AuthorizationClient (requires no desktop client secret).
+pub(crate) async fn drive_token(
+    app: &AppHandle,
+    email: Option<&str>,
+) -> Result<String, &'static str> {
+    let result = app
+        .state::<GoogleSignIn<tauri::Wry>>()
+        .0
+        .run_mobile_plugin_async::<CloudAuthorization>(
+            "authorizeCloud",
+            serde_json::json!({
+                "email": email,
+                "interactive": email.is_none(),
+                "scope": "https://www.googleapis.com/auth/drive.appdata",
+            }),
+        )
+        .await
+        .map_err(|_| "cloudSyncFailed")?;
+    if result.cancelled {
+        return Err("cancelled");
+    }
+    if result.busy {
+        return Err("cloudSyncFailed");
+    }
+    if result.reconnect {
+        return Err("cloudExpired");
+    }
+    result
+        .token
+        .filter(|token| !token.is_empty())
+        .ok_or("cloudSyncFailed")
+}
+
 pub(crate) async fn cancel_gemini(app: &AppHandle) {
     let _ = app
         .state::<GoogleSignIn<tauri::Wry>>()

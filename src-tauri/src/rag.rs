@@ -2,7 +2,6 @@ use crate::db::DbState;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 const TARGET_CHUNK_CHARS: usize = 420;
@@ -10,10 +9,7 @@ const MAX_CHUNK_CHARS: usize = 680;
 const MIN_CHUNK_CHARS: usize = 80;
 
 fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::oauth_common::now_millis() as i64
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -609,7 +605,7 @@ pub(crate) fn recover_pending_indexes(app: &AppHandle) {
 fn collect_stats_conn(conn: &rusqlite::Connection) -> Result<RagIndexStats, String> {
     let books_raw: Vec<(String, String)> = {
         let mut stmt = conn
-            .prepare("SELECT id, data FROM books ORDER BY updated_at DESC")
+            .prepare_cached("SELECT id, data FROM books ORDER BY updated_at DESC")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
@@ -624,7 +620,7 @@ fn collect_stats_conn(conn: &rusqlite::Connection) -> Result<RagIndexStats, Stri
     let mut chunk_map: HashMap<String, (usize, usize, Option<String>, Option<i64>)> = HashMap::new();
     {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT book_id, COUNT(*),
                         SUM(CASE WHEN embedding IS NOT NULL THEN 1 ELSE 0 END),
                         MAX(embedding_model),
@@ -841,7 +837,7 @@ pub async fn rag_source_texts(
     block_end: usize,
 ) -> Result<Vec<String>, String> {
     crate::db::read_database(&app, move |conn| {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT COALESCE(json_extract(block.value, '$.text'), '')
              FROM chapters AS ch, json_each(ch.data, '$.blocks') AS block
              WHERE ch.book_id = ?1 AND ch.chapter_index = ?2 AND block.key BETWEEN ?3 AND ?4
@@ -913,7 +909,7 @@ fn load_rag_candidate_rows(
                     fts_bindings.push(book_ids_json.clone());
                 }
                 fts_sql.push_str(" ORDER BY bm25(rag_chunks_fts) LIMIT 250");
-                if let Ok(mut stmt) = conn.prepare(&fts_sql) {
+                if let Ok(mut stmt) = conn.prepare_cached(&fts_sql) {
                     if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(&fts_bindings), map_raw_chunk_row) {
                         if let Ok(collected) = rows.collect::<Result<Vec<_>, _>>() {
                             return Ok(collected);
@@ -937,7 +933,7 @@ fn load_rag_candidate_rows(
     if !bindings.is_empty() {
         sql.push_str(" WHERE book_id IN (SELECT value FROM json_each(?1))");
     }
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(bindings), map_raw_chunk_row)?;
     rows.collect::<Result<Vec<_>, _>>()
 }
@@ -1004,8 +1000,9 @@ pub async fn rag_search(
         }
 
         let mut docs: Vec<LoadedChunk> = Vec::with_capacity(raw_rows.len());
-        let mut df: HashMap<String, usize> = HashMap::new();
+        let mut df: HashMap<&str, usize> = HashMap::with_capacity(q_terms.len());
         let mut total_len = 0.0f64;
+        let has_lexical_terms = !q_terms.is_empty();
 
         for (
             id,
@@ -1022,10 +1019,14 @@ pub async fn rag_search(
             emb_model,
         ) in raw_rows
         {
-            let tf: HashMap<String, u32> = serde_json::from_str(&tokens_json).unwrap_or_default();
+            let tf: HashMap<String, u32> = if has_lexical_terms {
+                serde_json::from_str(&tokens_json).unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
             for term in &q_terms {
                 if tf.contains_key(term) {
-                    *df.entry(term.clone()).or_insert(0) += 1;
+                    *df.entry(term.as_str()).or_insert(0) += 1;
                 }
             }
             let doc_len = char_count.max(1.0);
@@ -1052,6 +1053,18 @@ pub async fn rag_search(
         let avgdl = (total_len / n_docs).max(1.0);
         let k1 = 1.5f64;
         let b = 0.75f64;
+        // Precompute term_weight * idf once per query term instead of repeating
+        // ln() and UTF-8 char counts for every candidate chunk.
+        let weighted_terms: Vec<(&str, f64)> = q_terms
+            .iter()
+            .map(|term| {
+                let doc_freq = *df.get(term.as_str()).unwrap_or(&0) as f64;
+                let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
+                let term_weight = if term.chars().count() >= 3 { 1.35 } else { 1.0 };
+                (term.as_str(), term_weight * idf)
+            })
+            .collect();
+        let check_exact_phrase = q_lower.chars().count() >= 2;
 
         let mut bm25_scores: Vec<(usize, f64, Vec<String>)> = Vec::new();
         let mut vector_scores: Vec<(usize, f64)> = Vec::new();
@@ -1059,22 +1072,20 @@ pub async fn rag_search(
         for (idx, doc) in docs.iter().enumerate() {
             let mut score = 0.0f64;
             let mut matched: Vec<String> = Vec::new();
+            let length_norm = k1 * (1.0 - b + b * doc.doc_len / avgdl);
 
-            for term in &q_terms {
+            for &(term, weighted_idf) in &weighted_terms {
                 if let Some(&freq) = doc.tf.get(term) {
                     let f = freq as f64;
-                    let doc_freq = *df.get(term).unwrap_or(&0) as f64;
-                    let idf = ((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
-                    let term_weight = if term.chars().count() >= 3 { 1.35 } else { 1.0 };
-                    score += term_weight * idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * doc.doc_len / avgdl));
+                    score += weighted_idf * (f * (k1 + 1.0)) / (f + length_norm);
                     if matched.len() < 8 {
-                        matched.push(term.clone());
+                        matched.push(term.to_owned());
                     }
                 }
             }
 
             // Exact phrase bonus
-            if q_lower.chars().count() >= 2 {
+            if check_exact_phrase {
                 let content_lower = doc.content.to_lowercase();
                 if content_lower.contains(&q_lower) {
                     score += 4.5;

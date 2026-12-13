@@ -42,15 +42,25 @@ export function prepareWebGoogle() {
   return loading;
 }
 
+// Whether this origin has a Google web OAuth client configured (even if the
+// remote GIS script has not finished loading yet).
+export function webGoogleConfigured() {
+  return Boolean(clientId());
+}
+
 // The web build can only reach Google Drive once the token client is on the page.
 export function webGoogleReady() {
   return Boolean(clientId() && oauth());
 }
 
 export async function requestWebGoogleAccess(scope: string) {
-  const google = oauth();
   const client_id = clientId();
-  if (!google || !client_id) throw 'googleSignInFailed';
+  if (!client_id) throw 'googleSignInFailed';
+  if (!oauth()) {
+    await prepareWebGoogle();
+  }
+  const google = oauth();
+  if (!google) throw 'googleSignInFailed';
   return new Promise<string>((resolve, reject) => {
     google.initTokenClient({
       client_id,

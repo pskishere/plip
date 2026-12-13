@@ -19,23 +19,24 @@ export const CollectionCard = memo(function CollectionCard({
   /** How many shelf entries currently belong to this collection. */
   count: number;
   active: boolean;
-  onOpen: () => void;
-  onDelete: () => void;
+  onOpen: (id: string) => void;
+  onDelete: (id: string) => void;
 }) {
   const isYoutube = collection.source !== 'manual';
+  const coverUrl = normalizeImageUrl(collection.cover);
   return (
     <div className="group relative flex flex-col">
       <button
         type="button"
-        onClick={onOpen}
+        onClick={() => onOpen(collection.id)}
         aria-pressed={active}
         aria-label={translate("打开合集「{title}」", { title: collection.title })}
         className="flex cursor-pointer flex-col text-left"
       >
         <span className="plip-book-cover relative block aspect-[3/4.15] w-full overflow-hidden bg-[var(--plip-surface-muted)]">
-          {normalizeImageUrl(collection.cover) ? (
+          {coverUrl ? (
             <img
-              src={normalizeImageUrl(collection.cover)}
+              src={coverUrl}
               alt=""
               className="h-full w-full object-cover select-none"
               loading="lazy"
@@ -68,7 +69,7 @@ export const CollectionCard = memo(function CollectionCard({
 
       <button
         type="button"
-        onClick={(event) => { event.stopPropagation(); onDelete(); }}
+        onClick={(event) => { event.stopPropagation(); onDelete(collection.id); }}
         aria-label={translate("删除合集")}
         title={translate("删除合集")}
         className="absolute right-1 top-1 z-[4] grid size-7 cursor-pointer place-items-center rounded-full text-white opacity-90 transition sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:-top-1 pointer-coarse:-right-1 pointer-coarse:size-11"

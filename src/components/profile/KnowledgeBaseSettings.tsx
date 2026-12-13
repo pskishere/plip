@@ -85,7 +85,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
         </div>
       </dl>
 
-      {error && <p role="alert" className="text-xs wrap-anywhere text-red-600 dark:text-red-400">{error}</p>}
+      {error && <p role="alert" className="text-xs wrap-anywhere text-[var(--plip-danger)]">{error}</p>}
       {feedback && <p role="status" className="text-xs wrap-anywhere text-[var(--plip-ink-soft)]">{feedback}</p>}
       {ragStats && visibleBookIds.size === 0 && (
         <p className="text-xs text-[var(--plip-ink-soft)]">{translate("书架上暂无可读取的书籍")}</p>

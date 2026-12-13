@@ -38,6 +38,10 @@ export async function prepareVideoTranscript({
   videoId,
   onProgress,
 }: PrepareVideoOptions): Promise<PrepareVideoResult> {
+  const { isAndroidRuntime, isIosRuntime } = await import('../native/tauriBridge');
+  if (isAndroidRuntime() || isIosRuntime()) {
+    throw new Error(translate('当前平台不支持下载 YouTube 视频，请改用字幕导入。'));
+  }
   const { transcribeMediaLocally, installAsrModel, asrModelReady, onAsrProgress } =
     await import('../native/localAsr');
   const { saveMediaSubtitleChapters } = await import('../storage/db');

@@ -77,10 +77,11 @@ function splitLongTextIntoChunks(
   let currentLines: string[] = [];
   let currentChars = 0;
 
+  const hardLimit = Math.round(targetChars * 1.5);
   for (const line of lines) {
     currentLines.push(line);
     currentChars += line.length;
-    if (currentChars >= targetChars && line.trim() === '') {
+    if ((currentChars >= targetChars && line.trim() === '') || currentChars >= hardLimit) {
       chunks.push({
         title: chunks.length === 0 ? translate("{bookTitle} · 第 1 节", { bookTitle }) : sectionTitle(chunks.length),
         lines: currentLines,
@@ -102,8 +103,8 @@ function splitLongTextIntoChunks(
 
 export async function parseTxtFile(file: File): Promise<ParsedBookResult> {
   const buffer = await file.arrayBuffer();
-  const text = decodeTextBuffer(buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const rawLines = text.split('\n');
+  const text = decodeTextBuffer(buffer);
+  const rawLines = text.split(/\r\n|\r|\n/);
 
   const { title: guessedTitle, author: guessedAuthor } = parseTitleAndAuthorFromFilename(file.name);
   let title = guessedTitle;

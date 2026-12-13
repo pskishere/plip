@@ -33,7 +33,8 @@ pub async fn read_book_file(path: FilePath) -> Result<Response, String> {
 }
 
 #[tauri::command]
-pub async fn write_text_path(path: String, content: String) -> Result<(), String> {
+pub async fn write_text_path(path: FilePath, content: String) -> Result<(), String> {
+    let path = path.into_path().map_err(|_| "保存路径无效。".to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         std::fs::write(&path, content.as_bytes()).map_err(|e| format!("保存文件失败: {e}"))
     })
@@ -42,7 +43,8 @@ pub async fn write_text_path(path: String, content: String) -> Result<(), String
 }
 
 #[tauri::command]
-pub async fn write_base64_path(path: String, base64_data: String) -> Result<(), String> {
+pub async fn write_base64_path(path: FilePath, base64_data: String) -> Result<(), String> {
+    let path = path.into_path().map_err(|_| "保存路径无效。".to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let clean = match base64_data.split_once(",") {
             Some((_, b64)) => b64,

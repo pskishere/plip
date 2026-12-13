@@ -9,8 +9,6 @@ use keyring::{Entry, Error as KeyringError};
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(not(target_os = "android"))]
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::BTreeSet, sync::Mutex};
 use tauri::{ipc::Channel, AppHandle, State};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
@@ -106,10 +104,7 @@ fn read(entry: &Entry) -> Result<Option<String>, &'static str> {
 
 #[cfg(not(target_os = "android"))]
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+    crate::oauth_common::now_secs()
 }
 
 #[cfg(not(target_os = "android"))]

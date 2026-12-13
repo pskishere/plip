@@ -323,7 +323,7 @@ mod desktop_impl {
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tauri::{AppHandle, Emitter, Manager};
@@ -354,11 +354,16 @@ mod desktop_impl {
         _job: std::os::windows::io::OwnedHandle,
     }
 
+    /// Stop the idle `llama-server` child process on desktop after 5 minutes of
+    /// inactivity to reclaim ~1.4–2.0 GB of RAM while keeping active reading instant.
+    const DESKTOP_IDLE_UNLOAD_SECS: u64 = 300;
+
     pub struct LocalMtState {
         server: Arc<Mutex<Option<RunningServer>>>,
         start_lock: Arc<tokio::sync::Mutex<()>>,
-        model_access: tokio::sync::RwLock<()>,
+        model_access: Arc<tokio::sync::RwLock<()>>,
         installing: AtomicBool,
+        idle_generation: Arc<AtomicU64>,
         progress: Mutex<Option<LocalMtProgress>>,
     }
 
@@ -367,20 +372,32 @@ mod desktop_impl {
             Self {
                 server: Arc::new(Mutex::new(None)),
                 start_lock: Arc::new(tokio::sync::Mutex::new(())),
-                model_access: tokio::sync::RwLock::new(()),
+                model_access: Arc::new(tokio::sync::RwLock::new(())),
                 installing: AtomicBool::new(false),
+                idle_generation: Arc::new(AtomicU64::new(0)),
                 progress: Mutex::new(None),
+            }
+        }
+    }
+
+    fn kill_server(server: &Mutex<Option<RunningServer>>) {
+        if let Ok(mut guard) = server.lock() {
+            if let Some(mut srv) = guard.take() {
+                let _ = srv.child.kill();
+                let _ = srv.child.wait();
             }
         }
     }
 
     impl LocalMtState {
         pub fn shutdown(&self) {
-            if let Ok(mut guard) = self.server.lock() {
-                if let Some(mut srv) = guard.take() {
-                    let _ = srv.child.kill();
-                    let _ = srv.child.wait();
-                }
+            kill_server(&self.server);
+        }
+
+        /// Stop the resident `llama-server` process if no translation is running.
+        pub fn release_if_idle(&self) {
+            if let Ok(_guard) = self.model_access.try_write() {
+                kill_server(&self.server);
             }
         }
     }
@@ -582,6 +599,7 @@ mod desktop_impl {
             std::fs::create_dir_all(base.join("models")).map_err(|e| e.to_string())?;
 
             let client = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
                 .user_agent("Plip-LocalMT/1.0")
                 .build()
                 .map_err(|e| format!("创建网络客户端失败: {e}"))?;
@@ -804,6 +822,8 @@ mod desktop_impl {
             .model_access
             .try_read()
             .map_err(|_| MODEL_BUSY.to_string())?;
+        // Cancel any pending idle shutdown while a translation is active.
+        state.idle_generation.fetch_add(1, Ordering::AcqRel);
         let base = base_dir(&app)?;
         let endpoint = ensure_server_endpoint(&base, &state).await?;
         let client = loopback_client()?;
@@ -856,6 +876,27 @@ mod desktop_impl {
             }
             results.push(content);
         }
+
+        // Schedule idle shutdown of `llama-server` after 5 minutes of inactivity.
+        let gen = state
+            .idle_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let idle_gen = Arc::clone(&state.idle_generation);
+        let model_access = Arc::clone(&state.model_access);
+        let server = Arc::clone(&state.server);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(DESKTOP_IDLE_UNLOAD_SECS)).await;
+            if idle_gen.load(Ordering::Acquire) != gen {
+                return;
+            }
+            if let Ok(_guard) = model_access.try_write() {
+                if idle_gen.load(Ordering::Acquire) == gen {
+                    kill_server(&server);
+                }
+            }
+        });
+
         Ok(results)
     }
 }

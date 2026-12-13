@@ -34,8 +34,10 @@ const UNKNOWN_PROVIDER: &str = "cloudUnknownProvider";
 const DRIVE_FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const DRIVE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
+#[cfg(not(target_os = "ios"))]
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 /// The scope that lets the app see its own folder in Drive, and nothing else.
+#[cfg(not(target_os = "ios"))]
 const DRIVE_SCOPE: &str = "openid https://www.googleapis.com/auth/drive.appdata";
 const DROPBOX_API_URL: &str = "https://api.dropboxapi.com/2";
 const DROPBOX_CONTENT_URL: &str = "https://content.dropboxapi.com/2";
@@ -93,14 +95,23 @@ struct Session {
     provider: Provider,
     entry: Entry,
     credential: Mutex<Credential>,
+    #[cfg(target_os = "android")]
+    app: AppHandle,
 }
 
 impl Session {
-    fn new(provider: Provider, entry: Entry, credential: Credential) -> Self {
+    fn new(
+        provider: Provider,
+        entry: Entry,
+        credential: Credential,
+        #[cfg(target_os = "android")] app: AppHandle,
+    ) -> Self {
         Self {
             provider,
             entry,
             credential: Mutex::new(credential),
+            #[cfg(target_os = "android")]
+            app,
         }
     }
 
@@ -113,13 +124,17 @@ impl Session {
 
     /// The token to call the cloud with, refreshed when it is about to expire.
     async fn access_token(&self) -> Result<String, String> {
-        let (expired, refresh) = {
+        let (expired, refresh, label) = {
             let credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
             let expired = credential
                 .expires_at
                 .map(|at| at <= now_secs() + 60)
                 .unwrap_or(false);
-            (expired, credential.refresh_token.clone())
+            (
+                expired,
+                credential.refresh_token.clone(),
+                credential.label.clone(),
+            )
         };
         if !expired {
             return Ok(self
@@ -129,12 +144,36 @@ impl Session {
                 .access_token
                 .clone());
         }
-        let Some(refresh) = refresh else {
-            return Err(EXPIRED.to_owned());
-        };
+        #[cfg(not(target_os = "android"))]
+        let _ = label;
         let (token, expires_in) = match self.provider {
-            Provider::Drive => refresh_google(&refresh).await?,
-            Provider::Dropbox => refresh_dropbox(&refresh).await?,
+            Provider::Drive => {
+                if let Some(refresh) = refresh.as_deref() {
+                    refresh_google(refresh).await?
+                } else {
+                    #[cfg(target_os = "android")]
+                    {
+                        let email = label.as_deref().ok_or_else(|| EXPIRED.to_owned())?;
+                        let access = crate::credentials::android_google::drive_token(
+                            &self.app,
+                            Some(email),
+                        )
+                        .await
+                        .map_err(|err| err.to_owned())?;
+                        (access, 3300)
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        return Err(EXPIRED.to_owned());
+                    }
+                }
+            }
+            Provider::Dropbox => {
+                let Some(refresh) = refresh else {
+                    return Err(EXPIRED.to_owned());
+                };
+                refresh_dropbox(&refresh).await?
+            }
         };
         {
             let mut credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
@@ -494,30 +533,40 @@ fn check_status(status: reqwest::StatusCode, conflict: bool) -> Result<(), Strin
 
 /// A new Google token for an account that signed in before.
 async fn refresh_google(refresh_token: &str) -> Result<(String, u64), String> {
-    let client_id = google_oauth::client_id().ok_or(NOT_CONFIGURED.to_owned())?;
-    let client_secret = google_oauth::client_secret().ok_or(NOT_CONFIGURED.to_owned())?;
-    #[derive(Deserialize)]
-    struct Refreshed {
-        access_token: String,
-        expires_in: Option<u64>,
+    #[cfg(target_os = "ios")]
+    {
+        let token = crate::credentials::ios_google::drive_token(Some(refresh_token))
+            .await
+            .map_err(|err| err.to_owned())?;
+        return Ok((token.access_token, token.expires_in.unwrap_or(3600)));
     }
-    let http = oauth_common::http_client(30, FAILED)?;
-    let response = http
-        .post(GOOGLE_TOKEN_URL)
-        .form(&[
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("refresh_token", refresh_token),
-            ("grant_type", "refresh_token"),
-        ])
-        .send()
-        .await
-        .map_err(|_| FAILED.to_owned())?;
-    if !response.status().is_success() {
-        return Err(EXPIRED.to_owned());
+    #[cfg(not(target_os = "ios"))]
+    {
+        let client_id = google_oauth::client_id().ok_or(NOT_CONFIGURED.to_owned())?;
+        let client_secret = google_oauth::client_secret().ok_or(NOT_CONFIGURED.to_owned())?;
+        #[derive(Deserialize)]
+        struct Refreshed {
+            access_token: String,
+            expires_in: Option<u64>,
+        }
+        let http = oauth_common::http_client(30, FAILED)?;
+        let response = http
+            .post(GOOGLE_TOKEN_URL)
+            .form(&[
+                ("client_id", client_id),
+                ("client_secret", client_secret),
+                ("refresh_token", refresh_token),
+                ("grant_type", "refresh_token"),
+            ])
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?;
+        if !response.status().is_success() {
+            return Err(EXPIRED.to_owned());
+        }
+        let token: Refreshed = response.json().await.map_err(|_| FAILED.to_owned())?;
+        Ok((token.access_token, token.expires_in.unwrap_or(3600)))
     }
-    let token: Refreshed = response.json().await.map_err(|_| FAILED.to_owned())?;
-    Ok((token.access_token, token.expires_in.unwrap_or(3600)))
 }
 
 /// A new Dropbox token for an account that signed in before.
@@ -588,9 +637,16 @@ fn connected_provider(app: &AppHandle) -> Result<Option<(Provider, Credential)>,
 
 /// The state of the cloud sync.
 async fn status(app: &AppHandle, db: &DbState) -> Result<CloudLibraryStatus, String> {
+    // iOS uses ASWebAuthenticationSession with its native iOS client ID (no secret),
+    // and Android can fall back to Google Play Services AuthorizationClient, so Drive
+    // sync is always supported on mobile even without a desktop OAuth secret baked in.
+    let drive_supported = if cfg!(any(target_os = "ios", target_os = "android")) {
+        true
+    } else {
+        google_oauth::client_id().is_some() && google_oauth::client_secret().is_some()
+    };
     let mut status = CloudLibraryStatus {
-        drive_supported: google_oauth::client_id().is_some()
-            && google_oauth::client_secret().is_some(),
+        drive_supported,
         dropbox_supported: dropbox_oauth::app_key().is_some(),
         ..Default::default()
     };
@@ -670,7 +726,13 @@ pub async fn cloud_library_sync(
     let changed = match provider {
         Provider::Drive => {
             let transport = DriveTransport {
-                session: Session::new(provider, entry, credential),
+                session: Session::new(
+                    provider,
+                    entry,
+                    credential,
+                    #[cfg(target_os = "android")]
+                    app.clone(),
+                ),
             };
             library_sync::sync_with(
                 &transport,
@@ -684,7 +746,13 @@ pub async fn cloud_library_sync(
         }
         Provider::Dropbox => {
             let transport = DropboxTransport {
-                session: Session::new(provider, entry, credential),
+                session: Session::new(
+                    provider,
+                    entry,
+                    credential,
+                    #[cfg(target_os = "android")]
+                    app.clone(),
+                ),
             };
             library_sync::sync_with(
                 &transport,
@@ -704,23 +772,63 @@ pub async fn cloud_library_sync(
 
 /// Sign in to Google and keep a token that can call the Drive API.
 async fn sign_in_drive(app: &AppHandle) -> Result<Credential, String> {
-    let client_id = google_oauth::client_id().ok_or(NOT_CONFIGURED.to_owned())?;
-    let client_secret = google_oauth::client_secret().ok_or(NOT_CONFIGURED.to_owned())?;
-    let token = google_oauth::authorize(app, client_id, client_secret, DRIVE_SCOPE)
-        .await
-        .map_err(|error| match error {
-            "cancelled" => CANCELLED.to_owned(),
-            _ => FAILED.to_owned(),
-        })?;
-    let (subject, label) = google_account(&token.access_token).await?;
-    Ok(Credential {
-        provider: Provider::Drive.name().to_owned(),
-        subject,
-        label,
-        access_token: token.access_token,
-        refresh_token: token.refresh_token,
-        expires_at: token.expires_in.map(|seconds| now_secs() + seconds),
-    })
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        let token = crate::credentials::ios_google::drive_token(None)
+            .await
+            .map_err(|error| match error {
+                "cancelled" => CANCELLED.to_owned(),
+                _ => FAILED.to_owned(),
+            })?;
+        let (subject, label) = google_account(&token.access_token).await?;
+        return Ok(Credential {
+            provider: Provider::Drive.name().to_owned(),
+            subject,
+            label,
+            access_token: token.access_token,
+            refresh_token: token.refresh_token,
+            expires_at: token.expires_in.map(|seconds| now_secs() + seconds),
+        });
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        #[cfg(target_os = "android")]
+        if google_oauth::client_secret().is_none() {
+            let access_token = crate::credentials::android_google::drive_token(app, None)
+                .await
+                .map_err(|error| match error {
+                    "cancelled" => CANCELLED.to_owned(),
+                    _ => FAILED.to_owned(),
+                })?;
+            let (subject, label) = google_account(&access_token).await?;
+            return Ok(Credential {
+                provider: Provider::Drive.name().to_owned(),
+                subject,
+                label,
+                access_token,
+                refresh_token: None,
+                expires_at: Some(now_secs() + 3300),
+            });
+        }
+        let client_id = google_oauth::client_id().ok_or(NOT_CONFIGURED.to_owned())?;
+        let client_secret = google_oauth::client_secret().ok_or(NOT_CONFIGURED.to_owned())?;
+        let token = google_oauth::authorize(app, client_id, client_secret, DRIVE_SCOPE)
+            .await
+            .map_err(|error| match error {
+                "cancelled" => CANCELLED.to_owned(),
+                _ => FAILED.to_owned(),
+            })?;
+        let (subject, label) = google_account(&token.access_token).await?;
+        Ok(Credential {
+            provider: Provider::Drive.name().to_owned(),
+            subject,
+            label,
+            access_token: token.access_token,
+            refresh_token: token.refresh_token,
+            expires_at: token.expires_in.map(|seconds| now_secs() + seconds),
+        })
+    }
 }
 
 /// Sign in to Dropbox and keep a token that can call the files API.
@@ -804,7 +912,7 @@ mod tests {
 /// ```text
 /// cargo test --lib cloud_library::live_tests -- --ignored --nocapture
 /// ```
-
+///
 /// The sync engine, tested between two databases without a cloud account.
 ///
 /// The real sync talks to Google Drive or Dropbox through the `Transport`

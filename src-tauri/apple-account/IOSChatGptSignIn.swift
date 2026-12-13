@@ -72,6 +72,8 @@ private let allowedOAuthHosts: Set<String> = [
     "auth.qwen.ai",
     "chat.qwen.ai",
     "console.mistral.ai",
+    "accounts.google.com",
+    "www.dropbox.com",
 ]
 
 @_cdecl("plip_ios_chatgpt_open_browser")

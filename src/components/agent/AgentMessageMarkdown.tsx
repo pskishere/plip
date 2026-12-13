@@ -21,7 +21,7 @@ function MermaidDiagramBlock({ code }: { code: string }) {
       try {
         const mod = await loadMermaid();
         const mermaid = mod.default;
-        const isDark = document.documentElement.classList.contains('dark');
+        const isDark = document.documentElement.dataset.theme === 'dark';
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',

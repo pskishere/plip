@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "ios", allow(dead_code))]
+
 //! The Google sign-in.
 //!
 //! The Drive library sync needs a token it can call the Drive API with, so
@@ -6,11 +8,11 @@
 //! and the answer comes back to the loopback server.
 
 use crate::loopback::{wait_for_code, CALLBACK_PATH};
-use crate::oauth_common::{http_client, open_auth_browser, LOGIN_TIMEOUT};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use crate::oauth_common::{
+    http_client, open_auth_browser, pkce_pair, random_b64url, wait_with_auth_browser, LOGIN_TIMEOUT,
+};
 use reqwest::Url;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use tokio::{net::TcpListener, time::timeout};
 
@@ -26,12 +28,6 @@ pub(crate) fn client_id() -> Option<&'static str> {
 
 pub(crate) fn client_secret() -> Option<&'static str> {
     option_env!("PLIP_GOOGLE_DESKTOP_CLIENT_SECRET").filter(|value| !value.is_empty())
-}
-
-fn random_token() -> Result<String, &'static str> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| FAILED)?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 #[derive(Deserialize)]
@@ -58,9 +54,8 @@ pub(crate) async fn authorize(
         .map_err(|_| FAILED)?;
     let port = listener.local_addr().map_err(|_| FAILED)?.port();
     let redirect = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
-    let state = random_token()?;
-    let verifier = random_token()?;
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
+    let state = random_b64url(32, FAILED)?;
+    let (verifier, challenge) = pkce_pair(32, FAILED)?;
     let mut authorization =
         Url::parse("https://accounts.google.com/o/oauth2/v2/auth").map_err(|_| FAILED)?;
     authorization.query_pairs_mut().extend_pairs([
@@ -75,11 +70,20 @@ pub(crate) async fn authorize(
     authorization
         .query_pairs_mut()
         .extend_pairs([("access_type", "offline"), ("prompt", "consent")]);
-    // The browser stays open until the sign-in is over.
-    let _browser = open_auth_browser(app, &authorization, FAILED, FAILED)?;
-    let code = timeout(LOGIN_TIMEOUT, wait_for_code(&listener, &redirect, &state, FAILED))
-        .await
-        .map_err(|_| FAILED)??;
+    // The browser stays open until the sign-in completes or the user dismisses it.
+    let mut browser = open_auth_browser(app, &authorization, FAILED, FAILED)?;
+    let code = wait_with_auth_browser(
+        &mut browser,
+        async {
+            timeout(LOGIN_TIMEOUT, wait_for_code(&listener, &redirect, &state, FAILED))
+                .await
+                .map_err(|_| FAILED)?
+        },
+        "cancelled",
+        FAILED,
+    )
+    .await?;
+    browser.close();
     drop(listener);
 
     let form = [

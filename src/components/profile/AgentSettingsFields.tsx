@@ -75,7 +75,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
         )}
       </div>
       {invalidAddress && (
-        <span id={`${id}-error`} className="text-[11px] text-red-600">
+        <span id={`${id}-error`} className="text-[11px] text-[var(--plip-danger)]">
           {translate("请输入完整的 HTTP 或 HTTPS 接口地址。")}
         </span>
       )}
@@ -434,7 +434,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
           </button>
         </div>
       )}
-      {error && <p role="status" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+      {error && <p role="status" className="text-xs text-[var(--plip-danger)]">{error}</p>}
       {provider === 'claude-account' && error && account?.enrollmentCode && (
         <label className="grid min-w-0 gap-1 text-xs text-[var(--plip-ink-soft)]">
           {translate('设备授权码')}
@@ -613,7 +613,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
             <RefreshCw className="size-3.5" />
             {loadingModels ? translate('读取中…') : translate('刷新模型')}
           </button>
-          {currentLookup?.phase === 'error' && <p role="status" className="text-xs text-red-600 dark:text-red-400">{currentLookup.message}</p>}
+          {currentLookup?.phase === 'error' && <p role="status" className="text-xs text-[var(--plip-danger)]">{currentLookup.message}</p>}
         </div>
         </>}
       </div>

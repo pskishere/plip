@@ -99,17 +99,13 @@ export function parseSubtitleFile(fileName: string, content: string): SubtitleCu
   return cues.sort((a, b) => a.start - b.start);
 }
 
-export function subtitleExtension(format: SubtitleFormat): string {
-  return format;
-}
-
 /** Pair a media file name with an uploaded subtitle (same stem, any supported format). */
 export function subtitleMatchesMedia(mediaName: string, subtitleName: string): boolean {
   const stem = (name: string) => name.replace(/\.[^.]+$/, '').toLowerCase();
   return Boolean(subtitleFormatOf(subtitleName)) && stem(mediaName) === stem(subtitleName);
 }
 
-export function formatCueTime(seconds: number): string {
+function formatCueTime(seconds: number): string {
   return formatClock(seconds);
 }
 

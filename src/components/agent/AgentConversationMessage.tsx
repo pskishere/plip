@@ -141,7 +141,7 @@ export const AgentConversationMessage = memo(function AgentConversationMessage({
           <div
             className={`w-fit max-w-full rounded-xl px-3.5 py-2.5 ${
               isError
-                ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                ? 'bg-[var(--plip-danger-soft)] text-[var(--plip-danger)]'
                 : isAssistant
                 ? 'bg-[var(--plip-surface-muted)]/85 text-[var(--plip-ink)]'
                 : 'max-w-[90%] bg-[var(--plip-accent-soft)] text-[var(--plip-ink)]'
@@ -151,7 +151,7 @@ export const AgentConversationMessage = memo(function AgentConversationMessage({
               <img
                 src={message.imageDataUrl}
                 alt={translate("附带图片")}
-                className="mb-2 max-h-48 w-auto max-w-full rounded-lg border border-black/10 object-contain dark:border-white/15"
+                className="mb-2 max-h-48 w-auto max-w-full rounded-lg border border-[var(--plip-border)] object-contain"
               />
             )}
             {isAssistant ? (

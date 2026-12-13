@@ -2,7 +2,7 @@ import { MotionPresence, PopoverPresence } from '../common/MotionPresence';
 import { formatBookAuthor, formatShelfGroup } from '../../lib/i18n/libraryLabels';
 import { useLocale, translate } from '../../lib/i18n';
 import { Drawer, DrawerCloseButton, DrawerHeader } from '../common/Drawer';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { wholeBookTranslationManager } from '../../lib/ai/wholeBookTranslationManager';
 import {
   BookOpen,
@@ -38,8 +38,11 @@ import { EmptyBookshelf } from './EmptyBookshelf';
 import { PendingShelfBook, ShelfBookCard, ShelfBookRow, type PendingBookImport } from './ShelfBookCards';
 import { CollectionCard } from './CollectionCard';
 import { CollectionPendingList } from './CollectionPendingList';
-import { YoutubeImportDrawer } from './YoutubeImportDrawer';
 import { useListTransition } from '../../hooks/useListTransition';
+
+const YoutubeImportDrawer = lazy(() =>
+  import('./YoutubeImportDrawer').then((m) => ({ default: m.YoutubeImportDrawer })),
+);
 import {
   formatCharCount,
   formatFileSize,
@@ -181,8 +184,12 @@ export const BookshelfView = memo(function BookshelfView({
   const [editCoverDataUrl, setEditCoverDataUrl] = useState<string | undefined>(undefined);
   const coverUploadRef = useRef<HTMLInputElement>(null);
 
-  // YouTube import drawer state
+  // YouTube import drawer state (mounted lazily on first open so its chunk stays out of initial startup).
   const [youtubeDrawerOpen, setYoutubeDrawerOpen] = useState(false);
+  const [youtubeDrawerMounted, setYoutubeDrawerMounted] = useState(false);
+  useEffect(() => {
+    if (youtubeDrawerOpen) setYoutubeDrawerMounted(true);
+  }, [youtubeDrawerOpen]);
 
   useLayoutEffect(() => {
     setActiveGroup(null);
@@ -496,7 +503,7 @@ export const BookshelfView = memo(function BookshelfView({
     ), null);
   }, [visiblePool, showPrivateShelf, manageMode, activeTab, activeGroup, searchQuery, sessionImportBookIds]);
   const resumeLabel = translate(heroBook?.lastReadAt || (heroBook?.progress.percent ?? 0) > 0 ? "继续阅读" : "最近导入");
-  const resultsMotionRef = useListTransition<HTMLDivElement>(JSON.stringify([activeTab, activeGroup, sortBy]));
+  const resultsMotionRef = useListTransition<HTMLDivElement>(`${activeTab}|${activeGroup ?? ''}|${sortBy}`);
   const renderBook = (book: BookMeta, key: string, deferred = false) => {
     const props = {
       book, locale, manageMode, deferred, onOpenBook,
@@ -528,8 +535,8 @@ export const BookshelfView = memo(function BookshelfView({
           collection={collection}
           count={collectionCounts.get(collection.id) ?? 0}
           active={false}
-          onOpen={() => setActiveCollectionId(collection.id)}
-          onDelete={() => onDeleteCollection(collection.id)}
+          onOpen={setActiveCollectionId}
+          onDelete={onDeleteCollection}
         />
       )),
     ];
@@ -632,7 +639,7 @@ export const BookshelfView = memo(function BookshelfView({
                     setManageMode(false);
                   }}
                   disabled={selectedIds.size === 0}
-                  className="inline-flex h-9 min-w-11 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium transition enabled:cursor-pointer enabled:text-red-600 enabled:hover:bg-red-500/8 enabled:active:bg-red-500/12 disabled:text-[var(--plip-ink-muted)] dark:enabled:text-red-400"
+                  className="inline-flex h-9 min-w-11 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium transition enabled:cursor-pointer enabled:text-[var(--plip-danger)] enabled:hover:bg-[var(--plip-danger-soft)] enabled:active:bg-[var(--plip-danger-soft)] disabled:text-[var(--plip-ink-muted)]"
                 >
                   <Trash2 className="size-4" />
                   <span>{selectedIds.size > 0 ? translate("删除 ({count})", { count: selectedIds.size }) : translate("删除")}</span>
@@ -1293,7 +1300,7 @@ export const BookshelfView = memo(function BookshelfView({
               onDeleteBooks([menuBook.id]);
               setBookMenu(null);
             }}
-            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-red-500 hover:bg-red-500/10 cursor-pointer"
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[var(--plip-danger)] hover:bg-[var(--plip-danger-soft)] cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
             <span>{translate("移出书架")}</span>
@@ -1448,7 +1455,7 @@ export const BookshelfView = memo(function BookshelfView({
                       <button
                         type="button"
                         onClick={() => setEditCoverDataUrl(undefined)}
-                        className="text-[11px] text-[var(--plip-ink-muted)] hover:text-red-500 cursor-pointer"
+                        className="text-[11px] text-[var(--plip-ink-muted)] hover:text-[var(--plip-danger)] cursor-pointer"
                       >
                         {translate("移除图片")}
                       </button>
@@ -1540,21 +1547,25 @@ export const BookshelfView = memo(function BookshelfView({
       )}</MotionPresence>
 
       {/* One drawer for every YouTube source: video, collection, following. */}
-      <YoutubeImportDrawer
-        open={youtubeDrawerOpen}
-        onClose={() => setYoutubeDrawerOpen(false)}
-        onImportYoutube={onImportYoutube}
-        onFetchPlaylist={onFetchYoutubePlaylist}
-        onCreateCollection={onCreateYoutubeCollection}
-        onImportCollectionItems={onImportCollectionItems}
-        onFetchSubscriptions={onFetchYoutubeSubscriptions}
-        onCreateChannelCollection={onCreateChannelCollection}
-        onSearchChannels={onSearchYoutubeChannels}
-        onFetchChannelPlaylists={onFetchYoutubeChannelPlaylists}
-        onOpenLogin={onOpenYoutubeLogin}
-        onImportCookies={onImportYoutubeCookies}
-        onToast={onToast}
-      />
+      {youtubeDrawerMounted && (
+        <Suspense fallback={null}>
+          <YoutubeImportDrawer
+            open={youtubeDrawerOpen}
+            onClose={() => setYoutubeDrawerOpen(false)}
+            onImportYoutube={onImportYoutube}
+            onFetchPlaylist={onFetchYoutubePlaylist}
+            onCreateCollection={onCreateYoutubeCollection}
+            onImportCollectionItems={onImportCollectionItems}
+            onFetchSubscriptions={onFetchYoutubeSubscriptions}
+            onCreateChannelCollection={onCreateChannelCollection}
+            onSearchChannels={onSearchYoutubeChannels}
+            onFetchChannelPlaylists={onFetchYoutubeChannelPlaylists}
+            onOpenLogin={onOpenYoutubeLogin}
+            onImportCookies={onImportYoutubeCookies}
+            onToast={onToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 });

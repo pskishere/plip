@@ -1,11 +1,62 @@
 use base64::Engine;
 use edge_tts_rust::{EdgeTtsClient, SpeakOptions};
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::AppHandle;
 
 const DEFAULT_VOICE: &str = "en-US-AvaMultilingualNeural";
+const AUDIO_CACHE_MAX_ENTRIES: usize = 64;
+const AUDIO_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
+const AUDIO_CACHE_MAX_ITEM_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct EdgeAudioCache {
+    entries: VecDeque<(String, Vec<u8>)>,
+    total_bytes: usize,
+}
+
+impl EdgeAudioCache {
+    fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let item = self.entries.remove(pos)?;
+        let bytes = item.1.clone();
+        self.entries.push_back(item);
+        Some(bytes)
+    }
+
+    fn insert(&mut self, key: String, bytes: Vec<u8>) {
+        if bytes.is_empty() || bytes.len() > AUDIO_CACHE_MAX_ITEM_BYTES {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            if let Some((_, prev)) = self.entries.remove(pos) {
+                self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+            }
+        }
+        self.total_bytes += bytes.len();
+        self.entries.push_back((key, bytes));
+        while self.entries.len() > AUDIO_CACHE_MAX_ENTRIES
+            || self.total_bytes > AUDIO_CACHE_MAX_BYTES
+        {
+            let Some((_, evicted)) = self.entries.pop_front() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+}
+
+fn audio_cache() -> &'static Mutex<EdgeAudioCache> {
+    static CACHE: OnceLock<Mutex<EdgeAudioCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(EdgeAudioCache::default()))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,7 +69,18 @@ pub struct EdgeTtsStatus {
 pub struct EdgeTtsState;
 
 impl EdgeTtsState {
-    pub fn shutdown(&self) {}
+    pub fn shutdown(&self) {
+        if let Ok(mut cache) = audio_cache().lock() {
+            cache.clear();
+        }
+    }
+}
+
+/// Drop cached Edge TTS clips under memory pressure without blocking.
+pub fn clear_cache() {
+    if let Ok(mut cache) = audio_cache().try_lock() {
+        cache.clear();
+    }
 }
 
 fn format_rate_percent(rate: f32) -> String {
@@ -188,21 +250,44 @@ pub async fn synthesize_native(text: &str, voice: &str, rate: f32) -> Result<Vec
         })
         .as_ref()
         .map_err(|_| FAILED.to_owned())?;
-    let voice = resolve_voice_for_text(voice.trim(), text);
-    let options = SpeakOptions {
-        voice: voice.to_owned(),
-        rate: format_rate_percent(rate),
-        output_format: "audio-24khz-48kbitrate-mono-mp3".to_owned(),
-        ..SpeakOptions::default()
-    };
-    let result = tokio::time::timeout(Duration::from_secs(20), client.synthesize(text, options))
-        .await
-        .map_err(|_| FAILED.to_owned())?
-        .map_err(|_| FAILED.to_owned())?;
-    if result.audio.is_empty() || result.audio.len() > 32 * 1024 * 1024 {
-        return Err(FAILED.to_owned());
+    if !text.chars().any(char::is_alphanumeric) {
+        return Err("空文本无法合成".to_owned());
     }
-    Ok(result.audio)
+    let voice = resolve_voice_for_text(voice.trim(), text);
+    let rate_str = format_rate_percent(rate);
+    let cache_key = format!("{voice}|{rate_str}|{text}");
+    if let Ok(mut cache) = audio_cache().lock() {
+        if let Some(hit) = cache.get(&cache_key) {
+            return Ok(hit);
+        }
+    }
+    // Retry once with a short backoff so transient Edge TTS WebSocket/network
+    // drops (especially on mobile networks or wake-from-sleep) don't pause playback.
+    let timeouts = [Duration::from_secs(12), Duration::from_secs(16)];
+    let mut audio: Option<Vec<u8>> = None;
+    for (attempt, timeout) in timeouts.into_iter().enumerate() {
+        let options = SpeakOptions {
+            voice: voice.to_owned(),
+            rate: rate_str.clone(),
+            output_format: "audio-24khz-48kbitrate-mono-mp3".to_owned(),
+            ..SpeakOptions::default()
+        };
+        if let Ok(Ok(result)) = tokio::time::timeout(timeout, client.synthesize(text, options)).await
+        {
+            if !result.audio.is_empty() && result.audio.len() <= 32 * 1024 * 1024 {
+                audio = Some(result.audio);
+                break;
+            }
+        }
+        if attempt + 1 < timeouts.len() {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    }
+    let audio = audio.ok_or_else(|| FAILED.to_owned())?;
+    if let Ok(mut cache) = audio_cache().lock() {
+        cache.insert(cache_key, audio.clone());
+    }
+    Ok(audio)
 }
 
 #[tauri::command]
@@ -256,5 +341,21 @@ mod tests {
             resolve_voice_for_text("fr-FR-DeniseNeural", "这是一段中文译文。"),
             "zh-CN-XiaoxiaoNeural"
         );
+    }
+
+    #[test]
+    fn edge_audio_cache_evicts_least_recently_used_and_bounds_bytes() {
+        let mut cache = EdgeAudioCache::default();
+        for i in 0..AUDIO_CACHE_MAX_ENTRIES {
+            cache.insert(format!("k{i}"), vec![i as u8; 16]);
+        }
+        // Refresh k0 so k1 becomes the oldest entry.
+        assert_eq!(cache.get("k0"), Some(vec![0u8; 16]));
+        cache.insert("k_new".to_owned(), vec![99u8; 16]);
+        assert_eq!(cache.entries.len(), AUDIO_CACHE_MAX_ENTRIES);
+        assert!(cache.get("k0").is_some());
+        assert!(cache.get("k1").is_none());
+        cache.clear();
+        assert_eq!(cache.total_bytes, 0);
     }
 }

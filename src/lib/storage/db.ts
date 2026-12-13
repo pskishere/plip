@@ -656,7 +656,7 @@ function rememberChapter(bookId: string, chapter: ChapterData) {
   }
 }
 
-export function invalidateBookChapterCache(bookId?: string) {
+function invalidateBookChapterCache(bookId?: string) {
   if (!bookId) {
     chapterCache.clear();
     chapterCacheBytes = 0;
@@ -887,17 +887,6 @@ export async function getBookmarksForBook(bookId: string): Promise<Bookmark[]> {
   return items.sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export async function getAllBookmarks(): Promise<Bookmark[]> {
-  if (isTauriApp()) {
-    const rows = await invoke<NativeJsonRows>('db_get_bookmarks', { bookId: null });
-    return decodeNativeRows<Bookmark>(rows);
-  }
-
-  const db = await openDB();
-  const tx = db.transaction(STORES.BOOKMARKS, 'readonly');
-  return reqToPromise<Bookmark[]>(tx.objectStore(STORES.BOOKMARKS).getAll());
-}
-
 export async function saveBookmark(bookmark: Bookmark): Promise<void> {
   if (isTauriApp()) {
     await invoke('db_save_bookmark', {
@@ -964,18 +953,6 @@ export async function getAgentHistory(): Promise<AgentMessage[]> {
   }
   const saved = await getKV<AgentMessage[]>(GLOBAL_AGENT_CHAT_KEY);
   return saved ?? [];
-}
-
-export async function saveAgentHistory(messages: AgentMessage[]): Promise<void> {
-  const trimmed = messages.slice(-40);
-  if (isTauriApp()) {
-    await invoke('db_save_ai_chat', {
-      bookId: GLOBAL_AGENT_CHAT_KEY,
-      dataJson: JSON.stringify(trimmed),
-    });
-    return;
-  }
-  await setKV(GLOBAL_AGENT_CHAT_KEY, trimmed);
 }
 
 async function getKV<T>(key: string): Promise<T | undefined> {

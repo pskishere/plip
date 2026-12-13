@@ -2,7 +2,8 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { Annotation, BookMeta, ChapterData } from '../../types/book';
 import { translate } from '../../lib/i18n';
-import { hasMacOverlayTitlebar, isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
+import { finishDocumentImportInbox, hasMacOverlayTitlebar, isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
+import { isIosDevice } from '../../lib/iosKeyboard';
 import { openPdfDocument } from '../../lib/parsers/pdfDocument';
 import { getOriginalPdf, saveOriginalPdf } from '../../lib/storage/db';
 import type { SelectionExtraction } from '../../lib/text/annotatedText';
@@ -166,10 +167,18 @@ export default function PdfOriginalView({
   const resolveOpeningPage = useEffectEvent((pageCount: number) =>
     requestedPage?.(pageCount) ?? initialPage.current(pageCount),
   );
+  // The renderer stays alive for the whole document. A viewport change (mobile
+  // URL bar, rotation) resizes it in place instead of throwing away every
+  // rendered page and re-rasterizing the whole PDF.
   const renderer = useMemo(() => {
-    if (!pdf || size.width <= 0 || size.height <= 0) return null;
-    return createPdfPageRenderer(pdf, size.width, size.height, Math.min(window.devicePixelRatio || 1, 2));
-  }, [pdf, size]);
+    if (!pdf) return null;
+    return createPdfPageRenderer(pdf, size.width || 1, size.height || 1, Math.min(window.devicePixelRatio || 1, 2));
+  }, [pdf]);
+
+  useEffect(() => {
+    if (!renderer || size.width <= 0 || size.height <= 0) return;
+    void renderer.updateViewport(size.width, size.height, Math.min(window.devicePixelRatio || 1, 2));
+  }, [renderer, size.width, size.height]);
 
   useEffect(() => {
     if (sourceAtOpen.current) return;
@@ -223,7 +232,8 @@ export default function PdfOriginalView({
     const element = viewport.current;
     if (!element) return;
     const resize = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
+      const width = Math.round(entry.contentRect.width);
+      const height = Math.round(entry.contentRect.height);
       setSize(current => current.width === width && current.height === height ? current : { width, height });
     });
     resize.observe(element);
@@ -250,19 +260,18 @@ export default function PdfOriginalView({
 
     // Concatenate span texts with index mapping so multi-span quotes highlight cleanly.
     const joinedParts: Array<{ span: HTMLSpanElement; start: number; end: number }> = [];
+    const textChunks: string[] = [];
     let cursor = 0;
-    let joined = '';
     for (const span of spans) {
       const text = span.textContent ?? '';
       if (!text) continue;
       const start = cursor;
-      joined += text;
+      textChunks.push(text);
       cursor += text.length;
       joinedParts.push({ span, start, end: cursor });
-      joined += ' ';
       cursor += 1;
     }
-    const lowerJoined = joined.toLowerCase();
+    const lowerJoined = textChunks.join(' ').toLowerCase();
 
     for (const anno of nearbyAnnos) {
       const q = normalizeForMatch(anno.quote);
@@ -271,7 +280,8 @@ export default function PdfOriginalView({
       if (matchIdx < 0) continue;
       const matchEnd = matchIdx + Math.min(q.length, lowerJoined.length - matchIdx);
       for (const part of joinedParts) {
-        if (part.end > matchIdx && part.start < matchEnd) {
+        if (part.start >= matchEnd) break;
+        if (part.end > matchIdx) {
           part.span.dataset.pdfAnnoId = anno.id;
           part.span.dataset.pdfAnnoColor = anno.color;
         }
@@ -412,8 +422,16 @@ export default function PdfOriginalView({
     }
     setPicking(true);
     try {
-      const [file] = await pickNativeBookSources(['pdf'], false);
-      if (file) attach(await file.read());
+      const [file] = await pickNativeBookSources(['pdf'], false, isIosDevice());
+      if (file) {
+        try {
+          attach(await file.read());
+        } finally {
+          if (file.importInboxId) {
+            void finishDocumentImportInbox([file.importInboxId]).catch(() => {});
+          }
+        }
+      }
     } catch {
       setError(translate("无法打开 PDF 原文件。"));
     } finally {

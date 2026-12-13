@@ -37,11 +37,12 @@ internal class SignInArgs {
 internal class CloudAuthorizationArgs {
     var email: String? = null
     var interactive: Boolean = false
+    var scope: String? = null
 }
 
 @TauriPlugin
 class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
-    private class CloudPrompt(val invoke: Invoke) {
+    private class CloudPrompt(val invoke: Invoke, val scope: Scope) {
         var launched = false
         var cancelled = false
     }
@@ -55,16 +56,17 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 val args = invoke.parseArgs(CloudAuthorizationArgs::class.java)
+                val requestedScope = Scope(args.scope?.takeIf { it.isNotBlank() } ?: cloudScope.scopeUri)
                 val client = Identity.getAuthorizationClient(host)
                 val request = AuthorizationRequest.builder().setOptOutIncludingGrantedScopes(true)
-                val prompt = if (args.interactive) CloudPrompt(invoke) else null
+                val prompt = if (args.interactive) CloudPrompt(invoke, requestedScope) else null
                 if (args.interactive) {
                     if (cloudPrompt != null) {
                         invoke.resolve(JSObject().put("busy", true))
                         return@launch
                     }
                     request.setRequestedScopes(listOf(
-                        cloudScope, Scope("openid"), Scope("https://www.googleapis.com/auth/userinfo.email")
+                        requestedScope, Scope("openid"), Scope("https://www.googleapis.com/auth/userinfo.email")
                     ))
                     request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
                 } else {
@@ -73,7 +75,7 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
                         invoke.reject("geminiReconnect")
                         return@launch
                     }
-                    request.setRequestedScopes(listOf(cloudScope))
+                    request.setRequestedScopes(listOf(requestedScope))
                     request.setAccount(Account(email, "com.google"))
                 }
                 if (prompt != null) cloudPrompt = prompt
@@ -83,7 +85,7 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
                         val resolution = result.pendingIntent
                         if (resolution == null) {
                             if (prompt != null) cloudPrompt = null
-                            completeCloud(invoke, result)
+                            completeCloud(invoke, result, requestedScope)
                         } else if (prompt != null) {
                             try {
                                 prompt.launched = true
@@ -132,15 +134,15 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
         }
         try {
             val authorization = Identity.getAuthorizationClient(host).getAuthorizationResultFromIntent(result.data)
-            completeCloud(invoke, authorization)
+            completeCloud(invoke, authorization, prompt.scope)
         } catch (_: Exception) {
             invoke.reject("geminiUnavailable")
         }
     }
 
-    private fun completeCloud(invoke: Invoke, result: AuthorizationResult) {
+    private fun completeCloud(invoke: Invoke, result: AuthorizationResult, requiredScope: Scope) {
         val token = result.accessToken
-        val scopeGranted = result.grantedScopes.orEmpty().contains(cloudScope.scopeUri)
+        val scopeGranted = result.grantedScopes.orEmpty().contains(requiredScope.scopeUri)
         if (!scopeGranted || token.isNullOrEmpty()) {
             invoke.resolve(JSObject().put("reconnect", true))
             return

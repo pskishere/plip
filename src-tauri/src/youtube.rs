@@ -406,7 +406,19 @@ pub async fn youtube_video_info(app: AppHandle, source: String) -> Result<Youtub
 /// timedtext that the in-app HTTP path cannot reach). Returns json3 cues.
 #[command]
 pub async fn youtube_caption_cues_ytdlp(app: AppHandle, video_id: String) -> Result<Vec<YoutubeCue>, String> {
+    let clean_id = video_id_of(&video_id).ok_or_else(|| "无效的 YouTube 视频 ID".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {
+        // Use an isolated per-request temp directory instead of hardcoded `/tmp`
+        // so Windows and sandboxed builds work and leftover caption files are always cleaned up.
+        let temp_dir = tempfile::Builder::new()
+            .prefix("plip-captions-")
+            .tempdir()
+            .map_err(|e| e.to_string())?;
+        let output_template = temp_dir
+            .path()
+            .join(format!("plip-captions.{clean_id}.%(id)s"))
+            .to_string_lossy()
+            .into_owned();
         let mut output = None;
         let mut last_error = String::new();
         // Only the binary the app ships with: the machine's own tools are
@@ -424,10 +436,8 @@ pub async fn youtube_caption_cues_ytdlp(app: AppHandle, video_id: String) -> Res
                 "en,en-orig,zh-Hans,zh-Hant,zh-CN,zh-TW,ja".into(),
                 "--sub-format".into(),
                 "json3".into(),
-                // The video id is part of the name so a leftover file from
-                // another video can never be mistaken for this one.
                 "-o".into(),
-                format!("/tmp/plip-captions.{video_id}.%(id)s"),
+                output_template.clone(),
             ];
             // Members-only videos only expose their captions to the signed-in
             // session, so yt-dlp needs the same cookie jar.
@@ -443,7 +453,7 @@ pub async fn youtube_caption_cues_ytdlp(app: AppHandle, video_id: String) -> Res
                 args.push("--js-runtimes".into());
                 args.push(format!("quickjs:{qjs}"));
             }
-            args.push(format!("https://www.youtube.com/watch?v={video_id}"));
+            args.push(format!("https://www.youtube.com/watch?v={clean_id}"));
             let result = std::process::Command::new(&bin)
                 .args(&args)
                 .stdout(std::process::Stdio::piped())
@@ -465,8 +475,8 @@ pub async fn youtube_caption_cues_ytdlp(app: AppHandle, video_id: String) -> Res
 
         // yt-dlp writes "<name>.<lang>.json3"; pick the newest matching file.
         let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-        let prefix = format!("plip-captions.{video_id}.");
-        let read_dir = std::fs::read_dir("/tmp").map_err(|e| e.to_string())?;
+        let prefix = format!("plip-captions.{clean_id}.");
+        let read_dir = std::fs::read_dir(temp_dir.path()).map_err(|e| e.to_string())?;
         for entry in read_dir.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !name.starts_with(&prefix) || !name.ends_with(".json3") {
@@ -481,7 +491,6 @@ pub async fn youtube_caption_cues_ytdlp(app: AppHandle, video_id: String) -> Res
         }
         let (_, path) = best.ok_or_else(|| "yt-dlp 未产出字幕文件".to_owned())?;
         let body = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&path);
         Ok(parse_timedtext_json3(&body))
     })
     .await
@@ -931,7 +940,7 @@ pub async fn youtube_download_video(
 ) -> Result<YoutubeDownloadResult, String> {
     // The mobile build ships no downloader at all: the video is played
     // through the embed, and a local copy is not an option there.
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
         return Err("当前平台不支持下载 YouTube 视频，请改用字幕导入。".into());
     }
     let bin = ytdlp_binary(&app)?;
@@ -1127,108 +1136,6 @@ pub async fn youtube_download_video(
     Ok(YoutubeDownloadResult { file_name: final_name, size_bytes: size })
 }
 
-/// Persist cookies from the login webview into a Netscape cookie jar file for yt-dlp.
-/// macOS: WKWebView shares its cookie store with the app (WKHTTPCookieStorage), so we
-/// dump every youtube/google cookie into a Netscape-format jar. The store is
-/// read after the user closes the window.
-#[cfg(target_os = "macos")]
-#[command]
-pub async fn youtube_save_cookies(app: AppHandle) -> Result<bool, String> {
-    use std::io::Write;
-    use objc2::rc::autoreleasepool;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-
-    let jar_path = cookie_file_path(&app)?;
-    if let Some(parent) = jar_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-
-    let lines = unsafe { autoreleasepool(|_| {
-        let storage: *mut AnyObject = msg_send![class!(NSHTTPCookieStorage), sharedHTTPCookieStorage];
-        if storage.is_null() {
-            return Vec::<String>::new();
-        }
-        let all: *mut AnyObject = msg_send![storage, cookies];
-        if all.is_null() {
-            return Vec::<String>::new();
-        }
-        let count: usize = msg_send![all, count];
-        let mut lines = Vec::new();
-        for index in 0..count {
-            let cookie: *mut AnyObject = msg_send![all, objectAtIndex: index];
-            let name_obj: *mut AnyObject = msg_send![cookie, name];
-            let value_obj: *mut AnyObject = msg_send![cookie, value];
-            let domain_obj: *mut AnyObject = msg_send![cookie, domain];
-            let path_obj: *mut AnyObject = msg_send![cookie, path];
-            let secure_obj: *mut AnyObject = msg_send![cookie, isSecure];
-            let expires_obj: *mut AnyObject = msg_send![cookie, expiresDate];
-            let to_string = |obj: *mut AnyObject| -> String {
-                if obj.is_null() {
-                    return String::new();
-                }
-                let nsstring: *mut AnyObject = msg_send![obj, description];
-                if nsstring.is_null() {
-                    return String::new();
-                }
-                let utf8: *const std::ffi::c_char = msg_send![nsstring, UTF8String];
-                if utf8.is_null() {
-                    return String::new();
-                }
-                std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned()
-            };
-            let name = to_string(name_obj);
-            let value = to_string(value_obj);
-            let domain = to_string(domain_obj);
-            let path = to_string(path_obj);
-            let secure: String = {
-                let inner = secure_obj as *const objc2::runtime::Bool;
-                if inner.is_null() {
-                    "FALSE".to_owned()
-                } else if (*inner).as_bool() { "TRUE".to_owned() } else { "FALSE".to_owned() }
-            };
-            // Netscape expiry as unix seconds; session cookies get far-future so yt-dlp keeps them.
-            let expires: i64 = if expires_obj.is_null() {
-                2_147_483_647
-            } else {
-                let time: *mut AnyObject = msg_send![expires_obj, timeIntervalSince1970];
-                if time.is_null() {
-                    2_147_483_647
-                } else {
-                    let seconds: f64 = msg_send![time, doubleValue];
-                    (seconds as i64).max(2_147_483_647)
-                }
-            };
-            if name.is_empty() || domain.is_empty() {
-                continue;
-            }
-            let domain_field = if domain.starts_with('.') { domain.clone() } else { format!(".{domain}") };
-            lines.push(format!(
-                "{domain_field}\tTRUE\t{path}\t{secure}\t{expires}\t{name}\t{value}"
-            ));
-        }
-        lines
-    }) };
-
-    if lines.is_empty() {
-        return Err("未能从登录窗口读取到 cookies。请确认已在窗口中登录 YouTube。".into());
-    }
-    let mut file = std::fs::File::create(&jar_path).map_err(|e| e.to_string())?;
-    writeln!(file, "# Netscape HTTP Cookie File").map_err(|e| e.to_string())?;
-    writeln!(file, "# Generated by Plip").map_err(|e| e.to_string())?;
-    for line in lines {
-        writeln!(file, "{line}").map_err(|e| e.to_string())?;
-    }
-    Ok(true)
-}
-
-#[cfg(not(target_os = "macos"))]
-#[command]
-pub async fn youtube_save_cookies(app: AppHandle) -> Result<bool, String> {
-    let _ = app;
-    Err("当前平台暂不支持应用内登录导出 cookies。".into())
-}
-
 /// Check whether a usable cookie jar exists.
 #[command]
 pub fn youtube_has_cookies(app: AppHandle) -> bool {
@@ -1240,18 +1147,12 @@ pub fn youtube_has_cookies(app: AppHandle) -> bool {
 /// Whether a downloaded copy of this video book already sits in the media archive.
 #[command]
 pub fn youtube_has_local_video(app: AppHandle, book_id: String) -> bool {
-    if !crate::media_archive::valid_book_id(&book_id) {
+    if !crate::book_id::valid_book_id(&book_id) {
         return false;
     }
     crate::media_archive::root_for(&app)
         .map(|dir| dir.join(format!("{book_id}.bin")).is_file())
         .unwrap_or(false)
-}
-
-/// Delete the stored cookie jar (logout).
-#[command]
-pub fn youtube_clear_cookies(app: AppHandle) -> bool {
-    cookie_file_path(&app).map(|p| std::fs::remove_file(p).is_ok()).unwrap_or(false)
 }
 
 #[cfg(test)]

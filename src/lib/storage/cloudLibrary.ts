@@ -31,7 +31,7 @@ export type DeviceSnapshot = {
   changes: Record<string, Change>;
 };
 
-export const snapshotPrefix = 'plip-library-v1-';
+const snapshotPrefix = 'plip-library-v1-';
 export const snapshotLimit = 128 * 1024 * 1024;
 const idPattern = /^[\w-]{1,160}$/;
 const chapterIdPattern = /^[\w:-]{1,180}$/;

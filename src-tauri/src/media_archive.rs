@@ -1,16 +1,19 @@
+use crate::book_id::valid_book_id;
 use percent_encoding::percent_decode_str;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use tauri::http::{header, Request, Response, StatusCode};
+use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
 use tauri_plugin_fs::FilePath;
 
 const READ_FAILED: &str = "无法读取媒体文件。";
-
-pub fn valid_book_id(id: &str) -> bool {
-    crate::book_id::valid_book_id(id)
-}
+/// Cap open-ended `Range: bytes=start-` chunks so WebView video players stream
+/// smoothly instead of loading an entire multi-hundred-MB file into RAM (which
+/// can trigger an iOS jetsam OOM kill).
+const OPEN_RANGE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// Upper bound on any single 206 Partial Content response.
+const MAX_RANGE_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Archive root directory, shared with the video download pipeline.
 pub fn root_for(app: &AppHandle) -> Result<PathBuf, String> {
@@ -204,89 +207,145 @@ pub fn serve(
     });
 }
 
+enum MediaError {
+    Status(StatusCode),
+    RangeNotSatisfiable(u64),
+}
+
+impl MediaError {
+    fn into_response(self) -> Response<Vec<u8>> {
+        match self {
+            Self::Status(status) => simple_response(status),
+            Self::RangeNotSatisfiable(total) => range_not_satisfiable(total),
+        }
+    }
+}
+
 fn serve_media(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
-    let result = serve_media_inner(app, request);
-    responder.respond(result.unwrap_or_else(|fallback| fallback));
+    let response = serve_media_inner(app, request).unwrap_or_else(MediaError::into_response);
+    responder.respond(response);
+}
+
+fn resolve_byte_range(start: u64, end: Option<u64>, total: u64) -> Option<(u64, u64)> {
+    if total == 0 || start >= total {
+        return None;
+    }
+    let last_byte = total - 1;
+    let clamped_end = match end {
+        Some(requested_end) => {
+            if requested_end < start {
+                return None;
+            }
+            let capped = start.saturating_add(MAX_RANGE_CHUNK_BYTES - 1);
+            requested_end.min(last_byte).min(capped)
+        }
+        None => start
+            .saturating_add(OPEN_RANGE_CHUNK_BYTES - 1)
+            .min(last_byte),
+    };
+    Some((start, clamped_end))
 }
 
 fn serve_media_inner(
     app: &AppHandle,
     request: Request<Vec<u8>>,
-) -> Result<Response<Vec<u8>>, Response<Vec<u8>>> {
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-            return Err(simple_response(StatusCode::METHOD_NOT_ALLOWED));
-        }
-        let decoded = percent_decode_str(request.uri().path().trim_start_matches('/'))
-            .decode_utf8()
-            .map_err(|_| simple_response(StatusCode::BAD_REQUEST))?
-            .into_owned();
-        let (book_id, _) = decoded
-            .split_once('/')
-            .ok_or_else(|| simple_response(StatusCode::NOT_FOUND))?;
-        let path = media_path(app, book_id).map_err(|_| internal_error())?;
-        let mut file = File::open(&path).map_err(|_| simple_response(StatusCode::NOT_FOUND))?;
-        let total = file.metadata().map_err(|_| simple_response(StatusCode::NOT_FOUND))?.len();
-        let name = request
-            .uri()
-            .query()
-            .and_then(|query| {
-                query.split('&').find_map(|pair| {
-                    let (key, value) = pair.split_once('=')?;
-                    (key == "name").then(|| value.to_owned())
-                })
+) -> Result<Response<Vec<u8>>, MediaError> {
+    let is_head = request.method() == Method::HEAD;
+    if request.method() != Method::GET && !is_head {
+        return Err(MediaError::Status(StatusCode::METHOD_NOT_ALLOWED));
+    }
+    let decoded = percent_decode_str(request.uri().path().trim_start_matches('/'))
+        .decode_utf8()
+        .map_err(|_| MediaError::Status(StatusCode::BAD_REQUEST))?
+        .into_owned();
+    let (book_id, _) = decoded
+        .split_once('/')
+        .ok_or(MediaError::Status(StatusCode::NOT_FOUND))?;
+    let path = media_path(app, book_id).map_err(|_| MediaError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let mut file = File::open(&path).map_err(|_| MediaError::Status(StatusCode::NOT_FOUND))?;
+    let total = file
+        .metadata()
+        .map_err(|_| MediaError::Status(StatusCode::NOT_FOUND))?
+        .len();
+    let name = request
+        .uri()
+        .query()
+        .and_then(|query| {
+            query.split('&').find_map(|pair| {
+                let (key, value) = pair.split_once('=')?;
+                (key == "name").then(|| value.to_owned())
             })
-            .and_then(|value| percent_decode_str(&value).decode_utf8().ok().map(|decoded| decoded.into_owned()))
-            .unwrap_or_default();
-        let mime = media_mime(&name);
-        let range = request
-            .headers()
-            .get(header::RANGE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_range);
-        let mut response = Response::builder()
-            .header(header::CACHE_CONTROL, "no-store")
-            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .header(header::ACCEPT_RANGES, "bytes");
-        match range {
-            Some((start, end)) => {
-                let end = end.unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1));
-                if start >= total || end < start {
-                    return Err(range_not_satisfiable(total));
-                }
-                let length = end - start + 1;
+        })
+        .and_then(|value| {
+            percent_decode_str(&value)
+                .decode_utf8()
+                .ok()
+                .map(|decoded| decoded.into_owned())
+        })
+        .unwrap_or_default();
+    let mime = media_mime(&name);
+    let range = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_range);
+    let mut response = Response::builder()
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::ACCEPT_RANGES, "bytes");
+    match range {
+        Some((start, end)) => {
+            let (start, end) =
+                resolve_byte_range(start, end, total).ok_or(MediaError::RangeNotSatisfiable(total))?;
+            let length = end - start + 1;
+            let bytes = if is_head {
+                Vec::new()
+            } else {
                 file.seek(SeekFrom::Start(start))
-                    .map_err(|_| internal_error())?;
-                let mut bytes = vec![0u8; length as usize];
-                file.read_exact(&mut bytes).map_err(|_| internal_error())?;
-                response = response
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_TYPE, mime)
-                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
-                    .header(header::CONTENT_LENGTH, length);
-                Ok(response.body(bytes).expect("media response"))
-            }
-            None => {
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes).map_err(|_| internal_error())?;
-                response = response
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, mime)
-                    .header(header::CONTENT_LENGTH, bytes.len());
-                Ok(response.body(bytes).expect("media response"))
-            }
+                    .map_err(|_| MediaError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
+                let mut buf = vec![0u8; length as usize];
+                file.read_exact(&mut buf)
+                    .map_err(|_| MediaError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
+                buf
+            };
+            response = response
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                .header(header::CONTENT_LENGTH, length);
+            Ok(response.body(bytes).expect("media response"))
         }
+        None => {
+            let bytes = if is_head {
+                Vec::new()
+            } else {
+                let mut buf = Vec::with_capacity(total.min(MAX_RANGE_CHUNK_BYTES) as usize);
+                file.read_to_end(&mut buf)
+                    .map_err(|_| MediaError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
+                buf
+            };
+            response = response
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CONTENT_LENGTH, total);
+            Ok(response.body(bytes).expect("media response"))
+        }
+    }
 }
 
 /// "bytes=start-end" | "bytes=start-" (single range only; suffix ranges rarely used by players).
 fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
     let rest = value.trim().strip_prefix("bytes=")?;
-    let (start, end) = rest.split_once('-')?;
-    let start = start.trim().parse::<u64>().ok()?;
-    let end = end.trim().is_empty().then_some(None).flatten().or_else(|| end.trim().parse::<u64>().ok());
+    let (start_str, end_str) = rest.split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let end_trimmed = end_str.trim();
+    let end = if end_trimmed.is_empty() {
+        None
+    } else {
+        Some(end_trimmed.parse::<u64>().ok()?)
+    };
     Some((start, end))
 }
-
-use tauri::http::Method;
 
 fn simple_response(status: StatusCode) -> Response<Vec<u8>> {
     Response::builder().status(status).body(Vec::new()).expect("static response")
@@ -300,6 +359,33 @@ fn range_not_satisfiable(total: u64) -> Response<Vec<u8>> {
         .expect("static response")
 }
 
-fn internal_error() -> Response<Vec<u8>> {
-    simple_response(StatusCode::INTERNAL_SERVER_ERROR)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_and_rejects_malformed_ranges() {
+        assert_eq!(parse_range("bytes=0-"), Some((0, None)));
+        assert_eq!(parse_range("bytes=100-200"), Some((100, Some(200))));
+        assert_eq!(parse_range("bytes=0-abc"), None);
+        assert_eq!(parse_range("items=0-10"), None);
+        assert_eq!(parse_range("bytes=-500"), None);
+    }
+
+    #[test]
+    fn caps_open_and_oversized_byte_ranges() {
+        let total = 200 * 1024 * 1024;
+        assert_eq!(
+            resolve_byte_range(0, None, total),
+            Some((0, OPEN_RANGE_CHUNK_BYTES - 1))
+        );
+        assert_eq!(
+            resolve_byte_range(0, Some(total - 1), total),
+            Some((0, MAX_RANGE_CHUNK_BYTES - 1))
+        );
+        assert_eq!(resolve_byte_range(10, Some(20), total), Some((10, 20)));
+        assert_eq!(resolve_byte_range(20, Some(10), total), None);
+        assert_eq!(resolve_byte_range(total, None, total), None);
+        assert_eq!(resolve_byte_range(0, None, 0), None);
+    }
 }
