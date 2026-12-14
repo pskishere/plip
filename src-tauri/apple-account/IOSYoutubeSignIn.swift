@@ -195,13 +195,6 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
         }
     }
 
-    /// The Rust side releases the string it was handed, after its
-    /// callback returns.
-    fileprivate static func release(_ pointer: UnsafeMutablePointer<CChar>?) {
-        guard let pointer else { return }
-        free(pointer)
-    }
-
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         finish(cancelled: true)
     }
@@ -269,7 +262,18 @@ public func plipIOSYoutubeSignIn(
     }
 }
 
-/// Free the string the sign-in window handed over.////// The window also holds on to the pointer itself (so the Rust side can/// never read freed memory), and hands the actual `free` back through/// this function once it has read the string.@_cdecl("plip_ios_youtube_free")public func plipIOSYoutubeFree(_ pointer: UnsafeMutablePointer<CChar>?) {
+/// Free the string the sign-in window handed over.
+///
+/// The window also holds on to the pointer itself (so the Rust side can
+/// never read freed memory), and hands the actual `free` back through
+/// this function once it has read the string. The release is a plain C
+/// call, so it lives outside the main-actor-isolated window class.
+func plipReleaseYoutubeCookie(_ pointer: UnsafeMutablePointer<CChar>?) {
     guard let pointer else { return }
-    YoutubeLogin.release(pointer)
+    free(pointer)
+}
+
+@_cdecl("plip_ios_youtube_free")
+public func plipIOSYoutubeFree(_ pointer: UnsafeMutablePointer<CChar>?) {
+    plipReleaseYoutubeCookie(pointer)
 }
