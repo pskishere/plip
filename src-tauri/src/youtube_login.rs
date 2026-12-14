@@ -262,20 +262,33 @@ async fn harvest_browser_cookies(
 
     // yt-dlp can take seconds here, so it must not block the UI thread.
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        // A Chromium browser keeps its cookies in a database that also holds
-        // cookies no other program may read. yt-dlp gives up on the whole
-        // database as soon as it meets one of them, so it is pointed at a
-        // copy that holds only the readable ones.
+        // On Windows, Chromium mixes v20 app-bound cookies into the database
+        // and yt-dlp aborts on the first one, so we hand it a filtered copy.
+        // On macOS/Linux there is no v20 app-bound encryption and Chromium
+        // stores `Cookies` directly in `<profile>/Cookies` (not `Network/`),
+        // so pass the newest profile directory straight to yt-dlp.
+        #[cfg(target_os = "windows")]
         let mut profile = None;
         let mut session_locked = false;
         let mut browser_spec = browser_id.clone();
         if chromium_browser(&browser_id) {
             if let Some(files) = chromium_files(&browser_id) {
-                let readable = readable_profile(&files.cookies, &files.local_state)
-                    .map_err(|failure| (failure, failure_message(&browser_id, failure)))?;
-                browser_spec = format!("{browser_id}:{}", readable.profile.to_string_lossy());
-                session_locked = readable.session_locked;
-                profile = Some(readable);
+                #[cfg(target_os = "windows")]
+                {
+                    let readable = readable_profile(&files.cookies, &files.local_state)
+                        .map_err(|failure| (failure, failure_message(&browser_id, failure)))?;
+                    browser_spec = format!("{browser_id}:{}", readable.profile.to_string_lossy());
+                    session_locked = readable.session_locked;
+                    profile = Some(readable);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = &mut session_locked;
+                    if let Some(profile_dir) = chromium_profile_dir(&files.cookies) {
+                        browser_spec =
+                            format!("{browser_id}:{}", profile_dir.to_string_lossy());
+                    }
+                }
             }
         }
         let mut args: Vec<String> = vec![
@@ -312,6 +325,7 @@ async fn harvest_browser_cookies(
         };
         // The copy of the browser profile has to stay on disk until yt-dlp
         // has read it; it goes away when this closure ends.
+        #[cfg(target_os = "windows")]
         drop(profile);
         Ok((output, session_locked))
     })
@@ -843,6 +857,7 @@ fn chromium_browser(browser: &str) -> bool {
 /// These are the cookies another program can decrypt, because the key is
 /// protected by the user's login. The other prefix, "v20", belongs to the
 /// app-bound cookies no other program may read.
+#[cfg(any(target_os = "windows", test))]
 const USER_KEY_PREFIX: &[u8] = b"v10";
 
 /// The name of the file that holds the key of a Chromium cookie store.
@@ -883,7 +898,21 @@ struct ChromiumFiles {
     /// The cookie database.
     cookies: PathBuf,
     /// The file that holds the key that protects the cookies.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     local_state: PathBuf,
+}
+
+/// Resolve the Chromium profile directory from its `Cookies` database path:
+/// `.../Default/Network/Cookies` -> `.../Default` (Windows/Chrome 127+)
+/// `.../Default/Cookies`         -> `.../Default` (macOS/Linux)
+#[cfg(any(not(target_os = "windows"), test))]
+fn chromium_profile_dir(cookies_path: &Path) -> Option<PathBuf> {
+    let parent = cookies_path.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("Network") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
 }
 
 /// Find the cookie database and the key file of a Chromium browser.
@@ -961,6 +990,7 @@ fn collect_chromium_files(dir: &Path, depth: usize, found: &mut ChromiumFilesFou
 }
 
 /// A copy of a Chromium profile that holds only the cookies the app can read.
+#[cfg(any(target_os = "windows", test))]
 struct ReadableProfile {
     /// Keeps the copy on disk for as long as yt-dlp needs it.
     _dir: tempfile::TempDir,
@@ -982,6 +1012,7 @@ struct ReadableProfile {
 /// keeps a lot of those. So the app reads the cookie database itself,
 /// leaves out the cookies it may not read, and hands yt-dlp a copy of what
 /// is left.
+#[cfg(any(target_os = "windows", test))]
 fn readable_profile(
     cookies: &Path,
     local_state: &Path,
@@ -1002,10 +1033,9 @@ fn readable_profile(
         .map_err(|_| YoutubeProbeFailure::Unknown)?;
     std::fs::write(profile.join(LOCAL_STATE_FILE), &key)
         .map_err(|_| YoutubeProbeFailure::Unknown)?;
-    let session_locked = copy_readable_cookies(
-        cookies,
-        &profile.join("Network").join(COOKIE_DATABASE_FILE),
-    )?;
+    let network_db = profile.join("Network").join(COOKIE_DATABASE_FILE);
+    let session_locked = copy_readable_cookies(cookies, &network_db)?;
+    let _ = std::fs::copy(&network_db, profile.join(COOKIE_DATABASE_FILE));
     Ok(ReadableProfile {
         _dir: dir,
         profile,
@@ -1022,6 +1052,7 @@ fn readable_profile(
 /// Returns whether a YouTube session was among the cookies that were left
 /// out, because that is the difference between "this browser is not signed
 /// in" and "this browser's session cannot be read".
+#[cfg(any(target_os = "windows", test))]
 fn copy_readable_cookies(
     source: &Path,
     destination: &Path,
@@ -1085,6 +1116,7 @@ fn copy_readable_cookies(
 }
 
 /// The version of the cookie store, which says how its cookies are encrypted.
+#[cfg(any(target_os = "windows", test))]
 fn cookie_store_version(database: &rusqlite::Connection) -> Result<String, YoutubeProbeFailure> {
     database
         .query_row("SELECT value FROM meta WHERE key = 'version'", [], |row| {
@@ -1098,6 +1130,7 @@ fn cookie_store_version(database: &rusqlite::Connection) -> Result<String, Youtu
 ///
 /// The column was renamed in Chrome 96; the older name is still in use in
 /// older stores.
+#[cfg(any(target_os = "windows", test))]
 fn secure_column(database: &rusqlite::Connection) -> Result<&'static str, YoutubeProbeFailure> {
     let mut statement = database
         .prepare("PRAGMA table_info(cookies)")
@@ -1121,6 +1154,7 @@ fn secure_column(database: &rusqlite::Connection) -> Result<&'static str, Youtub
 /// The database is read where it lies: the browser may well be running, and
 /// a database that is being written to can still be read, as long as the
 /// reader is patient.
+#[cfg(any(target_os = "windows", test))]
 fn open_cookie_database(path: &Path) -> Result<rusqlite::Connection, YoutubeProbeFailure> {
     let database = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| classify_database_error(&error))?;
@@ -1131,6 +1165,7 @@ fn open_cookie_database(path: &Path) -> Result<rusqlite::Connection, YoutubeProb
 }
 
 /// Work out why a browser's cookie database could not be read.
+#[cfg(any(target_os = "windows", test))]
 fn classify_database_error(error: &rusqlite::Error) -> YoutubeProbeFailure {
     match error {
         rusqlite::Error::SqliteFailure(failure, _) => match failure.code {
@@ -1151,6 +1186,7 @@ fn classify_database_error(error: &rusqlite::Error) -> YoutubeProbeFailure {
 /// The session cookies are the ones that say a browser is signed in. If they
 /// are among the unreadable ones, the browser is signed in but the app
 /// cannot see it, which the user has to be told about.
+#[cfg(any(target_os = "windows", test))]
 fn count_locked_sessions(database: &rusqlite::Connection) -> Result<bool, YoutubeProbeFailure> {
     // The names come from the one list, so the query and the stored jar
     // cannot disagree about what a session is.
@@ -1173,6 +1209,7 @@ fn count_locked_sessions(database: &rusqlite::Connection) -> Result<bool, Youtub
 }
 
 /// The hexadecimal form of a cookie prefix, for the database queries.
+#[cfg(any(target_os = "windows", test))]
 fn hex_prefix(prefix: &[u8]) -> String {
     prefix.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -1631,6 +1668,24 @@ mod tests {
         // Firefox keeps its cookies where any program can read them.
         assert!(!chromium_browser("firefox"));
         assert!(!chromium_browser("safari"));
+    }
+
+    #[test]
+    fn resolves_chromium_profile_dir_for_macos_and_windows_layouts() {
+        let mac = Path::new("/Users/k/Library/Application Support/Google/Chrome/Default/Cookies");
+        assert_eq!(
+            chromium_profile_dir(mac).as_deref(),
+            Some(Path::new(
+                "/Users/k/Library/Application Support/Google/Chrome/Default"
+            ))
+        );
+        let win = Path::new("/Users/k/AppData/Local/Google/Chrome/User Data/Profile 1/Network/Cookies");
+        assert_eq!(
+            chromium_profile_dir(win).as_deref(),
+            Some(Path::new(
+                "/Users/k/AppData/Local/Google/Chrome/User Data/Profile 1"
+            ))
+        );
     }
 }
 
