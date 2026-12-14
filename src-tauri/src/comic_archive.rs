@@ -63,6 +63,14 @@ impl ComicArchiveState {
     }
 }
 
+/// Where the books' comic archives live inside one app data directory.
+///
+/// The library sync hands archives downloaded from another device back to
+/// this module's folder, so both share one definition of the location.
+pub fn archives_root(app: &AppHandle) -> Result<PathBuf, String> {
+    root(app)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComicArchive {

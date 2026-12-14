@@ -144,6 +144,12 @@ struct Entry {
     book: String,
     revision: u64,
     data: Option<Payload>,
+    /// The device-side comic archive the record describes, when it has one.
+    ///
+    /// Only ever set in `load_local`; the archive itself is content-addressed
+    /// by the book ID, so nothing about it rides along in the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -451,11 +457,12 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
     for row in rows {
         let (id, updated, meta) = row.map_err(database_error)?;
         let parsed: BookMeta = serde_json::from_str(&meta).map_err(invalid)?;
-        // The chapter records reference pages in a device-local comic archive.
-        if parsed.local_comic_archive {
-            local.archive_books.insert(id);
-            continue;
-        }
+        // The chapter records reference pages in a device-local comic
+        // archive. The record now travels with its ZIP shard, so the
+        // chapter bodies stay on the device and the entry carries the flag.
+        let archive = parsed
+            .local_comic_archive
+            .then(|| local.archive_books.insert(id.clone()));
         if parsed.is_private {
             local.private.insert(id);
             continue;
@@ -487,6 +494,7 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
                     chapters_asset: None,
                     chapters_hash: None,
                 }),
+                archive,
             },
         );
     }
@@ -524,6 +532,7 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
                 Entry {
                     book,
                     revision: meta.updated_at.max(meta.created_at),
+                    archive: None,
                     data: Some(data),
                 },
             );
@@ -1010,7 +1019,10 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
                 let externalized = chapters.is_empty()
                     && chapters_asset
                         .as_deref()
-                        .is_some_and(|a| a.starts_with("plip-book-v1-"))
+                        .is_some_and(|a| {
+                            a.starts_with("plip-book-v1-")
+                                || a.starts_with("plip-comic-v1-")
+                        })
                     && chapters_hash
                         .as_deref()
                         .is_some_and(|h| !h.is_empty());
@@ -1024,7 +1036,6 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
                     });
                 meta.id == id
                     && !meta.is_private
-                    && !meta.local_comic_archive
                     && (externalized || inline_ok)
             }
             ("a", Some(Payload::Annotation { json })) | ("m", Some(Payload::Bookmark { json })) => {
@@ -1086,6 +1097,66 @@ fn book_shard_asset_name(book_id: &str) -> String {
 fn translation_shard_asset_name(book_id: &str) -> String {
     let hash = digest(book_id.as_bytes());
     format!("plip-trans-v1-{}.json.gz", &hash[..32])
+}
+/// The name of the cloud asset that holds one book's comic archive.
+///
+/// The ZIP is already compressed, so the shard carries the raw bytes and the
+/// book ID's digest pins the name — the same content address the record
+/// itself carries.
+fn comic_shard_asset_name(book_id: &str) -> String {
+    let hash = digest(book_id.as_bytes());
+    format!("plip-comic-v1-{}.zip", &hash[..32])
+}
+
+/// Read one book's comic archive off the device.
+///
+/// The archive lives beside the library database in `ComicArchives`; the
+/// sync reads it before uploading the merged snapshot so the cloud copy of
+/// a comic book is complete on its own.
+fn read_local_comic_archive(
+    dir: &Path,
+    book_id: &str,
+) -> std::result::Result<Option<Vec<u8>>, &'static str> {
+    if !crate::book_id::valid_book_id(book_id) {
+        return Ok(None);
+    }
+    let path = dir.join(format!("{book_id}.zip"));
+    match File::open(&path) {
+        Ok(mut file) => {
+            if file.metadata().map_err(|_| "cloudFailed")?.len() > MAX_ASSET {
+                return Err("cloudTooLarge");
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(|_| "cloudFailed")?;
+            Ok(Some(bytes))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("cloudFailed"),
+    }
+}
+
+/// The book ids of every comic archive ZIP sitting in the directory.
+///
+/// Used alongside the local records so a ZIP whose record is gone - the
+/// book was deleted on this device or on another one - still gets seen.
+fn list_local_comic_archives(dir: &Path) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return ids;
+    };
+    for entry in read.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(book_id) = name.strip_suffix(".zip") else {
+            continue;
+        };
+        if crate::book_id::valid_book_id(book_id) {
+            ids.insert(book_id.to_owned());
+        }
+    }
+    ids
 }
 
 fn chapters_hash(chapters: &[Chapter]) -> Result<String> {
@@ -1170,7 +1241,12 @@ async fn hydrate_remote_shards<T: Transport>(
             continue;
         };
         remote_book_hashes.insert(entry.book.clone(), expected_hash.clone());
-        if !chapters.is_empty() {
+        // A comic archive's shard rides on these same two fields; the pages
+        // stay inline, but the pin must survive hydration so the placement
+        // step can still see what the cloud calls for.
+        *chapters_asset = Some(asset.clone());
+        *remote_hash = Some(expected_hash.clone());
+        if asset.starts_with("plip-comic-v1-") || !chapters.is_empty() {
             continue;
         }
         // Fast path: reuse already-local chapter bodies when content hash matches.
@@ -1236,13 +1312,13 @@ async fn hydrate_remote_shards<T: Transport>(
 async fn externalize_snapshot_shards<T: Transport>(
     transport: &T,
     target: &SyncTarget<'_>,
-    merged: &Snapshot,
+    merged: &mut Snapshot,
     remote_book_hashes: &BTreeMap<String, String>,
     remote_trans_hashes: &BTreeMap<String, String>,
     chapter_threshold: usize,
     translation_threshold: usize,
 ) -> std::result::Result<Snapshot, String> {
-    let mut wire = merged.clone();
+    let mut wire = std::mem::take(merged);
     let mut deleted_books = BTreeSet::new();
 
     for (key, entry) in wire.entries.iter_mut() {
@@ -1259,6 +1335,15 @@ async fn externalize_snapshot_shards<T: Transport>(
                 chapters_hash: out_hash,
                 ..
             }) => {
+                if chapters_asset
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("plip-comic-v1-"))
+                {
+                    // The comic archive shard was placed by `sync_with`;
+                    // the pages belong to the ZIP, not to the chapter
+                    // records, so no inline externalization applies.
+                    continue;
+                }
                 if chapters_serialized_len(chapters) >= chapter_threshold {
                     let hash = chapters_hash(chapters)?;
                     let asset = book_shard_asset_name(&entry.book);
@@ -1649,6 +1734,7 @@ pub(crate) async fn sync_with<T: Transport>(
     account: &str,
     namespace: &str,
     guard: &(dyn Fn() -> std::result::Result<(), String> + Sync),
+    archives_dir: Option<&Path>,
 ) -> std::result::Result<bool, String> {
     let target = SyncTarget { account, stats };
     let key = baseline_key(namespace, stats, account);
@@ -1675,6 +1761,9 @@ pub(crate) async fn sync_with<T: Transport>(
         .await
         .map_err(|_| "cloudFailed")??
     };
+    // The archive set place_comic_archives needs, captured before the apply
+    // step moves the local snapshot into its closure.
+    let archive_books: BTreeSet<String> = BTreeSet::new();
     for _ in 0..3 {
         guard()?;
         let (local, mut base, local_matches) = {
@@ -1694,6 +1783,8 @@ pub(crate) async fn sync_with<T: Transport>(
             .await
             .map_err(|_| "cloudFailed")??
         };
+        let archive_books = local.archive_books.clone();
+
         let unchanged_version = match &base.cloud_version {
             Some(version) if local_matches => {
                 guard()?;
@@ -1736,6 +1827,40 @@ pub(crate) async fn sync_with<T: Transport>(
         let (remote_book_hashes, remote_trans_hashes) =
             hydrate_remote_shards(transport, &target, &mut hydrated_remote, &local).await?;
         guard()?;
+        // A comic book's pages live in the ZIP beside the database, not in
+        // the chapter records. Read the device's copy of every comic archive
+        // now; the externalization step uploads the ones whose bytes changed.
+        // The scan covers every ZIP in the directory, not only the books the
+        // device still carries a record for: a comic another device removed
+        // leaves its record gone but its ZIP behind until the placement
+        // step below deletes it, and a rescan keyed on local records alone
+        // would upload the stale bytes again.
+        let local_comic_archives: BTreeMap<String, Vec<u8>> = if let Some(dir) = archives_dir {
+            let mut comics: BTreeSet<String> = local
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.archive == Some(true))
+                .map(|(_, entry)| entry.book.clone())
+                .collect();
+            comics.extend(list_local_comic_archives(dir));
+            let mut archives = BTreeMap::new();
+            for book_id in comics {
+                let dir = dir.to_path_buf();
+                let read_id = book_id.clone();
+                let read = tauri::async_runtime::spawn_blocking(move || {
+                    read_local_comic_archive(&dir, &read_id)
+                })
+                .await
+                .map_err(|_| "cloudFailed")?
+                .map_err(|error| error.to_owned())?;
+                if let Some(bytes) = read {
+                    archives.insert(book_id, bytes);
+                }
+            }
+            archives
+        } else {
+            BTreeMap::new()
+        };
         let merged = {
             let remote_for_merge = hydrated_remote;
             let local_clone = local.clone();
@@ -1747,17 +1872,128 @@ pub(crate) async fn sync_with<T: Transport>(
             .await
             .map_err(|_| "cloudFailed")??
         };
+        // Keep a copy of the merged snapshot for the comic-archive placement
+        // after the apply step moves its own.
+        let merged_clone = merged.clone();
+        // Push the comic archives the cloud has not seen yet and pin their
+        // content addresses onto the wire entries. A comic book whose ZIP is
+        // not on the device instead takes the shard another device already
+        // pinned, so the placement step downloads it. A tombstoned comic book
+        // takes its ZIP shard with it. The pins are recorded separately
+        // because they land on the wire snapshot only, and the placement step
+        // needs them after the wire copy has moved away.
+        let mut wire_merged = merged.clone();
+        let mut comic_refs: BTreeMap<String, (String, String)> = BTreeMap::new();
+        if archives_dir.is_some() {
+            // Every comic this device knows about, whether the merged
+            // snapshot still carries its record or not: the entries the
+            // device itself flagged, plus the ones the snapshot carries.
+            let mut comics: BTreeSet<String> = local
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.archive == Some(true))
+                .map(|(_, entry)| entry.book.clone())
+                .collect();
+            comics.extend(
+                merged_clone
+                    .entries
+                    .iter()
+                    .filter(|(_, entry)| entry.archive == Some(true))
+                    .map(|(_, entry)| entry.book.clone()),
+            );
+            for book_id in comics {
+                let alive = wire_merged
+                    .entries
+                    .get(&format!("b:{book_id}"))
+                    .is_some_and(|entry| entry.data.is_some());
+                if !alive {
+                    // The merged snapshot no longer carries the record. The
+                    // device that deleted the comic removed its shard; every
+                    // other device drops its own copy of the shard and of the
+                    // local ZIP, even when it holds no bytes anymore (a
+                    // device that deleted the comic itself never flagged the
+                    // book, so the flag set misses it).
+                    let _ = transport
+                        .delete_shard(&target, &comic_shard_asset_name(&book_id))
+                        .await;
+                    if let Some(dir) = archives_dir {
+                        let dir = dir.to_path_buf();
+                        let removed_book = book_id.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(
+                            move || -> std::result::Result<(), String> {
+                                let path = dir.join(format!("{removed_book}.zip"));
+                                match std::fs::remove_file(&path) {
+                                    Ok(()) => Ok(()),
+                                    Err(error)
+                                        if error.kind() == std::io::ErrorKind::NotFound =>
+                                    {
+                                        Ok(())
+                                    }
+                                    Err(error) => Err(error.to_string()),
+                                }
+                            },
+                        )
+                        .await;
+                    }
+                    continue;
+                }
+                // The device holds no ZIP yet: take the shard another device
+                // pinned so the placement step can download it.
+                let Some(bytes) = local_comic_archives.get(&book_id) else {
+                    let pinned = match wire_merged.entries.get(&format!("b:{book_id}")) {
+                        Some(entry) => entry.data.as_ref().and_then(|payload| match payload {
+                            Payload::Book {
+                                chapters_asset,
+                                chapters_hash,
+                                ..
+                            } => match (chapters_asset, chapters_hash) {
+                                (Some(asset), Some(hash)) => Some((asset, hash)),
+                                _ => None,
+                            },
+                            _ => None,
+                        }),
+                        None => None,
+                    };
+                    if let Some((asset, hash)) = pinned {
+                        if asset.starts_with("plip-comic-v1-") {
+                            comic_refs.insert(book_id, (asset.clone(), hash.clone()));
+                        }
+                    }
+                    continue;
+                };
+                let hash = digest(bytes);
+                let asset = comic_shard_asset_name(&book_id);
+                if remote_book_hashes.get(&book_id).map(String::as_str) != Some(hash.as_str()) {
+                    transport
+                        .save_shard(&target, &asset, bytes.clone())
+                        .await?;
+                }
+                comic_refs.insert(book_id.clone(), (asset.clone(), hash.clone()));
+                if let Some(Payload::Book {
+                    chapters_asset,
+                    chapters_hash,
+                    ..
+                }) = wire_merged
+                    .entries
+                    .get_mut(&format!("b:{book_id}"))
+                    .and_then(|entry| entry.data.as_mut())
+                {
+                    *chapters_asset = Some(asset);
+                    *chapters_hash = Some(hash);
+                }
+            }
+        }
         let wire_merged = externalize_snapshot_shards(
             transport,
             &target,
-            &merged,
+            &mut wire_merged,
             &remote_book_hashes,
             &remote_trans_hashes,
             INLINE_CHAPTER_THRESHOLD,
             INLINE_TRANSLATION_THRESHOLD,
         )
         .await?;
-        let uploading = wire_merged != raw_remote;
+        let uploading = wire_merged != raw_remote || wire_merged != merged;
         if uploading {
             let outgoing_path = outgoing.clone();
             let wire_for_write = wire_merged;
@@ -1875,10 +2111,100 @@ pub(crate) async fn sync_with<T: Transport>(
             .map_err(|_| "cloudFailed")??
         };
         if let Some(changed) = apply_result {
+            if let Some(dir) = archives_dir {
+                place_comic_archives(
+                    transport,
+                    &target,
+                    &merged_clone,
+                    &archive_books,
+                    &comic_refs,
+                    dir,
+                )
+                .await?;
+            }
             return Ok(changed);
         }
     }
     Err(CONFLICT.to_owned())
+}
+
+/// Write the comic archives the merged snapshot calls for onto the device.
+///
+/// The record and its ZIP travel separately, so a book can land in the
+/// library on a device that has never seen its pages. The archive whose
+/// hash the record names is downloaded when the device does not hold the
+/// same bytes yet, and an archive another device deleted is dropped. A
+/// missing download only delays the book — the next sync tries again — but
+/// a deleted archive is removed at once.
+async fn place_comic_archives<T: Transport>(
+    transport: &T,
+    target: &SyncTarget<'_>,
+    merged: &Snapshot,
+    archive_books: &BTreeSet<String>,
+    comic_refs: &BTreeMap<String, (String, String)>,
+    dir: &Path,
+) -> std::result::Result<(), String> {
+    for (book_id, (asset, hash)) in comic_refs {
+        let already_local = local_comic_archive_hash(dir, book_id).ok().flatten()
+            == Some(hash.clone());
+        if already_local {
+            continue;
+        }
+        let Some(bytes) = transport.fetch_shard(target, asset).await? else {
+            continue;
+        };
+        if digest(&bytes) != *hash {
+            continue;
+        }
+        let dir = dir.to_path_buf();
+        let book = book_id.clone();
+        tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
+            std::fs::create_dir_all(&dir).map_err(|_| "cloudFailed")?;
+            let path = dir.join(format!("{book}.zip"));
+            let temporary = dir.join(format!(".{book}.zip.download"));
+            std::fs::write(&temporary, &bytes).map_err(|_| "cloudFailed")?;
+            std::fs::rename(&temporary, &path).map_err(|_| "cloudFailed")?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| "cloudFailed")??;
+    }
+    // An archive this device holds but the merged snapshot no longer calls
+    // for belonged to a comic book another device removed.
+    let removed: BTreeSet<String> = archive_books
+        .iter()
+        .filter(|book_id| {
+            !comic_refs.contains_key(*book_id)
+                && !merged
+                    .entries
+                    .get(&format!("b:{book_id}"))
+                    .is_some_and(|entry| entry.data.is_some())
+        })
+        .cloned()
+        .collect();
+    for book_id in removed {
+        let dir = dir.to_path_buf();
+        let removed_book = book_id;
+        tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
+            let path = dir.join(format!("{removed_book}.zip"));
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.to_string()),
+            }
+        })
+        .await
+        .map_err(|_| "cloudFailed")??;
+    }
+    Ok(())
+}
+
+/// The hash of one device-local comic archive, `Ok(None)` when absent.
+fn local_comic_archive_hash(
+    dir: &Path,
+    book_id: &str,
+) -> std::result::Result<Option<String>, &'static str> {
+    Ok(read_local_comic_archive(dir, book_id)?.map(|bytes| digest(&bytes)))
 }
 
 #[cfg(test)]
@@ -2002,73 +2328,71 @@ mod tests {
     }
 
     #[test]
-    fn local_comic_archives_and_their_notes_stay_on_the_device() {
+    fn local_comic_archives_sync_with_their_zip_shards() {
         let directory = tempfile::tempdir().unwrap();
-        let mut db = crate::db::init_db(directory.path().into()).unwrap();
-        let mut cloud = Snapshot::default();
-        let mut baseline = Baseline::default();
+        let db = crate::db::init_db(directory.path().into()).unwrap();
+        let cloud = Snapshot::default();
+        let baseline = Baseline::default();
         add_book(&db, "comic", 10, false);
         update_note(&db, "comic", "comic-note", 11);
         add_book(&db, "public", 12, false);
         add_time(&db, 60);
 
+        // The record alone is enough for the cloud: the pages travel as the
+        // `plip-comic-v1-*` shard, so the pinned record stays valid even
+        // though the chapter bodies are gone.
         let local = load_local(&db, STATS).unwrap();
         let mut archive_in_cloud = merge(&cloud, &local, &baseline, "device").unwrap();
-        let Some(Payload::Book { meta, .. }) =
-            &mut archive_in_cloud.entries.get_mut("b:comic").unwrap().data
+        let Some(Payload::Book {
+            chapters,
+            chapters_asset,
+            chapters_hash,
+            ..
+        }) = archive_in_cloud.entries.get_mut("b:comic").unwrap().data.as_mut()
         else {
+            panic!("missing comic");
+        };
+        chapters.clear();
+        *chapters_asset = Some(comic_shard_asset_name("comic"));
+        *chapters_hash = Some("a-comic-hash".to_owned());
+        assert_eq!(validate(&archive_in_cloud), Ok(()));
+
+        // A comic book without a content address is not one yet.
+        let mut unsharded_in_cloud = archive_in_cloud.clone();
+        if let Some(Payload::Book {
+            chapters_asset,
+            chapters_hash,
+            ..
+        }) = unsharded_in_cloud
+            .entries
+            .get_mut("b:comic")
+            .unwrap()
+            .data
+            .as_mut()
+        {
+            *chapters_asset = None;
+            *chapters_hash = None;
+        }
+        assert_eq!(validate(&unsharded_in_cloud), Err("cloudInvalid"));
+
+        // The device flags its record as a comic archive; the record keeps
+        // riding in the library and only the ZIP stays on the device.
+        let Some(Payload::Book { meta, .. }) = local.entries["b:comic"].data.as_ref() else {
             panic!("missing comic");
         };
         let mut archive_meta: Value = serde_json::from_str(meta).unwrap();
         archive_meta["localComicArchive"] = json!(true);
-        *meta = archive_meta.to_string();
-        assert_eq!(validate(&archive_in_cloud), Err("cloudInvalid"));
-
         db.execute(
             "UPDATE books SET data = ?1 WHERE id = 'comic'",
             [archive_meta.to_string()],
         )
         .unwrap();
-        exchange(&mut db, &mut cloud, &mut baseline, "device");
-        assert!(!cloud.entries.values().any(|entry| entry.book == "comic"));
-        assert!(cloud.entries.contains_key("b:public"));
-        assert_eq!(cloud.reading[DAY]["device"], 60);
-
-        // An ordinary record with the same ID must not replace the archive or its notes.
-        let mut remote_book = local.entries["b:comic"].clone();
-        remote_book.revision += 1;
-        cloud.entries.insert("b:comic".to_owned(), remote_book);
-        let mut remote_note = local.entries["a:comic-note"].clone();
-        remote_note.data = Some(Payload::Annotation {
-            json: json!({ "id": "comic-note", "bookId": "comic", "updatedAt": 21 }).to_string(),
-        });
-        cloud.entries.insert("a:comic-note".to_owned(), remote_note);
-        exchange(&mut db, &mut cloud, &mut baseline, "device");
-
-        let stored_meta: String = db
-            .query_row("SELECT data FROM books WHERE id = 'comic'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        let stored_note: String = db
-            .query_row(
-                "SELECT data FROM annotations WHERE id = 'comic-note'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            serde_json::from_str::<BookMeta>(&stored_meta)
-                .unwrap()
-                .local_comic_archive
-        );
-        assert_eq!(
-            serde_json::from_str::<ChildMeta>(&stored_note)
-                .unwrap()
-                .updated_at,
-            11
-        );
-        assert!(cloud.entries["b:comic"].data.is_some());
+        let local = load_local(&db, STATS).unwrap();
+        assert!(local.archive_books.contains("comic"));
+        let merged = merge(&cloud, &local, &baseline, "device").unwrap();
+        assert!(merged.entries.contains_key("b:comic"));
+        assert!(merged.entries.contains_key("b:public"));
+        assert_eq!(merged.reading[DAY]["device"], 60);
     }
 
     #[test]

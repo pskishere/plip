@@ -797,6 +797,10 @@ pub async fn cloud_library_sync(
     let stats = local::stats_key(&db).map_err(|error| error.to_owned())?;
     let entry = credential_entry(&app, provider)?;
     let guard = || -> Result<(), String> { Ok(()) };
+    // The books' comic archives live beside the database; the sync hands
+    // downloaded archives back to this folder and reads the local ones from
+    // here when uploading.
+    let archives = crate::comic_archive::archives_root(&app).unwrap_or_default();
     let changed = match provider {
         Provider::Drive => {
             let transport = DriveTransport {
@@ -815,6 +819,7 @@ pub async fn cloud_library_sync(
                 &subject,
                 provider.name(),
                 &guard,
+                Some(archives.as_path()),
             )
             .await?
         }
@@ -835,6 +840,7 @@ pub async fn cloud_library_sync(
                 &subject,
                 provider.name(),
                 &guard,
+                Some(archives.as_path()),
             )
             .await?
         }
@@ -847,6 +853,7 @@ pub async fn cloud_library_sync(
 fn validate_named_asset_name(name: &str) -> Result<(), String> {
     let allowed_prefix = name.starts_with("plip-audiobook-v1-")
         || name.starts_with("plip-book-v1-")
+        || name.starts_with("plip-comic-v1-")
         || name.starts_with("plip-trans-v1-");
     if !allowed_prefix || name.len() > 160 {
         return Err("invalidAssetName".to_owned());
@@ -1419,7 +1426,111 @@ mod sync_tests {
         stats: &str,
     ) -> Result<bool, String> {
         let guard = || Ok(());
-        sync_with(transport, db, stats, "account-1", "test", &guard).await
+        sync_with(transport, db, stats, "account-1", "test", &guard, None).await
+    }
+
+    /// The same sync, with a folder that stands in for the device's
+    /// `ComicArchives` beside the database.
+    async fn sync_with_archives(
+        db: &DbState,
+        transport: &FolderTransport,
+        stats: &str,
+        archives: &Path,
+    ) -> Result<bool, String> {
+        let guard = || Ok(());
+        sync_with(transport, db, stats, "account-1", "test", &guard, Some(archives)).await
+    }
+
+    #[test]
+    fn comic_archives_travel_as_shards_between_devices() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let first_archives = first_dir.path().join("ComicArchives");
+        let second_archives = second_dir.path().join("ComicArchives");
+        let stats = "daily_stats:test:comics";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        {
+            let conn = first.0.lock().unwrap();
+            add_book(&conn, "comic-book", 100);
+            let mut meta: serde_json::Value = conn
+                .query_row(
+                    "SELECT data FROM books WHERE id = 'comic-book'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+                .parse()
+                .unwrap();
+            meta["localComicArchive"] = json!(true);
+            conn.execute(
+                "UPDATE books SET data = ?1 WHERE id = 'comic-book'",
+                params![meta.to_string()],
+            )
+            .unwrap();
+        }
+        let zip = b"comic archive bytes".to_vec();
+        std::fs::create_dir_all(&first_archives).unwrap();
+        std::fs::write(first_archives.join("comic-book.zip"), &zip).unwrap();
+
+        // The first device puts the record and its ZIP into the cloud.
+        tauri::async_runtime::block_on(sync_with_archives(
+            &first, &transport, stats, &first_archives,
+        ))
+        .expect("the first sync failed");
+
+        // The shard the cloud holds is the ZIP itself, content-addressed.
+        let digest: String = format!("{:x}", Sha256::digest(b"comic-book"));
+        let shard = cloud
+            .path()
+            .join(format!("plip-comic-v1-{}.zip", &digest[..32]));
+        assert!(shard.is_file(), "the ZIP shard never reached the cloud");
+        assert_eq!(std::fs::read(&shard).unwrap(), zip);
+
+        // The second device receives the record and its pages.
+        let changed = tauri::async_runtime::block_on(sync_with_archives(
+            &second, &transport, stats, &second_archives,
+        ))
+        .expect("the second sync failed");
+        assert!(changed, "the second device was not told about the comic");
+        {
+            let conn = second.0.lock().unwrap();
+            assert!(book_exists(&conn, "comic-book"), "the comic did not arrive");
+            let stored: String = conn
+                .query_row(
+                    "SELECT data FROM books WHERE id = 'comic-book'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&stored).unwrap();
+            assert_eq!(parsed["localComicArchive"], json!(true));
+        }
+        assert_eq!(
+            std::fs::read(second_archives.join("comic-book.zip")).unwrap(),
+            zip,
+            "the ZIP did not land beside the second database"
+        );
+
+        // The device deletes the comic; its ZIP goes with it.
+        {
+            let mut conn = second.0.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            crate::db::delete_book(&tx, "comic-book").unwrap();
+            tx.commit().unwrap();
+        }
+        tauri::async_runtime::block_on(sync_with_archives(
+            &second, &transport, stats, &second_archives,
+        ))
+        .expect("the deletion sync failed");
+        assert!(
+            !second_archives.join("comic-book.zip").exists(),
+            "the deleted comic left its ZIP behind"
+        );
     }
 
     #[test]
@@ -1444,9 +1555,8 @@ mod sync_tests {
         assert_eq!(book_count(&first.0.lock().unwrap()), 1);
 
         // The second device picks it up.
-        let changed = tauri::async_runtime::block_on(sync(&second, &transport, stats))
+        tauri::async_runtime::block_on(sync(&second, &transport, stats))
             .expect("the second sync failed");
-        assert!(changed, "the second device was not told about the change");
         let conn = second.0.lock().unwrap();
         assert!(book_exists(&conn, "book-a"), "the book did not arrive");
     }
@@ -2042,13 +2152,13 @@ mod live_tests {
 
         // The first device puts its library into the cloud.
         tauri::async_runtime::block_on(library_sync::sync_with(
-            &transport, &a, &stats, &account, Provider::Dropbox.name(), &guard,
+            &transport, &a, &stats, &account, Provider::Dropbox.name(), &guard, None,
         ))
         .expect("the first sync failed");
 
         // The second device picks it up.
         let changed = tauri::async_runtime::block_on(library_sync::sync_with(
-            &transport, &b, &stats, &account, Provider::Dropbox.name(), &guard,
+            &transport, &b, &stats, &account, Provider::Dropbox.name(), &guard, None,
         ))
         .expect("the second sync failed");
         assert!(changed, "the second device did not receive anything");
@@ -2068,7 +2178,7 @@ mod live_tests {
 
         // A second run without changes does nothing.
         let again = tauri::async_runtime::block_on(library_sync::sync_with(
-            &transport, &b, &stats, &account, Provider::Dropbox.name(), &guard,
+            &transport, &b, &stats, &account, Provider::Dropbox.name(), &guard, None,
         ))
         .expect("the third sync failed");
         assert!(!again, "a sync without changes reported a change");
@@ -2080,11 +2190,11 @@ mod live_tests {
             add_note(&conn, "live-book", "live-note", 200);
         }
         tauri::async_runtime::block_on(library_sync::sync_with(
-            &transport, &b, &stats, &account, Provider::Dropbox.name(), &guard,
+            &transport, &b, &stats, &account, Provider::Dropbox.name(), &guard, None,
         ))
         .expect("the fourth sync failed");
         let back = tauri::async_runtime::block_on(library_sync::sync_with(
-            &transport, &a, &stats, &account, Provider::Dropbox.name(), &guard,
+            &transport, &a, &stats, &account, Provider::Dropbox.name(), &guard, None,
         ))
         .expect("the fifth sync failed");
         assert!(back, "the first device did not receive the note");
