@@ -19,10 +19,16 @@ use std::{
     fs::File,
     io::{Read, Write},
     path::Path,
+    path::PathBuf,
 };
 
 const MAX_ASSET: u64 = 128 * 1024 * 1024;
 const MAX_JSON: u64 = 128 * 1024 * 1024;
+/// The size of one externalized shard.
+///
+/// The shards travel as parts on the cloud, so they are not bound by the
+/// size a single upload accepts.
+const MAX_SHARD: u64 = 2 * 1024 * 1024 * 1024;
 /// Books whose serialized chapter bodies reach this size are stored in their
 /// own gzipped cloud shard (`plip-book-v1-<hash>.json.gz`) instead of bloating
 /// the main library snapshot on every reading-progress sync.
@@ -112,6 +118,20 @@ pub(crate) trait Transport {
         _target: &SyncTarget<'_>,
         _asset_name: &str,
         _bytes: Vec<u8>,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    /// Upload an externalized shard that lives in a file on this device.
+    ///
+    /// A comic archive can be far larger than the memory a phone has to
+    /// spare, so it travels straight from the file to the cloud without ever
+    /// being held whole.
+    async fn save_shard_file(
+        &self,
+        _target: &SyncTarget<'_>,
+        _asset_name: &str,
+        _path: &Path,
     ) -> std::result::Result<(), String> {
         Ok(())
     }
@@ -1108,32 +1128,44 @@ fn comic_shard_asset_name(book_id: &str) -> String {
     format!("plip-comic-v1-{}.zip", &hash[..32])
 }
 
-/// Read one book's comic archive off the device.
+/// The size above which a comic archive is split into parts on the cloud.
 ///
-/// The archive lives beside the library database in `ComicArchives`; the
-/// sync reads it before uploading the merged snapshot so the cloud copy of
-/// a comic book is complete on its own.
-fn read_local_comic_archive(
+/// The clouds refuse a single upload of that size, so the archive travels as
+/// several parts; the local file itself has no such limit.
+const MAX_COMIC_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The hash of one device-local comic archive, read in pieces.
+///
+/// The archive can be much larger than the memory of the device, so the
+/// digest is computed over the file instead of over the bytes of the file.
+fn local_comic_archive_digest(
     dir: &Path,
     book_id: &str,
-) -> std::result::Result<Option<Vec<u8>>, &'static str> {
+) -> std::result::Result<Option<String>, &'static str> {
     if !crate::book_id::valid_book_id(book_id) {
         return Ok(None);
     }
     let path = dir.join(format!("{book_id}.zip"));
-    match File::open(&path) {
-        Ok(mut file) => {
-            if file.metadata().map_err(|_| "cloudFailed")?.len() > MAX_ASSET {
-                return Err("cloudTooLarge");
-            }
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|_| "cloudFailed")?;
-            Ok(Some(bytes))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("cloudFailed"),
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("cloudFailed"),
+    };
+    if file.metadata().map_err(|_| "cloudFailed")?.len() > MAX_COMIC_ARCHIVE_BYTES {
+        return Err("cloudTooLarge");
     }
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| "cloudFailed")?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(Some(format!("{:x}", hasher.finalize())))
 }
 
 /// The book ids of every comic archive ZIP sitting in the directory.
@@ -1184,29 +1216,29 @@ fn translations_group_len(entries: &BookScopedEntries) -> usize {
 
 fn encode_gzip_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(value).map_err(invalid)?;
-    if json.len() as u64 > MAX_JSON {
+    if json.len() as u64 > MAX_SHARD {
         return Err("cloudTooLarge");
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(&json).map_err(|_| "cloudFailed")?;
     let out = encoder.finish().map_err(|_| "cloudFailed")?;
-    if out.len() as u64 > MAX_ASSET {
+    if out.len() as u64 > MAX_SHARD {
         return Err("cloudTooLarge");
     }
     Ok(out)
 }
 
 fn decode_gzip_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    if bytes.len() as u64 > MAX_ASSET {
+    if bytes.len() as u64 > MAX_SHARD {
         return Err("cloudTooLarge");
     }
     let decoder = GzDecoder::new(bytes);
     let mut raw = Vec::new();
     decoder
-        .take(MAX_JSON + 1)
+        .take(MAX_SHARD + 1)
         .read_to_end(&mut raw)
         .map_err(|_| "cloudInvalid")?;
-    if raw.len() as u64 > MAX_JSON {
+    if raw.len() as u64 > MAX_SHARD {
         return Err("cloudTooLarge");
     }
     serde_json::from_slice(&raw).map_err(invalid)
@@ -1761,9 +1793,6 @@ pub(crate) async fn sync_with<T: Transport>(
         .await
         .map_err(|_| "cloudFailed")??
     };
-    // The archive set place_comic_archives needs, captured before the apply
-    // step moves the local snapshot into its closure.
-    let archive_books: BTreeSet<String> = BTreeSet::new();
     for _ in 0..3 {
         guard()?;
         let (local, mut base, local_matches) = {
@@ -1835,7 +1864,7 @@ pub(crate) async fn sync_with<T: Transport>(
         // leaves its record gone but its ZIP behind until the placement
         // step below deletes it, and a rescan keyed on local records alone
         // would upload the stale bytes again.
-        let local_comic_archives: BTreeMap<String, Vec<u8>> = if let Some(dir) = archives_dir {
+        let local_comic_archives: BTreeMap<String, PathBuf> = if let Some(dir) = archives_dir {
             let mut comics: BTreeSet<String> = local
                 .entries
                 .iter()
@@ -1847,14 +1876,17 @@ pub(crate) async fn sync_with<T: Transport>(
             for book_id in comics {
                 let dir = dir.to_path_buf();
                 let read_id = book_id.clone();
-                let read = tauri::async_runtime::spawn_blocking(move || {
-                    read_local_comic_archive(&dir, &read_id)
+                // The archive stays on the disk; only its path travels, so a
+                // comic far bigger than the memory of the device can still
+                // be synced.
+                let path = tauri::async_runtime::spawn_blocking(move || {
+                    let path = dir.join(format!("{read_id}.zip"));
+                    if path.is_file() { Some(path) } else { None }
                 })
                 .await
-                .map_err(|_| "cloudFailed")?
-                .map_err(|error| error.to_owned())?;
-                if let Some(bytes) = read {
-                    archives.insert(book_id, bytes);
+                .map_err(|_| "cloudFailed")?;
+                if let Some(path) = path {
+                    archives.insert(book_id, path);
                 }
             }
             archives
@@ -1939,7 +1971,7 @@ pub(crate) async fn sync_with<T: Transport>(
                 }
                 // The device holds no ZIP yet: take the shard another device
                 // pinned so the placement step can download it.
-                let Some(bytes) = local_comic_archives.get(&book_id) else {
+                let Some(path) = local_comic_archives.get(&book_id) else {
                     let pinned = match wire_merged.entries.get(&format!("b:{book_id}")) {
                         Some(entry) => entry.data.as_ref().and_then(|payload| match payload {
                             Payload::Book {
@@ -1961,11 +1993,24 @@ pub(crate) async fn sync_with<T: Transport>(
                     }
                     continue;
                 };
-                let hash = digest(bytes);
+                // The digest is taken over the file, and the file itself is
+                // what travels to the cloud, so a comic of any size syncs
+                // without being held in memory.
+                let hash = {
+                    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+                    let read_id = book_id.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        local_comic_archive_digest(&dir, &read_id)
+                    })
+                    .await
+                    .map_err(|_| "cloudFailed")?
+                    .map_err(|error| error.to_owned())?
+                    .ok_or("cloudFailed")?
+                };
                 let asset = comic_shard_asset_name(&book_id);
                 if remote_book_hashes.get(&book_id).map(String::as_str) != Some(hash.as_str()) {
                     transport
-                        .save_shard(&target, &asset, bytes.clone())
+                        .save_shard_file(&target, &asset, path)
                         .await?;
                 }
                 comic_refs.insert(book_id.clone(), (asset.clone(), hash.clone()));
@@ -2204,7 +2249,7 @@ fn local_comic_archive_hash(
     dir: &Path,
     book_id: &str,
 ) -> std::result::Result<Option<String>, &'static str> {
-    Ok(read_local_comic_archive(dir, book_id)?.map(|bytes| digest(&bytes)))
+    local_comic_archive_digest(dir, book_id)
 }
 
 #[cfg(test)]

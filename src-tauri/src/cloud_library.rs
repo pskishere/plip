@@ -19,6 +19,7 @@ use reqwest::Url;
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 use tauri::AppHandle;
@@ -41,6 +42,13 @@ const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const DRIVE_SCOPE: &str = "openid https://www.googleapis.com/auth/drive.appdata";
 const DROPBOX_API_URL: &str = "https://api.dropboxapi.com/2";
 const DROPBOX_CONTENT_URL: &str = "https://content.dropboxapi.com/2";
+
+/// The size of one part of an asset that is too big for a single upload.
+///
+/// The clouds refuse a single upload long before a big comic archive is a
+/// problem (Dropbox stops at 150 MB), so an asset above this size travels as
+/// several parts plus a manifest that names them.
+const ASSET_PART_BYTES: usize = 32 * 1024 * 1024;
 
 /// The clouds the library can be kept in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,8 +383,7 @@ impl Transport for DriveTransport {
         asset_name: &str,
     ) -> Result<Option<Vec<u8>>, String> {
         self.check_account(target)?;
-        validate_named_asset_name(asset_name)?;
-        drive_download_named(&self.session, asset_name).await
+        load_named_asset(&self.session, asset_name).await
     }
 
     async fn save_shard(
@@ -386,8 +393,17 @@ impl Transport for DriveTransport {
         bytes: Vec<u8>,
     ) -> Result<(), String> {
         self.check_account(target)?;
-        validate_named_asset_name(asset_name)?;
-        drive_upload_named(&self.session, asset_name, bytes).await
+        store_named_asset(&self.session, asset_name, bytes).await
+    }
+
+    async fn save_shard_file(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+        path: &Path,
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        store_named_asset_file(&self.session, asset_name, path).await
     }
 
     async fn delete_shard(
@@ -396,8 +412,7 @@ impl Transport for DriveTransport {
         asset_name: &str,
     ) -> Result<(), String> {
         self.check_account(target)?;
-        validate_named_asset_name(asset_name)?;
-        drive_delete_named(&self.session, asset_name).await
+        remove_named_asset(&self.session, asset_name).await
     }
 }
 
@@ -558,8 +573,7 @@ impl Transport for DropboxTransport {
         asset_name: &str,
     ) -> Result<Option<Vec<u8>>, String> {
         self.check_account(target)?;
-        validate_named_asset_name(asset_name)?;
-        dropbox_download_named(&self.session, asset_name).await
+        load_named_asset(&self.session, asset_name).await
     }
 
     async fn save_shard(
@@ -569,8 +583,17 @@ impl Transport for DropboxTransport {
         bytes: Vec<u8>,
     ) -> Result<(), String> {
         self.check_account(target)?;
-        validate_named_asset_name(asset_name)?;
-        dropbox_upload_named(&self.session, asset_name, bytes).await
+        store_named_asset(&self.session, asset_name, bytes).await
+    }
+
+    async fn save_shard_file(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+        path: &Path,
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        store_named_asset_file(&self.session, asset_name, path).await
     }
 
     async fn delete_shard(
@@ -579,8 +602,7 @@ impl Transport for DropboxTransport {
         asset_name: &str,
     ) -> Result<(), String> {
         self.check_account(target)?;
-        validate_named_asset_name(asset_name)?;
-        dropbox_delete_named(&self.session, asset_name).await
+        remove_named_asset(&self.session, asset_name).await
     }
 }
 
@@ -854,7 +876,9 @@ fn validate_named_asset_name(name: &str) -> Result<(), String> {
     let allowed_prefix = name.starts_with("plip-audiobook-v1-")
         || name.starts_with("plip-book-v1-")
         || name.starts_with("plip-comic-v1-")
-        || name.starts_with("plip-trans-v1-");
+        || name.starts_with("plip-trans-v1-")
+        || name.starts_with("plip-part-v1-")
+        || name.starts_with("plip-parts-v1-");
     if !allowed_prefix || name.len() > 160 {
         return Err("invalidAssetName".to_owned());
     }
@@ -864,6 +888,249 @@ fn validate_named_asset_name(name: &str) -> Result<(), String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err("invalidAssetName".to_owned());
+    }
+    Ok(())
+}
+
+/// The manifest that lists the parts one big asset was split into.
+///
+/// The manifest travels under its own name; each part under a name that
+/// carries the index of the part, so a download knows how many parts to
+/// expect and can refuse a manifest that does not match them.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssetPartsManifest {
+    version: u8,
+    /// The name of the asset the parts belong to.
+    asset: String,
+    /// The digest of the whole asset, so a download can check the parts.
+    digest: String,
+    /// The size of the whole asset in bytes.
+    size: u64,
+    /// The names of the parts, in order.
+    parts: Vec<String>,
+}
+
+/// The name of the manifest of one asset.
+fn asset_manifest_name(asset_name: &str) -> String {
+    format!("plip-parts-v1-{}.json", digest_bytes(asset_name.as_bytes()))
+}
+
+/// The name of one part of an asset.
+fn asset_part_name(asset_name: &str, index: usize) -> String {
+    format!(
+        "plip-part-v1-{}-{:04}.bin",
+        digest_bytes(asset_name.as_bytes()),
+        index
+    )
+}
+
+fn digest_bytes(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+/// The parts one asset was split into.
+///
+/// The split is a plain chunking of the bytes, so the parts can be rejoined
+/// in order without reading anything else.
+fn asset_parts(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.chunks(ASSET_PART_BYTES).collect()
+}
+
+/// Store one asset, split into parts when it is too big for a single upload.
+///
+/// The parts and the manifest that names them are ordinary named assets, so
+/// the same two clouds carry them without knowing anything about parts.
+async fn store_named_asset(
+    session: &Session,
+    asset_name: &str,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    validate_named_asset_name(asset_name)?;
+    if bytes.len() <= ASSET_PART_BYTES {
+        match session.provider {
+            Provider::Drive => drive_upload_named(session, asset_name, bytes).await?,
+            Provider::Dropbox => dropbox_upload_named(session, asset_name, bytes).await?,
+        }
+    } else {
+        let mut parts = Vec::new();
+        for (index, part) in asset_parts(&bytes).into_iter().enumerate() {
+            let name = asset_part_name(asset_name, index);
+            match session.provider {
+                Provider::Drive => drive_upload_named(session, &name, part.to_vec()).await?,
+                Provider::Dropbox => dropbox_upload_named(session, &name, part.to_vec()).await?,
+            }
+            parts.push(name);
+        }
+        let manifest = AssetPartsManifest {
+            version: 1,
+            asset: asset_name.to_owned(),
+            digest: digest_bytes(&bytes),
+            size: bytes.len() as u64,
+            parts,
+        };
+        let manifest_bytes =
+            serde_json::to_vec(&manifest).map_err(|_| FAILED.to_owned())?;
+        let manifest_name = asset_manifest_name(asset_name);
+        match session.provider {
+            Provider::Drive => drive_upload_named(session, &manifest_name, manifest_bytes).await?,
+            Provider::Dropbox => {
+                dropbox_upload_named(session, &manifest_name, manifest_bytes).await?
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Store one asset that lives in a file, split into parts when it is too big.
+///
+/// The file is read in pieces, so an asset far larger than the memory of the
+/// device still travels; the parts are the same named assets the single-shot
+/// upload uses.
+async fn store_named_asset_file(
+    session: &Session,
+    asset_name: &str,
+    path: &Path,
+) -> Result<(), String> {
+    validate_named_asset_name(asset_name)?;
+    let size = std::fs::metadata(path)
+        .map_err(|_| FAILED.to_owned())?
+        .len();
+    if size <= ASSET_PART_BYTES as u64 {
+        let bytes = std::fs::read(path).map_err(|_| FAILED.to_owned())?;
+        return store_named_asset(session, asset_name, bytes).await;
+    }
+    let mut parts = Vec::new();
+    let mut index = 0usize;
+    let mut file = std::fs::File::open(path).map_err(|_| FAILED.to_owned())?;
+    loop {
+        let mut part = vec![0u8; ASSET_PART_BYTES];
+        let mut filled = 0usize;
+        while filled < ASSET_PART_BYTES {
+            let read = file
+                .read(&mut part[filled..])
+                .map_err(|_| FAILED.to_owned())?;
+            if read == 0 {
+                break;
+            }
+            filled += read;
+        }
+        if filled == 0 {
+            break;
+        }
+        part.truncate(filled);
+        let name = asset_part_name(asset_name, index);
+        match session.provider {
+            Provider::Drive => drive_upload_named(session, &name, part).await?,
+            Provider::Dropbox => dropbox_upload_named(session, &name, part).await?,
+        }
+        parts.push(name);
+        index += 1;
+        if filled < ASSET_PART_BYTES {
+            break;
+        }
+    }
+    let digest = digest_of_file(path)?;
+    let manifest = AssetPartsManifest {
+        version: 1,
+        asset: asset_name.to_owned(),
+        digest,
+        size,
+        parts,
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).map_err(|_| FAILED.to_owned())?;
+    let manifest_name = asset_manifest_name(asset_name);
+    match session.provider {
+        Provider::Drive => drive_upload_named(session, &manifest_name, manifest_bytes).await?,
+        Provider::Dropbox => dropbox_upload_named(session, &manifest_name, manifest_bytes).await?,
+    }
+    Ok(())
+}
+
+/// The digest of a file, read in pieces.
+fn digest_of_file(path: &Path) -> Result<String, String> {
+    use sha2::Digest;
+    let mut file = std::fs::File::open(path).map_err(|_| FAILED.to_owned())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| FAILED.to_owned())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Read one asset back, joining the parts when it was split.
+async fn load_named_asset(
+    session: &Session,
+    asset_name: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    validate_named_asset_name(asset_name)?;
+    let manifest_name = asset_manifest_name(asset_name);
+    let manifest_bytes = match session.provider {
+        Provider::Drive => drive_download_named(session, &manifest_name).await?,
+        Provider::Dropbox => dropbox_download_named(session, &manifest_name).await?,
+    };
+    if let Some(manifest_bytes) = manifest_bytes {
+        let manifest: AssetPartsManifest =
+            serde_json::from_slice(&manifest_bytes).map_err(|_| FAILED.to_owned())?;
+        if manifest.version != 1 || manifest.asset != asset_name {
+            return Err(FAILED.to_owned());
+        }
+        let mut bytes = Vec::with_capacity(manifest.size as usize);
+        for part in &manifest.parts {
+            let part_bytes = match session.provider {
+                Provider::Drive => drive_download_named(session, part).await?,
+                Provider::Dropbox => dropbox_download_named(session, part).await?,
+            };
+            let Some(part_bytes) = part_bytes else {
+                return Err(FAILED.to_owned());
+            };
+            bytes.extend_from_slice(&part_bytes);
+        }
+        if bytes.len() as u64 != manifest.size || digest_bytes(&bytes) != manifest.digest {
+            return Err(FAILED.to_owned());
+        }
+        return Ok(Some(bytes));
+    }
+    match session.provider {
+        Provider::Drive => drive_download_named(session, asset_name).await,
+        Provider::Dropbox => dropbox_download_named(session, asset_name).await,
+    }
+}
+
+/// Remove an asset and, when it was split, its parts and its manifest.
+async fn remove_named_asset(session: &Session, asset_name: &str) -> Result<(), String> {
+    validate_named_asset_name(asset_name)?;
+    let manifest_name = asset_manifest_name(asset_name);
+    let manifest_bytes = match session.provider {
+        Provider::Drive => drive_download_named(session, &manifest_name).await?,
+        Provider::Dropbox => dropbox_download_named(session, &manifest_name).await?,
+    };
+    if let Some(manifest_bytes) = manifest_bytes {
+        if let Ok(manifest) =
+            serde_json::from_slice::<AssetPartsManifest>(&manifest_bytes)
+        {
+            for part in &manifest.parts {
+                match session.provider {
+                    Provider::Drive => drive_delete_named(session, part).await?,
+                    Provider::Dropbox => dropbox_delete_named(session, part).await?,
+                }
+            }
+        }
+        match session.provider {
+            Provider::Drive => drive_delete_named(session, &manifest_name).await?,
+            Provider::Dropbox => dropbox_delete_named(session, &manifest_name).await?,
+        }
+    }
+    match session.provider {
+        Provider::Drive => drive_delete_named(session, asset_name).await?,
+        Provider::Dropbox => dropbox_delete_named(session, asset_name).await?,
     }
     Ok(())
 }
@@ -1054,8 +1321,8 @@ pub(crate) async fn upload_named_asset(
         app.clone(),
     );
     match provider {
-        Provider::Drive => drive_upload_named(&session, asset_name, bytes).await,
-        Provider::Dropbox => dropbox_upload_named(&session, asset_name, bytes).await,
+        Provider::Drive => store_named_asset(&session, asset_name, bytes).await,
+        Provider::Dropbox => store_named_asset(&session, asset_name, bytes).await,
     }
 }
 
@@ -1077,10 +1344,7 @@ pub(crate) async fn download_named_asset(
         #[cfg(target_os = "android")]
         app.clone(),
     );
-    match provider {
-        Provider::Drive => drive_download_named(&session, asset_name).await,
-        Provider::Dropbox => dropbox_download_named(&session, asset_name).await,
-    }
+    load_named_asset(&session, asset_name).await
 }
 
 /// Delete an independent offline asset from the user's connected cloud drive.
@@ -1098,8 +1362,8 @@ pub(crate) async fn delete_named_asset(app: &AppHandle, asset_name: &str) -> Res
         app.clone(),
     );
     match provider {
-        Provider::Drive => drive_delete_named(&session, asset_name).await,
-        Provider::Dropbox => dropbox_delete_named(&session, asset_name).await,
+        Provider::Drive => remove_named_asset(&session, asset_name).await,
+        Provider::Dropbox => remove_named_asset(&session, asset_name).await,
     }
 }
 
@@ -1361,6 +1625,17 @@ mod sync_tests {
                 .map_err(|error| error.to_string())
         }
 
+        async fn save_shard_file(
+            &self,
+            _target: &SyncTarget<'_>,
+            asset_name: &str,
+            path: &Path,
+        ) -> Result<(), String> {
+            std::fs::copy(path, self.root.join(asset_name))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+
         async fn delete_shard(
             &self,
             _target: &SyncTarget<'_>,
@@ -1531,6 +1806,33 @@ mod sync_tests {
             !second_archives.join("comic-book.zip").exists(),
             "the deleted comic left its ZIP behind"
         );
+    }
+
+    #[test]
+    fn a_big_asset_travels_in_parts_and_comes_back_whole() {
+        // The clouds refuse a single upload of this size, so the asset has to
+        // be split; the parts have to come back in the right order.
+        let bytes: Vec<u8> = (0..ASSET_PART_BYTES * 2 + 1234)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let parts = asset_parts(&bytes);
+        assert_eq!(parts.len(), 3, "the asset should travel as three parts");
+        assert_eq!(parts[0].len(), ASSET_PART_BYTES);
+        assert_eq!(parts[2].len(), 1234);
+
+        let rejoined: Vec<u8> = parts
+            .iter()
+            .flat_map(|part| part.iter().copied())
+            .collect();
+        assert_eq!(rejoined, bytes, "the parts did not come back in order");
+
+        // The names of the parts and of the manifest are accepted as assets.
+        for index in 0..parts.len() {
+            validate_named_asset_name(&asset_part_name("plip-comic-v1-abc.zip", index))
+                .expect("a part name should be accepted");
+        }
+        validate_named_asset_name(&asset_manifest_name("plip-comic-v1-abc.zip"))
+            .expect("a manifest name should be accepted");
     }
 
     #[test]
