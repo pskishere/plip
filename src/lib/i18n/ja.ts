@@ -1624,4 +1624,10 @@ export const japanese = {
   "本机已下载离线语音包": "保存済みオフライン音声パック",
   "已跳过已完成章节（{current}/{total} 章 · {size}）": "完了済みの章をスキップ（{current}/{total} 章 · {size}）",
   "已取消「{title}」的桌面任务": "「{title}」の PC タスクをキャンセルしました。",
+  "正在合成第 {current}/{total} 章（{done}/{sentences} 句）…": "第 {current}/{total} 章を合成中（{done}/{sentences} 文）…",
+  "已完成 {done}/{total} 章 · {size}（已完成章节已可离线听）": "{done}/{total} 章完了 · {size}（完了済みの章はオフライン再生可）",
+  "已生成 {done}/{total} 章 · {size}": "{done}/{total} 章を生成済み · {size}",
+  "剩余章节尚未生成": "残りの章はまだ生成されていません",
+  "继续生成": "続きを生成",
+  "已生成 {done}/{total} 章（未完成）": "{done}/{total} 章を生成済み（未完了）",
 } satisfies Record<Message, string>;

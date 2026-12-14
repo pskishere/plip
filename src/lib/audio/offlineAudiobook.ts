@@ -26,6 +26,7 @@ export interface OfflineAudiobookManifest {
   totalChapters: number;
   totalBytes: number;
   updatedAt: number;
+  finalized?: boolean;
   chapters: OfflineAudiobookChapterInfo[];
 }
 
@@ -72,6 +73,14 @@ export interface OfflineAudiobookDownloadProgress {
   total: number;
   downloadedBytes: number;
   totalBytes: number;
+}
+
+export interface OfflineAudiobookBuildProgress {
+  packId: string;
+  bookId: string;
+  chapterIndex: number;
+  completedSentences: number;
+  totalSentences: number;
 }
 
 export interface OfflineSentenceAudioResult {
@@ -195,12 +204,31 @@ export async function readOfflineAudiobookSentence(request: {
   }
 }
 
+export async function cancelOfflineAudiobookBuild(packId: string): Promise<void> {
+  if (!isTauriApp() || !packId) return;
+  try {
+    await invoke<void>('offline_audiobook_cancel_build', { packId });
+  } catch {
+    // Ignore if no active build matches packId.
+  }
+}
+
 export async function listenOfflineAudiobookDownloadProgress(
   handler: (progress: OfflineAudiobookDownloadProgress) => void,
 ): Promise<() => void> {
   if (!isTauriApp()) return () => {};
   return listen<OfflineAudiobookDownloadProgress>(
     'offline-audiobook-download-progress',
+    (event) => handler(event.payload),
+  );
+}
+
+export async function listenOfflineAudiobookBuildProgress(
+  handler: (progress: OfflineAudiobookBuildProgress) => void,
+): Promise<() => void> {
+  if (!isTauriApp()) return () => {};
+  return listen<OfflineAudiobookBuildProgress>(
+    'offline-audiobook-build-progress',
     (event) => handler(event.payload),
   );
 }

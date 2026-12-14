@@ -97,7 +97,7 @@ mod native_impl {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     #[cfg(not(any(target_os = "windows", plip_ios_sherpa_static)))]
     use std::sync::OnceLock;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     use tauri::{AppHandle, Emitter, Manager};
     use tokio::sync::RwLock;
 
@@ -228,12 +228,83 @@ mod native_impl {
         300
     };
 
+    /// Coordinates interactive foreground TTS (live playback & voice previews)
+    /// against background batch jobs (offline audiobook pack building).
+    ///
+    /// macOS `pthread_mutex` uses unfair first-fit acquisition, so a tight
+    /// background chapter loop would otherwise starve foreground playback on
+    /// `LocalTtsState::engine`. Interactive requests increment `foreground_active`
+    /// via an RAII guard; background synthesis waits on the condvar until
+    /// `foreground_active == 0` before locking the engine.
+    struct ForegroundPriorityGate {
+        foreground_active: Mutex<usize>,
+        cv: Condvar,
+    }
+
+    impl Default for ForegroundPriorityGate {
+        fn default() -> Self {
+            Self {
+                foreground_active: Mutex::new(0),
+                cv: Condvar::new(),
+            }
+        }
+    }
+
+    struct ForegroundGuard {
+        gate: Arc<ForegroundPriorityGate>,
+    }
+
+    impl Drop for ForegroundGuard {
+        fn drop(&mut self) {
+            if let Ok(mut count) = self.gate.foreground_active.lock() {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.gate.cv.notify_all();
+                }
+            }
+        }
+    }
+
+    impl ForegroundPriorityGate {
+        fn enter_foreground(self: &Arc<Self>) -> ForegroundGuard {
+            if let Ok(mut count) = self.foreground_active.lock() {
+                *count = count.saturating_add(1);
+            }
+            ForegroundGuard {
+                gate: Arc::clone(self),
+            }
+        }
+
+        fn wait_for_foreground_idle(
+            &self,
+            is_current: &(impl Fn() -> bool + ?Sized),
+        ) -> bool {
+            let Ok(mut count) = self.foreground_active.lock() else {
+                return is_current();
+            };
+            while *count > 0 {
+                if !is_current() {
+                    return false;
+                }
+                let Ok((next, _)) = self
+                    .cv
+                    .wait_timeout(count, std::time::Duration::from_millis(120))
+                else {
+                    return is_current();
+                };
+                count = next;
+            }
+            is_current()
+        }
+    }
+
     pub struct LocalTtsState {
         engine: Arc<Mutex<Option<LoadedZipVoice>>>,
         installing: Arc<AtomicBool>,
         files: Arc<RwLock<()>>,
         progress: Mutex<Option<LocalTtsProgress>>,
         idle_generation: Arc<AtomicU64>,
+        priority_gate: Arc<ForegroundPriorityGate>,
     }
 
     impl Default for LocalTtsState {
@@ -244,6 +315,7 @@ mod native_impl {
                 files: Arc::new(RwLock::new(())),
                 progress: Mutex::new(None),
                 idle_generation: Arc::new(AtomicU64::new(0)),
+                priority_gate: Arc::new(ForegroundPriorityGate::default()),
             }
         }
     }
@@ -1958,6 +2030,52 @@ mod native_impl {
         num_steps: Option<i32>,
         is_current: impl Fn() -> bool + Send + 'static,
     ) -> Result<Vec<u8>, String> {
+        synthesize_wav_bytes_internal(
+            app,
+            state,
+            text,
+            voice,
+            custom_prompt_text,
+            num_steps,
+            false,
+            is_current,
+        )
+        .await
+    }
+
+    pub async fn synthesize_wav_bytes_background_cancellable(
+        app: &AppHandle,
+        state: &LocalTtsState,
+        text: &str,
+        voice: &str,
+        custom_prompt_text: Option<&str>,
+        num_steps: Option<i32>,
+        is_current: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Vec<u8>, String> {
+        synthesize_wav_bytes_internal(
+            app,
+            state,
+            text,
+            voice,
+            custom_prompt_text,
+            num_steps,
+            true,
+            is_current,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn synthesize_wav_bytes_internal(
+        app: &AppHandle,
+        state: &LocalTtsState,
+        text: &str,
+        voice: &str,
+        custom_prompt_text: Option<&str>,
+        num_steps: Option<i32>,
+        is_background: bool,
+        is_current: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Vec<u8>, String> {
         const INTERRUPTED: &str = "播放请求已中断。";
         if !is_current() {
             return Err(INTERRUPTED.into());
@@ -1966,6 +2084,16 @@ mod native_impl {
         if clean.is_empty() {
             return Err("空文本无法合成".to_string());
         }
+
+        // Foreground playback/preview registers immediately so any running
+        // background pack loop pauses before its next sentence and yields the
+        // ONNX engine instead of starving live audio.
+        let fg_guard = if !is_background {
+            Some(state.priority_gate.enter_foreground())
+        } else {
+            None
+        };
+        let priority_gate = Arc::clone(&state.priority_gate);
 
         let base = base_dir(app)?;
         let spec = selected_model_variant(&base);
@@ -2015,6 +2143,7 @@ mod native_impl {
         state.idle_generation.fetch_add(1, Ordering::AcqRel);
 
         let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let _fg_guard = fg_guard;
             let check_current = || {
                 is_current()
                     .then_some(())
@@ -2023,7 +2152,8 @@ mod native_impl {
             check_current()?;
             let _files = files;
             let fingerprint = prompt_fingerprint(&prompt_wav)?;
-            let variant_id = selected_model_variant(&base).id;
+            let selected_spec = selected_model_variant(&base);
+            let variant_id = selected_spec.id;
             let wav_cache_path = cache_dir.join(zipvoice_cache_key(
                 variant_id,
                 steps,
@@ -2037,12 +2167,23 @@ mod native_impl {
                 return Ok(bytes);
             }
 
+            if is_background && !priority_gate.wait_for_foreground_idle(&is_current) {
+                return Err(INTERRUPTED.to_owned());
+            }
+
             check_current()?;
             let mut guard = engine_arc.lock().map_err(|e| e.to_string())?;
             check_current()?;
             if let Some(bytes) = read_cached_wav(&wav_cache_path) {
                 check_current()?;
                 return Ok(bytes);
+            }
+            let expected_compact = selected_spec.id == "compact";
+            if guard
+                .as_ref()
+                .is_some_and(|loaded| loaded.is_compact != expected_compact)
+            {
+                *guard = None;
             }
             if guard.is_none() {
                 *guard = Some(load_engine(&base)?);
@@ -2260,6 +2401,33 @@ mod native_impl {
         use super::*;
         #[cfg(target_os = "macos")]
         use std::time::Instant;
+
+        #[test]
+        fn foreground_priority_gate_blocks_background_until_foreground_finishes() {
+            let gate = Arc::new(ForegroundPriorityGate::default());
+            // Idle gate lets background pass immediately.
+            assert!(gate.wait_for_foreground_idle(&|| true));
+
+            // While a foreground guard is held, background waits until it drops.
+            let guard = gate.enter_foreground();
+            let gate_bg = Arc::clone(&gate);
+            let released = Arc::new(AtomicBool::new(false));
+            let released_bg = Arc::clone(&released);
+            let handle = std::thread::spawn(move || {
+                let ok = gate_bg.wait_for_foreground_idle(&|| true);
+                released_bg.store(true, Ordering::Release);
+                ok
+            });
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            assert!(!released.load(Ordering::Acquire));
+            drop(guard);
+            assert!(handle.join().expect("join"));
+            assert!(released.load(Ordering::Acquire));
+
+            // Cancelled background waiter exits promptly even while foreground is active.
+            let _guard2 = gate.enter_foreground();
+            assert!(!gate.wait_for_foreground_idle(&|| false));
+        }
 
         #[test]
         fn accepts_webview_recorded_pcm_and_rejects_truncation() {
@@ -2902,6 +3070,19 @@ mod fallback_impl {
         synthesize_wav_bytes(app, state, text, voice, custom_prompt_text, num_steps).await
     }
 
+    #[allow(dead_code)]
+    pub async fn synthesize_wav_bytes_background_cancellable(
+        app: &AppHandle,
+        state: &LocalTtsState,
+        text: &str,
+        voice: &str,
+        custom_prompt_text: Option<&str>,
+        num_steps: Option<i32>,
+        _is_current: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Vec<u8>, String> {
+        synthesize_wav_bytes(app, state, text, voice, custom_prompt_text, num_steps).await
+    }
+
     pub async fn synthesize(
         _app: AppHandle,
         _state: tauri::State<'_, LocalTtsState>,
@@ -2945,7 +3126,9 @@ use native_impl as platform;
 #[cfg(target_os = "ios")]
 pub use platform::synthesize_wav_bytes_cancellable;
 #[allow(unused_imports)]
-pub use platform::{synthesize_wav_bytes, LocalTtsState};
+pub use platform::{
+    synthesize_wav_bytes, synthesize_wav_bytes_background_cancellable, LocalTtsState,
+};
 
 #[tauri::command]
 pub fn local_tts_status(app: AppHandle, state: tauri::State<'_, LocalTtsState>) -> LocalTtsStatus {

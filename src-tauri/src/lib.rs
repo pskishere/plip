@@ -311,6 +311,7 @@ pub fn run() {
             local_tts::local_tts_mic_stop,
             local_tts::local_tts_mic_cancel,
             offline_audiobook::offline_audiobook_build_and_upload_chapter,
+            offline_audiobook::offline_audiobook_cancel_build,
             offline_audiobook::offline_audiobook_save_manifest,
             offline_audiobook::offline_audiobook_download_pack,
             offline_audiobook::offline_audiobook_list_local,

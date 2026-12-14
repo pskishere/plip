@@ -1624,4 +1624,10 @@ export const traditional = {
   "本机已下载离线语音包": "本機已下載離線語音包",
   "已跳过已完成章节（{current}/{total} 章 · {size}）": "已略過已完成章節（{current}/{total} 章 · {size}）",
   "已取消「{title}」的桌面任务": "已取消「{title}」的桌面任務",
+  "正在合成第 {current}/{total} 章（{done}/{sentences} 句）…": "正在合成第 {current}/{total} 章（{done}/{sentences} 句）…",
+  "已完成 {done}/{total} 章 · {size}（已完成章节已可离线听）": "已完成 {done}/{total} 章 · {size}（已完成章節已可離線聽）",
+  "已生成 {done}/{total} 章 · {size}": "已生成 {done}/{total} 章 · {size}",
+  "剩余章节尚未生成": "剩餘章節尚未生成",
+  "继续生成": "繼續生成",
+  "已生成 {done}/{total} 章（未完成）": "已生成 {done}/{total} 章（未完成）",
 } satisfies Record<Message, string>;

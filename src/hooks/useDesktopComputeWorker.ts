@@ -40,8 +40,10 @@ import {
 import { buildChapterSentences } from './useAudiobook';
 import {
   buildAndUploadOfflineAudiobookChapter,
+  cancelOfflineAudiobookBuild,
   formatPackBytes,
   getLocalOfflineAudiobookManifest,
+  listenOfflineAudiobookBuildProgress,
   saveOfflineAudiobookManifest,
   type OfflineAudiobookChapterInfo,
 } from '../lib/audio/offlineAudiobook';
@@ -291,113 +293,167 @@ async function runBookAudiobookJob(
   }
   const chapterInfos: OfflineAudiobookChapterInfo[] = [];
   let totalBytes = 0;
+  let activeChapterPos = 0;
+  let activeChapterIndex = -1;
 
-  for (let pos = 0; pos < totalChapters; pos += 1) {
-    if (await isCancelled()) {
-      return { cancelled: true as const };
-    }
-    const chapterIndex = targetIndices[pos];
-    const existingInfo = existingByChapter.get(chapterIndex);
-    if (existingInfo) {
-      chapterInfos.push(existingInfo);
-      totalBytes += existingInfo.bytes;
+  const unlistenBuild = await listenOfflineAudiobookBuildProgress((progress) => {
+    if (progress.packId !== packId || progress.chapterIndex !== activeChapterIndex) return;
+    if (progress.totalSentences <= 0) return;
+    const chapterFraction = Math.min(1, progress.completedSentences / progress.totalSentences);
+    emitProgress(
+      'synthesizing',
+      (activeChapterPos + chapterFraction) / totalChapters,
+      translate('正在合成第 {current}/{total} 章（{done}/{sentences} 句）…', {
+        current: activeChapterPos + 1,
+        total: totalChapters,
+        done: progress.completedSentences,
+        sentences: progress.totalSentences,
+      }),
+    );
+  });
+
+  try {
+    for (let pos = 0; pos < totalChapters; pos += 1) {
+      if (await isCancelled()) {
+        return { cancelled: true as const };
+      }
+      const chapterIndex = targetIndices[pos];
+      activeChapterPos = pos;
+      activeChapterIndex = chapterIndex;
+      const existingInfo = existingByChapter.get(chapterIndex);
+      if (existingInfo) {
+        chapterInfos.push(existingInfo);
+        totalBytes += existingInfo.bytes;
+        const doneCount = pos + 1;
+        emitProgress(
+          'synthesizing',
+          doneCount / totalChapters,
+          translate('已跳过已完成章节（{current}/{total} 章 · {size}）', {
+            current: doneCount,
+            total: totalChapters,
+            size: formatPackBytes(totalBytes),
+          }),
+        );
+        continue;
+      }
+
+      const chapter = await getBookChapter(book.id, chapterIndex);
+      if (!chapter) continue;
+
+      let paragraphs: Record<number, string> | undefined;
+      if (language) {
+        const saved = await getChapterTranslation(book.id, chapterIndex, language).catch(() => undefined);
+        if (saved && saved.signature === chapterSignature(chapterSource(chapter))) {
+          paragraphs = saved.paragraphs;
+        }
+      }
+      const sentences = buildChapterSentences(chapter, paragraphs);
+      if (sentences.length > 0) {
+        emitProgress(
+          'synthesizing',
+          pos / totalChapters,
+          translate('正在合成第 {current}/{total} 章离线语音…', {
+            current: pos + 1,
+            total: totalChapters,
+          }),
+          true,
+        );
+        let info: OfflineAudiobookChapterInfo;
+        try {
+          info = await buildAndUploadOfflineAudiobookChapter({
+            packId,
+            bookId: book.id,
+            chapterIndex,
+            chapterTitle: chapter.title || translate('第 {n} 章', { n: chapterIndex + 1 }),
+            engine,
+            voice,
+            fallbackEdgeVoice: ttsSettings?.edgeVoice || 'zh-CN-XiaoxiaoNeural',
+            customPromptText,
+            numSteps,
+            uploadToCloud: cloudConnected,
+            sentences: sentences.map((s) => ({
+              index: s.index,
+              blockIndex: s.blockIndex,
+              text: s.text,
+            })),
+          });
+        } catch (err) {
+          if (await isCancelled()) {
+            return { cancelled: true as const };
+          }
+          throw err;
+        }
+        chapterInfos.push(info);
+        totalBytes += info.bytes;
+
+        // Persist & upload incremental manifest (`finalized: false`) so completed
+        // chapters can resume cleanly without prematurely marking the book done.
+        await saveOfflineAudiobookManifest(
+          {
+            version: 1,
+            packId,
+            bookId: book.id,
+            bookTitle: title,
+            engine,
+            voice,
+            voiceLabel,
+            language,
+            mime: 'audio/mpeg',
+            totalChapters,
+            totalBytes,
+            updatedAt: Date.now(),
+            finalized: false,
+            chapters: chapterInfos,
+          },
+          cloudConnected,
+        );
+      }
+
       const doneCount = pos + 1;
       emitProgress(
         'synthesizing',
         doneCount / totalChapters,
-        translate('已跳过已完成章节（{current}/{total} 章 · {size}）', {
+        translate('已生成 {current}/{total} 章（{size}）', {
           current: doneCount,
           total: totalChapters,
           size: formatPackBytes(totalBytes),
         }),
-      );
-      continue;
-    }
-
-    const chapter = await getBookChapter(book.id, chapterIndex);
-    if (!chapter) continue;
-
-    let paragraphs: Record<number, string> | undefined;
-    if (language) {
-      const saved = await getChapterTranslation(book.id, chapterIndex, language).catch(() => undefined);
-      if (saved && saved.signature === chapterSignature(chapterSource(chapter))) {
-        paragraphs = saved.paragraphs;
-      }
-    }
-    const sentences = buildChapterSentences(chapter, paragraphs);
-    if (sentences.length > 0) {
-      emitProgress(
-        'synthesizing',
-        pos / totalChapters,
-        translate('正在合成第 {current}/{total} 章离线语音…', {
-          current: pos + 1,
-          total: totalChapters,
-        }),
         true,
       );
-      const info = await buildAndUploadOfflineAudiobookChapter({
-        packId,
-        bookId: book.id,
-        chapterIndex,
-        chapterTitle: chapter.title || translate('第 {n} 章', { n: chapterIndex + 1 }),
-        engine,
-        voice,
-        fallbackEdgeVoice: ttsSettings?.edgeVoice || 'zh-CN-XiaoxiaoNeural',
-        customPromptText,
-        numSteps,
-        uploadToCloud: cloudConnected,
-        sentences: sentences.map((s) => ({
-          index: s.index,
-          blockIndex: s.blockIndex,
-          text: s.text,
-        })),
+      await updateDesktopComputeJobStatus(job.id, {
+        status: 'running',
+        completedChapters: doneCount,
+        totalChapters,
+        totalBytes,
       });
-      chapterInfos.push(info);
-      totalBytes += info.bytes;
-
-      // Persist & upload manifest incrementally so partial chapters are immediately downloadable.
-      await saveOfflineAudiobookManifest(
-        {
-          version: 1,
-          packId,
-          bookId: book.id,
-          bookTitle: title,
-          engine,
-          voice,
-          voiceLabel,
-          language,
-          mime: 'audio/mpeg',
-          totalChapters,
-          totalBytes,
-          updatedAt: Date.now(),
-          chapters: chapterInfos,
-        },
-        cloudConnected,
-      );
     }
-
-    const doneCount = pos + 1;
-    emitProgress(
-      'synthesizing',
-      doneCount / totalChapters,
-      translate('已生成 {current}/{total} 章（{size}）', {
-        current: doneCount,
-        total: totalChapters,
-        size: formatPackBytes(totalBytes),
-      }),
-      true,
-    );
-    await updateDesktopComputeJobStatus(job.id, {
-      status: 'running',
-      completedChapters: doneCount,
-      totalChapters,
-      totalBytes,
-    });
+  } finally {
+    unlistenBuild();
   }
 
   if (chapterInfos.length === 0) {
     return { ok: false as const, error: translate('未找到可合成的正文内容') };
   }
+
+  await saveOfflineAudiobookManifest(
+    {
+      version: 1,
+      packId,
+      bookId: book.id,
+      bookTitle: title,
+      engine,
+      voice,
+      voiceLabel,
+      language,
+      mime: 'audio/mpeg',
+      totalChapters,
+      totalBytes,
+      updatedAt: Date.now(),
+      finalized: true,
+      chapters: chapterInfos,
+    },
+    cloudConnected,
+  );
 
   await updateDesktopComputeJobStatus(job.id, {
     status: 'done',
@@ -437,6 +493,7 @@ export function useDesktopComputeWorker({
   const runningRef = useRef(false);
   const rerunRequestedRef = useRef(false);
   const cancelledJobsRef = useRef<Set<string>>(new Set());
+  const activeAudiobookRef = useRef<{ jobId: string; packId: string } | null>(null);
   const booksRef = useRef(books);
   booksRef.current = books;
   const connectedRef = useRef(cloudConnected);
@@ -504,14 +561,23 @@ export function useDesktopComputeWorker({
             } else if (next.kind === 'book_translation') {
               outcome = await runBookTranslationJob(next, book, title, emitProgress, isCancelled);
             } else {
-              outcome = await runBookAudiobookJob(
-                next,
-                book,
-                title,
-                connectedRef.current,
-                emitProgress,
-                isCancelled,
-              );
+              activeAudiobookRef.current = next.audiobookPackId
+                ? { jobId: next.id, packId: next.audiobookPackId }
+                : null;
+              try {
+                outcome = await runBookAudiobookJob(
+                  next,
+                  book,
+                  title,
+                  connectedRef.current,
+                  emitProgress,
+                  isCancelled,
+                );
+              } finally {
+                if (activeAudiobookRef.current?.jobId === next.id) {
+                  activeAudiobookRef.current = null;
+                }
+              }
             }
 
             if ('cancelled' in outcome) {
@@ -581,7 +647,12 @@ export function useDesktopComputeWorker({
       const detail = (ev as CustomEvent<DeviceBusEvent>)?.detail;
       if (detail?.type === 'job.cancelled') {
         const jobId = typeof detail.payload?.jobId === 'string' ? detail.payload.jobId : '';
-        if (jobId) cancelledJobsRef.current.add(jobId);
+        if (jobId) {
+          cancelledJobsRef.current.add(jobId);
+          if (activeAudiobookRef.current?.jobId === jobId) {
+            void cancelOfflineAudiobookBuild(activeAudiobookRef.current.packId);
+          }
+        }
         return;
       }
       if (detail?.type === 'job.requested') {

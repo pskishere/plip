@@ -15,6 +15,7 @@ import {
 } from '../../lib/media/desktopComputeJobs';
 import { useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
+  cancelOfflineAudiobookBuild,
   deleteOfflineAudiobookPack,
   downloadOfflineAudiobookPack,
   formatPackBytes,
@@ -129,9 +130,9 @@ export function OfflineAudiobookPackSection({
   const isGenerating =
     Boolean(liveProgress) || matchingJob?.status === 'pending' || matchingJob?.status === 'running';
   const downloadablePackId =
-    matchingJob?.status === 'done' && matchingJob.audiobookPackId
+    !isGenerating && matchingJob?.status === 'done' && matchingJob.audiobookPackId
       ? matchingJob.audiobookPackId
-      : matchingLocalPack && !matchingLocalPack.complete
+      : !isGenerating && !isDesktop && matchingLocalPack && !matchingLocalPack.complete
         ? matchingLocalPack.packId
         : null;
   const isDownloading = downloadingPackId != null;
@@ -196,67 +197,7 @@ export function OfflineAudiobookPackSection({
         )}
       </div>
 
-      {matchingLocalPack?.complete ? (
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-500/10 px-2.5 py-2 text-[11px]">
-          <div className="min-w-0">
-            <p className="truncate font-medium text-emerald-700 dark:text-emerald-400">
-              {translate('已离线下载 · {size}', { size: formatPackBytes(matchingLocalPack.localBytes) })}
-            </p>
-            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
-              {matchingLocalPack.voiceLabel} · {translate('{count} 章 · 断网可听', { count: matchingLocalPack.downloadedChapters.length })}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleDeleteLocal(matchingLocalPack.packId)}
-            className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
-          >
-            {translate('清理')}
-          </button>
-        </div>
-      ) : isDownloading ? (
-        <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
-          <p className="text-[var(--plip-accent)]">
-            {downloadProgress && downloadProgress.total > 0
-              ? translate('正在下载离线语音（{completed}/{total} 章）…', {
-                  completed: downloadProgress.completed,
-                  total: downloadProgress.total,
-                })
-              : translate('正在连接云盘下载离线语音包…')}
-          </p>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
-            <div
-              className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
-              style={{
-                width: `${Math.max(
-                  8,
-                  downloadProgress && downloadProgress.total > 0
-                    ? Math.round((downloadProgress.completed / downloadProgress.total) * 100)
-                    : 12,
-                )}%`,
-              }}
-            />
-          </div>
-        </div>
-      ) : downloadablePackId && isNative ? (
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
-          <div className="min-w-0">
-            <p className="truncate font-medium text-[var(--plip-ink)]">
-              {translate('桌面已生成语音包')}
-            </p>
-            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
-              {(matchingJob?.audiobookVoiceLabel || matchingLocalPack?.voiceLabel || voiceLabel)} · {formatPackBytes(matchingJob?.totalBytes ?? matchingLocalPack?.totalBytes)}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleDownload(downloadablePackId)}
-            className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90"
-          >
-            {translate('离线下载')}
-          </button>
-        </div>
-      ) : isGenerating ? (
+      {isGenerating ? (
         <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0 truncate text-[var(--plip-accent)]">
@@ -271,7 +212,12 @@ export function OfflineAudiobookPackSection({
               {matchingJob && (
                 <button
                   type="button"
-                  onClick={() => void cancelDesktopComputeJob(matchingJob.id)}
+                  onClick={() => {
+                    if (isDesktop && matchingJob.audiobookPackId) {
+                      void cancelOfflineAudiobookBuild(matchingJob.audiobookPackId);
+                    }
+                    void cancelDesktopComputeJob(matchingJob.id);
+                  }}
                   className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
                 >
                   {translate('取消')}
@@ -304,6 +250,107 @@ export function OfflineAudiobookPackSection({
                 )}%`,
               }}
             />
+          </div>
+          {matchingLocalPack && matchingLocalPack.downloadedChapters.length > 0 && (
+            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
+              {translate('已完成 {done}/{total} 章 · {size}（已完成章节已可离线听）', {
+                done: matchingLocalPack.downloadedChapters.length,
+                total: Math.max(matchingLocalPack.totalChapters, matchingLocalPack.downloadedChapters.length),
+                size: formatPackBytes(matchingLocalPack.localBytes),
+              })}
+            </p>
+          )}
+        </div>
+      ) : isDownloading ? (
+        <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
+          <p className="text-[var(--plip-accent)]">
+            {downloadProgress && downloadProgress.total > 0
+              ? translate('正在下载离线语音（{completed}/{total} 章）…', {
+                  completed: downloadProgress.completed,
+                  total: downloadProgress.total,
+                })
+              : translate('正在连接云盘下载离线语音包…')}
+          </p>
+          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+            <div
+              className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+              style={{
+                width: `${Math.max(
+                  8,
+                  downloadProgress && downloadProgress.total > 0
+                    ? Math.round((downloadProgress.completed / downloadProgress.total) * 100)
+                    : 12,
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      ) : matchingLocalPack?.complete ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-500/10 px-2.5 py-2 text-[11px]">
+          <div className="min-w-0">
+            <p className="truncate font-medium text-emerald-700 dark:text-emerald-400">
+              {translate('已离线下载 · {size}', { size: formatPackBytes(matchingLocalPack.localBytes) })}
+            </p>
+            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
+              {matchingLocalPack.voiceLabel} · {translate('{count} 章 · 断网可听', { count: matchingLocalPack.downloadedChapters.length })}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleDeleteLocal(matchingLocalPack.packId)}
+            className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+          >
+            {translate('清理')}
+          </button>
+        </div>
+      ) : downloadablePackId && isNative ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--plip-ink)]">
+              {translate('桌面已生成语音包')}
+            </p>
+            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
+              {(matchingJob?.audiobookVoiceLabel || matchingLocalPack?.voiceLabel || voiceLabel)} · {formatPackBytes(matchingJob?.totalBytes ?? matchingLocalPack?.totalBytes)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleDownload(downloadablePackId)}
+            className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90"
+          >
+            {translate('离线下载')}
+          </button>
+        </div>
+      ) : matchingLocalPack && matchingLocalPack.downloadedChapters.length > 0 && isDesktop ? (
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
+          <div className="min-w-0">
+            <p className="truncate font-medium text-[var(--plip-ink)]">
+              {translate('已生成 {done}/{total} 章 · {size}', {
+                done: matchingLocalPack.downloadedChapters.length,
+                total: Math.max(matchingLocalPack.totalChapters, matchingLocalPack.downloadedChapters.length),
+                size: formatPackBytes(matchingLocalPack.localBytes),
+              })}
+            </p>
+            <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
+              {matchingLocalPack.voiceLabel} · {translate('剩余章节尚未生成')}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleGenerate()}
+              className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+            >
+              {translate('继续生成')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeleteLocal(matchingLocalPack.packId)}
+              className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+            >
+              {translate('清理')}
+            </button>
           </div>
         </div>
       ) : (

@@ -1627,6 +1627,12 @@ export const english = {
   "本机已下载离线语音包": "Downloaded offline audiobook packs",
   "已跳过已完成章节（{current}/{total} 章 · {size}）": "Skipped completed chapters ({current}/{total} · {size})",
   "已取消「{title}」的桌面任务": "Cancelled desktop job for \"{title}\".",
+  "正在合成第 {current}/{total} 章（{done}/{sentences} 句）…": "Synthesizing chapter {current}/{total} ({done}/{sentences} lines)…",
+  "已完成 {done}/{total} 章 · {size}（已完成章节已可离线听）": "{done}/{total} chapters ready · {size} (completed chapters playable offline)",
+  "已生成 {done}/{total} 章 · {size}": "{done}/{total} chapters generated · {size}",
+  "剩余章节尚未生成": "Remaining chapters not generated yet",
+  "继续生成": "Resume",
+  "已生成 {done}/{total} 章（未完成）": "{done}/{total} chapters generated (incomplete)",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

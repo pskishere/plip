@@ -12,6 +12,7 @@ import {
 } from '../../lib/media/desktopComputeJobs';
 import { useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
+  cancelOfflineAudiobookBuild,
   deleteOfflineAudiobookPack,
   downloadOfflineAudiobookPack,
   formatPackBytes,
@@ -213,7 +214,12 @@ export function DesktopTasksAndOfflineSection({
                         {isActive && (
                           <button
                             type="button"
-                            onClick={() => void cancelDesktopComputeJob(job.id)}
+                            onClick={() => {
+                              if (isDesktop && job.kind === 'book_audiobook' && job.audiobookPackId) {
+                                void cancelOfflineAudiobookBuild(job.audiobookPackId);
+                              }
+                              void cancelDesktopComputeJob(job.id);
+                            }}
                             className="cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
                           >
                             {translate('取消')}
@@ -309,7 +315,14 @@ export function DesktopTasksAndOfflineSection({
                   <div className="min-w-0">
                     <p className="truncate font-medium text-[var(--plip-ink)]">{pack.bookTitle || pack.bookId}</p>
                     <p className="truncate text-[11px] text-[var(--plip-ink-soft)]">
-                      {pack.voiceLabel} · {translate('{count} 章 · 断网可听', { count: pack.downloadedChapters.length })} · {formatPackBytes(pack.localBytes)}
+                      {pack.voiceLabel} ·{' '}
+                      {pack.complete
+                        ? translate('{count} 章 · 断网可听', { count: pack.downloadedChapters.length })
+                        : translate('已生成 {done}/{total} 章（未完成）', {
+                            done: pack.downloadedChapters.length,
+                            total: Math.max(pack.totalChapters, pack.downloadedChapters.length),
+                          })}{' '}
+                      · {formatPackBytes(pack.localBytes)}
                     </p>
                   </div>
                   <button

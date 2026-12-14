@@ -52,6 +52,8 @@ pub struct OfflineAudiobookManifest {
     pub total_chapters: usize,
     pub total_bytes: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub finalized: bool,
     pub chapters: Vec<OfflineAudiobookChapterInfo>,
 }
 
@@ -369,6 +371,48 @@ fn read_manifest(dir: &Path) -> Option<OfflineAudiobookManifest> {
     serde_json::from_str(&raw).ok()
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildChapterProgressPayload {
+    pack_id: String,
+    book_id: String,
+    chapter_index: usize,
+    completed_sentences: usize,
+    total_sentences: usize,
+}
+
+fn build_generations() -> &'static Mutex<HashMap<String, u64>> {
+    static GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    GENERATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn current_build_generation(pack_id: &str) -> u64 {
+    build_generations()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(pack_id).copied())
+        .unwrap_or(0)
+}
+
+fn bump_build_generation(pack_id: &str) -> u64 {
+    if let Ok(mut map) = build_generations().lock() {
+        let entry = map.entry(pack_id.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
+    } else {
+        0
+    }
+}
+
+/// Cancel any in-flight `offline_audiobook_build_and_upload_chapter` synthesis
+/// for `pack_id` so the user's cancel button stops background TTS promptly.
+#[tauri::command]
+pub fn offline_audiobook_cancel_build(pack_id: String) -> Result<(), String> {
+    validate_pack_id(&pack_id)?;
+    bump_build_generation(&pack_id);
+    Ok(())
+}
+
 fn summarize_pack_dir(dir: &Path) -> Option<LocalAudiobookPackSummary> {
     let manifest = read_manifest(dir)?;
     let mut downloaded_chapters = Vec::new();
@@ -383,8 +427,12 @@ fn summarize_pack_dir(dir: &Path) -> Option<LocalAudiobookPackSummary> {
         }
     }
     let available_chapters: Vec<usize> = manifest.chapters.iter().map(|c| c.chapter_index).collect();
-    let complete =
-        !available_chapters.is_empty() && downloaded_chapters.len() >= available_chapters.len();
+    let complete = if manifest.finalized {
+        !available_chapters.is_empty() && downloaded_chapters.len() >= available_chapters.len()
+    } else {
+        let expected_chapters = manifest.total_chapters.max(available_chapters.len());
+        expected_chapters > 0 && downloaded_chapters.len() >= expected_chapters
+    };
     Some(LocalAudiobookPackSummary {
         pack_id: manifest.pack_id,
         book_id: manifest.book_id,
@@ -519,21 +567,41 @@ pub async fn offline_audiobook_build_and_upload_chapter(
         .as_deref()
         .unwrap_or("zh-CN-XiaoxiaoNeural");
 
+    let build_gen = current_build_generation(&request.pack_id);
+    let total_sentences = request
+        .sentences
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .count();
+    let mut completed_sentences = 0usize;
+
     for sentence in &request.sentences {
+        if current_build_generation(&request.pack_id) != build_gen {
+            return Err("离线语音包生成已取消".to_owned());
+        }
         let trimmed = sentence.text.trim();
         if trimmed.is_empty() {
             continue;
         }
         let clip_bytes: Vec<u8> = if use_local && !crate::edge_tts::is_non_zh_en_script(trimmed) {
-            let wav = crate::local_tts::synthesize_wav_bytes(
+            let pack_id_check = request.pack_id.clone();
+            let wav = crate::local_tts::synthesize_wav_bytes_background_cancellable(
                 &app,
                 &local_tts_state,
                 trimmed,
                 &request.voice,
                 request.custom_prompt_text.as_deref(),
                 request.num_steps,
+                move || current_build_generation(&pack_id_check) == build_gen,
             )
-            .await?;
+            .await
+            .map_err(|err| {
+                if current_build_generation(&request.pack_id) != build_gen {
+                    "离线语音包生成已取消".to_owned()
+                } else {
+                    err
+                }
+            })?;
             let app_clone = app.clone();
             let (clip, used_fallback) = tauri::async_runtime::spawn_blocking(move || {
                 match transcode_wav_to_mp3(&app_clone, &wav) {
@@ -565,6 +633,21 @@ pub async fn offline_audiobook_build_and_upload_chapter(
             offset,
             length,
         });
+        completed_sentences += 1;
+        let _ = app.emit(
+            "offline-audiobook-build-progress",
+            BuildChapterProgressPayload {
+                pack_id: request.pack_id.clone(),
+                book_id: request.book_id.clone(),
+                chapter_index: request.chapter_index,
+                completed_sentences,
+                total_sentences,
+            },
+        );
+    }
+
+    if current_build_generation(&request.pack_id) != build_gen {
+        return Err("离线语音包生成已取消".to_owned());
     }
 
     let mime = if has_wav_fallback {
@@ -859,5 +942,75 @@ mod tests {
         assert_eq!(got_b, clip_b);
         let got_a = read_sentence_slice(&file_path, data_offset, &decoded.sentences[0]).unwrap();
         assert_eq!(got_a, clip_a);
+    }
+
+    #[test]
+    fn summarize_pack_dir_distinguishes_in_progress_and_finalized_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_chapter = |idx: usize| OfflineAudiobookChapterInfo {
+            chapter_index: idx,
+            title: format!("Chapter {idx}"),
+            sentence_count: 5,
+            bytes: 128,
+            asset_name: chapter_asset_name("ab_0123456789abcdef", idx),
+            updated_at: 1,
+        };
+        // Write two valid chapter files (> 12 bytes) on disk.
+        fs::write(local_chapter_path(dir.path(), 0), vec![1u8; 64]).unwrap();
+        fs::write(local_chapter_path(dir.path(), 1), vec![1u8; 64]).unwrap();
+
+        // 2 of 5 chapters written while generation is still running -> NOT complete.
+        let partial = OfflineAudiobookManifest {
+            version: 1,
+            pack_id: "ab_0123456789abcdef".to_owned(),
+            book_id: "book-1".to_owned(),
+            book_title: "Test".to_owned(),
+            engine: "local_zipvoice".to_owned(),
+            voice: "tw-female".to_owned(),
+            voice_label: "台湾女声".to_owned(),
+            language: Some("zh-CN".to_owned()),
+            mime: "audio/mpeg".to_owned(),
+            total_chapters: 5,
+            total_bytes: 256,
+            updated_at: 1,
+            finalized: false,
+            chapters: vec![make_chapter(0), make_chapter(1)],
+        };
+        fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(&partial).unwrap(),
+        )
+        .unwrap();
+        let summary = summarize_pack_dir(dir.path()).unwrap();
+        assert!(!summary.complete);
+        assert_eq!(summary.downloaded_chapters.len(), 2);
+        assert_eq!(summary.total_chapters, 5);
+
+        // Finalized with 2 non-empty chapters (e.g. other 3 chapters had no text) -> complete.
+        let finalized = OfflineAudiobookManifest {
+            finalized: true,
+            ..partial.clone()
+        };
+        fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(&finalized).unwrap(),
+        )
+        .unwrap();
+        let summary_done = summarize_pack_dir(dir.path()).unwrap();
+        assert!(summary_done.complete);
+
+        // Finalized with 3 available chapters but only 2 downloaded locally -> NOT complete.
+        let partial_mobile = OfflineAudiobookManifest {
+            finalized: true,
+            chapters: vec![make_chapter(0), make_chapter(1), make_chapter(2)],
+            ..partial
+        };
+        fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(&partial_mobile).unwrap(),
+        )
+        .unwrap();
+        let summary_mobile = summarize_pack_dir(dir.path()).unwrap();
+        assert!(!summary_mobile.complete);
     }
 }

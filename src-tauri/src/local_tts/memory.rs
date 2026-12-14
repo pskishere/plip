@@ -4,13 +4,12 @@
 pub(super) fn candidate_providers(is_compact: bool) -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
-        // FP32 HD models benefit from CoreML (Apple GPU / Neural Engine) with automatic CPU fallback.
-        // INT8 compact models run faster and cleaner on Apple Silicon NEON CPU without CoreML quant copies.
-        if is_compact {
-            &["cpu"]
-        } else {
-            &["coreml", "cpu"]
-        }
+        // Both FP32 HD and INT8 compact ZipVoice models have dynamic sequence lengths per clause.
+        // On Apple Silicon, ONNX Runtime's CoreML EP pays per-shape graph partitioning & copy overhead
+        // (~3.5x slower init, ~25% slower synth, ~2x RAM), whereas pure CPU (Accelerate/NEON)
+        // loads in <1s and runs cleanly with half the memory.
+        let _ = is_compact;
+        &["cpu"]
     }
     #[cfg(target_os = "ios")]
     {
