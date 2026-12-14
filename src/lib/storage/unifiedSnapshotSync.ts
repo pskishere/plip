@@ -19,6 +19,8 @@ import {
  * single gzipped library snapshot in Google Drive / Dropbox.
  */
 export const UNIFIED_SNAPSHOT_STATS_KEY = 'daily_stats:local';
+export const INLINE_CHAPTER_THRESHOLD = 32 * 1024;
+export const INLINE_TRANSLATION_THRESHOLD = 16 * 1024;
 
 const DESKTOP_COMPUTE_JOBS_KEY = 'desktop_compute_jobs_v1';
 const DEVICE_BUS_SECRET_KEY = 'device_bus_secret_v1';
@@ -36,6 +38,8 @@ export type UnifiedPayload =
       updated: number;
       meta: string;
       chapters: UnifiedChapter[];
+      chapters_asset?: string;
+      chapters_hash?: string;
     }
   | {
       kind: 'annotation';
@@ -45,6 +49,32 @@ export type UnifiedPayload =
       kind: 'bookmark';
       json: string;
     };
+
+export interface TranslationShardRef {
+  asset: string;
+  hash: string;
+  revision: number;
+}
+
+export interface BookContentShard {
+  version: 1;
+  bookId: string;
+  contentHash: string;
+  chapters: UnifiedChapter[];
+}
+
+export interface BookTranslationsShard {
+  version: 1;
+  bookId: string;
+  translationsHash: string;
+  translations: Record<string, UnifiedBookScopedEntry>;
+}
+
+export interface UnifiedShardTransport {
+  fetchShard: (assetName: string) => Promise<Uint8Array | null>;
+  saveShard: (assetName: string, bytes: Uint8Array) => Promise<void>;
+  deleteShard?: (assetName: string) => Promise<void>;
+}
 
 export interface UnifiedEntry {
   book: string;
@@ -68,6 +98,7 @@ export interface UnifiedCloudSnapshot {
   entries: Record<string, UnifiedEntry>;
   reading: Record<string, Record<string, number>>;
   translations: Record<string, UnifiedBookScopedEntry>;
+  translation_shards?: Record<string, TranslationShardRef>;
   ai_chats: Record<string, UnifiedBookScopedEntry>;
   settings: Record<string, UnifiedSettingEntry>;
 }
@@ -78,6 +109,7 @@ export function createEmptyUnifiedSnapshot(): UnifiedCloudSnapshot {
     entries: {},
     reading: {},
     translations: {},
+    translation_shards: {},
     ai_chats: {},
     settings: {},
   };
@@ -96,8 +128,18 @@ export async function unifiedSnapshotFileName(statsKey = UNIFIED_SNAPSHOT_STATS_
   return `plip-library-v1-${hash}.json.gz`;
 }
 
-export function encodeUnifiedSnapshot(snapshot: UnifiedCloudSnapshot): Uint8Array {
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(snapshot));
+export async function bookShardAssetName(bookId: string): Promise<string> {
+  const hash = await sha256Hex(bookId);
+  return `plip-book-v1-${hash.slice(0, 32)}.json.gz`;
+}
+
+export async function translationShardAssetName(bookId: string): Promise<string> {
+  const hash = await sha256Hex(bookId);
+  return `plip-trans-v1-${hash.slice(0, 32)}.json.gz`;
+}
+
+function encodeGzipJson(value: unknown): Uint8Array {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(value));
   if (jsonBytes.byteLength > snapshotLimit) {
     throw new Error('cloud_too_large');
   }
@@ -108,45 +150,290 @@ export function encodeUnifiedSnapshot(snapshot: UnifiedCloudSnapshot): Uint8Arra
   return gz;
 }
 
-export function decodeUnifiedSnapshot(bytes: Uint8Array): UnifiedCloudSnapshot {
-  if (bytes.byteLength === 0) return createEmptyUnifiedSnapshot();
-  if (bytes.byteLength > snapshotLimit) {
-    throw new Error('cloud_too_large');
-  }
-  let rawBytes: Uint8Array;
-  // Support gzipped native snapshots (magic 0x1f 0x8b) and plain JSON gracefully.
-  if (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
-    try {
-      rawBytes = gunzipSync(bytes);
-    } catch {
-      throw new Error('invalid_cloud_library');
-    }
-  } else {
-    rawBytes = bytes;
-  }
-  if (rawBytes.byteLength > snapshotLimit) {
-    throw new Error('cloud_too_large');
-  }
-  let parsed: unknown;
+function decodeGzipJson<T>(bytes: Uint8Array): T {
+  if (bytes.byteLength > snapshotLimit) throw new Error('cloud_too_large');
+  const rawBytes =
+    bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+      ? (() => {
+          try {
+            return gunzipSync(bytes);
+          } catch {
+            throw new Error('invalid_cloud_library');
+          }
+        })()
+      : bytes;
+  if (rawBytes.byteLength > snapshotLimit) throw new Error('cloud_too_large');
   try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes)) as T;
   } catch {
     throw new Error('invalid_cloud_library');
   }
+}
+
+export function encodeUnifiedSnapshot(snapshot: UnifiedCloudSnapshot): Uint8Array {
+  const wire: Record<string, unknown> = {
+    version: snapshot.version,
+    entries: snapshot.entries,
+    reading: snapshot.reading,
+    translations: snapshot.translations,
+    ai_chats: snapshot.ai_chats,
+    settings: snapshot.settings,
+  };
+  if (snapshot.translation_shards && Object.keys(snapshot.translation_shards).length > 0) {
+    wire.translation_shards = snapshot.translation_shards;
+  }
+  return encodeGzipJson(wire);
+}
+
+export function decodeUnifiedSnapshot(bytes: Uint8Array): UnifiedCloudSnapshot {
+  if (bytes.byteLength === 0) return createEmptyUnifiedSnapshot();
+  const parsed = decodeGzipJson<Partial<UnifiedCloudSnapshot>>(bytes);
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('invalid_cloud_library');
   }
-  const obj = parsed as Partial<UnifiedCloudSnapshot>;
-  if (obj.version !== 1 || !obj.entries || typeof obj.entries !== 'object') {
+  if (parsed.version !== 1 || !parsed.entries || typeof parsed.entries !== 'object') {
     throw new Error('invalid_cloud_library');
   }
   return {
     version: 1,
-    entries: { ...obj.entries },
-    reading: obj.reading && typeof obj.reading === 'object' ? { ...obj.reading } : {},
-    translations: obj.translations && typeof obj.translations === 'object' ? { ...obj.translations } : {},
-    ai_chats: obj.ai_chats && typeof obj.ai_chats === 'object' ? { ...obj.ai_chats } : {},
-    settings: obj.settings && typeof obj.settings === 'object' ? { ...obj.settings } : {},
+    entries: { ...parsed.entries },
+    reading: parsed.reading && typeof parsed.reading === 'object' ? { ...parsed.reading } : {},
+    translations: parsed.translations && typeof parsed.translations === 'object' ? { ...parsed.translations } : {},
+    translation_shards:
+      parsed.translation_shards && typeof parsed.translation_shards === 'object'
+        ? { ...parsed.translation_shards }
+        : {},
+    ai_chats: parsed.ai_chats && typeof parsed.ai_chats === 'object' ? { ...parsed.ai_chats } : {},
+    settings: parsed.settings && typeof parsed.settings === 'object' ? { ...parsed.settings } : {},
+  };
+}
+
+function chaptersSerializedLen(chapters: UnifiedChapter[]): number {
+  return chapters.reduce((sum, ch) => sum + ch.id.length + ch.json.length + 24, 0);
+}
+
+function translationsGroupLen(entries: Record<string, UnifiedBookScopedEntry>): number {
+  let sum = 0;
+  for (const [k, v] of Object.entries(entries)) {
+    sum += k.length + (v.value?.length ?? 0) + 32;
+  }
+  return sum;
+}
+
+async function translationsGroupHash(entries: Record<string, UnifiedBookScopedEntry>): Promise<string> {
+  const pairs = Object.keys(entries)
+    .sort()
+    .map((k) => [k, entries[k].value] as const);
+  return sha256Hex(JSON.stringify(pairs));
+}
+
+export async function hydrateUnifiedSnapshotShards(params: {
+  remoteSnapshot: UnifiedCloudSnapshot;
+  localEntries: LibraryEntries;
+  shards?: UnifiedShardTransport;
+}): Promise<{
+  hydrated: UnifiedCloudSnapshot;
+  remoteBookHashes: Map<string, string>;
+  remoteTransHashes: Map<string, string>;
+}> {
+  const { remoteSnapshot, localEntries, shards } = params;
+  const remoteBookHashes = new Map<string, string>();
+  const remoteTransHashes = new Map<string, string>();
+
+  const entries: Record<string, UnifiedEntry> = {};
+  for (const [key, entry] of Object.entries(remoteSnapshot.entries)) {
+    if (entry.data?.kind === 'book' && entry.data.chapters_asset && entry.data.chapters_hash) {
+      const asset = entry.data.chapters_asset;
+      const hash = entry.data.chapters_hash;
+      remoteBookHashes.set(entry.book, hash);
+      let chapters = entry.data.chapters;
+      if (chapters.length === 0) {
+        const localRec = localEntries.get(key);
+        let reused = false;
+        if (localRec?.kind === 'book') {
+          const localChapters = [...localRec.chapters]
+            .sort((a, b) => a.index - b.index)
+            .map((ch) => ({ id: ch.id, index: ch.index, json: JSON.stringify(ch) }));
+          if ((await sha256Hex(JSON.stringify(localChapters))) === hash) {
+            chapters = localChapters;
+            reused = true;
+          }
+        }
+        if (!reused && shards) {
+          const bytes = await shards.fetchShard(asset);
+          if (!bytes) throw new Error('invalid_cloud_library');
+          const decoded = decodeGzipJson<BookContentShard>(bytes);
+          if (decoded.version !== 1 || decoded.bookId !== entry.book || !Array.isArray(decoded.chapters)) {
+            throw new Error('invalid_cloud_library');
+          }
+          chapters = decoded.chapters;
+        }
+      }
+      entries[key] = {
+        ...entry,
+        data: {
+          kind: 'book',
+          updated: entry.data.updated,
+          meta: entry.data.meta,
+          chapters,
+        },
+      };
+    } else {
+      entries[key] = entry;
+    }
+  }
+
+  const translations: Record<string, UnifiedBookScopedEntry> = { ...remoteSnapshot.translations };
+  for (const [bookId, ref] of Object.entries(remoteSnapshot.translation_shards ?? {})) {
+    remoteTransHashes.set(bookId, ref.hash);
+    const localGroup: Record<string, UnifiedBookScopedEntry> = {};
+    for (const [, rec] of localEntries) {
+      if (rec.kind === 'translation' && rec.bookId === bookId) {
+        const value = JSON.stringify(rec.value);
+        localGroup[rec.key] = { book: bookId, revision: jsonRevisionHint(value), value };
+      }
+    }
+    const sortedLocalKeys = Object.keys(localGroup).sort();
+    const sortedLocalObj: Record<string, UnifiedBookScopedEntry> = {};
+    for (const k of sortedLocalKeys) sortedLocalObj[k] = localGroup[k];
+    if (sortedLocalKeys.length > 0 && (await translationsGroupHash(sortedLocalObj)) === ref.hash) {
+      for (const [k, v] of Object.entries(sortedLocalObj)) {
+        if (!(k in translations)) translations[k] = v;
+      }
+      continue;
+    }
+    if (shards) {
+      const bytes = await shards.fetchShard(ref.asset);
+      if (!bytes) continue;
+      const decoded = decodeGzipJson<BookTranslationsShard>(bytes);
+      if (decoded.version !== 1 || decoded.bookId !== bookId || !decoded.translations) {
+        throw new Error('invalid_cloud_library');
+      }
+      for (const [k, v] of Object.entries(decoded.translations)) {
+        if (!(k in translations)) translations[k] = v;
+      }
+    }
+  }
+
+  return {
+    hydrated: {
+      version: 1,
+      entries,
+      reading: { ...remoteSnapshot.reading },
+      translations,
+      translation_shards: {},
+      ai_chats: { ...remoteSnapshot.ai_chats },
+      settings: { ...remoteSnapshot.settings },
+    },
+    remoteBookHashes,
+    remoteTransHashes,
+  };
+}
+
+export async function externalizeUnifiedSnapshotShards(params: {
+  mergedSnapshot: UnifiedCloudSnapshot;
+  remoteBookHashes: Map<string, string>;
+  remoteTransHashes: Map<string, string>;
+  shards?: UnifiedShardTransport;
+  chapterThreshold?: number;
+  translationThreshold?: number;
+}): Promise<UnifiedCloudSnapshot> {
+  const {
+    mergedSnapshot,
+    remoteBookHashes,
+    remoteTransHashes,
+    shards,
+    chapterThreshold = INLINE_CHAPTER_THRESHOLD,
+    translationThreshold = INLINE_TRANSLATION_THRESHOLD,
+  } = params;
+  if (!shards) return mergedSnapshot;
+
+  const entries: Record<string, UnifiedEntry> = {};
+  const deletedBooks = new Set<string>();
+
+  for (const [key, entry] of Object.entries(mergedSnapshot.entries)) {
+    if (key.startsWith('b:') && entry.data === null) {
+      deletedBooks.add(entry.book);
+      entries[key] = entry;
+      continue;
+    }
+    if (key.startsWith('b:') && entry.data?.kind === 'book') {
+      if (chaptersSerializedLen(entry.data.chapters) >= chapterThreshold) {
+        const hash = await sha256Hex(JSON.stringify(entry.data.chapters));
+        const asset = await bookShardAssetName(entry.book);
+        if (remoteBookHashes.get(entry.book) !== hash) {
+          const shard: BookContentShard = {
+            version: 1,
+            bookId: entry.book,
+            contentHash: hash,
+            chapters: entry.data.chapters,
+          };
+          await shards.saveShard(asset, encodeGzipJson(shard));
+        }
+        entries[key] = {
+          ...entry,
+          data: {
+            kind: 'book',
+            updated: entry.data.updated,
+            meta: entry.data.meta,
+            chapters: [],
+            chapters_asset: asset,
+            chapters_hash: hash,
+          },
+        };
+        continue;
+      }
+    }
+    entries[key] = entry;
+  }
+
+  const byBook = new Map<string, Record<string, UnifiedBookScopedEntry>>();
+  for (const [k, v] of Object.entries(mergedSnapshot.translations)) {
+    const group = byBook.get(v.book) ?? {};
+    group[k] = v;
+    byBook.set(v.book, group);
+  }
+  const inlineTranslations: Record<string, UnifiedBookScopedEntry> = {};
+  const translationShards: Record<string, TranslationShardRef> = {};
+  for (const [bookId, group] of byBook) {
+    if (translationsGroupLen(group) >= translationThreshold) {
+      const sortedObj: Record<string, UnifiedBookScopedEntry> = {};
+      for (const k of Object.keys(group).sort()) sortedObj[k] = group[k];
+      const hash = await translationsGroupHash(sortedObj);
+      const asset = await translationShardAssetName(bookId);
+      const maxRev = Object.values(sortedObj).reduce((m, e) => Math.max(m, e.revision), 1);
+      if (remoteTransHashes.get(bookId) !== hash) {
+        const shard: BookTranslationsShard = {
+          version: 1,
+          bookId,
+          translationsHash: hash,
+          translations: sortedObj,
+        };
+        await shards.saveShard(asset, encodeGzipJson(shard));
+      }
+      translationShards[bookId] = { asset, hash, revision: maxRev };
+    } else {
+      Object.assign(inlineTranslations, group);
+    }
+  }
+
+  for (const bookId of deletedBooks) {
+    if (remoteBookHashes.has(bookId) && shards.deleteShard) {
+      await shards.deleteShard(await bookShardAssetName(bookId)).catch(() => {});
+    }
+    if (remoteTransHashes.has(bookId) && shards.deleteShard) {
+      await shards.deleteShard(await translationShardAssetName(bookId)).catch(() => {});
+    }
+  }
+
+  return {
+    version: 1,
+    entries,
+    reading: mergedSnapshot.reading,
+    translations: inlineTranslations,
+    translation_shards: translationShards,
+    ai_chats: mergedSnapshot.ai_chats,
+    settings: mergedSnapshot.settings,
   };
 }
 

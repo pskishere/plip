@@ -3,9 +3,13 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import {
+  bookShardAssetName,
   decodeUnifiedSnapshot,
   encodeUnifiedSnapshot,
+  externalizeUnifiedSnapshotShards,
+  hydrateUnifiedSnapshotShards,
   mergeUnifiedSnapshot,
+  translationShardAssetName,
   UNIFIED_SNAPSHOT_STATS_KEY,
   unifiedSnapshotFileName,
 } from './unifiedSnapshotSync.ts';
@@ -164,4 +168,100 @@ test('Web and Native exchange books, translations, compute jobs, bus secrets, an
   assert.ok(mergedJobs.some((j) => j.id === 'book_translation:book-mac-1:zh-CN' && j.status === 'pending'));
   const cloudAi = JSON.parse(back.settings.ai_settings.value);
   assert.equal(cloudAi.apiKey, undefined);
+});
+
+test('Web externalizes large books and translations to independent shards and reuses local copy without re-downloading', async () => {
+  const now = 1_750_000_000_000;
+  const shardStore = new Map();
+  let fetchCount = 0;
+  let saveCount = 0;
+  const shards = {
+    async fetchShard(name) {
+      fetchCount += 1;
+      return shardStore.get(name) ?? null;
+    },
+    async saveShard(name, bytes) {
+      saveCount += 1;
+      shardStore.set(name, bytes);
+    },
+    async deleteShard(name) {
+      shardStore.delete(name);
+    },
+  };
+
+  const bigBody = 'Large chapter text paragraph for sharding test. '.repeat(900);
+  const bigTrans = '大章节整书翻译测试内容。'.repeat(1600);
+  const bookMeta = {
+    id: 'big-book',
+    title: 'Big Novel',
+    author: 'Author',
+    format: 'epub',
+    fileName: 'big.epub',
+    fileSize: 99999,
+    coverTheme: 'classic',
+    totalChapters: 1,
+    totalChars: bigBody.length,
+    toc: [],
+    group: '',
+    addedAt: now,
+    lastReadAt: now,
+    progress: { chapterIndex: 0, blockIndex: 0, scrollRatio: 0, percent: 0 },
+    readingSeconds: 0,
+    finished: false,
+  };
+  const chapter = {
+    id: 'big-book-0',
+    bookId: 'big-book',
+    index: 0,
+    title: 'Ch 1',
+    blocks: [{ type: 'paragraph', text: bigBody }],
+  };
+  const transKey = 'book_translation_v1:8:big-book:zh-CN:0';
+  const transVal = { signature: '1:1', engine: 'hy_mt', paragraphs: { 0: bigTrans } };
+
+  const localA = new Map();
+  localA.set('b:big-book', { kind: 'book', meta: bookMeta, chapters: [chapter] });
+  localA.set('t:' + transKey, { kind: 'translation', bookId: 'big-book', key: transKey, value: transVal });
+
+  const planA = await mergeUnifiedSnapshot({
+    localEntries: localA,
+    localPrivateBooks: new Set(),
+    localBaseline: { records: {}, privateBooks: [] },
+    remoteSnapshot: decodeUnifiedSnapshot(new Uint8Array()),
+    now,
+  });
+  const wireA = await externalizeUnifiedSnapshotShards({
+    mergedSnapshot: planA.mergedSnapshot,
+    remoteBookHashes: new Map(),
+    remoteTransHashes: new Map(),
+    shards,
+  });
+
+  const expectedBookShard = await bookShardAssetName('big-book');
+  const expectedTransShard = await translationShardAssetName('big-book');
+  assert.equal(saveCount, 2);
+  assert.equal(wireA.entries['b:big-book'].data.chapters.length, 0);
+  assert.equal(wireA.entries['b:big-book'].data.chapters_asset, expectedBookShard);
+  assert.equal(Object.keys(wireA.translations).length, 0);
+  assert.equal(wireA.translation_shards['big-book'].asset, expectedTransShard);
+
+  // Second device with empty local DB hydrates both shards via fetchShard.
+  const hydratedB = await hydrateUnifiedSnapshotShards({
+    remoteSnapshot: decodeUnifiedSnapshot(encodeUnifiedSnapshot(wireA)),
+    localEntries: new Map(),
+    shards,
+  });
+  assert.equal(fetchCount, 2);
+  assert.equal(hydratedB.hydrated.entries['b:big-book'].data.chapters.length, 1);
+  assert.ok(hydratedB.hydrated.translations[transKey]);
+
+  // First device already has identical local chapters + translations -> 0 shard fetches!
+  fetchCount = 0;
+  const hydratedA = await hydrateUnifiedSnapshotShards({
+    remoteSnapshot: decodeUnifiedSnapshot(encodeUnifiedSnapshot(wireA)),
+    localEntries: localA,
+    shards,
+  });
+  assert.equal(fetchCount, 0);
+  assert.equal(hydratedA.hydrated.entries['b:big-book'].data.chapters.length, 1);
 });

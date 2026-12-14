@@ -23,6 +23,13 @@ use std::{
 
 const MAX_ASSET: u64 = 128 * 1024 * 1024;
 const MAX_JSON: u64 = 128 * 1024 * 1024;
+/// Books whose serialized chapter bodies reach this size are stored in their
+/// own gzipped cloud shard (`plip-book-v1-<hash>.json.gz`) instead of bloating
+/// the main library snapshot on every reading-progress sync.
+const INLINE_CHAPTER_THRESHOLD: usize = 32 * 1024;
+/// Per-book translations reaching this size are externalized to their own
+/// gzipped cloud shard (`plip-trans-v1-<hash>.json.gz`).
+const INLINE_TRANSLATION_THRESHOLD: usize = 16 * 1024;
 const GLOBAL_AGENT_CHAT_KEY: &str = "__global_agent__";
 const AGENT_CONVERSATIONS_KEY: &str = "plip.reader.agent-conversations.v1";
 const DESKTOP_COMPUTE_JOBS_KEY: &str = "desktop_compute_jobs_v1";
@@ -89,6 +96,34 @@ pub(crate) trait Transport {
         path: &Path,
         version: Option<&str>,
     ) -> std::result::Result<String, String>;
+
+    /// Download an externalized shard asset (`plip-book-v1-*` / `plip-trans-v1-*`).
+    async fn fetch_shard(
+        &self,
+        _target: &SyncTarget<'_>,
+        _asset_name: &str,
+    ) -> std::result::Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
+
+    /// Upload an externalized shard asset (`plip-book-v1-*` / `plip-trans-v1-*`).
+    async fn save_shard(
+        &self,
+        _target: &SyncTarget<'_>,
+        _asset_name: &str,
+        _bytes: Vec<u8>,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    /// Delete an orphaned externalized shard asset when a book is tombstoned.
+    async fn delete_shard(
+        &self,
+        _target: &SyncTarget<'_>,
+        _asset_name: &str,
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -117,7 +152,12 @@ enum Payload {
     Book {
         updated: i64,
         meta: String,
+        #[serde(default)]
         chapters: Vec<Chapter>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chapters_asset: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chapters_hash: Option<String>,
     },
     Annotation {
         json: String,
@@ -125,6 +165,32 @@ enum Payload {
     Bookmark {
         json: String,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TranslationShardRef {
+    asset: String,
+    hash: String,
+    revision: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BookContentShard {
+    version: u8,
+    book_id: String,
+    content_hash: String,
+    chapters: Vec<Chapter>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BookTranslationsShard {
+    version: u8,
+    book_id: String,
+    translations_hash: String,
+    translations: BookScopedEntries,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -164,13 +230,15 @@ struct ChapterMeta {
     index: i64,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Snapshot {
     version: u8,
     entries: Entries,
     reading: Reading,
     #[serde(default)]
     translations: BookScopedEntries,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    translation_shards: BTreeMap<String, TranslationShardRef>,
     #[serde(default)]
     ai_chats: BookScopedEntries,
     #[serde(default)]
@@ -184,6 +252,7 @@ impl Default for Snapshot {
             entries: Entries::new(),
             reading: Reading::new(),
             translations: BookScopedEntries::new(),
+            translation_shards: BTreeMap::new(),
             ai_chats: BookScopedEntries::new(),
             settings: SettingEntries::new(),
         }
@@ -415,6 +484,8 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
                     updated,
                     meta,
                     chapters: rows,
+                    chapters_asset: None,
+                    chapters_hash: None,
                 }),
             },
         );
@@ -890,6 +961,7 @@ fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str) -> Res
         entries,
         reading,
         translations,
+        translation_shards: BTreeMap::new(),
         ai_chats,
         settings,
     })
@@ -917,21 +989,29 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
         }
         let valid = match (kind, &entry.data) {
             (_, None) => true,
-            ("b", Some(Payload::Book { meta, chapters, .. })) => {
+            ("b", Some(Payload::Book { meta, chapters, chapters_asset, chapters_hash, .. })) => {
                 let meta: BookMeta = serde_json::from_str(meta).map_err(invalid)?;
                 let mut ids = BTreeSet::new();
                 let mut indexes = BTreeSet::new();
-                meta.id == id
-                    && !meta.is_private
-                    && !meta.local_comic_archive
-                    && meta.total_chapters == chapters.len()
+                let externalized = chapters.is_empty()
+                    && chapters_asset
+                        .as_deref()
+                        .is_some_and(|a| a.starts_with("plip-book-v1-"))
+                    && chapters_hash
+                        .as_deref()
+                        .is_some_and(|h| !h.is_empty());
+                let inline_ok = meta.total_chapters == chapters.len()
                     && chapters.iter().all(|c| {
                         ids.insert(&c.id)
                             && indexes.insert(c.index)
                             && serde_json::from_str::<ChapterMeta>(&c.json).is_ok_and(|m| {
                                 m.id == c.id && m.book_id == id && m.index == c.index
                             })
-                    })
+                    });
+                meta.id == id
+                    && !meta.is_private
+                    && !meta.local_comic_archive
+                    && (externalized || inline_ok)
             }
             ("a", Some(Payload::Annotation { json })) | ("m", Some(Payload::Bookmark { json })) => {
                 let meta: ChildMeta = serde_json::from_str(json).map_err(invalid)?;
@@ -954,6 +1034,14 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
             serde_json::from_str::<Value>(value).map_err(invalid)?;
         }
     }
+    for (book_id, shard) in &snapshot.translation_shards {
+        if book_id.is_empty()
+            || !shard.asset.starts_with("plip-trans-v1-")
+            || shard.hash.is_empty()
+        {
+            return Err("cloudInvalid");
+        }
+    }
     for (key, entry) in &snapshot.ai_chats {
         if key.is_empty() || entry.book != *key {
             return Err("cloudInvalid");
@@ -974,6 +1062,267 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn book_shard_asset_name(book_id: &str) -> String {
+    let hash = digest(book_id.as_bytes());
+    format!("plip-book-v1-{}.json.gz", &hash[..32])
+}
+
+fn translation_shard_asset_name(book_id: &str) -> String {
+    let hash = digest(book_id.as_bytes());
+    format!("plip-trans-v1-{}.json.gz", &hash[..32])
+}
+
+fn chapters_hash(chapters: &[Chapter]) -> Result<String> {
+    Ok(digest(serde_json::to_vec(chapters).map_err(invalid)?))
+}
+
+fn chapters_serialized_len(chapters: &[Chapter]) -> usize {
+    chapters.iter().map(|c| c.id.len() + c.json.len() + 24).sum()
+}
+
+fn translations_group_hash(entries: &BookScopedEntries) -> Result<String> {
+    let pairs: Vec<(&str, Option<&str>)> = entries
+        .iter()
+        .map(|(k, e)| (k.as_str(), e.value.as_deref()))
+        .collect();
+    Ok(digest(serde_json::to_vec(&pairs).map_err(invalid)?))
+}
+
+fn translations_group_len(entries: &BookScopedEntries) -> usize {
+    entries
+        .iter()
+        .map(|(k, e)| k.len() + e.value.as_ref().map_or(0, String::len) + 32)
+        .sum()
+}
+
+fn encode_gzip_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(value).map_err(invalid)?;
+    if json.len() as u64 > MAX_JSON {
+        return Err("cloudTooLarge");
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&json).map_err(|_| "cloudFailed")?;
+    let out = encoder.finish().map_err(|_| "cloudFailed")?;
+    if out.len() as u64 > MAX_ASSET {
+        return Err("cloudTooLarge");
+    }
+    Ok(out)
+}
+
+fn decode_gzip_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    if bytes.len() as u64 > MAX_ASSET {
+        return Err("cloudTooLarge");
+    }
+    let decoder = GzDecoder::new(bytes);
+    let mut raw = Vec::new();
+    decoder
+        .take(MAX_JSON + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "cloudInvalid")?;
+    if raw.len() as u64 > MAX_JSON {
+        return Err("cloudTooLarge");
+    }
+    serde_json::from_slice(&raw).map_err(invalid)
+}
+
+/// Hydrate any externalized book chapter shards and translation shards on
+/// `remote` before running the standard 3-way merge. When local SQLite already
+/// holds the exact matching content hash, hydration runs purely in memory with
+/// zero cloud downloads.
+async fn hydrate_remote_shards<T: Transport>(
+    transport: &T,
+    target: &SyncTarget<'_>,
+    remote: &mut Snapshot,
+    local: &Local,
+) -> std::result::Result<(BTreeMap<String, String>, BTreeMap<String, String>), String> {
+    let mut remote_book_hashes = BTreeMap::new();
+    let mut remote_trans_hashes = BTreeMap::new();
+
+    for (key, entry) in remote.entries.iter_mut() {
+        let Some(Payload::Book {
+            chapters,
+            chapters_asset,
+            chapters_hash: remote_hash,
+            ..
+        }) = entry.data.as_mut()
+        else {
+            continue;
+        };
+        let asset_opt = chapters_asset.take();
+        let hash_opt = remote_hash.take();
+        let (Some(asset), Some(expected_hash)) = (asset_opt, hash_opt) else {
+            continue;
+        };
+        remote_book_hashes.insert(entry.book.clone(), expected_hash.clone());
+        if !chapters.is_empty() {
+            continue;
+        }
+        // Fast path: reuse already-local chapter bodies when content hash matches.
+        if let Some(Entry {
+            data: Some(Payload::Book {
+                chapters: local_chapters,
+                ..
+            }),
+            ..
+        }) = local.entries.get(key)
+        {
+            if chapters_hash(local_chapters).ok().as_deref() == Some(expected_hash.as_str()) {
+                *chapters = local_chapters.clone();
+                continue;
+            }
+        }
+        let Some(shard_bytes) = transport.fetch_shard(target, &asset).await? else {
+            return Err("cloudInvalid".to_owned());
+        };
+        let shard: BookContentShard = decode_gzip_json(&shard_bytes)?;
+        if shard.version != 1 || shard.book_id != entry.book {
+            return Err("cloudInvalid".to_owned());
+        }
+        *chapters = shard.chapters;
+    }
+
+    let shards = std::mem::take(&mut remote.translation_shards);
+    for (book_id, shard_ref) in shards {
+        remote_trans_hashes.insert(book_id.clone(), shard_ref.hash.clone());
+        let local_group: BookScopedEntries = local
+            .translations
+            .iter()
+            .filter(|(_, e)| e.book == book_id)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !local_group.is_empty()
+            && translations_group_hash(&local_group).ok().as_deref() == Some(shard_ref.hash.as_str())
+        {
+            for (k, v) in local_group {
+                remote.translations.entry(k).or_insert(v);
+            }
+            continue;
+        }
+        let Some(shard_bytes) = transport.fetch_shard(target, &shard_ref.asset).await? else {
+            continue;
+        };
+        let shard: BookTranslationsShard = decode_gzip_json(&shard_bytes)?;
+        if shard.version != 1 || shard.book_id != book_id {
+            return Err("cloudInvalid".to_owned());
+        }
+        for (k, v) in shard.translations {
+            remote.translations.entry(k).or_insert(v);
+        }
+    }
+
+    Ok((remote_book_hashes, remote_trans_hashes))
+}
+
+/// Externalize heavy chapter bodies and whole-book translations out of the
+/// wire snapshot so everyday syncs transfer only lightweight metadata, notes,
+/// reading progress, and job state. Only uploads shards whose content hash
+/// actually changed, and deletes orphaned shards for tombstoned books.
+async fn externalize_snapshot_shards<T: Transport>(
+    transport: &T,
+    target: &SyncTarget<'_>,
+    merged: &Snapshot,
+    remote_book_hashes: &BTreeMap<String, String>,
+    remote_trans_hashes: &BTreeMap<String, String>,
+    chapter_threshold: usize,
+    translation_threshold: usize,
+) -> std::result::Result<Snapshot, String> {
+    let mut wire = merged.clone();
+    let mut deleted_books = BTreeSet::new();
+
+    for (key, entry) in wire.entries.iter_mut() {
+        if !key.starts_with("b:") {
+            continue;
+        }
+        match entry.data.as_mut() {
+            None => {
+                deleted_books.insert(entry.book.clone());
+            }
+            Some(Payload::Book {
+                chapters,
+                chapters_asset,
+                chapters_hash: out_hash,
+                ..
+            }) => {
+                if chapters_serialized_len(chapters) >= chapter_threshold {
+                    let hash = chapters_hash(chapters)?;
+                    let asset = book_shard_asset_name(&entry.book);
+                    if remote_book_hashes.get(&entry.book) != Some(&hash) {
+                        let shard = BookContentShard {
+                            version: 1,
+                            book_id: entry.book.clone(),
+                            content_hash: hash.clone(),
+                            chapters: chapters.clone(),
+                        };
+                        let gz = encode_gzip_json(&shard)?;
+                        transport.save_shard(target, &asset, gz).await?;
+                    }
+                    chapters.clear();
+                    *chapters_asset = Some(asset);
+                    *out_hash = Some(hash);
+                } else {
+                    *chapters_asset = None;
+                    *out_hash = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Group translations by book_id and externalize large per-book translation sets.
+    let mut by_book: BTreeMap<String, BookScopedEntries> = BTreeMap::new();
+    for (k, v) in &wire.translations {
+        by_book
+            .entry(v.book.clone())
+            .or_default()
+            .insert(k.clone(), v.clone());
+    }
+    let mut keep_inline = BookScopedEntries::new();
+    for (book_id, group) in by_book {
+        if translations_group_len(&group) >= translation_threshold {
+            let hash = translations_group_hash(&group)?;
+            let asset = translation_shard_asset_name(&book_id);
+            let max_rev = group.values().map(|e| e.revision).max().unwrap_or(1);
+            if remote_trans_hashes.get(&book_id) != Some(&hash) {
+                let shard = BookTranslationsShard {
+                    version: 1,
+                    book_id: book_id.clone(),
+                    translations_hash: hash.clone(),
+                    translations: group,
+                };
+                let gz = encode_gzip_json(&shard)?;
+                transport.save_shard(target, &asset, gz).await?;
+            }
+            wire.translation_shards.insert(
+                book_id,
+                TranslationShardRef {
+                    asset,
+                    hash,
+                    revision: max_rev,
+                },
+            );
+        } else {
+            keep_inline.extend(group);
+        }
+    }
+    wire.translations = keep_inline;
+
+    // Best-effort cleanup of orphaned shards for tombstoned books.
+    for book_id in deleted_books {
+        if remote_book_hashes.contains_key(&book_id) {
+            let _ = transport
+                .delete_shard(target, &book_shard_asset_name(&book_id))
+                .await;
+        }
+        if remote_trans_hashes.contains_key(&book_id) {
+            let _ = transport
+                .delete_shard(target, &translation_shard_asset_name(&book_id))
+                .await;
+        }
+    }
+
+    Ok(wire)
 }
 
 fn read_asset(path: &Path) -> Result<Snapshot> {
@@ -1023,6 +1372,7 @@ fn write_entry(
             updated,
             meta,
             chapters,
+            ..
         } => {
             tx.execute(
                 "INSERT OR REPLACE INTO books (id, updated_at, data) VALUES (?1, ?2, ?3)",
@@ -1353,33 +1703,57 @@ pub(crate) async fn sync_with<T: Transport>(
         }
         let change = transport.fetch(&target, &incoming).await?;
         guard()?;
-        let (merged, uploading) = {
+        let raw_remote = {
             let change_empty = change.is_empty();
             let incoming_path = incoming.clone();
-            let outgoing_path = outgoing.clone();
-            let local_clone = local.clone();
-            let base_clone = base.clone();
-            let device_clone = device.clone();
-            tauri::async_runtime::spawn_blocking(
-                move || -> std::result::Result<(Snapshot, bool), String> {
-                    let remote = if change_empty {
-                        Snapshot::default()
-                    } else {
-                        let snapshot = read_asset(&incoming_path)?;
-                        std::fs::remove_file(&incoming_path).map_err(|_| "cloudFailed")?;
-                        snapshot
-                    };
-                    let merged = merge(&remote, &local_clone, &base_clone, &device_clone)?;
-                    let uploading = merged != remote;
-                    if uploading {
-                        write_asset(&outgoing_path, &merged)?;
-                    }
-                    Ok((merged, uploading))
-                },
-            )
+            tauri::async_runtime::spawn_blocking(move || -> std::result::Result<Snapshot, String> {
+                if change_empty {
+                    Ok(Snapshot::default())
+                } else {
+                    let snapshot = read_asset(&incoming_path)?;
+                    std::fs::remove_file(&incoming_path).map_err(|_| "cloudFailed")?;
+                    Ok(snapshot)
+                }
+            })
             .await
             .map_err(|_| "cloudFailed")??
         };
+        let mut hydrated_remote = raw_remote.clone();
+        let (remote_book_hashes, remote_trans_hashes) =
+            hydrate_remote_shards(transport, &target, &mut hydrated_remote, &local).await?;
+        guard()?;
+        let merged = {
+            let remote_for_merge = hydrated_remote;
+            let local_clone = local.clone();
+            let base_clone = base.clone();
+            let device_clone = device.clone();
+            tauri::async_runtime::spawn_blocking(move || -> std::result::Result<Snapshot, String> {
+                Ok(merge(&remote_for_merge, &local_clone, &base_clone, &device_clone)?)
+            })
+            .await
+            .map_err(|_| "cloudFailed")??
+        };
+        let wire_merged = externalize_snapshot_shards(
+            transport,
+            &target,
+            &merged,
+            &remote_book_hashes,
+            &remote_trans_hashes,
+            INLINE_CHAPTER_THRESHOLD,
+            INLINE_TRANSLATION_THRESHOLD,
+        )
+        .await?;
+        let uploading = wire_merged != raw_remote;
+        if uploading {
+            let outgoing_path = outgoing.clone();
+            let wire_for_write = wire_merged;
+            tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
+                write_asset(&outgoing_path, &wire_for_write)?;
+                Ok(())
+            })
+            .await
+            .map_err(|_| "cloudFailed")??;
+        }
         let mut saved_version = change.clone();
         if uploading {
             guard()?;

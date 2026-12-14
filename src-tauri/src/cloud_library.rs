@@ -368,6 +368,37 @@ impl Transport for DriveTransport {
         let file: DriveFile = response.json().await.map_err(|_| FAILED.to_owned())?;
         Ok(file.stamp())
     }
+
+    async fn fetch_shard(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.check_account(target)?;
+        validate_named_asset_name(asset_name)?;
+        drive_download_named(&self.session, asset_name).await
+    }
+
+    async fn save_shard(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        validate_named_asset_name(asset_name)?;
+        drive_upload_named(&self.session, asset_name, bytes).await
+    }
+
+    async fn delete_shard(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        validate_named_asset_name(asset_name)?;
+        drive_delete_named(&self.session, asset_name).await
+    }
 }
 
 /// The Dropbox transport.
@@ -519,6 +550,37 @@ impl Transport for DropboxTransport {
         check_status(status, false)?;
         let file: DropboxFile = response.json().await.map_err(|_| FAILED.to_owned())?;
         Ok(file.rev)
+    }
+
+    async fn fetch_shard(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.check_account(target)?;
+        validate_named_asset_name(asset_name)?;
+        dropbox_download_named(&self.session, asset_name).await
+    }
+
+    async fn save_shard(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        validate_named_asset_name(asset_name)?;
+        dropbox_upload_named(&self.session, asset_name, bytes).await
+    }
+
+    async fn delete_shard(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        validate_named_asset_name(asset_name)?;
+        dropbox_delete_named(&self.session, asset_name).await
     }
 }
 
@@ -772,8 +834,11 @@ pub async fn cloud_library_sync(
     Ok(status)
 }
 
-fn validate_audiobook_asset_name(name: &str) -> Result<(), String> {
-    if !name.starts_with("plip-audiobook-v1-") || name.len() > 160 {
+fn validate_named_asset_name(name: &str) -> Result<(), String> {
+    let allowed_prefix = name.starts_with("plip-audiobook-v1-")
+        || name.starts_with("plip-book-v1-")
+        || name.starts_with("plip-trans-v1-");
+    if !allowed_prefix || name.len() > 160 {
         return Err("invalidAssetName".to_owned());
     }
     if name.contains("..")
@@ -806,6 +871,152 @@ async fn drive_find_named_file(session: &Session, name: &str) -> Result<Option<D
     Ok(files.files.into_iter().next())
 }
 
+async fn drive_upload_named(session: &Session, asset_name: &str, bytes: Vec<u8>) -> Result<(), String> {
+    let token = session.access_token().await?;
+    let existing = drive_find_named_file(session, asset_name).await?;
+    let http = oauth_common::http_client(180, FAILED)?;
+    let response = if let Some(file) = existing {
+        http.patch(format!("{DRIVE_UPLOAD_URL}/{}", file.id))
+            .query(&[("uploadType", "media")])
+            .bearer_auth(&token)
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?
+    } else {
+        let metadata = serde_json::json!({
+            "name": asset_name,
+            "parents": ["appDataFolder"],
+        });
+        let form = reqwest::multipart::Form::new()
+            .part(
+                "metadata",
+                reqwest::multipart::Part::text(metadata.to_string())
+                    .mime_str("application/json")
+                    .map_err(|_| FAILED.to_owned())?,
+            )
+            .part(
+                "file",
+                reqwest::multipart::Part::bytes(bytes)
+                    .mime_str("application/octet-stream")
+                    .map_err(|_| FAILED.to_owned())?,
+            );
+        http.post(DRIVE_UPLOAD_URL)
+            .query(&[("uploadType", "multipart")])
+            .bearer_auth(&token)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?
+    };
+    check_status(response.status(), false)?;
+    Ok(())
+}
+
+async fn drive_download_named(session: &Session, asset_name: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(file) = drive_find_named_file(session, asset_name).await? else {
+        return Ok(None);
+    };
+    let token = session.access_token().await?;
+    let http = oauth_common::http_client(180, FAILED)?;
+    let response = http
+        .get(format!("{DRIVE_FILES_URL}/{}", file.id))
+        .query(&[("alt", "media")])
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    let status = response.status();
+    if status.as_u16() == 404 {
+        return Ok(None);
+    }
+    check_status(status, false)?;
+    let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
+    Ok(Some(bytes.to_vec()))
+}
+
+async fn drive_delete_named(session: &Session, asset_name: &str) -> Result<(), String> {
+    let Some(file) = drive_find_named_file(session, asset_name).await? else {
+        return Ok(());
+    };
+    let token = session.access_token().await?;
+    let http = oauth_common::http_client(60, FAILED)?;
+    let response = http
+        .delete(format!("{DRIVE_FILES_URL}/{}", file.id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    let status = response.status();
+    if status.as_u16() == 404 {
+        return Ok(());
+    }
+    check_status(status, false)?;
+    Ok(())
+}
+
+async fn dropbox_upload_named(session: &Session, asset_name: &str, bytes: Vec<u8>) -> Result<(), String> {
+    let token = session.access_token().await?;
+    let argument = serde_json::json!({
+        "path": format!("/{asset_name}"),
+        "mode": "overwrite",
+        "autorename": false,
+        "mute": true,
+    });
+    let http = oauth_common::http_client(180, FAILED)?;
+    let response = http
+        .post(format!("{DROPBOX_CONTENT_URL}/files/upload"))
+        .bearer_auth(&token)
+        .header("Dropbox-API-Arg", argument.to_string())
+        .header("Content-Type", "application/octet-stream")
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    check_status(response.status(), false)?;
+    Ok(())
+}
+
+async fn dropbox_download_named(session: &Session, asset_name: &str) -> Result<Option<Vec<u8>>, String> {
+    let token = session.access_token().await?;
+    let argument = serde_json::json!({ "path": format!("/{asset_name}") });
+    let http = oauth_common::http_client(180, FAILED)?;
+    let response = http
+        .post(format!("{DROPBOX_CONTENT_URL}/files/download"))
+        .bearer_auth(&token)
+        .header("Dropbox-API-Arg", argument.to_string())
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    let status = response.status();
+    if status.as_u16() == 409 {
+        return Ok(None);
+    }
+    check_status(status, false)?;
+    let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
+    Ok(Some(bytes.to_vec()))
+}
+
+async fn dropbox_delete_named(session: &Session, asset_name: &str) -> Result<(), String> {
+    let token = session.access_token().await?;
+    let http = oauth_common::http_client(60, FAILED)?;
+    let response = http
+        .post(format!("{DROPBOX_API_URL}/files/delete_v2"))
+        .bearer_auth(&token)
+        .header("Content-Type", "application/json")
+        .body(serde_json::json!({ "path": format!("/{asset_name}") }).to_string())
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    let status = response.status();
+    if status.as_u16() == 409 {
+        return Ok(());
+    }
+    check_status(status, false)?;
+    Ok(())
+}
+
 /// Upload an independent offline asset (e.g., audiobook chapter pack or manifest)
 /// to the user's connected cloud drive without bloating the library snapshot.
 pub(crate) async fn upload_named_asset(
@@ -813,7 +1024,7 @@ pub(crate) async fn upload_named_asset(
     asset_name: &str,
     bytes: Vec<u8>,
 ) -> Result<(), String> {
-    validate_audiobook_asset_name(asset_name)?;
+    validate_named_asset_name(asset_name)?;
     let Some((provider, credential)) = connected_provider(app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
@@ -826,69 +1037,8 @@ pub(crate) async fn upload_named_asset(
         app.clone(),
     );
     match provider {
-        Provider::Drive => {
-            let token = session.access_token().await?;
-            let existing = drive_find_named_file(&session, asset_name).await?;
-            let http = oauth_common::http_client(180, FAILED)?;
-            let response = if let Some(file) = existing {
-                http.patch(format!("{DRIVE_UPLOAD_URL}/{}", file.id))
-                    .query(&[("uploadType", "media")])
-                    .bearer_auth(&token)
-                    .header("Content-Type", "application/octet-stream")
-                    .body(bytes)
-                    .send()
-                    .await
-                    .map_err(|_| FAILED.to_owned())?
-            } else {
-                let metadata = serde_json::json!({
-                    "name": asset_name,
-                    "parents": ["appDataFolder"],
-                });
-                let form = reqwest::multipart::Form::new()
-                    .part(
-                        "metadata",
-                        reqwest::multipart::Part::text(metadata.to_string())
-                            .mime_str("application/json")
-                            .map_err(|_| FAILED.to_owned())?,
-                    )
-                    .part(
-                        "file",
-                        reqwest::multipart::Part::bytes(bytes)
-                            .mime_str("application/octet-stream")
-                            .map_err(|_| FAILED.to_owned())?,
-                    );
-                http.post(DRIVE_UPLOAD_URL)
-                    .query(&[("uploadType", "multipart")])
-                    .bearer_auth(&token)
-                    .multipart(form)
-                    .send()
-                    .await
-                    .map_err(|_| FAILED.to_owned())?
-            };
-            check_status(response.status(), false)?;
-            Ok(())
-        }
-        Provider::Dropbox => {
-            let token = session.access_token().await?;
-            let argument = serde_json::json!({
-                "path": format!("/{asset_name}"),
-                "mode": "overwrite",
-                "autorename": false,
-                "mute": true,
-            });
-            let http = oauth_common::http_client(180, FAILED)?;
-            let response = http
-                .post(format!("{DROPBOX_CONTENT_URL}/files/upload"))
-                .bearer_auth(&token)
-                .header("Dropbox-API-Arg", argument.to_string())
-                .header("Content-Type", "application/octet-stream")
-                .body(bytes)
-                .send()
-                .await
-                .map_err(|_| FAILED.to_owned())?;
-            check_status(response.status(), false)?;
-            Ok(())
-        }
+        Provider::Drive => drive_upload_named(&session, asset_name, bytes).await,
+        Provider::Dropbox => dropbox_upload_named(&session, asset_name, bytes).await,
     }
 }
 
@@ -898,7 +1048,7 @@ pub(crate) async fn download_named_asset(
     app: &AppHandle,
     asset_name: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    validate_audiobook_asset_name(asset_name)?;
+    validate_named_asset_name(asset_name)?;
     let Some((provider, credential)) = connected_provider(app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
@@ -911,52 +1061,14 @@ pub(crate) async fn download_named_asset(
         app.clone(),
     );
     match provider {
-        Provider::Drive => {
-            let Some(file) = drive_find_named_file(&session, asset_name).await? else {
-                return Ok(None);
-            };
-            let token = session.access_token().await?;
-            let http = oauth_common::http_client(180, FAILED)?;
-            let response = http
-                .get(format!("{DRIVE_FILES_URL}/{}", file.id))
-                .query(&[("alt", "media")])
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|_| FAILED.to_owned())?;
-            let status = response.status();
-            if status.as_u16() == 404 {
-                return Ok(None);
-            }
-            check_status(status, false)?;
-            let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
-            Ok(Some(bytes.to_vec()))
-        }
-        Provider::Dropbox => {
-            let token = session.access_token().await?;
-            let argument = serde_json::json!({ "path": format!("/{asset_name}") });
-            let http = oauth_common::http_client(180, FAILED)?;
-            let response = http
-                .post(format!("{DROPBOX_CONTENT_URL}/files/download"))
-                .bearer_auth(&token)
-                .header("Dropbox-API-Arg", argument.to_string())
-                .send()
-                .await
-                .map_err(|_| FAILED.to_owned())?;
-            let status = response.status();
-            if status.as_u16() == 409 {
-                return Ok(None);
-            }
-            check_status(status, false)?;
-            let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
-            Ok(Some(bytes.to_vec()))
-        }
+        Provider::Drive => drive_download_named(&session, asset_name).await,
+        Provider::Dropbox => dropbox_download_named(&session, asset_name).await,
     }
 }
 
 /// Delete an independent offline asset from the user's connected cloud drive.
 pub(crate) async fn delete_named_asset(app: &AppHandle, asset_name: &str) -> Result<(), String> {
-    validate_audiobook_asset_name(asset_name)?;
+    validate_named_asset_name(asset_name)?;
     let Some((provider, credential)) = connected_provider(app)? else {
         return Ok(());
     };
@@ -969,43 +1081,8 @@ pub(crate) async fn delete_named_asset(app: &AppHandle, asset_name: &str) -> Res
         app.clone(),
     );
     match provider {
-        Provider::Drive => {
-            let Some(file) = drive_find_named_file(&session, asset_name).await? else {
-                return Ok(());
-            };
-            let token = session.access_token().await?;
-            let http = oauth_common::http_client(60, FAILED)?;
-            let response = http
-                .delete(format!("{DRIVE_FILES_URL}/{}", file.id))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .map_err(|_| FAILED.to_owned())?;
-            let status = response.status();
-            if status.as_u16() == 404 {
-                return Ok(());
-            }
-            check_status(status, false)?;
-            Ok(())
-        }
-        Provider::Dropbox => {
-            let token = session.access_token().await?;
-            let http = oauth_common::http_client(60, FAILED)?;
-            let response = http
-                .post(format!("{DROPBOX_API_URL}/files/delete_v2"))
-                .bearer_auth(&token)
-                .header("Content-Type", "application/json")
-                .body(serde_json::json!({ "path": format!("/{asset_name}") }).to_string())
-                .send()
-                .await
-                .map_err(|_| FAILED.to_owned())?;
-            let status = response.status();
-            if status.as_u16() == 409 {
-                return Ok(());
-            }
-            check_status(status, false)?;
-            Ok(())
-        }
+        Provider::Drive => drive_delete_named(&session, asset_name).await,
+        Provider::Dropbox => dropbox_delete_named(&session, asset_name).await,
     }
 }
 
@@ -1242,6 +1319,42 @@ mod sync_tests {
             std::fs::copy(path, &stored).map_err(|error| error.to_string())?;
             self.version(target, path).await
         }
+
+        async fn fetch_shard(
+            &self,
+            _target: &SyncTarget<'_>,
+            asset_name: &str,
+        ) -> Result<Option<Vec<u8>>, String> {
+            let stored = self.root.join(asset_name);
+            if !stored.is_file() {
+                return Ok(None);
+            }
+            std::fs::read(&stored)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
+
+        async fn save_shard(
+            &self,
+            _target: &SyncTarget<'_>,
+            asset_name: &str,
+            bytes: Vec<u8>,
+        ) -> Result<(), String> {
+            std::fs::write(self.root.join(asset_name), bytes)
+                .map_err(|error| error.to_string())
+        }
+
+        async fn delete_shard(
+            &self,
+            _target: &SyncTarget<'_>,
+            asset_name: &str,
+        ) -> Result<(), String> {
+            let stored = self.root.join(asset_name);
+            if stored.is_file() {
+                std::fs::remove_file(&stored).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
     }
 
     fn open_library(root: &Path) -> DbState {
@@ -1454,6 +1567,122 @@ mod sync_tests {
         // The second run has nothing new to say.
         let changed = tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
         assert!(!changed, "a sync with nothing to do reported a change");
+    }
+
+    #[test]
+    fn large_books_and_translations_sync_via_shards_and_cleanup_on_delete() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:sharded";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        let big_text = "Long chapter body paragraph for sharding test. ".repeat(1100);
+        let big_trans = "整书翻译测试段落内容。".repeat(900);
+        let trans_key = "book_translation_v1:9:big-novel:zh-CN:0";
+        {
+            let conn = first.0.lock().unwrap();
+            let meta = json!({
+                "id": "big-novel",
+                "totalChapters": 1,
+                "isPrivate": false,
+                "lastReadAt": 100
+            });
+            let body = json!({
+                "id": "big-novel-0",
+                "bookId": "big-novel",
+                "index": 0,
+                "blocks": [{ "type": "paragraph", "text": big_text }]
+            });
+            conn.execute(
+                "INSERT OR REPLACE INTO books VALUES (?1, ?2, ?3)",
+                params!["big-novel", 100, meta.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO chapters VALUES (?1, ?2, 0, ?3)",
+                params!["big-novel-0", "big-novel", body.to_string()],
+            )
+            .unwrap();
+            write_kv(
+                &conn,
+                trans_key,
+                &json!({ "signature": "1:1", "engine": "hy_mt", "paragraphs": { "0": big_trans } }),
+            )
+            .unwrap();
+        }
+
+        // Device 1 uploads: heavy book + translation live in independent shard files.
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        let files: Vec<String> = std::fs::read_dir(cloud.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            files.iter().any(|f| f.starts_with("plip-book-v1-") && f.ends_with(".json.gz")),
+            "expected book shard file in {files:?}"
+        );
+        assert!(
+            files.iter().any(|f| f.starts_with("plip-trans-v1-") && f.ends_with(".json.gz")),
+            "expected translation shard file in {files:?}"
+        );
+
+        // Device 2 pulls both shards and gets full chapter + translation.
+        let changed = tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+        assert!(changed);
+        {
+            let conn = second.0.lock().unwrap();
+            assert!(book_exists(&conn, "big-novel"));
+            let ch: String = conn
+                .query_row("SELECT data FROM chapters WHERE id = 'big-novel-0'", [], |r| r.get(0))
+                .unwrap();
+            assert!(ch.len() > 40_000);
+            let tr = read_kv::<serde_json::Value>(&conn, trans_key)
+                .unwrap()
+                .expect("translation missing on second device");
+            assert!(tr["paragraphs"]["0"].as_str().unwrap().len() > 20_000);
+        }
+
+        // Updating only reading progress on Device 2 keeps shards untouched.
+        {
+            let conn = second.0.lock().unwrap();
+            let meta = json!({
+                "id": "big-novel",
+                "totalChapters": 1,
+                "isPrivate": false,
+                "lastReadAt": 500
+            });
+            conn.execute(
+                "UPDATE books SET updated_at = 500, data = ?1 WHERE id = 'big-novel'",
+                params![meta.to_string()],
+            )
+            .unwrap();
+        }
+        tauri::async_runtime::block_on(sync(&second, &transport, stats)).unwrap();
+        let first_changed = tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        assert!(first_changed);
+
+        // Deleting the book tombstones it and cleans up both cloud shard files.
+        {
+            let mut conn = first.0.lock().unwrap();
+            let tx = conn.transaction().unwrap();
+            crate::db::delete_book(&tx, "big-novel").unwrap();
+            tx.commit().unwrap();
+        }
+        tauri::async_runtime::block_on(sync(&first, &transport, stats)).unwrap();
+        let remaining: Vec<String> = std::fs::read_dir(cloud.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !remaining.iter().any(|f| f.starts_with("plip-book-v1-") || f.starts_with("plip-trans-v1-")),
+            "expected shards to be cleaned up on delete, found {remaining:?}"
+        );
     }
 }
 

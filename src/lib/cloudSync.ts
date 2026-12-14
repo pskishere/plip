@@ -5,8 +5,11 @@ import {
   createEmptyUnifiedSnapshot,
   decodeUnifiedSnapshot,
   encodeUnifiedSnapshot,
+  externalizeUnifiedSnapshotShards,
+  hydrateUnifiedSnapshotShards,
   mergeUnifiedSnapshot,
   unifiedSnapshotFileName,
+  type UnifiedShardTransport,
 } from './storage/unifiedSnapshotSync';
 import { applyWebSyncLibrary, getCloudSyncApiKeys, readWebSyncLibrary } from './storage/db';
 
@@ -17,6 +20,7 @@ type Storage = {
   find: (name: string) => Promise<CloudFile | undefined>;
   download: (file: CloudFile) => Promise<Response>;
   upload: (name: string, data: Uint8Array, previous?: CloudFile) => Promise<unknown>;
+  shards: UnifiedShardTransport;
 };
 
 const appKey = import.meta.env.VITE_PLIP_DROPBOX_APP_KEY as string | undefined;
@@ -187,6 +191,45 @@ function driveStorage(token: string): Storage {
         body,
       });
     },
+    shards: {
+      async fetchShard(assetName) {
+        const file = await find(assetName);
+        if (!file) return null;
+        return readBoundedBytes(await authenticated(token, api + '/' + encodeURIComponent(file.id) + '?alt=media'));
+      },
+      async saveShard(assetName, data) {
+        const root = 'https://www.googleapis.com/upload/drive/v3/files';
+        const existing = await find(assetName);
+        const bytes = new Uint8Array(data.byteLength);
+        bytes.set(data);
+        if (existing) {
+          await authenticated(token, root + '/' + encodeURIComponent(existing.id) + '?uploadType=media', {
+            method: 'PATCH',
+            body: new Blob([bytes], { type: 'application/octet-stream' }),
+            headers: { 'Content-Type': 'application/octet-stream' },
+          });
+          return;
+        }
+        const boundary = 'plip-' + crypto.randomUUID();
+        const metadata = JSON.stringify({ name: assetName, parents: ['appDataFolder'] });
+        const body = new Blob([
+          `--${boundary}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${metadata}\r\n`,
+          `--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`,
+          bytes,
+          `\r\n--${boundary}--\r\n`,
+        ]);
+        await authenticated(token, root + '?uploadType=multipart', {
+          method: 'POST',
+          headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+          body,
+        });
+      },
+      async deleteShard(assetName) {
+        const existing = await find(assetName);
+        if (!existing) return;
+        await authenticated(token, api + '/' + encodeURIComponent(existing.id), { method: 'DELETE' });
+      },
+    },
   };
 }
 
@@ -230,6 +273,49 @@ function dropboxStorage(token: string): Storage {
         },
       });
     },
+    shards: {
+      async fetchShard(assetName) {
+        try {
+          const res = await authenticated(token, contentApi + 'download', {
+            method: 'POST',
+            headers: { 'Dropbox-API-Arg': JSON.stringify({ path: '/' + assetName }) },
+          });
+          return await readBoundedBytes(res);
+        } catch (err) {
+          if ((err as Error).message === 'cloud_conflict') return null;
+          throw err;
+        }
+      },
+      async saveShard(assetName, data) {
+        const bytes = new Uint8Array(data.byteLength);
+        bytes.set(data);
+        await authenticated(token, contentApi + 'upload', {
+          method: 'POST',
+          body: new Blob([bytes], { type: 'application/octet-stream' }),
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Dropbox-API-Arg': JSON.stringify({
+              path: '/' + assetName,
+              mode: 'overwrite',
+              autorename: false,
+              mute: true,
+            }),
+          },
+        });
+      },
+      async deleteShard(assetName) {
+        try {
+          await authenticated(token, api + 'delete_v2', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: '/' + assetName }),
+          });
+        } catch (err) {
+          if ((err as Error).message === 'cloud_conflict') return;
+          throw err;
+        }
+      },
+    },
   };
 }
 
@@ -268,20 +354,34 @@ export async function syncCloudLibrary(session: CloudSession) {
         getCloudSyncApiKeys(),
       ]);
       const existingFile = await storage.find(name);
-      const remoteSnapshot = existingFile
+      const rawRemote = existingFile
         ? decodeUnifiedSnapshot(await readBoundedBytes(await storage.download(existingFile)))
         : createEmptyUnifiedSnapshot();
+
+      const { hydrated, remoteBookHashes, remoteTransHashes } = await hydrateUnifiedSnapshotShards({
+        remoteSnapshot: rawRemote,
+        localEntries: before.entries,
+        shards: storage.shards,
+      });
 
       const plan = await mergeUnifiedSnapshot({
         localEntries: before.entries,
         localPrivateBooks: before.privateBooks,
         localBaseline: before.baseline,
-        remoteSnapshot,
+        remoteSnapshot: hydrated,
         syncApiKeys,
       });
 
-      if (plan.changedRemote || !existingFile) {
-        const encoded = encodeUnifiedSnapshot(plan.mergedSnapshot);
+      const wireMerged = await externalizeUnifiedSnapshotShards({
+        mergedSnapshot: plan.mergedSnapshot,
+        remoteBookHashes,
+        remoteTransHashes,
+        shards: storage.shards,
+      });
+      const wireChanged = JSON.stringify(wireMerged) !== JSON.stringify(rawRemote);
+
+      if (wireChanged || !existingFile) {
+        const encoded = encodeUnifiedSnapshot(wireMerged);
         try {
           await storage.upload(name, encoded, existingFile);
         } catch (error) {
