@@ -129,7 +129,6 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
         NSMicrophoneUsageDescription: Plip uses the microphone to record voice samples for local voice cloning.
-        UIBackgroundModes: [audio]
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:

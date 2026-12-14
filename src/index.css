@@ -972,6 +972,13 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   text-align: start;
 }
 
+/* The account deletion of guideline 5.1.1(v): same shape as the sync
+   action below it, in the danger colour so it reads as destructive. */
+.plip-settings-account-delete {
+  margin-block-start: 0.25rem;
+  color: var(--plip-danger);
+}
+
 .plip-settings-account-status {
   margin-block-start: 0;
   padding-inline: var(--plip-settings-inset);

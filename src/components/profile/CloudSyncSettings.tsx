@@ -39,6 +39,13 @@ export function CloudSyncSettings({
   const cloudSyncing = cloudSync.pending === 'sync';
   const connected = cloudSync.connected !== null;
   const [syncApiKeys, setSyncApiKeys] = useState(false);
+  // Guideline 5.1.1(v): an app that lets the reader connect an account has
+  // to offer deletion of it in the app itself. The button asks once, then
+  // runs the same disconnect that clears the credential from the keychain.
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  useEffect(() => {
+    if (!connected) setDeleteArmed(false);
+  }, [connected]);
 
   useEffect(() => {
     let active = true;
@@ -94,6 +101,18 @@ export function CloudSyncSettings({
                 onClick={() => void cloudSync.disconnect()}
               >
                 {translate('断开连接')}
+              </button>
+              <button
+                type="button"
+                className="plip-settings-account-action plip-settings-sync-now plip-settings-account-delete"
+                disabled={busy}
+                aria-pressed={deleteArmed}
+                onClick={() => {
+                  if (deleteArmed) cloudSync.disconnect();
+                  else setDeleteArmed(true);
+                }}
+              >
+                {translate(deleteArmed ? '确认删除账号' : '删除账号')}
               </button>
               <label className="mt-2 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--plip-border)]/60 pt-2.5">
                 <div className="min-w-0">
