@@ -2,10 +2,9 @@ import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloudProvider } from '../lib/cloudProviders';
 import {
-  completeDropbox, connectDrive, connectDropbox, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
+  completeDropbox, connectDropbox, connectDrive, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
   readCloudSyncProgress, syncCloudLibrary, writeCloudSyncProgress, type CloudSession, type CloudSyncProgress,
 } from '../lib/cloudSync';
-import { webGoogleConfigured } from '../lib/googleWebSignIn';
 import {
   nativeCloudLibraryCancelConnect, nativeCloudLibraryConnect, nativeCloudLibraryDisconnect,
   nativeCloudLibraryStatus, nativeCloudLibrarySync,
@@ -36,7 +35,6 @@ function nativeErrorCode(reason: unknown): string {
 }
 
 export function useCloudLibrarySync(
-  googleReady: boolean,
   onLibraryChanged: () => Promise<void>,
   canAutoSync = true,
 ) {
@@ -441,7 +439,9 @@ export function useCloudLibrarySync(
     native,
     supported: webSupported,
     available: {
-      drive: webSupported && (googleReady || webGoogleConfigured()),
+      // The web reader syncs through Dropbox only; Google Drive stays on the
+      // platforms whose native sync can reach it.
+      drive: false,
       dropbox: webSupported && dropboxConfigured,
     },
     connected,

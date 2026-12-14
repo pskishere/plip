@@ -126,7 +126,6 @@ import type { ZlibBook } from './lib/native/zlibSearch';
 import { FloatingPlayerContext } from './components/audiobook/FloatingPlayerContext';
 import type { ActivePageContext, AgentLaunchPayload } from './components/agent/PlipAgentDrawer';
 import { DEFAULT_NOTES_FILTERS } from './components/notes/notesFilters';
-import { prepareWebGoogle, webGoogleReady } from './lib/googleWebSignIn';
 import { DISMISS_DRAWER_EVENT, useIosBackGesture } from './hooks/useIosBackGesture';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
@@ -235,16 +234,6 @@ export function App() {
   const nativeDocumentImport = nativeApple || nativeAndroid;
   const [privateShelfOpen, setPrivateShelfOpen] = useState(false);
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
-  // The web build reaches Google Drive through the token client on the page.
-  const [googleReady, setGoogleReady] = useState(false);
-  useEffect(() => {
-    if (inTauri) return;
-    let active = true;
-    void prepareWebGoogle()
-      .then(() => { if (active) setGoogleReady(webGoogleReady()); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [inTauri]);
   const [privateAuthPending, setPrivateAuthPending] = useState(false);
   const [privateLockRevision, setPrivateLockRevision] = useState(0);
   const privateAuthAttempt = useRef<symbol | null>(null);
@@ -960,7 +949,6 @@ export function App() {
     audiobook.status !== 'playing' && audiobook.status !== 'loading'
   );
   const cloudSync = useCloudLibrarySync(
-    googleReady,
     handleCloudLibraryChanged,
     canAutoSync,
   );
