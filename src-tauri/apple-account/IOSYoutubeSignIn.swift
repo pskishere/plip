@@ -21,6 +21,12 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
     /// The result is handed over through a C function pointer, so the
     /// string has to stay alive until the other side has read it.
     private var cookiePointer: UnsafeMutablePointer<CChar>?
+    /// The app reads and frees the string after its callback returns, which
+    /// can take a few milliseconds (the Rust side copies it). Freeing it
+    /// sooner — from `deinit`, for example — can leave the Rust side reading
+    /// freed memory and crash the app the moment the user taps 完成登录, so
+    /// the window holds on to it until the Rust side releases it.
+    private var handedOverPointer: UnsafeMutablePointer<CChar>?
     /// The window the login is shown in.
     private weak var controller: UIViewController?
 
@@ -168,6 +174,10 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
                 self.cookiePointer = pointer
                 NSLog("[plip-yt] handing the session back")
                 callback(pointer, 0)
+                // The app has now read the string and released it, so the
+                // window can let go too. Nothing reads the pointer again.
+                self.cookiePointer = nil
+                self.handedOverPointer = nil
             }
         }
     }
@@ -185,10 +195,11 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
         }
     }
 
-    deinit {
-        if let pointer = cookiePointer {
-            free(pointer)
-        }
+    /// The Rust side releases the string it was handed, after its
+    /// callback returns.
+    fileprivate static func release(_ pointer: UnsafeMutablePointer<CChar>?) {
+        guard let pointer else { return }
+        free(pointer)
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
@@ -258,8 +269,7 @@ public func plipIOSYoutubeSignIn(
     }
 }
 
-/// Free the string the sign-in window handed over.
-@_cdecl("plip_ios_youtube_free")
-public func plipIOSYoutubeFree(_ pointer: UnsafeMutablePointer<CChar>?) {
-    free(pointer)
+/// Free the string the sign-in window handed over.////// The window also holds on to the pointer itself (so the Rust side can/// never read freed memory), and hands the actual `free` back through/// this function once it has read the string.@_cdecl("plip_ios_youtube_free")public func plipIOSYoutubeFree(_ pointer: UnsafeMutablePointer<CChar>?) {
+    guard let pointer else { return }
+    YoutubeLogin.release(pointer)
 }
