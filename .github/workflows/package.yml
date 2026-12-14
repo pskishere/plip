@@ -43,6 +43,7 @@ jobs:
         env:
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ vars.VITE_GOOGLE_WEB_CLIENT_ID }}
           VITE_PLIP_APPLE_AUTH_ORIGIN: ${{ vars.VITE_PLIP_APPLE_AUTH_ORIGIN || vars.PLIP_APPLE_AUTH_ORIGIN }}
+          VITE_PLIP_DROPBOX_APP_KEY: ${{ vars.VITE_PLIP_DROPBOX_APP_KEY }}
         run: |
           pnpm test
           pnpm build

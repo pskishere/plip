@@ -14,12 +14,15 @@ type Storage = {
   shards: UnifiedShardTransport;
 };
 
-const appKey = import.meta.env.VITE_PLIP_DROPBOX_APP_KEY as string | undefined;
+const DEFAULT_DROPBOX_APP_KEY = 'ktozqk5l';
+const appKey = import.meta.env.VITE_PLIP_DROPBOX_APP_KEY as string | undefined
+  // The native app ships the same public Dropbox app key, so the web build
+  // falls back to it when it was not set at build time.
+  ?? DEFAULT_DROPBOX_APP_KEY;
 const dropboxFlowKey = 'plip-dropbox-connect';
-// The web build keeps the Dropbox account flow switched off; the native app
-// connects to Dropbox through a command of its own.
-const webDropboxConnectEnabled = false;
-export const dropboxConfigured = webDropboxConnectEnabled && Boolean(appKey);
+// The web build connects to Dropbox with PKCE right in the browser; the native
+// app uses the same flow through a command of its own.
+export const dropboxConfigured = Boolean(appKey);
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
 // Store sync intent and its last successful time separately from the memory-only bearer token.
@@ -53,7 +56,6 @@ export function isCloudSyncRetryable(reason: unknown) {
 }
 
 export async function connectDropbox() {
-  if (!webDropboxConnectEnabled) throw 'cancelled';
   if (!appKey) throw new Error('cloud_not_configured');
   const state = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -82,7 +84,6 @@ export async function completeDropbox(): Promise<CloudSession> {
   const clean = new URL(location.href);
   for (const key of ['code', 'state', 'error', 'error_description']) clean.searchParams.delete(key);
   history.replaceState(history.state, '', clean);
-  if (!webDropboxConnectEnabled) throw 'cancelled';
   if (!appKey || !attempt || query.get('state') !== attempt.state || attempt.expires < Date.now()) {
     throw new Error('cloud_authorization_failed');
   }
