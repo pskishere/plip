@@ -48,9 +48,15 @@ class AndroidUpdatePlugin(private val host: Activity) : Plugin(host) {
     companion object {
         private const val ORIGIN = "https://plip.ycheung.cn"
         private const val RELEASE_URL = "$ORIGIN/api/releases/latest"
-    private const val GITHUB_LATEST = "https://github.com/pskishere/plip/releases/latest/download/plip.json"
-    private val ALLOWED_HOSTS = setOf("plip.ycheung.cn", "github.com", "objects.githubusercontent.com")
-    private val githubApkPath = Regex("/pskishere/plip/releases/download/[^/]+/[A-Za-z0-9][A-Za-z0-9._-]*\\.apk")
+        private const val GITHUB_LATEST = "https://github.com/pskishere/plip/releases/latest/download/plip.json"
+        private val ALLOWED_HOSTS = setOf(
+            "plip.ycheung.cn",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        )
+        private val githubApkPath = Regex("/pskishere/plip/releases/download/[^/]+/[A-Za-z0-9][A-Za-z0-9._-]*\\.apk")
+        private const val MAX_REDIRECTS = 5
         private const val ARCHIVE_MIME = "application/vnd.android.package-archive"
         private const val MAX_RELEASE_BYTES = 1L * 1024 * 1024
         private const val MAX_APK_BYTES = 512L * 1024 * 1024
@@ -81,16 +87,7 @@ class AndroidUpdatePlugin(private val host: Activity) : Plugin(host) {
             invoke.resolve()
             return@work
         }
-        val body = ByteArrayOutputStream()
-        readResponse(URL(GITHUB_LATEST), MAX_RELEASE_BYTES, 15_000) { input, length, deadline ->
-            copyChecked(input, body, MAX_RELEASE_BYTES, length, deadline)
-        }
-        val manifest = try {
-            JSONObject(body.toString(Charsets.UTF_8.name()))
-        } catch (_: Exception) {
-            // GitHub may serve the redirect HTML page when the artifact is missing.
-            JSONObject()
-        }
+        val manifest = fetchManifest()
         if (manifest.isNull("android")) {
             invoke.resolve()
             return@work
@@ -102,7 +99,7 @@ class AndroidUpdatePlugin(private val host: Activity) : Plugin(host) {
             invoke.resolve()
             return@work
         }
-        val version = manifest.getString("version")
+        val version = manifest.getString("version").substringBefore('+')
         require(versionPattern.matches(version))
         val digest = artifact.getString("sha256")
         require(digestPattern.matches(digest))
@@ -113,6 +110,25 @@ class AndroidUpdatePlugin(private val host: Activity) : Plugin(host) {
             .put("url", url.toExternalForm())
             .put("sha256", digest.lowercase())
             .put("notes", manifest.optString("notes", "")))
+    }
+
+    private fun fetchManifest(): JSONObject {
+        val sources = listOf(RELEASE_URL, GITHUB_LATEST)
+        var lastError: Exception? = null
+        for (source in sources) {
+            try {
+                val body = ByteArrayOutputStream()
+                readResponse(URL(source), MAX_RELEASE_BYTES, 15_000) { input, length, deadline ->
+                    copyChecked(input, body, MAX_RELEASE_BYTES, length, deadline)
+                }
+                val parsed = JSONObject(body.toString(Charsets.UTF_8.name()))
+                if (!parsed.isNull("android")) return parsed
+            } catch (error: Exception) {
+                lastError = error
+            }
+        }
+        if (lastError != null) throw lastError
+        return JSONObject()
     }
 
     @Command
@@ -246,26 +262,41 @@ class AndroidUpdatePlugin(private val host: Activity) : Plugin(host) {
         require(uri.rawQuery == null && uri.rawFragment == null)
         require(uri.host == "plip.ycheung.cn" && pathPattern.matches(uri.rawPath.orEmpty())
             || uri.host == "github.com" && githubApkPath.matches(uri.rawPath.orEmpty())
-            || uri.host == "objects.githubusercontent.com")
+            || uri.host == "objects.githubusercontent.com"
+            || uri.host == "release-assets.githubusercontent.com")
         return uri.toURL()
     }
 
     private fun readResponse(url: URL, limit: Long, duration: Long, read: (InputStream, Long, Long) -> Unit) {
         val deadline = SystemClock.elapsedRealtime() + duration
-        val connection = url.openConnection() as HttpsURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.setRequestProperty("Cache-Control", "no-cache")
-            connection.connectTimeout = 10_000
-            connection.readTimeout = minOf(duration.toInt(), 20_000)
-            require(connection.responseCode == 200)
-            val length = connection.contentLengthLong
-            require(length <= limit)
-            connection.inputStream.use { read(it, length, deadline) }
-        } finally {
-            connection.disconnect()
+        var current = url
+        for (hop in 0..MAX_REDIRECTS) {
+            val connection = current.openConnection() as HttpsURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                connection.connectTimeout = 10_000
+                connection.readTimeout = minOf(duration.toInt(), 20_000)
+                val status = connection.responseCode
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    require(hop < MAX_REDIRECTS)
+                    val location = connection.getHeaderField("Location") ?: error("Missing redirect location")
+                    val nextUri = current.toURI().resolve(location)
+                    require(nextUri.scheme == "https" && nextUri.host in ALLOWED_HOSTS && nextUri.port == -1 && nextUri.userInfo == null)
+                    current = nextUri.toURL()
+                    continue
+                }
+                require(status == 200)
+                val length = connection.contentLengthLong
+                require(length <= limit)
+                connection.inputStream.use { read(it, length, deadline) }
+                return
+            } finally {
+                connection.disconnect()
+            }
         }
+        error("Too many redirects")
     }
 
     private fun copyChecked(input: InputStream, output: OutputStream, limit: Long, length: Long, deadline: Long) {

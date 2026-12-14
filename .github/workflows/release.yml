@@ -166,15 +166,30 @@ jobs:
           sig() { tr -d '\n' < "artifacts/$1"; }
           node -e '
             const fs = require("fs");
+            const crypto = require("crypto");
             const [version, build, base] = process.argv.slice(1);
             const sig = f => fs.readFileSync("artifacts/" + f, "utf8").trim();
+            const androidConf = JSON.parse(fs.readFileSync("src-tauri/tauri.android.conf.json", "utf8"));
+            const androidBuild = Number(androidConf?.bundle?.android?.versionCode || 0);
+            const apkFile = `Plip-${version}-android-arm64.apk`;
+            const apkSha256 = crypto.createHash("sha256").update(fs.readFileSync("artifacts/" + apkFile)).digest("hex");
             const updateVersion = `${version}+build.${build}`;
-            const feed = { version: updateVersion, platforms: {
-              "darwin-aarch64": { signature: sig(`Plip-${version}-mac-arm64.app.tar.gz.sig`),
-                url: `${base}/Plip-${version}-mac-arm64.app.tar.gz`, build: Number(build) },
-              "windows-x86_64": { signature: sig(`Plip-${version}-windows-x64-setup.exe.sig`),
-                url: `${base}/Plip-${version}-windows-x64-setup.exe`, build: Number(build) },
-            } };
+            const feed = {
+              version: updateVersion,
+              platforms: {
+                "darwin-aarch64": { signature: sig(`Plip-${version}-mac-arm64.app.tar.gz.sig`),
+                  url: `${base}/Plip-${version}-mac-arm64.app.tar.gz`, build: Number(build) },
+                "windows-x86_64": { signature: sig(`Plip-${version}-windows-x64-setup.exe.sig`),
+                  url: `${base}/Plip-${version}-windows-x64-setup.exe`, build: Number(build) },
+              },
+              ...(androidBuild > 0 ? {
+                android: {
+                  url: `${base}/${apkFile}`,
+                  build: androidBuild,
+                  sha256: apkSha256,
+                },
+              } : {}),
+            };
             fs.writeFileSync("artifacts/plip.json", JSON.stringify(feed, null, 2) + "\n");
           ' "$version" "$PLIP_UPDATE_BUILD" "$base"
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "Plip ${version}" --notes "Plip ${version}"
