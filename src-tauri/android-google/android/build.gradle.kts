@@ -24,6 +24,7 @@ kotlin {
 
 dependencies {
     implementation(project(":tauri-android"))
+    implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.credentials:credentials:1.6.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
     // Match the Kotlin 2.2 toolchain in the generated Tauri Android project.

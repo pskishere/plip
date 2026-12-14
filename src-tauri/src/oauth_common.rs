@@ -338,13 +338,31 @@ pub fn open_auth_browser(
     {
         let _ = busy_err;
         #[cfg(target_os = "android")]
-        let browser = Some("inAppBrowser");
+        {
+            use tauri::Manager;
+            if app
+                .state::<tauri_plugin_plip_google::GoogleSignIn<tauri::Wry>>()
+                .0
+                .run_mobile_plugin::<()>(
+                    "openAuthBrowser",
+                    serde_json::json!({ "url": url.as_str() }),
+                )
+                .is_ok()
+            {
+                return Ok(AuthBrowser);
+            }
+            app.opener()
+                .open_url(url.as_str(), Some("inAppBrowser"))
+                .map_err(|_| unavailable_err)?;
+            return Ok(AuthBrowser);
+        }
         #[cfg(not(target_os = "android"))]
-        let browser = None::<&str>;
-        app.opener()
-            .open_url(url.as_str(), browser)
-            .map_err(|_| unavailable_err)?;
-        Ok(AuthBrowser)
+        {
+            app.opener()
+                .open_url(url.as_str(), None::<&str>)
+                .map_err(|_| unavailable_err)?;
+            Ok(AuthBrowser)
+        }
     }
 }
 

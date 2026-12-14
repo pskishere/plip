@@ -2,8 +2,12 @@ package com.pskishere.plip.google
 
 import android.accounts.Account
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -38,6 +42,11 @@ internal class CloudAuthorizationArgs {
     var email: String? = null
     var interactive: Boolean = false
     var scope: String? = null
+}
+
+@InvokeArg
+internal class OpenAuthBrowserArgs {
+    var url: String = ""
 }
 
 @TauriPlugin
@@ -202,6 +211,51 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
             } catch (_: Exception) {
                 invoke.reject("googleSignInFailed")
             }
+        }
+    }
+
+    @Command
+    fun openAuthBrowser(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(OpenAuthBrowserArgs::class.java)
+            val rawUrl = args.url.trim()
+            if (rawUrl.isEmpty()) {
+                invoke.reject("emptyUrl")
+                return
+            }
+            val uri = Uri.parse(rawUrl)
+            host.runOnUiThread {
+                try {
+                    // Prefer Chrome Custom Tabs over OEM default browsers so OAuth sign-ins
+                    // (e.g. Dropbox / ChatGPT -> Continue with Google) inherit the user's
+                    // existing Google / Passkey session instead of prompting for email & password.
+                    val preferredPackages = listOf(
+                        "com.android.chrome",
+                        "com.chrome.beta",
+                        "com.chrome.dev",
+                    )
+                    val customTabsPackage =
+                        CustomTabsClient.getPackageName(host, preferredPackages, true)
+                            ?: CustomTabsClient.getPackageName(host, null)
+                    if (customTabsPackage != null) {
+                        val customTabsIntent = CustomTabsIntent.Builder()
+                            .setShowTitle(true)
+                            .build()
+                        customTabsIntent.intent.setPackage(customTabsPackage)
+                        customTabsIntent.launchUrl(host, uri)
+                    } else {
+                        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        host.startActivity(viewIntent)
+                    }
+                    invoke.resolve()
+                } catch (ex: Exception) {
+                    invoke.reject(ex.message ?: "browserUnavailable")
+                }
+            }
+        } catch (ex: Exception) {
+            invoke.reject(ex.message ?: "browserUnavailable")
         }
     }
 

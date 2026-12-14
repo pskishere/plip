@@ -84,16 +84,33 @@ pub(crate) async fn wait_for_code(
             continue;
         };
         let result = callback(&request, redirect, state);
-        let (status, message) = match &result {
-            Some(Ok(_)) => ("200 OK", "Return to Plip to finish signing in."),
-            Some(Err(_)) => ("200 OK", "Sign-in cancelled. You can return to Plip."),
+        let (status, title, message, auto_close) = match &result {
+            Some(Ok(_)) => (
+                "200 OK",
+                "授权成功",
+                "已完成登录，正在返回 Plip（如未自动关闭，请切回 Plip）。",
+                true,
+            ),
+            Some(Err(_)) => (
+                "200 OK",
+                "已取消登录",
+                "登录已取消，你可以关闭此页面并返回 Plip。",
+                true,
+            ),
             None => (
                 "400 Bad Request",
+                "无效请求",
                 "This request does not match a Plip sign-in.",
+                false,
             ),
         };
+        let close_script = if auto_close {
+            "try{window.close()}catch(_){}"
+        } else {
+            ""
+        };
         let body = format!(
-            "<!doctype html><meta charset=utf-8><title>Plip</title><p>{message}</p><script>history.replaceState(null,'','/')</script>"
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Plip · {title}</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f7f7f5;color:#1c1c1e}}.card{{max-width:360px;padding:24px 28px;border-radius:16px;background:#fff;box-shadow:0 8px 30px rgba(0,0,0,.06);text-align:center}}h1{{margin:0 0 8px;font-size:18px;font-weight:600}}p{{margin:0;font-size:14px;line-height:1.5;color:#636366}}</style><div class=card><h1>{title}</h1><p>{message}</p></div><script>history.replaceState(null,'','/');{close_script}</script>"
         );
         let reply = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
