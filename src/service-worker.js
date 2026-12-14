@@ -38,6 +38,12 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)
       || url.pathname.startsWith(scope.pathname + 'api/')) return;
 
+  // The cache is named after the build that wrote it, so an entry of another
+  // build is stale: a deployment swaps `current` while the old service
+  // worker is still controlling the page, and serving the old cache for a
+  // hashed asset would mix two builds into one page load. Every asset of
+  // this build is precached at install, so a miss means the old worker is
+  // still active and the network has to answer.
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -54,7 +60,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(request, { cacheName: CACHE_NAME }).then((cached) => {
+    caches.open(CACHE_NAME).then((cache) => cache.match(request)).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((res) => {
         if (res.ok && res.type === 'basic') {
