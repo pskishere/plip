@@ -94,6 +94,7 @@ fn release_idle_native_caches(app: &tauri::AppHandle) {
     app.state::<comic_archive::ComicArchiveState>().release_reader();
     db::release_memory_under_pressure(&app.state::<DbState>());
     edge_tts::clear_cache();
+    offline_audiobook::clear_cache();
 }
 
 #[tauri::command]

@@ -16,6 +16,11 @@ import {
   getBookTranslationPreferences, getChapterTranslation, getDefaultTranslationPreferences,
   saveBookTranslationPreferences, saveChapterTranslation, saveDefaultTranslationPreferences,
 } from '../lib/storage/db';
+import {
+  isMobilePerfProfile,
+  MOBILE_TRANSLATION_CACHE_LIMIT,
+  upsertWithLruLimit,
+} from '../lib/mobilePerf';
 import type { AiSettings, ChapterData } from '../types/book';
 
 type ParagraphSource = ReturnType<typeof chapterSource>;
@@ -179,7 +184,34 @@ export function useBookTranslation(
     };
   }, [bookId, defaultAutoTranslate, locale]);
 
+  const currentKeyRef = useRef(currentKey);
+  currentKeyRef.current = currentKey;
+
+  useEffect(() => {
+    const onMemoryPressure = () => {
+      const keepKey = currentKeyRef.current;
+      const keep = keepKey ? cacheRef.current[keepKey] : undefined;
+      const trimmed: Record<string, ChapterTranslation> = keep && keepKey ? { [keepKey]: keep } : {};
+      cacheRef.current = trimmed;
+      setCache(trimmed);
+    };
+    window.addEventListener('plip:memory-pressure', onMemoryPressure);
+    return () => window.removeEventListener('plip:memory-pressure', onMemoryPressure);
+  }, []);
+
   function remember(key: string, value: ChapterTranslation) {
+    if (isMobilePerfProfile()) {
+      const next = upsertWithLruLimit(
+        cacheRef.current,
+        key,
+        value,
+        MOBILE_TRANSLATION_CACHE_LIMIT,
+        currentKeyRef.current || undefined,
+      );
+      cacheRef.current = next;
+      setCache(next);
+      return;
+    }
     cacheRef.current[key] = value;
     setCache(previous => ({ ...previous, [key]: value }));
   }

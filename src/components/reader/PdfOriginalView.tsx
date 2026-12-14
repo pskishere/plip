@@ -4,6 +4,7 @@ import type { Annotation, BookMeta, ChapterData } from '../../types/book';
 import { translate } from '../../lib/i18n';
 import { finishDocumentImportInbox, hasMacOverlayTitlebar, isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
+import { isMobilePerfProfile, resolvePdfPixelDensity } from '../../lib/mobilePerf';
 import { openPdfDocument } from '../../lib/parsers/pdfDocument';
 import { getOriginalPdf, saveOriginalPdf } from '../../lib/storage/db';
 import type { SelectionExtraction } from '../../lib/text/annotatedText';
@@ -172,12 +173,14 @@ export default function PdfOriginalView({
   // rendered page and re-rasterizing the whole PDF.
   const renderer = useMemo(() => {
     if (!pdf) return null;
-    return createPdfPageRenderer(pdf, size.width || 1, size.height || 1, Math.min(window.devicePixelRatio || 1, 2));
+    const density = resolvePdfPixelDensity(window.devicePixelRatio || 1, isMobilePerfProfile());
+    return createPdfPageRenderer(pdf, size.width || 1, size.height || 1, density);
   }, [pdf]);
 
   useEffect(() => {
     if (!renderer || size.width <= 0 || size.height <= 0) return;
-    void renderer.updateViewport(size.width, size.height, Math.min(window.devicePixelRatio || 1, 2));
+    const density = resolvePdfPixelDensity(window.devicePixelRatio || 1, isMobilePerfProfile());
+    void renderer.updateViewport(size.width, size.height, density);
   }, [renderer, size.width, size.height]);
 
   useEffect(() => {

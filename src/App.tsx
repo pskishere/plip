@@ -1186,15 +1186,42 @@ export function App() {
     };
   }, [nativeDocumentImport, showToast]);
 
-  // Forward Android `onTrimMemory` notifications to Rust so idle native caches
-  // (ZipVoice ONNX, Hy-MT3 llama.cpp, open comic ZIPs, SQLite pool) are shed before LMK.
+  // Forward Android `onTrimMemory` notifications to Rust and proactively shed idle native caches
+  // shortly after a mobile app moves to the background (before iOS Jetsam / Android LMK triggers).
   useEffect(() => {
     if (!inTauri) return;
+    let backgroundReleaseTimer: number | null = null;
+    const cancelBackgroundRelease = () => {
+      if (backgroundReleaseTimer != null) {
+        window.clearTimeout(backgroundReleaseTimer);
+        backgroundReleaseTimer = null;
+      }
+    };
     const onMemoryPressure = () => {
+      cancelBackgroundRelease();
       void invoke('release_memory_under_pressure').catch(() => {});
     };
+    const onVisibilityChange = () => {
+      if (!isIosRuntime() && !isAndroidRuntime()) return;
+      if (document.visibilityState === 'hidden') {
+        cancelBackgroundRelease();
+        backgroundReleaseTimer = window.setTimeout(() => {
+          backgroundReleaseTimer = null;
+          if (document.visibilityState === 'hidden') {
+            void invoke('release_memory_under_pressure').catch(() => {});
+          }
+        }, 2500);
+      } else {
+        cancelBackgroundRelease();
+      }
+    };
     window.addEventListener('plip:memory-pressure', onMemoryPressure);
-    return () => window.removeEventListener('plip:memory-pressure', onMemoryPressure);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelBackgroundRelease();
+      window.removeEventListener('plip:memory-pressure', onMemoryPressure);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [inTauri]);
 
   const importZlibBook = async (book: ZlibBook, loadFile: () => Promise<File>) => {

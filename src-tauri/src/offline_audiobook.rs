@@ -189,6 +189,13 @@ fn index_cache() -> &'static Mutex<ChapterIndexCache> {
     CACHE.get_or_init(|| Mutex::new(ChapterIndexCache::default()))
 }
 
+pub fn clear_cache() {
+    if let Ok(mut cache) = index_cache().lock() {
+        cache.order.clear();
+        cache.entries.clear();
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

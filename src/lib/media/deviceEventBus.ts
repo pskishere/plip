@@ -105,7 +105,22 @@ let activeDeviceId: string | null = null;
 let eventSource: EventSource | null = null;
 let presenceTimer: number | null = null;
 let pruneTimer: number | null = null;
+let lifecycleCleanup: (() => void) | null = null;
 let connectSeq = 0;
+
+function shouldPauseWhenHidden(role: DeviceRole): boolean {
+  // Desktop devices stay connected in the background so they can keep claiming
+  // remote mobile compute jobs while minimized or in another desktop Space.
+  return role !== 'desktop';
+}
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+}
+
+function isNavigatorOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
 
 const peersMap = new Map<string, OnlinePeerDevice>();
 const progressMap = new Map<string, LiveJobProgress>();
@@ -251,9 +266,8 @@ function handleIncomingEvent(event: DeviceBusEvent) {
   }
 }
 
-export function stopDeviceEventBus() {
-  connectSeq += 1;
-  if (activeChannelId && activeDeviceId && activeConfig) {
+function teardownTransport(sendOffline: boolean) {
+  if (sendOffline && activeChannelId && activeDeviceId && activeConfig) {
     sendPresence(false);
   }
   if (presenceTimer != null) {
@@ -272,6 +286,111 @@ export function stopDeviceEventBus() {
     }
     eventSource = null;
   }
+}
+
+function openTransport(seq: number) {
+  if (seq !== connectSeq) return;
+  const config = activeConfig;
+  const channelId = activeChannelId;
+  const deviceId = activeDeviceId;
+  if (!config || !channelId || !deviceId) return;
+  if (isNavigatorOffline()) {
+    teardownTransport(false);
+    rebuildSnapshot(false);
+    return;
+  }
+  if (shouldPauseWhenHidden(config.role) && isDocumentHidden()) {
+    teardownTransport(false);
+    rebuildSnapshot(false);
+    return;
+  }
+  if (eventSource) return;
+
+  const origin = config.origin || resolveDeviceBusOrigin();
+  const url = `${origin}/api/device-events/stream?channel=${encodeURIComponent(channelId)}&device=${encodeURIComponent(deviceId)}`;
+  const es = new EventSource(url);
+  eventSource = es;
+
+  es.onopen = () => {
+    if (seq !== connectSeq || eventSource !== es) return;
+    rebuildSnapshot(true);
+    sendPresence(true);
+  };
+
+  es.onerror = () => {
+    if (seq !== connectSeq || eventSource !== es) return;
+    rebuildSnapshot(false);
+  };
+
+  es.addEventListener('plip', (ev) => {
+    if (seq !== connectSeq || eventSource !== es) return;
+    try {
+      const parsed = JSON.parse((ev as MessageEvent).data) as DeviceBusEvent;
+      handleIncomingEvent(parsed);
+    } catch {
+      // ignore malformed event
+    }
+  });
+
+  presenceTimer = window.setInterval(() => {
+    if (seq !== connectSeq) return;
+    if (shouldPauseWhenHidden(config.role) && isDocumentHidden()) return;
+    sendPresence(true);
+  }, PRESENCE_INTERVAL_MS);
+
+  pruneTimer = window.setInterval(() => {
+    if (seq !== connectSeq) return;
+    rebuildSnapshot(snapshot.connected);
+  }, 30_000);
+}
+
+function attachLifecycleListeners(seq: number, role: DeviceRole) {
+  lifecycleCleanup?.();
+  const pauseForBackground = () => {
+    if (seq !== connectSeq) return;
+    if (!shouldPauseWhenHidden(role)) return;
+    teardownTransport(true);
+    rebuildSnapshot(false);
+  };
+  const resumeIfActive = () => {
+    if (seq !== connectSeq) return;
+    if (shouldPauseWhenHidden(role) && isDocumentHidden()) return;
+    openTransport(seq);
+  };
+  const onVisibilityChange = () => {
+    if (isDocumentHidden()) pauseForBackground();
+    else resumeIfActive();
+  };
+  const onOffline = () => {
+    if (seq !== connectSeq) return;
+    teardownTransport(false);
+    rebuildSnapshot(false);
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  window.addEventListener('pagehide', pauseForBackground);
+  window.addEventListener('pageshow', resumeIfActive);
+  window.addEventListener('online', resumeIfActive);
+  window.addEventListener('offline', onOffline);
+
+  lifecycleCleanup = () => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    window.removeEventListener('pagehide', pauseForBackground);
+    window.removeEventListener('pageshow', resumeIfActive);
+    window.removeEventListener('online', resumeIfActive);
+    window.removeEventListener('offline', onOffline);
+  };
+}
+
+export function stopDeviceEventBus() {
+  connectSeq += 1;
+  lifecycleCleanup?.();
+  lifecycleCleanup = null;
+  teardownTransport(true);
   activeConfig = null;
   activeChannelId = null;
   peersMap.clear();
@@ -291,7 +410,7 @@ export function startDeviceEventBus(config: BusConfig): () => void {
     activeConfig.role === config.role &&
     activeConfig.platform === config.platform &&
     activeConfig.origin === config.origin;
-  if (sameConfig && eventSource) {
+  if (sameConfig && (eventSource || lifecycleCleanup)) {
     return stopDeviceEventBus;
   }
 
@@ -304,42 +423,8 @@ export function startDeviceEventBus(config: BusConfig): () => void {
     .then((channelId) => {
       if (seq !== connectSeq) return;
       activeChannelId = channelId;
-      const origin = config.origin || resolveDeviceBusOrigin();
-      const url = `${origin}/api/device-events/stream?channel=${encodeURIComponent(channelId)}&device=${encodeURIComponent(activeDeviceId!)}`;
-      const es = new EventSource(url);
-      eventSource = es;
-
-      es.onopen = () => {
-        if (seq !== connectSeq) return;
-        rebuildSnapshot(true);
-        sendPresence(true);
-      };
-
-      es.onerror = () => {
-        if (seq !== connectSeq) return;
-        rebuildSnapshot(false);
-      };
-
-      es.addEventListener('plip', (ev) => {
-        if (seq !== connectSeq) return;
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as DeviceBusEvent;
-          handleIncomingEvent(parsed);
-        } catch {
-          // ignore malformed event
-        }
-      });
-
-      presenceTimer = window.setInterval(() => {
-        if (seq !== connectSeq) return;
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        sendPresence(true);
-      }, PRESENCE_INTERVAL_MS);
-
-      pruneTimer = window.setInterval(() => {
-        if (seq !== connectSeq) return;
-        rebuildSnapshot(snapshot.connected);
-      }, 30_000);
+      attachLifecycleListeners(seq, config.role);
+      openTransport(seq);
     })
     .catch(() => {
       if (seq === connectSeq) rebuildSnapshot(false);

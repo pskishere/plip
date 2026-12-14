@@ -921,6 +921,37 @@ export function useAudiobook({
   }, [monitoringPlayback, stopForSleepTimer, syncListeningClock]);
 
   useEffect(() => {
+    const clearIdleAudioCache = () => {
+      if (statusRef.current === 'playing' || statusRef.current === 'loading') return;
+      const cache = prefetchCacheRef.current;
+      for (const entry of cache.values()) {
+        if (entry.ready?.startsWith('blob:')) {
+          URL.revokeObjectURL(entry.ready);
+        }
+      }
+      cache.clear();
+      if (preloadedAudioRef.current) {
+        const { audio } = preloadedAudioRef.current;
+        preloadedAudioRef.current = null;
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && AUDIO_CACHE_LIMIT <= 16) {
+        clearIdleAudioCache();
+      }
+    };
+    window.addEventListener('plip:memory-pressure', clearIdleAudioCache);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('plip:memory-pressure', clearIdleAudioCache);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       closeNative();
       stopAllAudioHardware();

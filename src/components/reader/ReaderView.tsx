@@ -59,6 +59,7 @@ import {
 } from '../../lib/storage/db';
 import { hasMacOverlayTitlebar, isTauriApp, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
+import { isMobilePerfProfile, selectChaptersToEvict, toChapterStub } from '../../lib/mobilePerf';
 import { useFoldableViewport } from '../../lib/foldable';
 import {
   extractSelectionFromReader,
@@ -595,6 +596,46 @@ export const ReaderView = React.memo(function ReaderView({
     }, 60);
     return () => window.clearTimeout(timer);
   }, [allChapters.length, chapterIndex, comicEnabled, ensureChapterLoaded, isPaginatedMode]);
+
+  // On mobile WebViews, bound chapter JS heap by evicting distant loaded chapters back to
+  // lightweight metadata stubs (re-hydrated from SQLite/IndexedDB on demand).
+  useEffect(() => {
+    if (comicEnabled || chaptersFullyLoadedRef.current) return;
+    const isMobile = isMobilePerfProfile();
+    const runEviction = (aggressive: boolean) => {
+      if (chaptersFullyLoadedRef.current) return;
+      const pinned = audioChapterIndex !== null ? [audioChapterIndex] : undefined;
+      const toEvict = selectChaptersToEvict(loadedChaptersRef.current, chapterIndex, {
+        keepBefore: aggressive ? 1 : undefined,
+        keepAfter: aggressive ? 1 : undefined,
+        maxLoaded: aggressive ? 3 : undefined,
+        pinnedIndices: pinned,
+      });
+      if (toEvict.length === 0) return;
+      const evictSet = new Set(toEvict);
+      setAllChapters((prev) => {
+        let changed = false;
+        const next = prev.map((chapter, idx) => {
+          if (!evictSet.has(idx) || chapter.blocks.length === 0) return chapter;
+          changed = true;
+          return toChapterStub(chapter);
+        });
+        return changed ? next : prev;
+      });
+      setLoadedChapters((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const idx of evictSet) {
+          if (next.delete(idx)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+    };
+    if (isMobile) runEviction(false);
+    const onMemoryPressure = () => runEviction(true);
+    window.addEventListener('plip:memory-pressure', onMemoryPressure);
+    return () => window.removeEventListener('plip:memory-pressure', onMemoryPressure);
+  }, [audioChapterIndex, chapterIndex, comicEnabled, loadedChapters.size]);
 
   useEffect(() => {
     if (isPaginatedMode || pdfOriginalOpen || !isCurrentChapterLoaded) return;
@@ -3198,8 +3239,11 @@ export const ReaderView = React.memo(function ReaderView({
 
   // Group long scroll-mode chapters into content-visibility chunks (skipping the first fold and active blocks).
   const scrollBlocks = useMemo(() => {
-    if (!renderedBlocks || isPaginatedMode || renderedBlocks.length <= 48) return renderedBlocks;
-    const CHUNK_SIZE = 24;
+    const mobileProfile = isMobilePerfProfile();
+    const minBlocksToChunk = mobileProfile ? 24 : 48;
+    if (!renderedBlocks || isPaginatedMode || renderedBlocks.length <= minBlocksToChunk) return renderedBlocks;
+    const CHUNK_SIZE = mobileProfile ? 16 : 24;
+    const eagerChunks = mobileProfile ? 1 : 2;
     const out: React.ReactNode[] = [];
     for (let start = 0; start < renderedBlocks.length; start += CHUNK_SIZE) {
       const end = Math.min(renderedBlocks.length, start + CHUNK_SIZE);
@@ -3208,7 +3252,7 @@ export const ReaderView = React.memo(function ReaderView({
         (narratedBlock !== null && narratedBlock >= start && narratedBlock < end) ||
         (flashingBlock !== null && flashingBlock >= start && flashingBlock < end);
       const slice = renderedBlocks.slice(start, end);
-      if (chunkIdx < 2 || hasActive) {
+      if (chunkIdx < eagerChunks || hasActive) {
         out.push(<React.Fragment key={`eager-${chapterIndex}-${chunkIdx}`}>{slice}</React.Fragment>);
       } else {
         out.push(

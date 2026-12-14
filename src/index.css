@@ -1363,6 +1363,7 @@ html[data-fold-posture="folded"] .plip-notes-empty {
 /* Defer off-screen layout/paint for long scroll-mode chapter chunks */
 .plip-reader-chunk {
   content-visibility: auto;
+  contain: layout style;
   contain-intrinsic-size: auto none auto 720px;
 }
 
@@ -2698,4 +2699,25 @@ html.plip-paper-dragging * {
 
 [data-ios-back-screen][data-ios-back-outgoing] {
   box-shadow: -5px 0 20px rgb(0 0 0 / 16%);
+}
+
+/* Mobile WebView performance tuning: avoid multi-pass pretty text wrapping and oversized 40px
+ * GPU backdrop blur kernels during touch scrolling, chapter opening, and font-size reflow. */
+@media (pointer: coarse) {
+  .plip-content {
+    text-rendering: auto;
+  }
+
+  .plip-content p,
+  .plip-content blockquote,
+  .plip-content li {
+    text-wrap: wrap;
+  }
+
+  .plip-mobile-navigation,
+  .plip-reader-chrome,
+  .plip-reader-toolbar {
+    -webkit-backdrop-filter: blur(12px) saturate(1.25) !important;
+    backdrop-filter: blur(12px) saturate(1.25) !important;
+  }
 }
