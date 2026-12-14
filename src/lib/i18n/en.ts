@@ -1541,6 +1541,7 @@ export const english = {
   "该频道没有播放列表": "This channel has no playlists",
 
 "授权 Google Drive 或 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。": "Authorize Google Drive or Dropbox to sync non-private books, reading progress, notes, and bookmarks.",
+"授权 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。": "Authorize Dropbox to sync non-private books, reading progress, notes, and bookmarks.",
 "连接 Google Drive": "Connect Google Drive",
 "连接 Dropbox": "Connect Dropbox",
 "云盘同步尚未配置客户端凭据。": "Cloud sync is not configured with client credentials yet.",

@@ -42,7 +42,9 @@ export function CloudSyncSettings({
   }, []);
 
   let title: Message = '云同步';
-  let detail = translate('授权 Google Drive 或 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。');
+  let detail = cloudSync.native
+    ? translate('授权 Google Drive 或 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。')
+    : translate('授权 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。');
   if (cloudSyncing) {
     detail = translate('正在同步书架…');
   } else if (cloudSync.connected === 'drive' || cloudSync.connected === 'dropbox') {
