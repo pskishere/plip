@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { translate, useLocale } from '../../lib/i18n';
+import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import type { BookBlock } from '../../types/book';
 import './ComicReadingSurface.css';
 
@@ -82,8 +83,9 @@ const ComicPage = memo(function ComicPage({ page, index, onMeasure, onPreview }:
   const [failedSource, setFailedSource] = useState('');
   const [revision, setRevision] = useState(0);
   if (!page) return <div className="plip-comic-placeholder" aria-busy="true" />;
+  const resolvedSrc = resolveBookAssetUrl(page.src);
   const caption = page.alt ?? page.caption ?? translate('第 {value1} 页', { value1: index + 1 });
-  if (failedSource === page.src) {
+  if (failedSource === resolvedSrc) {
     return (
       <div className="plip-comic-placeholder">
         <button
@@ -102,7 +104,7 @@ const ComicPage = memo(function ComicPage({ page, index, onMeasure, onPreview }:
   return (
     <img
       key={revision}
-      src={page.src}
+      src={resolvedSrc}
       alt={caption}
       decoding="async"
       draggable={false}
@@ -110,7 +112,7 @@ const ComicPage = memo(function ComicPage({ page, index, onMeasure, onPreview }:
         const { naturalWidth, naturalHeight } = event.currentTarget;
         if (naturalWidth > 0 && naturalHeight > 0) onMeasure(index, naturalHeight / naturalWidth);
       })}
-      onError={() => setFailedSource(page.src)}
+      onError={() => setFailedSource(resolvedSrc)}
       onDoubleClick={onPreview && (() => onPreview(page))}
     />
   );

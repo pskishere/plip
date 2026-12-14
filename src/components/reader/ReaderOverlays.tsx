@@ -1,4 +1,5 @@
 import { translate } from '../../lib/i18n';
+import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import { imageSrcToJpegDataUrl } from '../../lib/ai/imageCapture';
 import { saveNativePngDataUrl } from '../../lib/native/tauriBridge';
 import { saveComicArchivePage } from '../../lib/native/comicArchive';
@@ -137,7 +138,7 @@ export function ReaderOverlays({
               <DrawerCloseButton onClose={onClosePreviewImage} />
             </div>
             <div className="min-h-0 flex-1 overflow-auto overscroll-contain bg-[var(--plip-surface-muted)] p-3 sm:p-5">
-              <img src={previewImage.src} alt={previewImage.caption || translate("书中插图")} decoding="async" className="mx-auto h-auto max-w-full rounded-lg" />
+              <img src={resolveBookAssetUrl(previewImage.src)} alt={previewImage.caption || translate("书中插图")} decoding="async" className="mx-auto h-auto max-w-full rounded-lg" />
             </div>
           </Drawer>
         )}

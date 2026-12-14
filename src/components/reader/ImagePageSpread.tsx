@@ -1,4 +1,5 @@
 import { useLocale, translate } from '../../lib/i18n';
+import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BookBlock, PageFlipStyle } from '../../types/book';
 
@@ -140,7 +141,7 @@ export const ImagePageSpread = memo(function ImagePageSpread({
                 className={visible && flashingBlock === blockIndex ? 'plip-flash-block' : undefined}
               >
                 <img
-                  src={image.src}
+                  src={resolveBookAssetUrl(image.src)}
                   alt={image.alt ?? image.caption ?? ''}
                   decoding="async"
                   title={translate("双击查看或保存图片")}

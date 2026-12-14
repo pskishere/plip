@@ -11,6 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use percent_encoding::percent_decode_str;
 use tauri::{
     http::{Method, Request},
     AppHandle, Manager, UriSchemeContext, UriSchemeResponder,
@@ -302,6 +303,32 @@ pub fn serve(
     });
 }
 
+/// Extract `(book_id, filename)` from any Tauri custom-protocol URI shape:
+/// - `plipasset://localhost/book_id%2Fname.jpg` (macOS/iOS `convertFileSrc`)
+/// - `http://plipasset.localhost/book_id%2Fname.jpg` (Windows/Android `convertFileSrc`)
+/// - `plipasset://localhost/book_id/name.jpg` (unencoded path)
+/// - `plipasset://book_id/name.jpg` (direct scheme)
+fn parse_asset_uri(uri: &tauri::http::Uri) -> Option<(String, String)> {
+    let decoded = percent_decode_str(uri.path().trim_start_matches('/'))
+        .decode_utf8()
+        .ok()?;
+    if let Some((book_id, name)) = decoded.split_once('/') {
+        if !book_id.is_empty() && !name.is_empty() {
+            return Some((book_id.to_owned(), name.to_owned()));
+        }
+    }
+    if let Some(host) = uri.host() {
+        if !host.eq_ignore_ascii_case("localhost")
+            && !host.ends_with(".localhost")
+            && !decoded.is_empty()
+            && !decoded.contains('/')
+        {
+            return Some((host.to_owned(), decoded.into_owned()));
+        }
+    }
+    None
+}
+
 fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
     let is_head = request.method() == Method::HEAD;
     if request.method() != Method::GET && !is_head {
@@ -313,8 +340,7 @@ fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeRe
         );
         return;
     }
-    let path = request.uri().path();
-    let Some((book_id, name)) = path.trim_start_matches('/').split_once('/') else {
+    let Some((book_id, name)) = parse_asset_uri(request.uri()) else {
         responder.respond(
             tauri::http::Response::builder()
                 .status(400)
@@ -323,7 +349,7 @@ fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeRe
         );
         return;
     };
-    let Some(mime) = mime_for(name) else {
+    let Some(mime) = mime_for(&name) else {
         responder.respond(
             tauri::http::Response::builder()
                 .status(400)
@@ -332,7 +358,7 @@ fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeRe
         );
         return;
     };
-    let Ok(file) = asset_path(app, book_id, name) else {
+    let Ok(file) = asset_path(app, &book_id, &name) else {
         responder.respond(
             tauri::http::Response::builder()
                 .status(400)
@@ -389,5 +415,40 @@ mod tests {
         assert_eq!(a.len(), 16);
         assert_eq!(a, short_digest(b"image-a"));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn parse_asset_uri_accepts_encoded_and_direct_shapes() {
+        let mac: tauri::http::Uri = "plipasset://localhost/book_abc%2F1abc88f1dafaf6c9.jpg"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parse_asset_uri(&mac),
+            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
+        );
+
+        let win: tauri::http::Uri = "http://plipasset.localhost/book_abc%2F1abc88f1dafaf6c9.jpg"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parse_asset_uri(&win),
+            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
+        );
+
+        let plain: tauri::http::Uri = "plipasset://localhost/book_abc/1abc88f1dafaf6c9.jpg"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parse_asset_uri(&plain),
+            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
+        );
+
+        let direct: tauri::http::Uri = "plipasset://book_abc/1abc88f1dafaf6c9.jpg"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            parse_asset_uri(&direct),
+            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
+        );
     }
 }

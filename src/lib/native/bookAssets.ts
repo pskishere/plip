@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { isTauriApp } from './tauriBridge';
 import type { BookBlock } from '../../types/book';
 
@@ -13,6 +13,29 @@ import type { BookBlock } from '../../types/book';
  */
 
 const assetProtocol = 'plipasset';
+
+/**
+ * Resolve a stored `plipasset://{bookId}/{name}` URL into a WebView-loadable
+ * asset protocol URL (`plipasset://localhost/...` on macOS/iOS,
+ * `http://plipasset.localhost/...` on Windows/Android).
+ */
+export function resolveBookAssetUrl(source: string): string {
+  if (!source.startsWith(`${assetProtocol}:`)) return source;
+  try {
+    const url = new URL(source);
+    const segments = decodeURIComponent(url.pathname).split('/').filter(Boolean);
+    const isHostBookId =
+      Boolean(url.hostname) &&
+      url.hostname.toLowerCase() !== 'localhost' &&
+      !url.hostname.toLowerCase().endsWith('.localhost');
+    const bookId = isHostBookId ? url.hostname : segments[0] ?? '';
+    const name = isHostBookId ? segments[segments.length - 1] ?? '' : segments[1] ?? '';
+    if (!bookId || !name) return source;
+    return convertFileSrc(`${bookId}/${name}`, assetProtocol);
+  } catch {
+    return source;
+  }
+}
 
 /**
  * Put the pictures of a book on the device and return the blocks again.

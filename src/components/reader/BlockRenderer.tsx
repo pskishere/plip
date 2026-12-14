@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import type { Annotation, BookBlock, InlineFootnote, ReaderSettings } from '../../types/book';
 import { readImageDimensions } from '../../lib/parsers/imageDimensions';
 import { buildAnnotatedSegments, type TextSegment } from '../../lib/text/annotatedText';
@@ -164,25 +164,6 @@ interface ReaderImageProps {
   onClickImage: (src: string, caption?: string) => void;
 }
 
-/**
- * The address the reader loads a picture from.
- *
- * A picture that lives on the device is known by a custom scheme, which
- * the WebView can only load through the asset protocol.
- */
-function readerImageSrc(source: string): string {
-  if (!source.startsWith('plipasset:')) return source;
-  try {
-    const url = new URL(source);
-    const bookId = url.hostname || url.pathname.split('/')[1] || '';
-    const name = url.pathname.split('/').pop() || '';
-    if (!bookId || !name) return source;
-    return convertFileSrc(`${bookId}/${name}`, 'plipasset');
-  } catch {
-    return source;
-  }
-}
-
 export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, isFlashing, previewLabel, onClickImage }: ReaderImageProps) {
   const size = useMemo(() => {
     if (block.width && block.height) return { width: block.width, height: block.height };
@@ -190,7 +171,7 @@ export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, 
   }, [block]);
   // A picture that lives on the device is known by a custom scheme, which
   // the WebView can only load through the asset protocol.
-  const src = useMemo(() => readerImageSrc(block.src), [block.src]);
+  const src = useMemo(() => resolveBookAssetUrl(block.src), [block.src]);
   return (
     <figure
       data-block-idx={blockIndex}
