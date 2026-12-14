@@ -1,9 +1,8 @@
 import { FloatingPlayerSlot } from '../audiobook/FloatingPlayerContext';
-import { MotionPresence, PopoverPresence, useMotionClosing } from '../common/MotionPresence';
+import { MotionPresence, useMotionClosing } from '../common/MotionPresence';
 import { translate, useLocale } from '../../lib/i18n';
 import { chapterTitle } from '../../lib/utils/chapterTitles.ts';
 import { COMIC_FORMATS, IMAGE_SPREAD_FORMATS } from '../../lib/parsers/bookFormats';
-import { Drawer, DrawerCloseButton } from '../common/Drawer';
 import React, { lazy, startTransition, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AutoPageTurn,
@@ -13,7 +12,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
-  Download,
   Headphones,
   Highlighter,
   Keyboard,
@@ -59,11 +57,9 @@ import {
   saveAnnotation,
   saveBookmark,
 } from '../../lib/storage/db';
-import { hasMacOverlayTitlebar, isAndroidRuntime, isIosRuntime, isTauriApp, saveNativePngDataUrl, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
-import { localizeNativeError } from '../../lib/native/localizedErrors';
-import { saveComicArchivePage } from '../../lib/native/comicArchive';
+import { hasMacOverlayTitlebar, isTauriApp, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
-import { readSafeAreaInsets, useFoldableViewport } from '../../lib/foldable';
+import { useFoldableViewport } from '../../lib/foldable';
 import {
   extractSelectionFromReader,
   getFirstVisibleReaderTextOffset,
@@ -75,7 +71,6 @@ import {
   type SelectionExtraction,
 } from '../../lib/text/annotatedText';
 import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
-import { formatClock } from '../../lib/utils/clock.ts';
 import { convertZhText } from '../../lib/text/zhConvert';
 import { stripSpeakerMarker } from '../../lib/text/cueGroups';
 import { BlockRenderer, ReaderImage, TranslatedParagraph, type BlockFormatting, type ReaderBlockLabels } from './BlockRenderer';
@@ -85,18 +80,19 @@ import { ComicReadingSurface } from './ComicReadingSurface';
 import { VideoReadingSurface } from './VideoReadingSurface';
 import { useBookTranslation } from '../../hooks/useBookTranslation';
 import { useComicReading, type ComicPosition } from '../../hooks/useComicReading';
+import { useVideoSubtitles } from '../../hooks/useVideoSubtitles';
 import { useMediaPlayback } from '../../hooks/useMediaPlayback';
 import { MEDIA_FORMATS } from '../../lib/parsers/bookFormats';
-import { fetchYoutubeCues, fetchYoutubeInfo, pickYoutubeCaptionTrack } from '../../lib/native/youtube';
 import { isIosReaderBackEdge } from '../../hooks/useIosBackGesture';
 import { ReaderTranslationPanel } from './ReaderTranslationPanel';
+import { ReaderOverlays } from './ReaderOverlays';
 import { pdfPageForPosition, pdfPositionForPage, startsWithOriginalPdf } from './pdfPageLocations';
 import { completedReaderSwipe, readerSwipeDirection } from './readerSwipe';
 import { SelectionToolbar } from './SelectionToolbar';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { ThoughtDrawer } from './ThoughtDrawer';
 import { WordLookupDrawer } from './WordLookupDrawer';
-import { captureVisiblePdfCanvasDataUrl, imageSrcToJpegDataUrl } from '../../lib/ai/imageCapture';
+import { captureVisiblePdfCanvasDataUrl } from '../../lib/ai/imageCapture';
 import {
   buildRangesInBlock,
   clearCustomHighlight,
@@ -787,207 +783,22 @@ export const ReaderView = React.memo(function ReaderView({
   const mediaEnabled = MEDIA_FORMATS.has(book.format);
   // Video PiP collapse + header subtitle picker state (desktop reading-page top bar).
   const [videoCollapsed, setVideoCollapsed] = useState(false);
-  const [headerSubtitleParsing, setHeaderSubtitleParsing] = useState(false);
-  const headerSubtitleInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Download the video and wait until it is really there. The download runs
-  // in the background and reports through an event, so the caller has to
-  // listen for it instead of waiting for the command to return.
-  const downloadForTranscription = useCallback(async (bookId: string, videoId: string) => {
-    const { downloadYoutubeVideo, onYoutubeDownloadProgress } =
-      await import('../../lib/native/youtube');
-    let lastPercent = -1;
-    const finished = new Promise<void>((resolve, reject) => {
-      const unsubscribe = onYoutubeDownloadProgress((progress) => {
-        if (progress.bookId !== bookId) return;
-        if (progress.phase === 'done') {
-          unsubscribe();
-          resolve();
-        } else if (progress.phase === 'error') {
-          unsubscribe();
-          reject(new Error(progress.message));
-        } else if (progress.phase === 'downloading') {
-          // The video is hundreds of megabytes, so the reader has to show
-          // that something is happening.
-          const percent = Math.floor(progress.percent);
-          if (percent >= lastPercent + 10) {
-            lastPercent = percent;
-            onToast(translate('正在下载视频以便本地转写…（{percent}%）', { percent }));
-          }
-        }
-      });
-    });
-    await downloadYoutubeVideo(videoId, bookId);
-    await finished;
-    onUpdateBook(bookId, { downloadedVideo: true });
-  }, [onToast, onUpdateBook]);
-
-  // Turn a list of cues into the book's chapters and persist them.
-  const persistCueChapters = useCallback(async (cues: { start: number; end: number; text: string }[]) => {
-    const { cueSections } = await import('../../lib/parsers/subtitleParser');
-    const { saveMediaSubtitleChapters } = await import('../../lib/storage/db');
-    const sections = cueSections(cues);
-    const chapters: ChapterData[] = sections.map((section, index) => {
-      const blocks: BookBlock[] = section.cues.map((cue) => ({
-        type: 'paragraph',
-        text: cue.text,
-        cueStart: Math.round(cue.start * 1000) / 1000,
-        cueEnd: Math.round(cue.end * 1000) / 1000,
-      }));
-      const charCount = blocks.reduce((sum, block) => sum + ('text' in block ? block.text.length : 0), 0);
-      return {
-        id: `${book.id}:${index}`,
-        bookId: book.id,
-        index,
-        title: `${index + 1} · ${formatClock(section.cues[0]!.start)} – ${formatClock(section.cues[section.cues.length - 1]!.end)}`,
-        level: 0,
-        charCount,
-        blocks,
-      };
-    });
-    await saveMediaSubtitleChapters(book.id, chapters);
-    setAllChapters(chapters);
-    // The whole transcript is present now, so the lazy per-chapter loading
-    // must not try to fetch the placeholder chapters again.
-    setLoadedChapters(new Set(chapters.map((chapter) => chapter.index)));
-    chaptersFullyLoadedRef.current = true;
-    setChaptersFullyLoaded(true);
-    return cues.length;
-  }, [book.id]);
-
-  // Recognise the audio of the local copy on the device. This is the
-  // fallback for videos that carry no captions on YouTube at all.
-  const transcribeLocally = useCallback(async (): Promise<number> => {
-    const { isAndroidRuntime, isIosRuntime } = await import('../../lib/native/tauriBridge');
-    // Mobile builds ship neither yt-dlp nor ffmpeg; return early so we never
-    // waste 163 MB downloading the SenseVoice model only to fail on extraction.
-    if (isAndroidRuntime() || isIosRuntime()) {
-      return 0;
-    }
-    const { transcribeMediaLocally, installAsrModel, asrModelReady, onAsrProgress } =
-      await import('../../lib/native/localAsr');
-    if (!(await asrModelReady())) {
-      onToast(translate('正在下载离线识别模型…'));
-      await installAsrModel();
-    }
-    // The recogniser works on the local copy, so the video has to be there.
-    if (!book.downloadedVideo) {
-      if (!book.youtubeVideoId) return 0;
-      onToast(translate('正在下载视频以便本地转写…'));
-      await downloadForTranscription(book.id, book.youtubeVideoId);
-    }
-    // The recognition takes a while on a long video, so the reader shows
-    // what it is doing instead of freezing.
-    let lastStage = '';
-    const unsubscribe = onAsrProgress((progress) => {
-      if (progress.bookId !== book.id) return;
-      // Only the stage changes are worth a toast; the per-chunk progress
-      // would drown the screen.
-      if (progress.stage === lastStage) return;
-      lastStage = progress.stage;
-      onToast(progress.message);
-    });
-    try {
-      const cues = await transcribeMediaLocally(book.id);
-      if (cues.length === 0) return 0;
-      return persistCueChapters(cues);
-    } finally {
-      unsubscribe();
-    }
-  }, [book.id, book.downloadedVideo, book.youtubeVideoId, downloadForTranscription, onToast, persistCueChapters]);
-
-  // Rebuild the transcript of a video book from YouTube's captions and
-  // persist the new chapters. Shared by the legacy placeholder refetch and
-  // the post-download subtitle refresh.
-  //
-  // When YouTube has no captions at all, the local speech recogniser takes
-  // over: the audio of the downloaded copy is recognised on the device, so
-  // the reader gets a transcript without the user lifting a finger.
-  const refetchYoutubeSubtitles = useCallback(async (videoId: string): Promise<number> => {
-    try {
-      const info = await fetchYoutubeInfo(videoId);
-      const track = pickYoutubeCaptionTrack(info.captionTracks);
-      const cues = track ? await fetchYoutubeCues(track) : [];
-      if (cues.length > 0) return persistCueChapters(cues);
-    } catch (error) {
-      // A video YouTube cannot even describe may still have a local copy
-      // whose audio can be recognised.
-      console.warn('the YouTube captions could not be read', error);
-    }
-    return transcribeLocally();
-  }, [book.id, persistCueChapters, transcribeLocally]);
-
-  // Legacy YouTube books imported before the caption fallback chain existed hold a
-  // single placeholder block ("该视频暂无字幕文本，可直接播放。"). When such a book is
-  // opened in the desktop app, silently refetch captions once and hot-swap chapters.
-  //
-  // The attempt is remembered per book: a failed attempt must not start over
-  // on every render, or the reader would download the video again and again.
-  const subtitleRefetchAttempted = useRef<string | null>(null);
-  useEffect(() => {
-    if (!inTauri || isIosRuntime() || isAndroidRuntime()) return;
-    if (subtitleRefetchAttempted.current === book.id) return;
-    if (book.format !== 'video' || !book.youtubeVideoId) return;
-    if (allChapters.length !== 1 || allChapters[0]!.blocks.length !== 1) return;
-    const only = allChapters[0]!.blocks[0]!;
-    const isPlaceholder =
-      (only.type === 'paragraph' && Boolean(only.isPlaceholder))
-      || ('text' in only && only.text === translate('该视频暂无字幕文本，可直接播放。'));
-    if (!isPlaceholder) return;
-    subtitleRefetchAttempted.current = book.id;
-    void (async () => {
-      try {
-        const count = await refetchYoutubeSubtitles(book.youtubeVideoId!);
-        if (count === 0) {
-          onToast(translate('该视频暂无字幕文本，可直接播放。'));
-          return;
-        }
-        onToast(translate('字幕已更新：{count} 句', { count }));
-      } catch (error) {
-        console.warn('legacy YouTube subtitle refetch failed', error);
-        onToast(translate('该视频暂无字幕文本，可直接播放。'));
-      }
-    })();
-  }, [book.id, book.youtubeVideoId, onToast, refetchYoutubeSubtitles]);
-  const handleAddSubtitleFile = useCallback(async (file: File) => {
-    const { parseSubtitleFile, cueSections } = await import('../../lib/parsers/subtitleParser');
-    const { saveMediaSubtitleChapters } = await import('../../lib/storage/db');
-    const content = await file.text();
-    const cues = parseSubtitleFile(file.name, content);
-    if (!cues.length) throw new Error(translate('未能从该文件解析出字幕。'));
-    const sections = cueSections(cues);
-    const chapters: ChapterData[] = sections.map((section, index) => {
-      const blocks: BookBlock[] = section.cues.map((cue) => ({
-        type: 'paragraph',
-        text: cue.text,
-        cueStart: Math.round(cue.start * 1000) / 1000,
-        cueEnd: Math.round(cue.end * 1000) / 1000,
-      }));
-      const charCount = blocks.reduce((sum, block) => sum + ('text' in block ? block.text.length : 0), 0);
-      return {
-        id: `${book.id}:${index}`,
-        bookId: book.id,
-        index,
-        title: `${index + 1} · ${formatClock(section.cues[0]!.start)} – ${formatClock(section.cues[section.cues.length - 1]!.end)}`,
-        level: 0,
-        charCount,
-        blocks,
-      };
-    });
-    await saveMediaSubtitleChapters(book.id, chapters);
-    setAllChapters(chapters);
-    onToast(translate('字幕已添加：{count} 句', { count: cues.length }));
-  }, [book.id, onToast]);  const handleHeaderSubtitlePicked = useCallback(async (file: File | undefined) => {
-    if (!file) return;
-    setHeaderSubtitleParsing(true);
-    try {
-      await handleAddSubtitleFile(file);
-    } catch (error) {
-      onToast(localizeNativeError(error));
-    } finally {
-      setHeaderSubtitleParsing(false);
-    }
-  }, [handleAddSubtitleFile, onToast]);
+  const {
+    headerSubtitleParsing,
+    headerSubtitleInputRef,
+    refetchYoutubeSubtitles,
+    handleHeaderSubtitlePicked,
+  } = useVideoSubtitles({
+    book,
+    allChapters,
+    inTauri,
+    setAllChapters,
+    setLoadedChapters,
+    chaptersFullyLoadedRef,
+    setChaptersFullyLoaded,
+    onUpdateBook,
+    onToast,
+  });
 
   const getComicPosition = comic?.getPosition;
   const rememberComicJump = useCallback((previous: ComicPosition | undefined) => {
@@ -4790,98 +4601,16 @@ export const ReaderView = React.memo(function ReaderView({
         </div>
       )}
 
-      {/* Inline footnote popover, constrained to the safe viewport */}
-      <PopoverPresence>{activeFootnote && (() => {
-        const safe = readSafeAreaInsets();
-        const minLeft = safe.left + 12;
-        const maxWidth = Math.max(180, window.innerWidth - safe.left - safe.right - 24);
-        const popW = Math.min(320, maxWidth);
-        const maxLeft = Math.max(minLeft, window.innerWidth - safe.right - popW - 12);
-        return (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: `${popW}px`,
-              left: `${Math.max(minLeft, Math.min(maxLeft, activeFootnote.rect.left - 80))}px`,
-              top: `${
-                activeFootnote.rect.bottom + 140 > window.innerHeight - safe.bottom
-                  ? Math.max(safe.top + 12, activeFootnote.rect.top - 130)
-                  : activeFootnote.rect.bottom + 8
-              }px`,
-            }}
-            className="fixed z-50 rounded-2xl bg-[var(--plip-surface)] p-4 shadow-2xl text-xs"
-          >
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="font-bold text-[var(--plip-accent)]">
-                {translate("注释 ·")} {activeFootnote.note.label}
-              </span>
-              <button
-                onClick={() => setActiveFootnote(null)}
-                className="rounded-full p-0.5 text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <p className="leading-relaxed text-[var(--plip-ink-soft)]">{activeFootnote.note.content}</p>
-          </div>
-        );
-      })()}</PopoverPresence>
-
-      <MotionPresence>{!leavingScreen && previewImage && (
-        <Drawer label={translate("插图预览")} width="sm:max-w-[min(76vw,880px)]" onClose={() => setPreviewImage(null)}>
-          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--plip-border)] px-4 py-3">
-            <h2 className="min-w-0 flex-1 truncate text-sm font-bold" title={previewImage.caption}>
-              {previewImage.caption || translate("插图预览")}
-            </h2>
-            {!book.isPrivate && onOpenAgentDrawer && (
-              <button
-                type="button"
-                onClick={() => {
-                  const src = previewImage.src;
-                  void imageSrcToJpegDataUrl(src)
-                    .then((imageDataUrl) => {
-                      setPreviewImage(null);
-                      onOpenAgentDrawer({
-                        bookId: book.id,
-                        imageDataUrl,
-                        prompt: translate("请结合当前章节，帮我解读这张图中的核心内容、图表或公式。"),
-                        autoSend: true,
-                      });
-                    })
-                    .catch(() => onToast(translate("读取图片失败")));
-                }}
-                className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--plip-accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
-              >
-                <Sparkles className="size-3.5" />
-                {translate("识图解读")}
-              </button>
-            )}
-            <button
-              onClick={() => {
-                const filename = translate("{title}-插图.png", { title: book.title });
-                void saveComicArchivePage(previewImage.src, filename).then(async (result) => {
-                  if (result === 'cancelled') return;
-                  if (result === 'unhandled' && !await saveNativePngDataUrl(filename, previewImage.src)) {
-                    const a = document.createElement('a');
-                    a.href = previewImage.src;
-                    a.download = filename;
-                    a.click();
-                  }
-                  onToast(translate("已保存插图"));
-                }).catch(() => onToast(translate("插图保存失败")));
-              }}
-              className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--plip-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
-            >
-              <Download className="size-3.5" />
-              {translate("保存原图")}
-            </button>
-            <DrawerCloseButton onClose={() => setPreviewImage(null)} />
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto overscroll-contain bg-[var(--plip-surface-muted)] p-3 sm:p-5">
-            <img src={previewImage.src} alt={previewImage.caption || translate("书中插图")} decoding="async" className="mx-auto h-auto max-w-full rounded-lg" />
-          </div>
-        </Drawer>
-      )}</MotionPresence>
+      <ReaderOverlays
+        book={book}
+        leavingScreen={leavingScreen}
+        activeFootnote={activeFootnote}
+        previewImage={previewImage}
+        onCloseFootnote={() => setActiveFootnote(null)}
+        onClosePreviewImage={() => setPreviewImage(null)}
+        onOpenAgentDrawer={onOpenAgentDrawer}
+        onToast={onToast}
+      />
 
       {/* Selection Toolbar with Smart Snap-to-Sentence & Live Scroll Following */}
       <MotionPresence>{!leavingScreen && activeToolbarRect && !!activeQuoteText && (

@@ -1,16 +1,7 @@
 import { requestWebGoogleAccess } from './googleWebSignIn';
 import type { CloudProvider } from './cloudProviders';
 import { snapshotLimit } from './storage/cloudLibrary';
-import {
-  createEmptyUnifiedSnapshot,
-  decodeUnifiedSnapshot,
-  encodeUnifiedSnapshot,
-  externalizeUnifiedSnapshotShards,
-  hydrateUnifiedSnapshotShards,
-  mergeUnifiedSnapshot,
-  unifiedSnapshotFileName,
-  type UnifiedShardTransport,
-} from './storage/unifiedSnapshotSync';
+import type { UnifiedShardTransport } from './storage/unifiedSnapshotSync';
 import { applyWebSyncLibrary, getCloudSyncApiKeys, readWebSyncLibrary } from './storage/db';
 
 export type CloudSession = { provider: CloudProvider; account: string; token: string };
@@ -345,6 +336,15 @@ async function readBoundedBytes(response: Response): Promise<Uint8Array> {
 }
 
 export async function syncCloudLibrary(session: CloudSession) {
+  const {
+    createEmptyUnifiedSnapshot,
+    decodeUnifiedSnapshot,
+    encodeUnifiedSnapshot,
+    externalizeUnifiedSnapshotShards,
+    hydrateUnifiedSnapshotShards,
+    mergeUnifiedSnapshot,
+    unifiedSnapshotFileName,
+  } = await import('./storage/unifiedSnapshotSync');
   const storage = session.provider === 'drive' ? driveStorage(session.token) : dropboxStorage(session.token);
   const name = await unifiedSnapshotFileName();
   const sync = async () => {

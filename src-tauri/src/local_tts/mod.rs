@@ -63,9 +63,24 @@ mod text;
     all(target_os = "windows", target_arch = "x86_64"),
     target_os = "android"
 ))]
+mod memory;
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "ios", target_arch = "aarch64", plip_ios_sherpa_static)
+))]
+mod mic;
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "ios", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64"),
+    target_os = "android"
+))]
 mod native_impl {
     use super::audio::*;
     use super::ffi::*;
+    use super::memory::*;
+    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
+    pub(super) use super::mic::{mic_cancel, mic_start, mic_stop};
     use super::text::*;
     use super::{LocalTtsProgress, LocalTtsStatus};
     use base64::Engine;
@@ -80,7 +95,7 @@ mod native_impl {
     #[cfg(target_os = "macos")]
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", plip_ios_sherpa_static)))]
     use std::sync::OnceLock;
     use std::sync::{Arc, Mutex};
     use tauri::{AppHandle, Emitter, Manager};
@@ -504,101 +519,6 @@ mod native_impl {
         }
     }
 
-    fn candidate_providers(is_compact: bool) -> &'static [&'static str] {
-        #[cfg(target_os = "macos")]
-        {
-            // FP32 HD models benefit from CoreML (Apple GPU / Neural Engine) with automatic CPU fallback.
-            // INT8 compact models run faster and cleaner on Apple Silicon NEON CPU without CoreML quant copies.
-            if is_compact {
-                &["cpu"]
-            } else {
-                &["coreml", "cpu"]
-            }
-        }
-        #[cfg(target_os = "ios")]
-        {
-            // iOS runs the HD model on the CPU as well. Turning its 455 MB decoder into a
-            // CoreML model while the app is running needs more memory than a phone can
-            // spare, and the system kills the app in the middle of it.
-            let _ = is_compact;
-            &["cpu"]
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let _ = is_compact;
-            &["directml", "cuda", "cpu"]
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = is_compact;
-            &["cuda", "cpu"]
-        }
-        #[cfg(target_os = "android")]
-        {
-            let _ = is_compact;
-            &["cpu"]
-        }
-    }
-
-    fn optimal_cpu_threads() -> i32 {
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        {
-            (cores / 2).clamp(2, 4) as i32
-        }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        {
-            (cores / 2).clamp(2, 6) as i32
-        }
-    }
-
-    /// The room kept on top of the engine for the reader, the WebView and the system.
-    const MEMORY_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
-
-    /// The size of the vocoder that every model needs.
-    #[cfg(any(
-        plip_ios_sherpa_static,
-        target_os = "windows",
-        target_os = "android",
-        test
-    ))]
-    const VOCODER_SIZE_BYTES: u64 = 54_157_409;
-
-    /// Weights from this size on belong to the HD model.
-    const HD_MODEL_WEIGHT_BYTES: u64 = 300 * 1024 * 1024;
-
-    /// The RAM a phone needs before the HD model is worth trying.
-    ///
-    /// The HD engine holds about a gigabyte of memory while it runs, and a phone
-    /// that is asked for more than it can give is killed by the system instead of
-    /// reporting the problem, so a small phone never starts the HD engine at all.
-    const HD_MODEL_MIN_DEVICE_RAM_BYTES: u64 = 6 * 1024 * 1024 * 1024;
-
-    /// Peak RAM the engine needs while loaded and synthesizing a mobile-bounded clause.
-    ///
-    /// Measured against real sherpa-onnx ZipVoice weights on Apple Silicon:
-    /// - fp32 HD (509 MB weights): ~692 MB loaded + ~360 MB inference arena (~2.0x weights).
-    /// - int8 compact (176 MB weights): ~401 MB loaded + ~350 MB inference arena (~2.1x+ weights).
-    fn engine_memory_estimate_bytes(weight_bytes: u64, quantized: bool) -> u64 {
-        if quantized {
-            weight_bytes * 2 + weight_bytes / 10
-        } else {
-            weight_bytes * 2
-        }
-    }
-
-    /// Extra headroom needed while running a synthesis pass on an already-loaded engine.
-    fn synthesis_headroom_bytes(is_compact: bool) -> u64 {
-        let inference_peak = if is_compact {
-            320 * 1024 * 1024
-        } else {
-            420 * 1024 * 1024
-        };
-        inference_peak + 128 * 1024 * 1024
-    }
-
     /// The weight files the engine loads: encoder, decoder and the vocoder.
     ///
     /// The answer carries whether the weights are quantized, because that decides
@@ -638,118 +558,6 @@ mod native_impl {
             spec.approx_mb as u64 * 1024 * 1024 + VOCODER_SIZE_BYTES,
             spec.quantized,
         )
-    }
-
-    /// The memory the engine needs, plus the room the app itself needs.
-    fn required_memory_bytes(weight_bytes: u64, quantized: bool) -> u64 {
-        engine_memory_estimate_bytes(weight_bytes, quantized) + MEMORY_RESERVE_BYTES
-    }
-
-    /// Whether the device has the room for the engine.
-    fn memory_budget_satisfied(required: u64, available: Option<u64>) -> bool {
-        match available {
-            Some(available) => available >= required,
-            None => true,
-        }
-    }
-
-    /// The error a phone gets when it cannot hold the engine.
-    fn memory_budget_message(required: u64, available: u64) -> String {
-        format!(
-            "设备内存不足：离线语音约需 {} MB，当前可用 {} MB，请改用轻量版离线语音",
-            required / (1024 * 1024),
-            available / (1024 * 1024),
-        )
-    }
-
-    /// The error a phone gets when it is too small for the HD model at all.
-    fn device_ram_message(required: u64, device_ram: u64) -> String {
-        format!(
-            "设备内存不足：高清版离线语音需要 {} MB 内存的设备，本机只有 {} MB，请改用轻量版离线语音",
-            required / (1024 * 1024),
-            device_ram / (1024 * 1024),
-        )
-    }
-
-    /// The memory the device can still hand to this app.
-    #[cfg(target_os = "android")]
-    fn available_memory_bytes() -> Option<u64> {
-        meminfo_bytes("MemAvailable:")
-    }
-
-    #[cfg(target_os = "ios")]
-    fn available_memory_bytes() -> Option<u64> {
-        extern "C" {
-            fn plip_ios_available_memory() -> u64;
-        }
-        Some(unsafe { plip_ios_available_memory() })
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn available_memory_bytes() -> Option<u64> {
-        None
-    }
-
-    /// How much RAM the device has in total.
-    #[cfg(target_os = "android")]
-    fn device_ram_bytes() -> Option<u64> {
-        meminfo_bytes("MemTotal:")
-    }
-
-    #[cfg(target_os = "ios")]
-    fn device_ram_bytes() -> Option<u64> {
-        extern "C" {
-            fn plip_ios_physical_memory() -> u64;
-        }
-        let ram = unsafe { plip_ios_physical_memory() };
-        (ram > 0).then_some(ram)
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn device_ram_bytes() -> Option<u64> {
-        None
-    }
-
-    /// Read one of the counters in /proc/meminfo.
-    #[cfg(target_os = "android")]
-    fn meminfo_bytes(key: &str) -> Option<u64> {
-        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        info.lines().find_map(|line| {
-            let rest = line.strip_prefix(key)?;
-            let kilobytes: u64 = rest.split_whitespace().next()?.parse().ok()?;
-            Some(kilobytes * 1024)
-        })
-    }
-
-    /// The RAM the device needs before the HD model is tried at all.
-    fn hd_model_min_device_ram_bytes(weight_bytes: u64) -> Option<u64> {
-        if weight_bytes >= HD_MODEL_WEIGHT_BYTES {
-            Some(HD_MODEL_MIN_DEVICE_RAM_BYTES)
-        } else {
-            None
-        }
-    }
-
-    /// Refuse to build an engine the phone cannot hold.
-    ///
-    /// Only phones answer this. A desktop has the room for the HD model, and a phone
-    /// that runs out of memory is killed by the system long before it can report the
-    /// problem itself, so the engine is refused with a readable error instead.
-    fn ensure_memory_budget(weight_bytes: u64, quantized: bool) -> Result<(), String> {
-        if let (Some(min_device_ram), Some(device_ram)) = (
-            hd_model_min_device_ram_bytes(weight_bytes),
-            device_ram_bytes(),
-        ) {
-            if device_ram < min_device_ram {
-                return Err(device_ram_message(min_device_ram, device_ram));
-            }
-        }
-        let required = required_memory_bytes(weight_bytes, quantized);
-        let available = available_memory_bytes();
-        if !memory_budget_satisfied(required, available) {
-            return Err(memory_budget_message(required, available.unwrap_or_default()));
-        }
-        Ok(())
     }
 
     /// `espeak-ng` bundled inside sherpa-onnx copies `data_dir` into a fixed
@@ -2437,157 +2245,14 @@ mod native_impl {
         Ok(format!("data:audio/wav;base64,{b64}"))
     }
 
-    #[cfg(target_os = "macos")]
-    extern "C" {
-        fn plip_mac_mic_start(
-            path_ptr: *const u8,
-            path_len: usize,
-            callback: extern "C" fn(*mut c_void, i32),
-            context: *mut c_void,
-        );
-        fn plip_mac_mic_stop() -> f64;
-        fn plip_mac_mic_cancel();
-    }
-
     #[cfg(plip_ios_sherpa_static)]
     extern "C" {
-        fn plip_ios_mic_start(
-            path_ptr: *const u8,
-            path_len: usize,
-            callback: extern "C" fn(*mut c_void, i32),
-            context: *mut c_void,
-        );
-        fn plip_ios_mic_stop() -> f64;
-        fn plip_ios_mic_cancel();
         fn plip_ios_convert_audio_to_wav(
             src_ptr: *const u8,
             src_len: usize,
             dst_ptr: *const u8,
             dst_len: usize,
         ) -> i32;
-    }
-
-    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
-    static ACTIVE_MIC_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-
-    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
-    fn active_mic_slot() -> &'static Mutex<Option<PathBuf>> {
-        ACTIVE_MIC_PATH.get_or_init(|| Mutex::new(None))
-    }
-
-    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
-    extern "C" fn mic_start_trampoline(ctx: *mut c_void, code: i32) {
-        if ctx.is_null() {
-            return;
-        }
-        let tx = unsafe { Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<i32>) };
-        let _ = tx.send(code);
-    }
-
-    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
-    pub async fn mic_start(app: AppHandle) -> Result<(), String> {
-        let dir = app
-            .path()
-            .app_cache_dir()
-            .unwrap_or_else(|_| std::env::temp_dir());
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("plip_mic_{}.wav", uuid::Uuid::new_v4()));
-        let path_str = path.to_string_lossy().to_string();
-
-        if let Ok(mut guard) = active_mic_slot().lock() {
-            if let Some(old) = guard.take() {
-                #[cfg(target_os = "macos")]
-                unsafe { plip_mac_mic_cancel() };
-                #[cfg(plip_ios_sherpa_static)]
-                unsafe { plip_ios_mic_cancel() };
-                let _ = std::fs::remove_file(old);
-            }
-            *guard = Some(path.clone());
-        }
-
-        let (tx, rx) = tokio::sync::oneshot::channel::<i32>();
-        let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
-        #[cfg(target_os = "macos")]
-        unsafe {
-            plip_mac_mic_start(path_str.as_ptr(), path_str.len(), mic_start_trampoline, ctx);
-        }
-        #[cfg(plip_ios_sherpa_static)]
-        unsafe {
-            plip_ios_mic_start(path_str.as_ptr(), path_str.len(), mic_start_trampoline, ctx);
-        }
-
-        let code = rx
-            .await
-            .map_err(|_| "麦克风初始化中断，请重试".to_string())?;
-        match code {
-            0 => Ok(()),
-            1 => {
-                if let Ok(mut guard) = active_mic_slot().lock() {
-                    if let Some(p) = guard.take() {
-                        let _ = std::fs::remove_file(p);
-                    }
-                }
-                if cfg!(target_os = "ios") {
-                    Err(
-                        "未获得麦克风权限，请在「系统设置 → Plip → 麦克风」中允许访问后重试。"
-                            .to_string(),
-                    )
-                } else {
-                    Err("未获得麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Plip 访问麦克风后重试。".to_string())
-                }
-            }
-            _ => {
-                if let Ok(mut guard) = active_mic_slot().lock() {
-                    if let Some(p) = guard.take() {
-                        let _ = std::fs::remove_file(p);
-                    }
-                }
-                Err("无法启动系统麦克风，请检查麦克风设备连接后重试。".to_string())
-            }
-        }
-    }
-
-    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
-    pub async fn mic_stop() -> Result<super::LocalMicRecordingResult, String> {
-        #[cfg(target_os = "macos")]
-        let duration_sec = unsafe { plip_mac_mic_stop() };
-        #[cfg(plip_ios_sherpa_static)]
-        let duration_sec = unsafe { plip_ios_mic_stop() };
-        let path = active_mic_slot()
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take())
-            .ok_or_else(|| "当前没有正在进行的录音".to_string())?;
-
-        if duration_sec < 0.0 {
-            let _ = std::fs::remove_file(&path);
-            return Err("当前没有正在进行的录音".to_string());
-        }
-
-        let bytes = std::fs::read(&path).map_err(|e| format!("读取录音文件失败：{e}"))?;
-        let _ = std::fs::remove_file(&path);
-        if bytes.len() <= 44 {
-            return Err("未录到有效声音，请靠近麦克风重新录制".to_string());
-        }
-        let wav_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        Ok(super::LocalMicRecordingResult {
-            wav_base64,
-            duration_sec,
-        })
-    }
-
-    #[cfg(any(target_os = "macos", plip_ios_sherpa_static))]
-    pub async fn mic_cancel() -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        unsafe { plip_mac_mic_cancel() };
-        #[cfg(plip_ios_sherpa_static)]
-        unsafe { plip_ios_mic_cancel() };
-        if let Ok(mut guard) = active_mic_slot().lock() {
-            if let Some(p) = guard.take() {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-        Ok(())
     }
 
     #[cfg(test)]
