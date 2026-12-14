@@ -17,9 +17,14 @@ if [[ -z "$ndk" || ! -f "$ndk/build/cmake/android.toolchain.cmake" ]]; then
 fi
 
 readelf=''
+strip_bin=''
 for candidate in "$ndk"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
     if [[ -x "$candidate" ]]; then
         readelf="$candidate"
+        candidate_strip="${candidate%llvm-readelf}llvm-strip"
+        if [[ -x "$candidate_strip" ]]; then
+            strip_bin="$candidate_strip"
+        fi
         break
     fi
 done
@@ -133,6 +138,9 @@ for abi in "${missing[@]}"; do
         -DLLAMA_CPP_SOURCE="$source_dir"
     cmake --build "$build_dir" --target plip_local_mt --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
     library="$build_dir/libplip_local_mt.so"
+    if [[ -n "$strip_bin" ]]; then
+        "$strip_bin" --strip-unneeded "$library"
+    fi
     verify_library "$library" "$abi"
     destination="$android_main/jniLibs/$abi"
     mkdir -p "$destination"

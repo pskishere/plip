@@ -80,7 +80,7 @@ bzip2 = { version = "0.4", features = ["static"] }
 
 [profile.release]
 lto = "thin"
-strip = "debuginfo"
+strip = "symbols"
 
 [profile.release.build-override]
 strip = "none"

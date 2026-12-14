@@ -761,6 +761,16 @@ pub async fn cloud_library_connect(
     status(&app, &db).await
 }
 
+/// Cancel an in-flight cloud OAuth browser sign-in so the UI never stays blocked.
+#[tauri::command]
+pub async fn cloud_library_cancel_connect(app: AppHandle) {
+    dropbox_oauth::cancel_authorize(&app);
+    #[cfg(target_os = "ios")]
+    crate::credentials::ios_google::cancel_gemini();
+    #[cfg(target_os = "android")]
+    crate::credentials::android_google::cancel_gemini(&app).await;
+}
+
 /// Let go of the cloud the library is kept in.
 #[tauri::command]
 pub async fn cloud_library_disconnect(

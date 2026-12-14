@@ -7,7 +7,8 @@ import {
 } from '../lib/cloudSync';
 import { webGoogleConfigured } from '../lib/googleWebSignIn';
 import {
-  nativeCloudLibraryConnect, nativeCloudLibraryDisconnect, nativeCloudLibraryStatus, nativeCloudLibrarySync,
+  nativeCloudLibraryCancelConnect, nativeCloudLibraryConnect, nativeCloudLibraryDisconnect,
+  nativeCloudLibraryStatus, nativeCloudLibrarySync,
   type NativeCloudLibraryStatus,
 } from '../lib/native/cloudLibrary';
 import { isTauriApp } from '../lib/native/tauriBridge';
@@ -373,6 +374,11 @@ export function useCloudLibrarySync(
     }
   }
 
+  function cancelConnect() {
+    if (!native || (nativePending !== 'drive' && nativePending !== 'dropbox')) return;
+    void nativeCloudLibraryCancelConnect().catch(() => {});
+  }
+
   function disconnect() {
     if (native) {
       if (nativeRunning.current) return;
@@ -423,6 +429,7 @@ export function useCloudLibrarySync(
       lastSync: nativeStatus?.lastSync ?? undefined,
       error: nativeError,
       connect,
+      cancelConnect,
       sync,
       disconnect,
       attachSession,
@@ -443,6 +450,7 @@ export function useCloudLibrarySync(
     lastSync,
     error,
     connect,
+    cancelConnect: () => {},
     sync,
     disconnect,
     attachSession,

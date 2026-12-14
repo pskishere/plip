@@ -126,9 +126,22 @@ export function CloudSyncSettings({
       </div>
       <div
         role="status"
-        className={`plip-settings-account-meta plip-settings-account-status empty:hidden ${statusError ? 'text-[var(--plip-danger)]' : 'text-[var(--plip-ink-soft)]'}`}
+        className={`plip-settings-account-meta plip-settings-account-status flex items-center gap-3 empty:hidden ${statusError ? 'text-[var(--plip-danger)]' : 'text-[var(--plip-ink-soft)]'}`}
       >
-        {statusError ?? (busy && !cloudSyncing ? translate('正在处理…') : null)}
+        {statusError ?? (busy && !cloudSyncing ? (
+          <>
+            <span>{translate('正在处理…')}</span>
+            {cloudSync.native && (cloudSync.pending === 'drive' || cloudSync.pending === 'dropbox') && (
+              <button
+                type="button"
+                className="text-xs font-medium text-[var(--plip-accent)] hover:underline cursor-pointer"
+                onClick={() => cloudSync.cancelConnect()}
+              >
+                {translate('取消')}
+              </button>
+            )}
+          </>
+        ) : null)}
       </div>
     </div>
   );

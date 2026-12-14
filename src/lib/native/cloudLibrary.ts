@@ -29,6 +29,10 @@ export async function nativeCloudLibraryConnect(
   return invoke<NativeCloudLibraryStatus>('cloud_library_connect', { provider });
 }
 
+export async function nativeCloudLibraryCancelConnect(): Promise<void> {
+  await invoke('cloud_library_cancel_connect');
+}
+
 export async function nativeCloudLibraryDisconnect(): Promise<NativeCloudLibraryStatus> {
   return invoke<NativeCloudLibraryStatus>('cloud_library_disconnect');
 }

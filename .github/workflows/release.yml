@@ -127,6 +127,8 @@ jobs:
           cp -R src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
           cp src-tauri/android-app/AndroidManifest.xml src-tauri/gen/android/app/src/main/AndroidManifest.xml
           cp src-tauri/android-app/MainActivity.kt src-tauri/gen/android/app/src/main/java/com/pskishere/plip/MainActivity.kt
+          # Enable ZIP compression for native .so libraries inside the release APK (~60% smaller download).
+          printf '\nandroid { packaging { jniLibs { useLegacyPackaging = true } } }\n' >> src-tauri/gen/android/app/build.gradle.kts
           pnpm tauri android build --ci --apk --target aarch64
       - name: Sign APK
         env:

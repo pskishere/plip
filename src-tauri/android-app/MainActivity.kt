@@ -121,6 +121,15 @@ class MainActivity : TauriActivity() {
     handleIncomingIntent(intent)
   }
 
+  override fun onResume() {
+    super.onResume()
+    try {
+      com.pskishere.plip.google.GoogleSignInPlugin.onHostResumed()
+    } catch (_: Throwable) {
+      // ignore if plugin class is unavailable
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     activeWebView = webView
@@ -295,6 +304,18 @@ class MainActivity : TauriActivity() {
     if (intent.getBooleanExtra(EXTRA_INTENT_HANDLED, false)) return
 
     val action = intent.action ?: return
+    if (action == Intent.ACTION_VIEW) {
+      val data = intent.data
+      if (data != null && data.scheme?.startsWith("db-", ignoreCase = true) == true) {
+        intent.putExtra(EXTRA_INTENT_HANDLED, true)
+        try {
+          com.pskishere.plip.google.GoogleSignInPlugin.handleOAuthCallback(data)
+        } catch (_: Throwable) {
+          // ignore
+        }
+        return
+      }
+    }
     val uris = LinkedHashSet<Uri>()
     when (action) {
       Intent.ACTION_VIEW -> {

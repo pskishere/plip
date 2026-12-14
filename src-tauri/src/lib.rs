@@ -201,6 +201,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             cloud_library::cloud_library_status,
             cloud_library::cloud_library_connect,
+            cloud_library::cloud_library_cancel_connect,
             cloud_library::cloud_library_disconnect,
             cloud_library::cloud_library_sync,
             chatgpt::chatgpt_account,

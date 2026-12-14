@@ -34,6 +34,7 @@ fi
 version=v1.13.8
 readelf="$(find "$ndk/toolchains/llvm/prebuilt" -name llvm-readelf -print -quit)"
 toolchain="${readelf%/bin/llvm-readelf}"
+strip_bin="$toolchain/bin/llvm-strip"
 cxx="$toolchain/sysroot/usr/lib/$triple/libc++_shared.so"
 if [[ ! -x "$readelf" || ! -f "$cxx" ]]; then
   echo "The Android NDK is missing llvm-readelf or libc++_shared.so for $abi." >&2
@@ -74,7 +75,6 @@ fi
 dest="$android_main/jniLibs/$abi"
 manifest="$android_main/.plip-zipvoice-$abi.sha256"
 if [[ -f "$manifest" && "$(head -n 1 "$manifest")" == "$sha256" ]] &&
-  cmp -s "$cxx" "$dest/libc++_shared.so" &&
   (cd "$dest" && tail -n +2 "$manifest" | shasum -a 256 -c - --status); then
   exit 0
 fi
@@ -93,6 +93,9 @@ for library in "${libraries[@]:0:2}"; do
   tar -xOf "$archive" "$package/lib/$library" > "$stage/$library"
 done
 cp "$cxx" "$stage/libc++_shared.so"
+if [[ -x "$strip_bin" ]]; then
+  "$strip_bin" --strip-unneeded "$stage/libc++_shared.so" "$stage/libsherpa-onnx-c-api.so"
+fi
 
 for library in "${libraries[@]}"; do
   headers="$("$readelf" --program-headers --wide "$stage/$library")"

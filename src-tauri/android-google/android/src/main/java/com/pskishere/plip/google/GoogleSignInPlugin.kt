@@ -4,6 +4,8 @@ import android.accounts.Account
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.browser.customtabs.CustomTabsClient
@@ -49,8 +51,52 @@ internal class OpenAuthBrowserArgs {
     var url: String = ""
 }
 
+@InvokeArg
+internal class DropboxAuthorizeArgs {
+    var url: String = ""
+    var scheme: String = ""
+}
+
 @TauriPlugin
 class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
+    private class DropboxAuthPrompt(val invoke: Invoke, val scheme: String)
+
+    companion object {
+        private val mainHandler = Handler(Looper.getMainLooper())
+        @Volatile
+        private var pendingDropbox: DropboxAuthPrompt? = null
+        private var resumeCancelRunnable: Runnable? = null
+
+        @JvmStatic
+        fun handleOAuthCallback(uri: Uri): Boolean {
+            val prompt = pendingDropbox ?: return false
+            val scheme = uri.scheme ?: return false
+            if (!scheme.equals(prompt.scheme, ignoreCase = true)) return false
+            pendingDropbox = null
+            resumeCancelRunnable?.let { mainHandler.removeCallbacks(it) }
+            resumeCancelRunnable = null
+            prompt.invoke.resolve(JSObject().put("callbackUrl", uri.toString()))
+            return true
+        }
+
+        @JvmStatic
+        fun onHostResumed() {
+            val prompt = pendingDropbox ?: return
+            resumeCancelRunnable?.let { mainHandler.removeCallbacks(it) }
+            val task = Runnable {
+                if (pendingDropbox === prompt) {
+                    pendingDropbox = null
+                    resumeCancelRunnable = null
+                    prompt.invoke.resolve(JSObject().put("cancelled", true))
+                }
+            }
+            resumeCancelRunnable = task
+            // Give Android ~1.5s to deliver onNewIntent if the user just approved in Custom Tabs;
+            // if they simply backed out of Custom Tabs, unlock the UI automatically instead of hanging.
+            mainHandler.postDelayed(task, 1500L)
+        }
+    }
+
     private class CloudPrompt(val invoke: Invoke, val scope: Scope) {
         var launched = false
         var cancelled = false
@@ -214,6 +260,73 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
         }
     }
 
+    private fun launchCustomTab(uri: Uri) {
+        // Prefer Chrome Custom Tabs over OEM default browsers so OAuth sign-ins
+        // (e.g. Dropbox / ChatGPT -> Continue with Google) inherit the user's
+        // existing Google / Passkey session instead of prompting for email & password.
+        val preferredPackages = listOf(
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.chrome.dev",
+        )
+        val customTabsPackage =
+            CustomTabsClient.getPackageName(host, preferredPackages, true)
+                ?: CustomTabsClient.getPackageName(host, null)
+        if (customTabsPackage != null) {
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .build()
+            customTabsIntent.intent.setPackage(customTabsPackage)
+            customTabsIntent.launchUrl(host, uri)
+        } else {
+            val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            host.startActivity(viewIntent)
+        }
+    }
+
+    @Command
+    fun authorizeDropbox(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(DropboxAuthorizeArgs::class.java)
+            val rawUrl = args.url.trim()
+            val scheme = args.scheme.trim()
+            if (rawUrl.isEmpty() || scheme.isEmpty()) {
+                invoke.reject("dropboxSignInFailed")
+                return
+            }
+            val uri = Uri.parse(rawUrl)
+            host.runOnUiThread {
+                try {
+                    resumeCancelRunnable?.let { mainHandler.removeCallbacks(it) }
+                    resumeCancelRunnable = null
+                    pendingDropbox?.invoke?.resolve(JSObject().put("cancelled", true))
+                    val prompt = DropboxAuthPrompt(invoke, scheme)
+                    pendingDropbox = prompt
+                    launchCustomTab(uri)
+                } catch (ex: Exception) {
+                    if (pendingDropbox?.invoke === invoke) pendingDropbox = null
+                    invoke.reject(ex.message ?: "dropboxSignInFailed")
+                }
+            }
+        } catch (ex: Exception) {
+            invoke.reject(ex.message ?: "dropboxSignInFailed")
+        }
+    }
+
+    @Command
+    fun cancelDropbox(invoke: Invoke) {
+        host.runOnUiThread {
+            resumeCancelRunnable?.let { mainHandler.removeCallbacks(it) }
+            resumeCancelRunnable = null
+            val previous = pendingDropbox
+            pendingDropbox = null
+            previous?.invoke?.resolve(JSObject().put("cancelled", true))
+            invoke.resolve()
+        }
+    }
+
     @Command
     fun openAuthBrowser(invoke: Invoke) {
         try {
@@ -226,29 +339,7 @@ class GoogleSignInPlugin(private val host: Activity) : Plugin(host) {
             val uri = Uri.parse(rawUrl)
             host.runOnUiThread {
                 try {
-                    // Prefer Chrome Custom Tabs over OEM default browsers so OAuth sign-ins
-                    // (e.g. Dropbox / ChatGPT -> Continue with Google) inherit the user's
-                    // existing Google / Passkey session instead of prompting for email & password.
-                    val preferredPackages = listOf(
-                        "com.android.chrome",
-                        "com.chrome.beta",
-                        "com.chrome.dev",
-                    )
-                    val customTabsPackage =
-                        CustomTabsClient.getPackageName(host, preferredPackages, true)
-                            ?: CustomTabsClient.getPackageName(host, null)
-                    if (customTabsPackage != null) {
-                        val customTabsIntent = CustomTabsIntent.Builder()
-                            .setShowTitle(true)
-                            .build()
-                        customTabsIntent.intent.setPackage(customTabsPackage)
-                        customTabsIntent.launchUrl(host, uri)
-                    } else {
-                        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        host.startActivity(viewIntent)
-                    }
+                    launchCustomTab(uri)
                     invoke.resolve()
                 } catch (ex: Exception) {
                     invoke.reject(ex.message ?: "browserUnavailable")

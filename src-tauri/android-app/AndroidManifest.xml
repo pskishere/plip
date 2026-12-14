@@ -33,6 +33,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Dropbox OAuth 2 native mobile callback (avoids 127.0.0.1 loopback on Android) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="db-e8fct9p4h9paruc"
+                    android:host="oauth2"
+                    android:path="/callback" />
+            </intent-filter>
+
             <!-- System "Open With" (Files, WeChat, QQ, Browser Downloads, etc.) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
