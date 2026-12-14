@@ -238,11 +238,7 @@ pub async fn youtube_playback_restricted(app: AppHandle, source: String) -> Resu
     )
     .await?;
     if let Some(player) = extract_player_response(&anonymous) {
-        let reason = player
-            .pointer("/playabilityStatus/reason")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        if restriction_reason_is_blocking(reason) {
+        if playability_embed_disabled(&player) || playability_is_members_only(&player) {
             return Ok(true);
         }
     }
@@ -255,24 +251,52 @@ pub async fn youtube_playback_restricted(app: AppHandle, source: String) -> Resu
     )
     .await?;
     let player = extract_player_response(&html).ok_or("无法解析 YouTube 页面")?;
-    let reason = player
-        .pointer("/playabilityStatus/reason")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    Ok(reason.contains("disabled by the video owner")
-        || reason.contains("Playback on other websites has been disabled"))
+    Ok(playability_embed_disabled(&player))
 }
 
-/// Whether a playability reason means the video cannot play in the embed.
-///
-/// A members-only video shows a paywall instead of an error, so the reason
-/// has to be read from the page.
-fn restriction_reason_is_blocking(reason: &str) -> bool {
-    reason.contains("members-only")
-        || reason.contains("members only")
-        || reason.contains("Join this channel")
-        || reason.contains("disabled by the video owner")
-        || reason.contains("Playback on other websites has been disabled")
+fn playability_blob_lower(player: &serde_json::Value) -> String {
+    player
+        .get("playabilityStatus")
+        .map(|v| v.to_string().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn playability_embed_disabled(player: &serde_json::Value) -> bool {
+    if player
+        .pointer("/playabilityStatus/playableInEmbed")
+        .and_then(|v| v.as_bool())
+        == Some(false)
+    {
+        return true;
+    }
+    let blob = playability_blob_lower(player);
+    blob.contains("disabled by the video owner")
+        || blob.contains("playback on other websites has been disabled")
+        || blob.contains("无法在站外播放")
+}
+
+/// Whether an anonymous watch-page player response indicates a members-only /
+/// channel-paywall video that cannot play inside an unauthenticated embed.
+fn playability_is_members_only(anon_player: &serde_json::Value) -> bool {
+    let status = anon_player
+        .pointer("/playabilityStatus/status")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let blob = playability_blob_lower(anon_player);
+    if blob.contains("members-only")
+        || blob.contains("members only")
+        || blob.contains("join this channel")
+        || blob.contains("playerlegacydesktopypcofferrenderer")
+        || blob.contains("ypcgetoffersendpoint")
+        || blob.contains("sponsor")
+        || blob.contains("会员专属")
+        || blob.contains("加入此频道")
+        || blob.contains("加入频道")
+    {
+        return true;
+    }
+    // Anonymous paywall/login gate when not OK (e.g. members-only or private).
+    matches!(status, "UNPLAYABLE" | "LOGIN_REQUIRED") && blob.contains("member")
 }
 
 /// Resolve a pasted YouTube URL into metadata + available caption tracks.
@@ -299,13 +323,7 @@ pub async fn youtube_video_info(app: AppHandle, source: String) -> Result<Youtub
     // The embed refuses to play some videos: the owner disabled it, or it is
     // members-only. The player shows a paywall instead of an error, so the
     // reason has to come from the page.
-    let playability_reason = player
-        .pointer("/playabilityStatus/reason")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    let embed_disabled = playability_reason.contains("disabled by the video owner")
-        || playability_reason.contains("Playback on other websites has been disabled");
+    let embed_disabled = playability_embed_disabled(&player);
     // A signed-in session sees "OK" for a members-only video, so the
     // membership check has to be made anonymously: the paywall is what the
     // embed shows anyway, because an embed carries no session.
@@ -319,18 +337,11 @@ pub async fn youtube_video_info(app: AppHandle, source: String) -> Result<Youtub
         .await
         .ok()
         .and_then(|html| extract_player_response(&html))
-        .and_then(|anon| {
-            anon.pointer("/playabilityStatus/reason")
-                .and_then(|v| v.as_str())
-                .map(|reason| {
-                    reason.contains("members-only")
-                        || reason.contains("members only")
-                        || reason.contains("Join this channel")
-                })
-        })
+        .map(|anon| playability_is_members_only(&anon) || playability_embed_disabled(&anon))
         .unwrap_or(false)
     };
-    let restricted_playback = embed_disabled || members_only;    let details = player.get("videoDetails").cloned().unwrap_or_default();
+    let restricted_playback = embed_disabled || members_only;
+    let details = player.get("videoDetails").cloned().unwrap_or_default();
     let title = details
         .get("title")
         .and_then(|v| v.as_str())
@@ -1297,5 +1308,45 @@ mod tests {
         let html = r#"<script>var ytInitialPlayerResponse = {"a":"}{ silly ","playabilityStatus":{"status":"OK"}};var meta = {"x":1};</script>"#;
         let value = extract_player_response(html).expect("parse");
         assert_eq!(value.pointer("/playabilityStatus/status").and_then(|v| v.as_str()), Some("OK"));
+    }
+
+    #[test]
+    fn detects_members_only_and_embed_disabled_case_insensitively() {
+        let cap_members = serde_json::json!({
+            "playabilityStatus": {
+                "status": "UNPLAYABLE",
+                "reason": "Members-only content"
+            }
+        });
+        assert!(playability_is_members_only(&cap_members));
+
+        let ypc_paywall = serde_json::json!({
+            "playabilityStatus": {
+                "status": "UNPLAYABLE",
+                "errorScreen": {
+                    "playerLegacyDesktopYpcOfferRenderer": {
+                        "itemTitle": "Join this channel to get access to members-only content"
+                    }
+                }
+            }
+        });
+        assert!(playability_is_members_only(&ypc_paywall));
+
+        let no_embed = serde_json::json!({
+            "playabilityStatus": {
+                "status": "OK",
+                "playableInEmbed": false
+            }
+        });
+        assert!(playability_embed_disabled(&no_embed));
+
+        let public_ok = serde_json::json!({
+            "playabilityStatus": {
+                "status": "OK",
+                "playableInEmbed": true
+            }
+        });
+        assert!(!playability_is_members_only(&public_ok));
+        assert!(!playability_embed_disabled(&public_ok));
     }
 }

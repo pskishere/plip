@@ -409,7 +409,7 @@ function writeFloatBounds(bounds: FloatBounds): void {
 
 /** Bottom HUD overlaying the video: appears on hover/tap, hides while playing. */
 const Hud = memo(function Hud({
-  controller, visible, onMinimize, miniMode, onZoomIn, onZoomOut, canZoomIn, canZoomOut,
+  controller, visible, onMinimize, miniMode, onZoomIn, onZoomOut, canZoomIn, canZoomOut, onDownloadLocal,
 }: {
   controller: MediaPlaybackController;
   visible: boolean;
@@ -420,6 +420,7 @@ const Hud = memo(function Hud({
   onZoomOut?: () => void;
   canZoomIn?: boolean;
   canZoomOut?: boolean;
+  onDownloadLocal?: () => void;
 }) {
   const [rateMenuOpen, setRateMenuOpen] = useState(false);
   return (
@@ -499,6 +500,19 @@ const Hud = memo(function Hud({
               className={`${hudButton} disabled:opacity-35`}
             >
               <svg viewBox="0 0 24 24" className="plip-video-hud-icon fill-current" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" /></svg>
+            </button>
+          )}
+          {onDownloadLocal && (
+            <button
+              type="button"
+              onClick={onDownloadLocal}
+              aria-label={translate('下载到本地播放')}
+              title={translate('下载到本地播放')}
+              className={hudButton}
+            >
+              <svg viewBox="0 0 24 24" className="plip-video-hud-icon fill-current" aria-hidden="true">
+                <path d="M12 3a1 1 0 0 1 1 1v9.59l2.3-2.3a1 1 0 1 1 1.4 1.42l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.42L11 13.59V4a1 1 0 0 1 1-1zm-7 15a1 1 0 0 1 1 1v1h12v-1a1 1 0 1 1 2 0v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z" />
+              </svg>
             </button>
           )}
           {onMinimize && (
@@ -928,14 +942,18 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           onClick={(event) => event.stopPropagation()}
         />
       )}
-      {controller.unavailable && (
+      {(() => {
+        const isRestricted = Boolean(controller.youtubeVideoId)
+          && (controller.embedBlocked || controller.restricted || restrictedVideo || downloadPhase !== 'idle');
+        if (!controller.unavailable && !isRestricted) return null;
+        return (
         <div className="absolute inset-0 z-30 m-auto flex h-fit w-fit max-w-[86%] flex-col items-center gap-2.5 rounded-2xl bg-[var(--plip-surface)] p-4 text-xs shadow-[var(--plip-shadow)]" role="status">
-          {(controller.embedBlocked || restrictedVideo) ? (
+          {isRestricted ? (
             <>
               <span className="max-w-[260px] text-center leading-5 text-[var(--plip-ink)]">
                 {downloadPhase === 'unsupported'
                   ? translate('该视频不允许在本应用内直接播放。')
-                  : restrictedVideo
+                  : (restrictedVideo || controller.restricted)
                     ? translate('该视频是频道会员专属内容，正在自动下载以便本地播放。')
                     : translate('该视频不允许内嵌播放，正在自动下载以便本地播放。')}
               </span>
@@ -1039,7 +1057,8 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
             </>
           )}
         </div>
-      )}
+        );
+      })()}
       {!controller.sourceUrl && !controller.youtubeVideoId && !controller.unavailable && (
         <div className="text-xs text-white/70">{translate('正在打开媒体…')}</div>
       )}
@@ -1052,6 +1071,14 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         onZoomOut={() => zoomBy(0.8)}
         canZoomIn={floatBounds.width < FLOAT_MAX_WIDTH && floatBounds.height < FLOAT_MAX_HEIGHT}
         canZoomOut={floatBounds.width > FLOAT_MIN_WIDTH && floatBounds.height > FLOAT_MIN_HEIGHT}
+        onDownloadLocal={
+          controller.youtubeVideoId && !isAndroidRuntime() && !isIosRuntime()
+            ? () => {
+              setRestrictedVideo(true);
+              void startDownload();
+            }
+            : undefined
+        }
       />
     </div>
   );
