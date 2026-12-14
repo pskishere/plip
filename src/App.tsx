@@ -252,6 +252,7 @@ export function App() {
 
   const [activeReader, setActiveReader] = useState<ActiveReader | null>(null);
   const [openingBook, setOpeningBook] = useState(false);
+  const [openingStatus, setOpeningStatus] = useState<string | null>(null);
   const readerOpenAttempt = useRef<{ bookId: string } | null>(null);
   const readerViewRef = useRef<ReaderViewHandle>(null);
   const cancelOpenBook = useCallback((ids?: readonly string[]) => {
@@ -353,6 +354,78 @@ export function App() {
     setToast(message);
   }, []);
 
+  /**
+   * Whether a video book still holds only the "no subtitles" placeholder.
+   */
+  const hasMissingVideoSubtitles = async (bookId: string): Promise<boolean> => {
+    const { getAllChaptersForBook } = await import('./lib/storage/db');
+    const chapters = await getAllChaptersForBook(bookId);
+    if (chapters.length !== 1 || chapters[0]!.blocks.length !== 1) return false;
+    const only = chapters[0]!.blocks[0]!;
+    return (only.type === 'paragraph' && Boolean(only.isPlaceholder))
+      || ('text' in only && only.text === translate('该视频暂无字幕文本，可直接播放。'));
+  };
+
+  /**
+   * Give a caption-less YouTube video a transcript BEFORE the reader opens:
+   * YouTube captions first, the local recogniser when even those are missing.
+   * Returns true when the book ends up with real subtitles.
+   */
+  const prepareVideoSubtitlesBeforeReading = useCallback(
+    async (
+      book: BookMeta,
+      onProgress: (message: string, percent: number | null) => void,
+    ): Promise<boolean> => {
+      const videoId = book.youtubeVideoId;
+      if (!videoId) return false;
+      // YouTube captions are the cheap path: try them first.
+      try {
+        const { fetchYoutubeInfo, fetchYoutubeCues, pickYoutubeCaptionTrack } =
+          await import('./lib/native/youtube');
+        onProgress(translate('正在获取字幕…'), null);
+        const info = await fetchYoutubeInfo(`https://www.youtube.com/watch?v=${videoId}`);
+        const track = pickYoutubeCaptionTrack(info.captionTracks);
+        const cues = track ? await fetchYoutubeCues(track) : [];
+        if (cues.length) {
+          onProgress(translate('正在生成字幕…'), null);
+          const { cueChapters } = await import('./lib/media/transcriptChapters');
+          const { saveMediaSubtitleChapters } = await import('./lib/storage/db');
+          await saveMediaSubtitleChapters(book.id, cueChapters(book.id, cues));
+          const updated = await updateBookMeta(book.id, { downloadedVideo: true });
+          if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+          return true;
+        }
+      } catch (error) {
+        console.warn('the YouTube captions could not be read before opening', error);
+      }
+      // No captions online: the local recogniser has to make them. It only
+      // runs where compute jobs can run; on mobile the job waits for the
+      // computer, and the reader opens as it is.
+      if (!canRunDesktopComputeJobs()) {
+        try {
+          const { enqueueDesktopYoutubeTranscriptJob } = await import('./lib/media/desktopComputeJobs');
+          await enqueueDesktopYoutubeTranscriptJob({ bookId: book.id, bookTitle: book.title, videoId });
+          showToast(translate('该视频暂无字幕，已交给电脑队列，生成后自动更新'));
+        } catch {
+          showToast(translate('该视频暂无字幕，可在阅读页生成'));
+        }
+        return false;
+      }
+      const { prepareVideoTranscript } = await import('./lib/media/prepareVideoTranscript');
+      const result = await prepareVideoTranscript({
+        bookId: book.id,
+        videoId,
+        onProgress,
+      });
+      if (result.cueCount) {
+        const updated = await updateBookMeta(book.id, { downloadedVideo: true });
+        if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+      }
+      return result.cueCount > 0;
+    },
+    [setBooks, showToast],
+  );
+
   const openBook = useCallback(async (
     book: BookMeta,
     destination?: ReaderDestination,
@@ -404,6 +477,33 @@ export function App() {
           }
         }
       }
+      // A video with no subtitles gets them made BEFORE the reader opens,
+      // so the reader never greets with an empty placeholder page.
+      if (!options?.skipYoutubePrecheck && book.format === 'video' && book.youtubeVideoId
+        && !book.downloadedVideo && isTauriApp()) {
+        const missing = await hasMissingVideoSubtitles(book.id).catch(() => false);
+        if (readerOpenAttempt.current !== attempt) return false;
+        if (missing) {
+          setOpeningBook(true);
+          const prepared = await prepareVideoSubtitlesBeforeReading(
+            book,
+            (message) => {
+              if (readerOpenAttempt.current === attempt) {
+                setOpeningStatus(message);
+              }
+            },
+          ).catch((error) => {
+            console.warn('the subtitles could not be generated before opening', error);
+            return false;
+          });
+          setOpeningStatus(null);
+          if (readerOpenAttempt.current !== attempt) return false;
+          if (prepared) {
+            book = { ...book, downloadedVideo: true };
+          }
+        }
+      }
+
       const totalEstimate = Math.max(book.totalChapters, book.toc.length);
       const targetIndex = Math.min(
         Math.max(0, destination?.chapterIndex ?? book.progress.chapterIndex ?? 0),
@@ -477,7 +577,7 @@ export function App() {
       window.clearTimeout(loadingTimer);
       if (readerOpenAttempt.current === attempt) cancelOpenBook();
     }
-  }, [activeReader, canReadPrivate, cancelOpenBook, showToast]);
+  }, [activeReader, canReadPrivate, cancelOpenBook, prepareVideoSubtitlesBeforeReading, showToast]);
 
   const openAgentDrawer = useCallback(
     (opts?: { prompt?: string; quote?: string; imageDataUrl?: string; bookId?: string; autoSend?: boolean }) => {
@@ -2069,7 +2169,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
         <div className="pointer-events-none fixed top-[calc(max(12px,env(safe-area-inset-top,0px))+12px)] right-[calc(12px+env(safe-area-inset-right,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[80] flex justify-center pointer-fine:sm:top-14">
           <p role="status" className="flex items-center gap-2 rounded-2xl bg-[var(--plip-popover-bg)] px-4 py-2 text-xs font-medium text-[var(--plip-popover-text)] shadow-xl">
             <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
-            {translate("读取中…")}
+            {openingStatus ?? translate("读取中…")}
           </p>
         </div>
       )}
