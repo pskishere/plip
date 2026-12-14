@@ -33,7 +33,7 @@ export function AndroidSoftwareUpdate({ update }: { update: AndroidUpdate }) {
     <SettingsModule icon={RefreshCw} label={translate('软件更新')} titleId="profile-android-update-title"
       action={info.canUpdate && (
         <button type="button" disabled={busy} onClick={action}
-          className="plip-press-control min-h-7 shrink-0 rounded-md bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9">
+          className="plip-press-control min-h-7 shrink-0 rounded-md bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50">
           {actionLabel}
         </button>
       )}>
