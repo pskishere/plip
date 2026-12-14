@@ -947,7 +947,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           && (controller.embedBlocked || controller.restricted || restrictedVideo || downloadPhase !== 'idle');
         if (!controller.unavailable && !isRestricted) return null;
         return (
-        <div className="absolute inset-0 z-30 m-auto flex h-fit w-fit max-w-[86%] flex-col items-center gap-2.5 rounded-2xl bg-[var(--plip-surface)] p-4 text-xs shadow-[var(--plip-shadow)]" role="status">
+        <div className="absolute inset-0 z-30 m-auto flex h-fit max-h-[calc(100%-12px)] w-fit max-w-[calc(100%-12px)] flex-col items-center gap-1.5 overflow-y-auto overscroll-contain rounded-2xl bg-[var(--plip-surface)] p-3 text-xs shadow-[var(--plip-shadow)]" role="status">
           {isRestricted ? (
             <>
               <span className="max-w-[260px] text-center leading-5 text-[var(--plip-ink)]">

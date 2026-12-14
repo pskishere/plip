@@ -1633,6 +1633,17 @@ export const english = {
   "剩余章节尚未生成": "Remaining chapters not generated yet",
   "继续生成": "Resume",
   "已生成 {done}/{total} 章（未完成）": "{done}/{total} chapters generated (incomplete)",
+  "正在读取浏览器中的 YouTube 登录状态…": "Reading YouTube sign-in from your browser…",
+  "正在从浏览器更新 YouTube 登录状态…": "Refreshing YouTube sign-in from your browser…",
+  "尚未检测到浏览器中的 YouTube 登录状态，请先在浏览器完成登录。": "No YouTube sign-in detected in your browser yet. Sign in in your browser first.",
+  "需要登录 YouTube 才能播放该视频": "YouTube sign-in required to play this video",
+  "该视频为频道会员专属或受限内容": "Members-only or restricted YouTube video",
+  "正在准备本地视频": "Preparing local video",
+  "正在检查视频播放权限与登录状态…": "Checking video access and sign-in status…",
+  "请使用有观看权限的账号在浏览器中登录 YouTube，再点击下方按钮读取登录状态并下载。": "Sign in to YouTube in your browser with an account that has access, then click below to load your session and download.",
+  "当前平台不支持下载受限 YouTube 视频，你可以进入阅读页查看字幕与翻译，或在 YouTube 中观看。": "Downloading restricted YouTube videos is not supported on this platform. You can still open the reader for subtitles & translation, or watch on YouTube.",
+  "先进入阅读页（后台继续下载）": "Open reader (keep downloading)",
+  "仅看字幕进入阅读页": "Open reader (subtitles only)",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

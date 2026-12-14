@@ -6,6 +6,7 @@ import { isOfflineModelDownloading } from './hooks/useOfflineModelDownload';
 import { isIosDevice, observeIosKeyboard } from './lib/iosKeyboard';
 import { observeFoldableViewport, useFoldableViewport } from './lib/foldable';
 import { localizeNativeError } from './lib/native/localizedErrors';
+import { hasLocalMediaCopy } from './lib/native/mediaArchive';
 import type { YoutubeCaptionTrack } from './lib/native/youtube';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
 import { IS_WEB_PLATFORM, ZLIBRARY_ENABLED } from './lib/distribution';
@@ -143,6 +144,9 @@ const MiniPlayerBar = lazy(() =>
 );
 const MacSoftwareUpdate = lazy(() =>
   import('./components/profile/MacSoftwareUpdate').then((m) => ({ default: m.MacSoftwareUpdate })),
+);
+const YoutubePreOpenModal = lazy(() =>
+  import('./components/bookshelf/YoutubePreOpenModal').then((m) => ({ default: m.YoutubePreOpenModal })),
 );
 
 const TAB_LOADING_DELAY_MS = 150;
@@ -342,6 +346,10 @@ export function App() {
   const [documentImportRevision, setDocumentImportRevision] = useState(0);
   const [importReport, setImportReport] = useState<{ imported: number; failures: ImportFailure[] } | null>(null);
   const [pendingImports, setPendingImports] = useState<PendingBookImport[]>([]);
+  const [pendingYoutubeOpen, setPendingYoutubeOpen] = useState<{
+    book: BookMeta;
+    destination?: ReaderDestination;
+  } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
@@ -356,7 +364,11 @@ export function App() {
     setToast(message);
   }, []);
 
-  const openBook = useCallback(async (book: BookMeta, destination?: ReaderDestination) => {
+  const openBook = useCallback(async (
+    book: BookMeta,
+    destination?: ReaderDestination,
+    options?: { skipYoutubePrecheck?: boolean },
+  ) => {
     if (book.isPrivate && !canReadPrivate) {
       showToast(translate("未能解锁私密书架，请重试。"));
       return false;
@@ -374,6 +386,35 @@ export function App() {
       if (readerOpenAttempt.current === attempt) setOpeningBook(true);
     }, 120);
     try {
+      // Check restricted / members-only YouTube videos BEFORE entering the reader
+      // so auth & local download happen in a clean modal instead of inside the tiny PiP box.
+      if (!options?.skipYoutubePrecheck && book.youtubeVideoId && !book.downloadedVideo && isTauriApp()) {
+        const hasCopy = await hasLocalMediaCopy(book.id).catch(() => false);
+        if (readerOpenAttempt.current !== attempt) return false;
+        if (hasCopy) {
+          void updateBookMeta(book.id, { downloadedVideo: true }).then((updated) => {
+            if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+          });
+        } else {
+          let restricted = Boolean(book.youtubeRestricted);
+          if (!restricted) {
+            const { isYoutubePlaybackRestricted } = await import('./lib/native/youtube');
+            restricted = await isYoutubePlaybackRestricted(
+              `https://www.youtube.com/watch?v=${book.youtubeVideoId}`,
+            );
+            if (readerOpenAttempt.current !== attempt) return false;
+          }
+          if (restricted) {
+            if (!book.youtubeRestricted) {
+              void updateBookMeta(book.id, { youtubeRestricted: true }).then((updated) => {
+                if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+              });
+            }
+            setPendingYoutubeOpen({ book: { ...book, youtubeRestricted: true }, destination });
+            return false;
+          }
+        }
+      }
       const totalEstimate = Math.max(book.totalChapters, book.toc.length);
       const targetIndex = Math.min(
         Math.max(0, destination?.chapterIndex ?? book.progress.chapterIndex ?? 0),
@@ -2519,6 +2560,20 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
         </DeferredView>
       )}
 
+      {pendingYoutubeOpen && (
+        <Suspense fallback={null}>
+          <YoutubePreOpenModal
+            book={pendingYoutubeOpen.book}
+            onClose={() => setPendingYoutubeOpen(null)}
+            onDownloaded={(bookId) => handleUpdateBook(bookId, { downloadedVideo: true })}
+            onEnterReader={(targetBook) => {
+              const dest = pendingYoutubeOpen.destination;
+              setPendingYoutubeOpen(null);
+              void openBook(targetBook, dest, { skipYoutubePrecheck: true });
+            }}
+          />
+        </Suspense>
+      )}
       <MotionPresence>{importReport && (
         <Drawer label={translate('导入结果')} descriptionId="book-import-summary" onClose={() => setImportReport(null)}>
           <DrawerHeader title={translate('导入结果')} onClose={() => setImportReport(null)} />
