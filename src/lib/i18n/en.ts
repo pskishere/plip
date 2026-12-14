@@ -1641,9 +1641,10 @@ export const english = {
   "正在准备本地视频": "Preparing local video",
   "正在检查视频播放权限与登录状态…": "Checking video access and sign-in status…",
   "请使用有观看权限的账号在浏览器中登录 YouTube，再点击下方按钮读取登录状态并下载。": "Sign in to YouTube in your browser with an account that has access, then click below to load your session and download.",
-  "当前平台不支持下载受限 YouTube 视频，你可以进入阅读页查看字幕与翻译，或在 YouTube 中观看。": "Downloading restricted YouTube videos is not supported on this platform. You can still open the reader for subtitles & translation, or watch on YouTube.",
-  "先进入阅读页（后台继续下载）": "Open reader (keep downloading)",
-  "仅看字幕进入阅读页": "Open reader (subtitles only)",
+  "当前平台不支持下载受限 YouTube 视频，请在桌面端下载后同步，或在 YouTube 中观看。": "Downloading restricted YouTube videos is not supported on this platform. Download it on desktop to sync, or watch on YouTube.",
+  "系统限制了 Plip 读取 {browsers} 的登录数据。": "The system blocked Plip from reading {browsers} sign-in data.",
+  "请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（或允许 Plip 访问其他 App 的数据）中授权后点「重新检测」，也可以点击下方「导入 cookies.txt」。": "Grant Plip permission in System Settings → Privacy & Security → Full Disk Access (or allow Plip to access data from other apps) and click Re-check, or import cookies.txt below.",
+  "也可以用浏览器扩展导出 cookies.txt 后在这里导入。": "You can also export cookies.txt with a browser extension and import it here.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

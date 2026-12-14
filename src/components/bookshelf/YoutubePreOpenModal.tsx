@@ -277,7 +277,7 @@ export function YoutubePreOpenModal({
 
           {phase === 'unsupported' && (
             <div className="rounded-xl bg-[var(--plip-surface-muted)]/70 p-3.5 leading-relaxed text-[var(--plip-ink-soft)]">
-              {translate('当前平台不支持下载受限 YouTube 视频，你可以进入阅读页查看字幕与翻译，或在 YouTube 中观看。')}
+              {translate('当前平台不支持下载受限 YouTube 视频，请在桌面端下载后同步，或在 YouTube 中观看。')}
             </div>
           )}
         </div>
@@ -335,35 +335,24 @@ export function YoutubePreOpenModal({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {youtubeUrl && (
+              <a
+                href={youtubeUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-8 items-center rounded-xl px-2.5 font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
+              >
+                {translate('在 YouTube 中打开')}
+              </a>
+            )}
             <button
               type="button"
-              onClick={() => onEnterReader(book)}
-              className="inline-flex h-8 items-center rounded-xl bg-[var(--plip-surface-muted)] px-3 font-medium text-[var(--plip-ink)] cursor-pointer hover:opacity-85"
+              onClick={onClose}
+              className="inline-flex h-8 items-center rounded-xl px-2.5 font-medium text-[var(--plip-ink-soft)] cursor-pointer hover:text-[var(--plip-ink)]"
             >
-              {phase === 'running'
-                ? translate('先进入阅读页（后台继续下载）')
-                : translate('仅看字幕进入阅读页')}
+              {translate('取消')}
             </button>
-            <div className="flex items-center gap-2">
-              {youtubeUrl && (
-                <a
-                  href={youtubeUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex h-8 items-center rounded-xl px-2.5 font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
-                >
-                  {translate('在 YouTube 中打开')}
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex h-8 items-center rounded-xl px-2.5 font-medium text-[var(--plip-ink-soft)] cursor-pointer hover:text-[var(--plip-ink)]"
-              >
-                {translate('取消')}
-              </button>
-            </div>
           </div>
         </div>
       </div>

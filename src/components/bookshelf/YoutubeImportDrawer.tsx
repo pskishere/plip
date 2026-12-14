@@ -1004,6 +1004,9 @@ function FollowingPanel({
   // quitting the browser is all it takes.
   const runningProbes = probes.filter((probe) => probe.failure === 'running');
   const runningNames = runningProbes.map((probe) => probe.name);
+  const permissionDeniedNames = probes
+    .filter((probe) => probe.failure === 'permissionDenied')
+    .map((probe) => probe.name);
   const missingNames = probes
     .filter((probe) => probe.failure === 'missing')
     .map((probe) => probe.name);
@@ -1016,6 +1019,7 @@ function FollowingPanel({
     .filter((probe) => probe.failure !== null
       && probe.failure !== 'locked'
       && probe.failure !== 'running'
+      && probe.failure !== 'permissionDenied'
       && probe.failure !== 'missing'
       && probe.failure !== 'unsupported')
     .map((probe) => probe.name);
@@ -1191,6 +1195,27 @@ function FollowingPanel({
             </div>
           )}
 
+          {permissionDeniedNames.length > 0 && (
+            <div className="mt-3 w-full rounded-xl bg-[var(--plip-surface-muted)] px-3 py-3 text-left text-xs leading-relaxed text-[var(--plip-ink-soft)]">
+              <p className="font-medium text-[var(--plip-ink)]">
+                {translate('系统限制了 Plip 读取 {browsers} 的登录数据。', { browsers: permissionDeniedNames.join('、') })}
+              </p>
+              <p className="mt-1.5">
+                {translate('请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（或允许 Plip 访问其他 App 的数据）中授权后点「重新检测」，也可以点击下方「导入 cookies.txt」。')}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void reprobe()}
+                  disabled={probing}
+                  className="min-h-7 cursor-pointer rounded-md border border-[var(--plip-border)] px-2.5 text-[11px] font-semibold text-[var(--plip-ink)] transition hover:bg-[var(--plip-surface-hover)] disabled:opacity-60"
+                >
+                  {translate('重新检测')}
+                </button>
+              </div>
+            </div>
+          )}
+
           {missingNames.length > 0 && (
             <p className="mt-3 w-full text-xs leading-relaxed text-[var(--plip-ink-soft)]">
               {translate('没有找到 {browsers} 的用户配置，请确认已安装并在其中登录 YouTube。', { browsers: missingNames.join('、') })}
@@ -1247,7 +1272,9 @@ function FollowingPanel({
           <p className="mt-2 w-full text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
             {isAndroidRuntime() || isIosRuntime()
               ? translate('登录在应用内的窗口里完成：登录后点「完成登录」，会话就会保存下来。也可以用扩展导出 cookies.txt 后在这里导入。')
-              : translate('Chrome 和 Edge 默认加密 Cookie，按上面的步骤关掉加密就能直接读取；也可以用扩展导出 cookies.txt 后在这里导入。')}
+              : protectedProbes.length > 0
+                ? translate('Chrome 和 Edge 默认加密 Cookie，按上面的步骤关掉加密就能直接读取；也可以用扩展导出 cookies.txt 后在这里导入。')
+                : translate('也可以用浏览器扩展导出 cookies.txt 后在这里导入。')}
           </p>
         </div>
       </div>

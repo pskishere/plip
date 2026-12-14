@@ -368,6 +368,7 @@ export interface YoutubeBrowserLogin {
 export type YoutubeProbeFailure =
   | 'locked'
   | 'running'
+  | 'permissionDenied'
   | 'missing'
   | 'unsupported'
   | 'timeout'

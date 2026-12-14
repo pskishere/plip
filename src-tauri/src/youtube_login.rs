@@ -39,6 +39,9 @@ pub enum YoutubeProbeFailure {
     /// The browser is still running, so it keeps its cookie database locked
     /// and the app cannot even make a copy of it to read.
     Running,
+    /// The operating system denied Plip access to the browser's profile data
+    /// (for example macOS App Data / Full Disk Access privacy controls).
+    PermissionDenied,
     /// The browser is not installed, or it has no profile on this machine.
     Missing,
     /// The browser cannot be read on this system at all (Safari on Windows).
@@ -469,6 +472,12 @@ fn classify_failure(stderr: &str, timed_out: bool) -> YoutubeProbeFailure {
     if text.contains("failed to decrypt") || text.contains("app-bound") {
         return YoutubeProbeFailure::Locked;
     }
+    if text.contains("operation not permitted")
+        || text.contains("permission denied")
+        || text.contains("permissionerror")
+    {
+        return YoutubeProbeFailure::PermissionDenied;
+    }
     if text.contains("unsupported platform") {
         return YoutubeProbeFailure::Unsupported;
     }
@@ -500,6 +509,10 @@ fn failure_message(browser: &str, failure: YoutubeProbeFailure) -> String {
         }
         YoutubeProbeFailure::Running => format!(
             "{} 还在运行，它的 Cookie 数据库正被占用。请完全退出浏览器（包括托盘里的后台进程）后重试。",
+            label
+        ),
+        YoutubeProbeFailure::PermissionDenied => format!(
+            "系统限制了 Plip 读取 {} 的登录数据。请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（或允许 Plip 访问其他 App 的数据）中授权后重试，或导出 cookies.txt 后导入。",
             label
         ),
         YoutubeProbeFailure::Unsupported => format!("{} 在当前系统不可用。", label),
@@ -638,6 +651,17 @@ fn sweep_failure_message(probes: &[YoutubeBrowserProbe]) -> String {
             locked.join("、")
         );
     }
+    let permission_denied: Vec<&str> = probes
+        .iter()
+        .filter(|probe| probe.failure == Some(YoutubeProbeFailure::PermissionDenied))
+        .map(|probe| probe.name.as_str())
+        .collect();
+    if !permission_denied.is_empty() {
+        return format!(
+            "系统限制了 Plip 读取 {} 的登录数据。请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（或允许 Plip 访问其他 App 的数据）中授权后重试，或导出 cookies.txt 后导入。",
+            permission_denied.join("、")
+        );
+    }
     let readable: Vec<&str> = probes
         .iter()
         .filter(|probe| probe.failure.is_none())
@@ -718,8 +742,8 @@ async fn probe_browser(app: &AppHandle, browser: &str) -> YoutubeBrowserProbe {
     if !browser_supported(&id) {
         return probe_result(id, false, Some(YoutubeProbeFailure::Unsupported));
     }
-    if !browser_worth_reading(&id) {
-        return probe_result(id, false, Some(YoutubeProbeFailure::Missing));
+    if let Some(failure) = preflight_browser_failure(&id) {
+        return probe_result(id, false, Some(failure));
     }
     let outcome = harvest_browser_cookies(app, &id).await;
     let (signed_in, failure) = match outcome {
@@ -763,19 +787,56 @@ fn browser_supported(browser: &str) -> bool {
     }
 }
 
+/// Inspect a browser's local profile directory before spawning yt-dlp.
+///
+/// Distinguishes a browser that is not installed (`Missing`) from one whose
+/// profile exists on disk but is blocked by OS privacy controls such as macOS
+/// App Data / Full Disk Access (`PermissionDenied`).
+fn preflight_browser_failure(browser: &str) -> Option<YoutubeProbeFailure> {
+    if !browser_supported(browser) {
+        return Some(YoutubeProbeFailure::Unsupported);
+    }
+    if chromium_browser(browser) {
+        return match lookup_chromium_files(browser) {
+            ChromiumLookup::Found(_) => None,
+            ChromiumLookup::PermissionDenied => Some(YoutubeProbeFailure::PermissionDenied),
+            ChromiumLookup::Missing => Some(YoutubeProbeFailure::Missing),
+        };
+    }
+    let dirs = browser_profile_dirs(browser);
+    if dirs.is_empty() {
+        return None;
+    }
+    let mut saw_dir = false;
+    let mut saw_permission_denied = false;
+    for dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+        saw_dir = true;
+        match std::fs::read_dir(&dir) {
+            Ok(_) => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                saw_permission_denied = true;
+            }
+            Err(_) => {}
+        }
+    }
+    if saw_permission_denied {
+        Some(YoutubeProbeFailure::PermissionDenied)
+    } else if saw_dir {
+        None
+    } else {
+        Some(YoutubeProbeFailure::Missing)
+    }
+}
+
 /// Whether this browser could hold a session worth reading.
 ///
 /// Starting yt-dlp for it takes a couple of seconds, so a browser that is
 /// not installed is answered without it.
 fn browser_worth_reading(browser: &str) -> bool {
-    if !browser_supported(browser) {
-        return false;
-    }
-    if chromium_browser(browser) {
-        return chromium_files(browser).is_some();
-    }
-    let dirs = browser_profile_dirs(browser);
-    dirs.is_empty() || dirs.iter().any(|dir| dir.exists())
+    preflight_browser_failure(browser).is_none()
 }
 
 /// Where a browser keeps its profile on this machine.
@@ -936,13 +997,20 @@ fn chromium_profile_dir(cookies_path: &Path) -> Option<PathBuf> {
     }
 }
 
+enum ChromiumLookup {
+    Found(ChromiumFiles),
+    PermissionDenied,
+    Missing,
+}
+
 /// Find the cookie database and the key file of a Chromium browser.
 ///
 /// The layout has moved over the years: Chrome 127 put the database into
 /// the "Network" folder of the profile, older versions kept it in the
 /// profile folder itself. The newest database wins, because that is the
 /// profile the user is actually using.
-fn chromium_files(browser: &str) -> Option<ChromiumFiles> {
+fn lookup_chromium_files(browser: &str) -> ChromiumLookup {
+    let mut permission_denied = false;
     for root in browser_profile_dirs(browser) {
         if !root.is_dir() {
             continue;
@@ -950,13 +1018,27 @@ fn chromium_files(browser: &str) -> Option<ChromiumFiles> {
         let mut found = ChromiumFilesFound::default();
         collect_chromium_files(&root, 0, &mut found);
         if let (Some((_, local_state)), Some((_, cookies))) = (found.local_state, found.cookies) {
-            return Some(ChromiumFiles {
+            return ChromiumLookup::Found(ChromiumFiles {
                 cookies,
                 local_state,
             });
         }
+        if found.permission_denied {
+            permission_denied = true;
+        }
     }
-    None
+    if permission_denied {
+        ChromiumLookup::PermissionDenied
+    } else {
+        ChromiumLookup::Missing
+    }
+}
+
+fn chromium_files(browser: &str) -> Option<ChromiumFiles> {
+    match lookup_chromium_files(browser) {
+        ChromiumLookup::Found(files) => Some(files),
+        ChromiumLookup::PermissionDenied | ChromiumLookup::Missing => None,
+    }
 }
 
 /// What the walk over a browser profile turned up.
@@ -966,6 +1048,8 @@ struct ChromiumFilesFound {
     local_state: Option<(std::time::SystemTime, PathBuf)>,
     /// The cookie database, with the time it was written.
     cookies: Option<(std::time::SystemTime, PathBuf)>,
+    /// True when the OS denied reading the profile directory (e.g. macOS TCC).
+    permission_denied: bool,
 }
 
 /// Walk a browser profile looking for the files that hold its cookies.
@@ -975,8 +1059,14 @@ fn collect_chromium_files(dir: &Path, depth: usize, found: &mut ChromiumFilesFou
     if depth > 4 {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                found.permission_denied = true;
+            }
+            return;
+        }
     };
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
@@ -1517,6 +1607,27 @@ mod tests {
             YoutubeProbeFailure::Unsupported
         );
         assert_eq!(classify_failure("", true), YoutubeProbeFailure::Timeout);
+        assert_eq!(
+            classify_failure(
+                "PermissionError: [Errno 1] Operation not permitted: '/Users/k/Library/Cookies/Cookies.binarycookies'",
+                false,
+            ),
+            YoutubeProbeFailure::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn sweep_failure_message_reports_permission_denied_clearly() {
+        let probes = vec![YoutubeBrowserProbe {
+            id: "chrome".into(),
+            name: "Google Chrome".into(),
+            signed_in: false,
+            failure: Some(YoutubeProbeFailure::PermissionDenied),
+            encryption: None,
+        }];
+        let message = sweep_failure_message(&probes);
+        assert!(message.contains("Google Chrome"));
+        assert!(message.contains("完全磁盘访问权限"));
     }
 
     #[test]
