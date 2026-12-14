@@ -349,7 +349,7 @@ export function ReaderTranslationPanel({
                           : desktopJob?.status === 'done'
                             ? translate('重新由电脑翻译')
                             : deviceBus.hasOnlineDesktop
-                              ? translate('下发给电脑翻译')
+                              ? translate('交给电脑翻译')
                               : translate('交给电脑翻译整书')}
                     </button>
                   )}
@@ -381,7 +381,7 @@ export function ReaderTranslationPanel({
                 {desktopJob?.status === 'pending' && !liveDesktopProgress && (
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
                     {deviceBus.hasOnlineDesktop
-                      ? translate('已下发给在线桌面端，译文生成后会自动同步到本机离线阅读。')
+                      ? translate('已发送给电脑，译文生成后会自动同步到本机离线阅读。')
                       : translate('已加入桌面队列，电脑上线并云同步后会自动翻译并回传。')}
                   </p>
                 )}

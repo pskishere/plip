@@ -150,7 +150,7 @@ export function DesktopTasksAndOfflineSection({
               aria-hidden="true"
             />
             {isDesktop
-              ? translate('本机可接单')
+              ? translate('本机在线')
               : deviceBus.hasOnlineDesktop
                 ? translate('桌面在线')
                 : translate('桌面离线')}
@@ -173,8 +173,8 @@ export function DesktopTasksAndOfflineSection({
       {visibleJobs.length === 0 && packs.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {isDesktop
-            ? translate('保持此电脑在线并开启云同步，手机端下发的视频字幕、整书翻译和离线语音包任务会自动在此后台执行并回传。')
-            : translate('可在视频阅读页、翻译面板或听书音色菜单中将耗时任务下发给在线桌面端，完成后离线保存到本机。')}
+            ? translate('保持此电脑在线并开启云同步，手机端发送的视频字幕、整书翻译和离线语音包任务会自动在此后台处理并同步。')
+            : translate('可在视频阅读页、翻译面板或听书音色菜单中将耗时任务交给在线电脑处理，完成后离线保存到本机。')}
         </p>
       ) : (
         <div className="space-y-2.5">
@@ -250,7 +250,7 @@ export function DesktopTasksAndOfflineSection({
                         : live?.message
                           ? live.message
                           : job.status === 'pending'
-                            ? translate('排队中，等待桌面端接单…')
+                            ? translate('等待桌面端开始处理…')
                             : job.status === 'running'
                               ? job.totalChapters
                                 ? translate('桌面执行中（{completed}/{total} 章）…', {

@@ -263,7 +263,7 @@ export function OfflineAudiobookPackSection({
               {liveProgress?.message ||
                 (matchingJob?.status === 'pending'
                   ? deviceBus.hasOnlineDesktop || isDesktop
-                    ? translate('已下发，等待开始合成离线语音…')
+                    ? translate('已发送给电脑，等待开始合成…')
                     : translate('已入队，电脑上线后将自动合成…')
                   : translate('正在合成并压缩离线语音包…'))}
             </span>
@@ -319,7 +319,7 @@ export function OfflineAudiobookPackSection({
               : isDesktop
                 ? translate('生成离线语音包并同步到云盘')
                 : deviceBus.hasOnlineDesktop
-                  ? translate('下发给电脑生成离线语音包')
+                  ? translate('交给电脑生成离线语音包')
                   : translate('交给电脑生成离线语音包')}
           </button>
           <p className="text-[10.5px] leading-relaxed text-[var(--plip-ink-muted)]">

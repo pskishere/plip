@@ -845,7 +845,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           <>
             <span className="text-[var(--plip-ink-soft)]">
               {deviceBus.hasOnlineDesktop
-                ? translate('已下发给在线桌面端，正在等待接单…')
+                ? translate('已发送给电脑，等待开始处理…')
                 : translate('已交给电脑队列，电脑端打开并云同步后会自动识别回传字幕。')}
             </span>
             <button
@@ -895,7 +895,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                 : desktopJob?.status === 'failed'
                   ? translate('重试交给电脑生成字幕')
                   : deviceBus.hasOnlineDesktop
-                    ? translate('立即下发给电脑生成字幕')
+                    ? translate('交给电脑生成字幕')
                     : translate('交给电脑生成字幕')}
             </button>
             <span className="text-[var(--plip-ink-muted)]">
