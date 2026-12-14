@@ -581,6 +581,14 @@ export function useDesktopComputeWorker({
             }
 
             if ('cancelled' in outcome) {
+              if (connectedRef.current) {
+                await callbacksRef.current.onSyncNow();
+              }
+              void emitDeviceEvent('job.cancelled', {
+                jobId: next.id,
+                kind: next.kind,
+                bookId: next.bookId,
+              });
               callbacksRef.current.onToast(translate('已取消「{title}」的桌面任务', { title }));
             } else if (outcome.ok) {
               await callbacksRef.current.onRefreshLibrary();

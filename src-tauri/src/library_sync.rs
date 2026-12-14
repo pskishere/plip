@@ -723,12 +723,26 @@ fn merge_desktop_compute_jobs_json(remote_raw: &str, local_raw: &str) -> Option<
                 .or_else(|| job.get("createdAt").and_then(Value::as_u64))
                 .unwrap_or(0);
             max_updated = max_updated.max(ts);
-            let replace = match by_id.get(id) {
-                Some((prev_ts, _)) => ts > *prev_ts,
+            fn status_of(job: &Value) -> &str {
+                job.get("status").and_then(Value::as_str).unwrap_or("")
+            }
+            let prev = by_id.get(id).map(|(prev_ts, prev_val)| (*prev_ts, status_of(prev_val).to_owned()));
+            let replace = match &prev {
+                Some((prev_ts, prev_state)) => {
+                    ts > *prev_ts || (prev_state == "cancelled" && status_of(job) != "cancelled")
+                }
                 None => true,
             };
             if replace {
-                by_id.insert(id.to_owned(), (ts, job.clone()));
+                let mut job = job.clone();
+                // Sticky cancel: an older running/progress write never resurrects
+                // a job another device already cancelled.
+                if let Some((_, prev_state)) = &prev {
+                    if prev_state == "cancelled" && status_of(&job) != "cancelled" {
+                        job["status"] = serde_json::json!("cancelled");
+                    }
+                }
+                by_id.insert(id.to_owned(), (ts, job));
             }
         }
     }
@@ -2148,6 +2162,23 @@ mod tests {
         let legacy: Snapshot =
             serde_json::from_str(r#"{"version":1,"entries":{},"reading":{}}"#).unwrap();
         assert!(validate(&legacy).is_ok());
+    }
+
+    #[test]
+    fn cancelled_compute_job_stays_cancelled_against_newer_running_writes() {
+        let phone_cancel = r#"{"updatedAt":120,"jobs":[{"id":"book_translation:book-a","kind":"book_translation","bookId":"book-a","bookTitle":"A","targetLanguage":"zh-CN","status":"cancelled","createdAt":100,"updatedAt":120}]}"#;
+        let desktop_running = r#"{"updatedAt":130,"jobs":[{"id":"book_translation:book-a","kind":"book_translation","bookId":"book-a","bookTitle":"A","targetLanguage":"zh-CN","status":"running","claimedBy":"dev_mac_1","createdAt":100,"updatedAt":130}]}"#;
+        // The desktop's newer progress write must not resurrect the cancelled job.
+        let merged: Value =
+            serde_json::from_str(&merge_desktop_compute_jobs_json(phone_cancel, desktop_running).unwrap()).unwrap();
+        let list = merged["jobs"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["status"], "cancelled");
+        // A genuinely newer write still wins (cancel only blocks *older*
+        // running/progress writes from resurrecting a cancelled job).
+        let cancelled_late = merge_desktop_compute_jobs_json(desktop_running, phone_cancel).unwrap();
+        let merged_late: Value = serde_json::from_str(&cancelled_late).unwrap();
+        assert_eq!(merged_late["jobs"][0]["status"], "running");
     }
 
     #[test]

@@ -102,6 +102,10 @@ interface BusConfig {
 let activeConfig: BusConfig | null = null;
 let activeChannelId: string | null = null;
 let activeDeviceId: string | null = null;
+// Events raised while the channel is still being derived are replayed once it
+// resolves, so a job announced right after connecting is never dropped.
+const pendingEvents: { type: DeviceBusEventType; payload: Record<string, unknown> }[] = [];
+const MAX_PENDING_EVENTS = 20;
 let eventSource: EventSource | null = null;
 let presenceTimer: number | null = null;
 let pruneTimer: number | null = null;
@@ -186,7 +190,14 @@ export async function emitDeviceEvent(
   const channelId = activeChannelId;
   const deviceId = activeDeviceId;
   const config = activeConfig;
-  if (!channelId || !deviceId || !config) return false;
+  if (!channelId || !deviceId || !config) {
+    // The channel is derived asynchronously; keep the event until it resolves.
+    if (config) {
+      pendingEvents.push({ type, payload });
+      if (pendingEvents.length > MAX_PENDING_EVENTS) pendingEvents.shift();
+    }
+    return false;
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const origin = config.origin || resolveDeviceBusOrigin();
   try {
@@ -393,6 +404,7 @@ export function stopDeviceEventBus() {
   teardownTransport(true);
   activeConfig = null;
   activeChannelId = null;
+  pendingEvents.length = 0;
   peersMap.clear();
   progressMap.clear();
   rebuildSnapshot(false);
@@ -425,6 +437,10 @@ export function startDeviceEventBus(config: BusConfig): () => void {
       activeChannelId = channelId;
       attachLifecycleListeners(seq, config.role);
       openTransport(seq);
+      const queued = pendingEvents.splice(0, pendingEvents.length);
+      for (const event of queued) {
+        void emitDeviceEvent(event.type, event.payload);
+      }
     })
     .catch(() => {
       if (seq === connectSeq) rebuildSnapshot(false);

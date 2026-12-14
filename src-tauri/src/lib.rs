@@ -376,10 +376,19 @@ pub fn run() {
         document_import::install_ios_delegate();
         ios_model_downloads::install_delegate();
     }
-    app.run(|_app, _event| {
+    app.run(|app, event| {
+        // Mobile webviews do not always hear `visibilitychange` when the app
+        // comes back from the background, so the front end listens for this
+        // signal to pull the cloud library after a resume.
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        if let tauri::RunEvent::Resumed = event {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = tauri::Emitter::emit(&main_win, "tauri://resumed", ());
+            }
+        }
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Opened { urls } = _event {
-            document_import::open_macos(_app, urls);
+        if let tauri::RunEvent::Opened { urls } = event {
+            document_import::open_macos(app, urls);
         }
     });
 }

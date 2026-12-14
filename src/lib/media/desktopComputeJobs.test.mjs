@@ -153,3 +153,39 @@ test('running job claimed by the same desktop resumes immediately while cancelle
   assert.equal(isClaimableDesktopJob(runningJob, base + 5_000, 'dev_mac_2'), false);
   assert.equal(isClaimableDesktopJob({ ...runningJob, status: 'cancelled' }, base + 5_000, 'dev_mac_1'), false);
 });
+
+test('a cancel from one device is sticky against a newer running write from another', () => {
+  const base = 1_700_000_000_000;
+  const job = (status, updatedAt, claimedBy) => ({
+    id: desktopComputeJobId('book_translation', 'book-3', 'zh-CN'),
+    kind: 'book_translation',
+    bookId: 'book-3',
+    bookTitle: 'Book 3',
+    targetLanguage: 'zh-CN',
+    status,
+    ...(claimedBy ? { claimedBy } : {}),
+    createdAt: base,
+    updatedAt,
+  });
+  // Phone cancels; the desktop's in-flight progress write carries a newer
+  // updatedAt but must not resurrect the job as running.
+  const phone = { updatedAt: base + 20, jobs: [job('cancelled', base + 20)] };
+  const desktop = { updatedAt: base + 30, jobs: [job('running', base + 30, 'dev_mac_1')] };
+  const merged = mergeDesktopComputeJobStores(phone, desktop, base + 40);
+  assert.equal(merged.jobs.length, 1);
+  assert.equal(merged.jobs[0].status, 'cancelled');
+  // A cancel that is genuinely newer than everything still wins on its own.
+  const late = mergeDesktopComputeJobStores(
+    { updatedAt: base, jobs: [job('running', base, 'dev_mac_1')] },
+    { updatedAt: base + 50, jobs: [job('cancelled', base + 50)] },
+    base + 60,
+  );
+  assert.equal(late.jobs[0].status, 'cancelled');
+  // done + cancelled are both terminal; the newer write decides.
+  const both = mergeDesktopComputeJobStores(
+    { updatedAt: base, jobs: [job('done', base)] },
+    { updatedAt: base + 10, jobs: [job('cancelled', base + 10)] },
+    base + 20,
+  );
+  assert.equal(both.jobs[0].status, 'cancelled');
+});

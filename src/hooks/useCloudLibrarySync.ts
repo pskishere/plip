@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloudProvider } from '../lib/cloudProviders';
 import {
   completeDropbox, connectDropbox, connectDrive, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
-  readCloudSyncProgress, syncCloudLibrary, writeCloudSyncProgress, type CloudSession, type CloudSyncProgress,
+  readCloudSyncProgress, readCloudSyncQueued, syncCloudLibrary, writeCloudSyncProgress, writeCloudSyncQueued,
+  type CloudSession, type CloudSyncProgress,
 } from '../lib/cloudSync';
 import {
   nativeCloudLibraryCancelConnect, nativeCloudLibraryConnect, nativeCloudLibraryDisconnect,
@@ -32,6 +33,12 @@ function nativeErrorCode(reason: unknown): string {
   if (typeof reason === 'string') return reason;
   if (reason instanceof Error) return reason.message;
   return 'cloud_sync_failed';
+}
+
+/// The native transports report an expired credential as `cloudExpired` while
+/// the web transport uses `cloud_expired`; both mean the same thing.
+function isCloudAuthError(code: string): boolean {
+  return code === 'cloud_expired' || code === 'cloudExpired';
 }
 
 export function useCloudLibrarySync(
@@ -76,6 +83,12 @@ export function useCloudLibrarySync(
     setConnected(provider);
     setWebAccountId(account);
     setLastSync(progress.current.lastSync);
+    // The durable queued intent (IndexedDB) wins over the per-tab session copy.
+    void readCloudSyncQueued({ provider, account }).then((queued) => {
+      if (queued && session.current && progress.current && !progress.current.queued) {
+        progress.current = { ...progress.current, queued: true };
+      }
+    });
   }, []);
 
   // The native sync keeps the library in Google Drive or Dropbox. It works on
@@ -102,7 +115,15 @@ export function useCloudLibrarySync(
         if (status.libraryChanged) await onLibraryChanged();
         if (notifyPeers) void emitDeviceEvent('library.updated', { changed: status.libraryChanged });
       } catch (reason) {
-        setNativeError(nativeErrorCode(reason));
+        const code = nativeErrorCode(reason);
+        setNativeError(code);
+        // An expired credential leaves the native status claiming "connected"
+        // while every call fails; refresh it so the panel can ask to reconnect.
+        if (isCloudAuthError(code)) {
+          void nativeCloudLibraryStatus()
+            .then((status) => setNativeStatus(status))
+            .catch(() => {});
+        }
       } finally {
         nativeRunning.current = false;
         setNativePending(null);
@@ -117,6 +138,7 @@ export function useCloudLibrarySync(
     if (manual) {
       retries.current = 0;
       setProgress({ ...progress.current, queued: true });
+      void writeCloudSyncQueued(current, true);
     }
     if (navigator.onLine === false) {
       setError('cloud_unavailable');
@@ -129,13 +151,18 @@ export function useCloudLibrarySync(
     try {
       const changed = await syncCloudLibrary(current);
       setProgress({ queued: false, lastSync: Date.now() });
+      void writeCloudSyncQueued(current, false);
       if (changed) await onLibraryChanged();
       if (notifyPeers) void emitDeviceEvent('library.updated', { changed });
     } catch (reason) {
       const code = reason instanceof Error ? reason.message : 'cloud_sync_failed';
       if (code === 'cloud_expired') {
         session.current = null;
+        authorizedAccount.current = null;
         setConnected(null);
+        setWebAccountId(null);
+        setProgress({ queued: false });
+        void writeCloudSyncQueued(current, false);
       } else if (progress.current.queued && isCloudSyncRetryable(reason)) {
         shouldRetry = retries.current < maxAutomaticRetries;
       } else {
@@ -154,6 +181,21 @@ export function useCloudLibrarySync(
       }
     }
   }, [native, onLibraryChanged, setProgress]);
+
+  // Web keeps the same promise: the queued intent lives in IndexedDB now, so a
+  // restarted browser or PWA window still finds work to do.
+  useEffect(() => {
+    if (!webSupported || !connected || !webAccountId) return;
+    let cancelled = false;
+    void readCloudSyncQueued({ provider: connected, account: webAccountId }).then((queued) => {
+      if (cancelled) return;
+      if (queued && !progress.current.queued) {
+        progress.current = { ...progress.current, queued: true };
+        if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void sync(false);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [connected, webAccountId, webSupported, sync]);
 
   // Sync the library on its own: once when the app starts and once every
   // time it comes back to the front. The books of the other devices then
@@ -335,7 +377,13 @@ export function useCloudLibrarySync(
         running.current = false;
         setPending(null);
         location.hash = '#/profile/settings';
-        void sync(false);
+        // The redirect may have landed in a fresh tab: queue the first sync so
+        // the freshly connected account pushes and pulls right away.
+        if (session.current) {
+          setProgress({ ...progress.current, queued: true });
+          void writeCloudSyncQueued(session.current, true);
+        }
+        void sync(true, false);
       });
   }, [remember, webSupported, sync]);
 
@@ -392,9 +440,11 @@ export function useCloudLibrarySync(
       return;
     }
     if (running.current) return;
+    const current0 = session.current;
     window.clearTimeout(retryTimer.current);
     retryTimer.current = undefined;
     setProgress({ ...progress.current, queued: false });
+    if (current0) void writeCloudSyncQueued(current0, false);
     session.current = null;
     authorizedAccount.current = null;
     setConnected(null);

@@ -2,7 +2,9 @@ import { requestWebGoogleAccess } from './googleWebSignIn';
 import type { CloudProvider } from './cloudProviders';
 import { snapshotLimit } from './storage/cloudLibrary';
 import type { UnifiedShardTransport } from './storage/unifiedSnapshotSync';
-import { applyWebSyncLibrary, getCloudSyncApiKeys, readWebSyncLibrary } from './storage/db';
+import {
+  applyWebSyncLibrary, getCloudSyncApiKeys, getKV, readWebSyncLibrary, setKV,
+} from './storage/db';
 
 export type CloudSession = { provider: CloudProvider; account: string; token: string };
 export type CloudSyncProgress = { queued: boolean; lastSync?: number };
@@ -26,9 +28,12 @@ export const dropboxConfigured = Boolean(appKey);
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
 // Store sync intent and its last successful time separately from the memory-only bearer token.
-// Keep each tab's request isolated and only restore it after reauthorizing the same account.
+// The intent survives a new tab or a reopened PWA window in IndexedDB, so a
+// queued sync still runs after the app restarts; lastSync stays per-tab in the
+// session storage of whichever tab performed the sync.
 type CloudAccount = Pick<CloudSession, 'provider' | 'account'>;
 const syncProgressKey = (session: CloudAccount) => 'plip-cloud-sync:' + session.provider + ':' + session.account;
+const queuedKey = (session: CloudAccount) => 'plip-cloud-queued:' + session.provider + ':' + session.account;
 
 export function readCloudSyncProgress(session: CloudAccount): CloudSyncProgress {
   try {
@@ -47,6 +52,24 @@ export function writeCloudSyncProgress(session: CloudAccount, progress: CloudSyn
     sessionStorage.setItem(syncProgressKey(session), JSON.stringify(progress));
   } catch {
     // Sync still works for the current page when the browser blocks session storage.
+  }
+}
+
+/// The queued intent outlives the tab, so the web reader syncs on its own after
+/// a restart just like the native platforms do.
+export async function readCloudSyncQueued(session: CloudAccount): Promise<boolean> {
+  try {
+    return Boolean(await getKV<boolean>(queuedKey(session)));
+  } catch {
+    return false;
+  }
+}
+
+export async function writeCloudSyncQueued(session: CloudAccount, queued: boolean): Promise<void> {
+  try {
+    await setKV(queuedKey(session), queued);
+  } catch {
+    // Same as above: a blocked store only delays the next automatic sync.
   }
 }
 

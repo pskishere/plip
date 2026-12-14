@@ -154,8 +154,17 @@ export function normalizeDesktopComputeJobStore(
         : {}),
     };
     const existing = byId.get(normalized.id);
+    // Cancel is sticky: neither a newer progress write nor a retry may
+    // resurrect a job another device already cancelled.
     if (!existing || normalized.updatedAt > existing.updatedAt) {
-      byId.set(normalized.id, normalized);
+      byId.set(
+        normalized.id,
+        existing && existing.status === 'cancelled' && normalized.status !== 'cancelled'
+          ? { ...normalized, status: 'cancelled' as const }
+          : normalized,
+      );
+    } else if (existing.status === 'cancelled' && normalized.status !== 'cancelled') {
+      byId.set(normalized.id, { ...normalized, status: 'cancelled' });
     }
   }
   const jobs = Array.from(byId.values())

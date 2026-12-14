@@ -1539,6 +1539,7 @@ export const traditional = {
 
 "授权 Google Drive 或 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。": "授權 Google Drive 或 Dropbox 後即可同步公開書籍、閱讀進度、筆記與書籤。",
 "授权 Dropbox 后即可同步公开书籍、阅读进度、笔记和书签。": "授權 Dropbox 後即可同步公開書籍、閱讀進度、筆記與書籤。",
+  "暂时连不上云盘，稍后会自动重试。": "暫時連不上雲盤，稍後會自動重試。",
 "连接 Google Drive": "連接 Google Drive",
 "连接 Dropbox": "連接 Dropbox",
 "云盘同步尚未配置客户端凭据。": "雲端同步尚未設定用戶端憑證。",

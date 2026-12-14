@@ -5,19 +5,24 @@ import { getCloudSyncApiKeys, saveCloudSyncApiKeys } from '../../lib/storage/db'
 import { RefreshCw } from '../icons/IconfontIcons';
 import { ProviderSignInButton } from '../icons/ProviderLogo';
 
+// Both code shapes occur: the web transport throws snake_case, the native
+// Rust transports return camelCase, and legacy values may still surface.
 const cloudErrors: Record<string, Message> = {
   cloud_expired: '云盘授权已过期，请重新连接。',
+  cloudExpired: '云盘授权已过期，请重新连接。',
   cloud_too_large: '书架数据过大，无法同步。',
+  cloudTooLarge: '书架数据过大，无法同步。',
   cloud_authorization_failed: '云盘授权失败，请重试。',
   cloud_conflict: '书架正在更新，请稍后重试。',
-  cloudExpired: '云盘授权已过期，请重新连接。',
   cloudConflict: '书架正在更新，请稍后重试。',
+  cloud_sync_failed: '云盘同步失败，请重试。',
   cloudSyncFailed: '云盘同步失败，请重试。',
+  cloud_not_configured: '云盘同步尚未配置客户端凭据。',
+  cloudNotConfigured: '云盘同步尚未配置客户端凭据。',
+  cloud_unavailable: '暂时连不上云盘，稍后会自动重试。',
   cloudInvalid: '云盘同步失败，请重试。',
-  cloudTooLarge: '书架数据过大，无法同步。',
   cloudFailed: '云盘同步失败，请重试。',
   cloudDatabase: '云盘同步失败，请重试。',
-  cloudNotConfigured: '云盘同步尚未配置客户端凭据。',
   cloudNotConnected: '尚未连接云盘。',
   cloudStorageUnavailable: '暂时无法访问系统钥匙串。',
   cloudUnknownProvider: '未知的云盘。',

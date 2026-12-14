@@ -955,7 +955,7 @@ export async function getAgentHistory(): Promise<AgentMessage[]> {
   return saved ?? [];
 }
 
-async function getKV<T>(key: string): Promise<T | undefined> {
+export async function getKV<T>(key: string): Promise<T | undefined> {
   if (isTauriApp()) {
     const raw = await invoke<string | null>('db_get_kv', { key });
     return raw ? (JSON.parse(raw) as T) : undefined;
@@ -969,7 +969,7 @@ async function getKV<T>(key: string): Promise<T | undefined> {
   return row?.value;
 }
 
-async function setKV<T>(key: string, value: T): Promise<void> {
+export async function setKV<T>(key: string, value: T): Promise<void> {
   if (isTauriApp()) {
     await invoke('db_set_kv', { key, value: JSON.stringify(value) });
     return;
