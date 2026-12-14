@@ -47,6 +47,8 @@ export interface VideoReadingSurfaceProps {
   /** Root for reader selection extraction / AI context: attach the transcript
    * container so the ebook selection pipeline sees cue blocks. */
   contentRef?: React.RefObject<HTMLDivElement | null>;
+  /** Fires on mouseup inside the transcript so selection popovers open immediately. */
+  onContentMouseUp?: () => void;
   /** Reader font-size setting — cue text follows the ebook typography controls. */
   fontSize: number;
   /** Reader font family + line height for full typography parity with ebooks. */
@@ -142,7 +144,7 @@ function ProgressBar({
 
 const TranscriptListInner = function TranscriptList({
   chapters, chapterIndex, activeCueIndex, seekToCue, followResumeTick,
-  renderCueRef, contentRef, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue, desktopJobSlot,
+  renderCueRef, contentRef, onContentMouseUp, fontSize, fontClass, lineHeight, onToggleControls, ttsActiveCue, desktopJobSlot,
 }: {
   chapters: MediaPlaybackController['chapters'];
   chapterIndex: number;
@@ -156,6 +158,7 @@ const TranscriptListInner = function TranscriptList({
    */
   renderCueRef: React.MutableRefObject<VideoReadingSurfaceProps['renderCue']>;
   contentRef?: VideoReadingSurfaceProps['contentRef'];
+  onContentMouseUp?: () => void;
   fontSize: number;
   fontClass?: string;
   lineHeight?: number;
@@ -236,11 +239,14 @@ const TranscriptListInner = function TranscriptList({
     <>
       <div
         ref={contentRef}
+        onMouseUp={onContentMouseUp}
         onClick={(event) => {
-          // Ebook parity: any tap on the transcript toggles the top toolbar
-          // (cue taps also seek — the seek handler runs before this bubbles).
+          // Ebook parity: any tap on the transcript toggles the top toolbar,
+          // except when the user just finished dragging a text selection.
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed) return;
           const target = event.target as HTMLElement;
-          if (target.closest('button, a, input, .plip-annotation, sup, iframe')) return;
+          if (target.closest('button, a, input, .plip-mark, .plip-annotation, sup, iframe')) return;
           onToggleControls();
         }}
         style={{ fontSize: `${fontSize}px`, lineHeight }}
@@ -291,7 +297,13 @@ const TranscriptListInner = function TranscriptList({
                     key={`${chapter.index}:${firstCue.blockIndex}`}
                     ref={active ? (activeRef as React.RefObject<HTMLDivElement | null>) : undefined}
                     data-media-cue=""
-                    onClick={() => seekToCue(chapter.index, firstCue.blockIndex)}
+                    onClick={(event) => {
+                      const selection = window.getSelection();
+                      if (selection && !selection.isCollapsed) return;
+                      const target = event.target as HTMLElement;
+                      if (target.closest('button, a, .plip-mark, .plip-annotation')) return;
+                      seekToCue(chapter.index, firstCue.blockIndex);
+                    }}
                     className={`group flex w-full cursor-pointer items-start gap-3 rounded-xl px-3 py-0.5 transition ${
                       active && !(ttsActiveCue?.chapterIndex === chapter.index && blockIndexSet.has(ttsActiveCue.blockIndex))
                         ? 'plip-tts-active'
@@ -536,7 +548,7 @@ const Hud = memo(function Hud({
 });
 
 export const VideoReadingSurface = memo(function VideoReadingSurface({
-  controller, bookTitle, renderCue, contentRef, fontSize, fontClass, lineHeight, macOverlayTitlebar, onToggleControls, controlsVisible, ttsActiveCue,
+  controller, bookTitle, renderCue, contentRef, onContentMouseUp, fontSize, fontClass, lineHeight, macOverlayTitlebar, onToggleControls, controlsVisible, ttsActiveCue,
   collapsed, onPlaybackStart, audioNarrationPlaying, bookId, onDownloaded, onUpdateBook, onPickSubtitleFile, addingSubtitle, subtitleError,
 }: VideoReadingSurfaceProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -1276,6 +1288,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
               followResumeTick={followResumeTick}
               renderCueRef={renderCueRef}
               contentRef={contentRef}
+              onContentMouseUp={onContentMouseUp}
               fontSize={fontSize}
               onToggleControls={onToggleControls}
               fontClass={fontClass}

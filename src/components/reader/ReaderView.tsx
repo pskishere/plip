@@ -3810,6 +3810,7 @@ export const ReaderView = React.memo(function ReaderView({
           onPickSubtitleFile={() => headerSubtitleInputRef.current?.click()}
           addingSubtitle={headerSubtitleParsing}
           contentRef={readerContentRef}
+          onContentMouseUp={handleReaderMouseUp}
           fontSize={settings.fontSize}
           fontClass={fontClass}
           lineHeight={settings.lineHeight}
@@ -3849,15 +3850,25 @@ export const ReaderView = React.memo(function ReaderView({
               <>
                 {renderBlock(cueBlock, blockIdx, false, narration, true, mergedText, true, indices)}
                 {rawTranslation && (
-                  <p
-                    lang={translation.language}
-                    dir="auto"
-                    data-translation-for={blockIdx}
-                    data-ignore-offset="true"
-                    className="plip-paragraph-translation"
-                  >
-                    {rawTranslation}
-                  </p>
+                  <TranslatedParagraph
+                    text={rawTranslation}
+                    blockIndex={blockIdx}
+                    language={translation.language}
+                    annotations={
+                      cueChapter?.id === currentChapter?.id
+                        ? (chapterAnnotationsByBlock.get(annotationBlockKey(blockIdx, translation.language)) ?? EMPTY_ANNOTATIONS)
+                        : EMPTY_ANNOTATIONS
+                    }
+                    paragraphSpacing={blockFormatting.paragraphSpacing}
+                    showInlineThoughts={blockFormatting.showInlineThoughts}
+                    collapseNewlines
+                    isNarrated={narration?.language === translation.language && !useNativeHighlights}
+                    ttsActiveSentenceText={narration?.language === translation.language && !useNativeHighlights ? narration?.sentence ?? null : null}
+                    ttsActiveSentenceOffset={narration?.language === translation.language && !useNativeHighlights ? narration?.startOffset ?? null : null}
+                    labels={blockLabels}
+                    onClickAnnotation={handleClickAnnotation}
+                    onOpenThought={handleOpenThought}
+                  />
                 )}
               </>
             );
