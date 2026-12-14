@@ -910,15 +910,22 @@ function FollowingPanel({
     if (isAndroidRuntime()) return false;
     // The iPhone build has no browser to ask at all.
     if (isIosRuntime()) return false;
-    // Every browser is asked at once, and each one says why it could not be
-    // read: a browser the user never signed in to needs a click, a browser
-    // with an encrypted cookie store needs a different browser.
-    const results = await fetchYoutubeBrowserProbes();
-    setProbes(results);
-    const signedIn = results.find((probe) => probe.signedIn);
-    if (signedIn) {
-      await loadFrom(signedIn.id);
+    // Try the fastest path first: lift cookies from the first signed-in
+    // browser (stops as soon as Chrome/Firefox answers instead of waiting for
+    // every other browser probe) and load subscriptions right away.
+    try {
+      const imported = await onImportCookies();
+      if (imported.signedIn) {
+        showChannels(await readSubscriptions(onFetch));
+        return true;
+      }
+    } catch (importError) {
+      console.warn('Fast browser YouTube import did not find a session', importError);
     }
+    // No browser yielded a usable session: probe every browser so the panel
+    // can explain specifically why each one could not be read.
+    const results = await fetchYoutubeBrowserProbes(true);
+    setProbes(results);
     return false;
   });
 

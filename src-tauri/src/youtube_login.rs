@@ -296,6 +296,8 @@ async fn harvest_browser_cookies(
             browser_spec,
             "--cookies".into(),
             scratch_for_run.to_string_lossy().into_owned(),
+            "--proxy".into(),
+            String::new(),
             "--skip-download".into(),
             "--no-warnings".into(),
             "--playlist-items".into(),
@@ -531,6 +533,7 @@ fn mark_browser(contents: &str, browser: &str) -> String {
 /// They are what "this browser is signed in" means, so the two places that
 /// look for a session — the stored jar and the browser's own database — ask
 /// for the same list.
+#[cfg(any(target_os = "windows", test))]
 const SESSION_COOKIE_NAMES: &[&str] = &[
     "SID",
     "HSID",
@@ -542,6 +545,23 @@ const SESSION_COOKIE_NAMES: &[&str] = &[
     "__Secure-1PAPISID",
     "__Secure-3PAPISID",
 ];
+
+/// Primary YouTube session cookies (strictly scoped to `youtube.com`).
+const PRIMARY_YOUTUBE_SESSION_COOKIES: &[&str] = &[
+    "SID",
+    "HSID",
+    "SSID",
+    "APISID",
+    "SAPISID",
+    "LOGIN_INFO",
+    "__Secure-1PSID",
+    "__Secure-1PAPISID",
+];
+
+fn is_youtube_cookie_domain(domain: &str) -> bool {
+    let lower = domain.trim().to_ascii_lowercase();
+    lower == "youtube.com" || lower.ends_with(".youtube.com")
+}
 
 /// Decide whether the harvested jar carries a real YouTube session.
 pub(crate) fn jar_is_signed_in(jar_path: &std::path::Path) -> bool {
@@ -562,17 +582,15 @@ pub(crate) fn jar_is_signed_in(jar_path: &std::path::Path) -> bool {
             continue;
         }
         let mut parts = line.split('\t');
-        let (Some(_domain), Some(_flag), Some(path), Some(_secure), Some(_expires), Some(name)) =
+        let (Some(domain), Some(_flag), Some(path), Some(_secure), Some(_expires), Some(name)) =
             (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        if path != "/" {
+        if path != "/" || !is_youtube_cookie_domain(domain) {
             continue;
         }
-        // Present on every visitor, but only carries the session id when
-        // signed in.
-        if SESSION_COOKIE_NAMES.contains(&name) {
+        if PRIMARY_YOUTUBE_SESSION_COOKIES.contains(&name) {
             return true;
         }
     }
@@ -752,6 +770,9 @@ fn browser_supported(browser: &str) -> bool {
 fn browser_worth_reading(browser: &str) -> bool {
     if !browser_supported(browser) {
         return false;
+    }
+    if chromium_browser(browser) {
+        return chromium_files(browser).is_some();
     }
     let dirs = browser_profile_dirs(browser);
     dirs.is_empty() || dirs.iter().any(|dir| dir.exists())
@@ -1448,6 +1469,17 @@ mod tests {
             "# Netscape HTTP Cookie File\n\
              .youtube.com\tFALSE\t/\tFALSE\t1812449988\tPREF\tfoo\n\
              .youtube.com\tFALSE\t/\tFALSE\t1812449988\tVISITOR_INFO1_LIVE\tbar\n",
+        );
+        assert!(!jar_is_signed_in(&path));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn google_only_or_stale_3p_cookies_do_not_count_as_youtube_session() {
+        let path = write_jar(
+            "# Netscape HTTP Cookie File\n\
+             .google.com\tTRUE\t/\tTRUE\t1812449988\tSID\tabc123\n\
+             .youtube.com\tTRUE\t/\tTRUE\t1812449988\t__Secure-3PSID\tdef456\n",
         );
         assert!(!jar_is_signed_in(&path));
         std::fs::remove_file(path).ok();

@@ -338,13 +338,25 @@ pub async fn youtube_subscriptions(app: AppHandle) -> Result<Vec<YoutubeSubscrib
     }
     let bin = ytdlp_binary(&app)?;
     let url = "https://www.youtube.com/feed/channels";
-    let cookie_path = cookie_file.to_string_lossy().into_owned();
     tauri::async_runtime::spawn_blocking(move || {
+        // yt-dlp rewrites the `--cookies` file on exit; pass a temporary copy
+        // so concurrent runs or transient Set-Cookie headers never corrupt the
+        // master jar or strip its `# browser:` metadata.
+        let temp_jar = tempfile::Builder::new()
+            .prefix("plip-yt-subs-")
+            .suffix(".txt")
+            .tempfile()
+            .map_err(|e| format!("无法准备登录信息临时文件：{e}"))?;
+        std::fs::copy(&cookie_file, temp_jar.path())
+            .map_err(|e| format!("无法读取登录信息：{e}"))?;
+        let cookie_path = temp_jar.path().to_string_lossy().into_owned();
         let output = std::process::Command::new(&bin)
             .args([
                 "--flat-playlist",
                 "--dump-single-json",
                 "--no-warnings",
+                "--extractor-retries",
+                "1",
                 "--cookies",
                 &cookie_path,
                 url,

@@ -350,10 +350,16 @@ fn transcode_wav_to_mp3(app: &AppHandle, wav_bytes: &[u8]) -> Option<Vec<u8>> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(wav_bytes);
-    }
+    let wav_owned = wav_bytes.to_vec();
+    let writer = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&wav_owned);
+        })
+    });
     let output = child.wait_with_output().ok()?;
+    if let Some(handle) = writer {
+        let _ = handle.join();
+    }
     if output.status.success() && !output.stdout.is_empty() {
         Some(output.stdout)
     } else {
