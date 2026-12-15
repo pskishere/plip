@@ -2220,10 +2220,10 @@ async fn place_comic_archives<T: Transport>(
         .iter()
         .filter(|book_id| {
             !comic_refs.contains_key(*book_id)
-                && !merged
+                && merged
                     .entries
                     .get(&format!("b:{book_id}"))
-                    .is_some_and(|entry| entry.data.is_some())
+                    .is_none_or(|entry| entry.data.is_none())
         })
         .cloned()
         .collect();
