@@ -130,11 +130,17 @@ export function DesktopJobRow({
     Boolean(job.audiobookPackId) &&
     !localPack?.complete;
   const isThisDownloading = Boolean(job.audiobookPackId && downloadingPackId === job.audiobookPackId);
+  // On narrow phone screens the badges + buttons must not squeeze the book
+  // title: stack the action buttons under the title when they can't fit.
+  const hasRowActions =
+    isActive ||
+    (!hideRetry && (job.status === 'failed' || job.status === 'cancelled')) ||
+    Boolean(canDownloadPack && job.audiobookPackId && onDownloadPack);
 
   return (
     <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-2.5 py-2 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex items-center gap-1.5">
+      <div className={hasRowActions ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'flex items-center justify-between gap-2'}>
+        <div className="min-w-0 flex-1 basis-0 flex items-center gap-1.5">
           <span className="shrink-0 rounded-md bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
             {kindBadgeLabel(job.kind)}
           </span>
@@ -142,7 +148,8 @@ export function DesktopJobRow({
             {job.bookTitle || job.bookId}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        {hasRowActions && (
+          <div className="flex shrink-0 items-center gap-1.5">
           {isActive && (
             <button
               type="button"
@@ -176,7 +183,8 @@ export function DesktopJobRow({
               {isThisDownloading ? translate('下载中…') : translate('离线下载')}
             </button>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div className="text-[11px] text-[var(--plip-ink-soft)]">

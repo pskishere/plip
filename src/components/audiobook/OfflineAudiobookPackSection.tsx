@@ -434,25 +434,28 @@ export function OfflineAudiobookPackSection({
                 : translate('由电脑合成并压成紧凑 MP3 上传云盘，下载后断网零耗电听书。')}
           </p>
           {!isDesktop && isNative && (
-            <div className="flex items-center gap-2 text-[10.5px]">
-              <button
-                type="button"
-                disabled={checkingCloud}
-                onClick={() => checkCloud()}
-                className="cursor-pointer font-medium text-[var(--plip-accent)] disabled:opacity-50"
-              >
-                {checkingCloud ? translate('正在检查云端…') : translate('检查云端')}
-              </button>
-              {checkingCloud || cloudPacks.length > 0 ? (
-                <span className="truncate text-[var(--plip-ink-muted)]">
-                  {checkingCloud
-                    ? translate('正在查看电脑是否已生成…')
+            <button
+              type="button"
+              disabled={checkingCloud}
+              onClick={() => checkCloud()}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-[10.5px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+            >
+              <span
+                className={`size-1.5 shrink-0 rounded-full ${
+                  checkingCloud
+                    ? 'animate-pulse bg-[var(--plip-accent)]'
                     : cloudPacks.length > 0
-                      ? translate('云端已有 {count} 个语音包', { count: cloudPacks.length })
-                      : translate('云端暂无已生成的语音包')}
-                </span>
-              ) : null}
-            </div>
+                      ? 'bg-emerald-500'
+                      : 'bg-[var(--plip-ink-muted)]/50'
+                }`}
+                aria-hidden="true"
+              />
+              {checkingCloud
+                ? translate('正在检查云端…')
+                : cloudPacks.length > 0
+                  ? translate('云端已有 {count} 个语音包', { count: cloudPacks.length })
+                  : translate('检查云端')}
+            </button>
           )}
         </div>
       )}

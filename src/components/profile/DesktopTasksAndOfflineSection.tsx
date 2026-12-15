@@ -116,8 +116,14 @@ export function DesktopTasksAndOfflineSection({
   const localPackById = new Map(packs.map((p) => [p.packId, p]));
   const visibleJobs = jobs.slice(0, 12);
   // Cloud packs the desktop prepared that aren't fully on this device yet.
+  // Packs whose job is already visible in the queue above are excluded so the
+  // same pack never shows twice with competing buttons.
+  const jobPackIds = new Set(
+    visibleJobs.map((job) => job.audiobookPackId).filter((id): id is string => Boolean(id)),
+  );
   const pendingCloudPacks = cloudPacks.filter(
-    (pack) => !localPackById.has(pack.packId) || !pack.complete,
+    (pack) =>
+      !jobPackIds.has(pack.packId) && (!localPackById.has(pack.packId) || !pack.complete),
   );
 
   if (!cloudConnected && visibleJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0) {
@@ -183,12 +189,12 @@ export function DesktopTasksAndOfflineSection({
           </span>
         </div>
         {packs.length > 0 && (
-          <div className="flex items-center gap-2 text-[11px] text-[var(--plip-ink-soft)]">
-            <span>{translate('离线语音占 {size}', { size: formatPackBytes(totalLocalBytes) })}</span>
+          <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-[var(--plip-ink-soft)]">
+            <span className="whitespace-nowrap">{translate('离线语音占 {size}', { size: formatPackBytes(totalLocalBytes) })}</span>
             <button
               type="button"
               onClick={() => void handleClearAllPacks()}
-              className="cursor-pointer rounded-md bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+              className="shrink-0 cursor-pointer rounded-md bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
             >
               {translate('全部清理')}
             </button>
@@ -265,28 +271,24 @@ export function DesktopTasksAndOfflineSection({
       )}
 
       {pendingCloudPacks.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
+        <div className="space-y-1.5 rounded-xl bg-[var(--plip-accent-soft)]/60 px-2.5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 text-[11px] font-medium text-[var(--plip-accent)]">
               {translate('云端待下载语音包')}
             </div>
-            {!checkingCloud && pendingCloudPacks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => refreshCloudPacks()}
-                className="cursor-pointer text-[10.5px] font-medium text-[var(--plip-accent)]"
-              >
-                {translate('刷新')}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={checkingCloud}
+              onClick={() => refreshCloudPacks()}
+              className="shrink-0 cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+            >
+              {checkingCloud ? translate('正在检查云端…') : translate('刷新')}
+            </button>
           </div>
-          {checkingCloud && (
-            <p className="text-[11px] text-[var(--plip-ink-soft)]">{translate('正在检查云端…')}</p>
-          )}
           {pendingCloudPacks.map((pack) => (
             <div
               key={pack.packId}
-              className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/50 px-2.5 py-2 text-xs"
+              className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface)]/80 px-2.5 py-2 text-xs"
             >
               <div className="min-w-0">
                 <p className="truncate font-medium text-[var(--plip-ink)]">{pack.bookTitle || pack.bookId}</p>
