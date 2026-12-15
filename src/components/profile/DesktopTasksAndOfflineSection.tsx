@@ -3,16 +3,14 @@ import { translate } from '../../lib/i18n';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import {
-  cancelDesktopComputeJob,
   canRunDesktopComputeJobs,
   DESKTOP_JOBS_CHANGED_EVENT,
   loadDesktopComputeJobs,
-  retryDesktopComputeJob,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
+import { DesktopJobRow } from './DesktopJobRow';
 import { useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
-  cancelOfflineAudiobookBuild,
   deleteOfflineAudiobookPack,
   downloadOfflineAudiobookPack,
   formatPackBytes,
@@ -25,17 +23,6 @@ import {
 
 interface DesktopTasksAndOfflineSectionProps {
   cloudConnected: boolean;
-}
-
-function kindBadgeLabel(kind: DesktopComputeJob['kind']): string {
-  switch (kind) {
-    case 'youtube_transcript':
-      return translate('字幕');
-    case 'book_translation':
-      return translate('整书翻译');
-    case 'book_audiobook':
-      return translate('离线语音');
-  }
 }
 
 export function DesktopTasksAndOfflineSection({
@@ -185,118 +172,18 @@ export function DesktopTasksAndOfflineSection({
                 {translate('协同任务队列')}
               </div>
               {visibleJobs.map((job) => {
-                const live = deviceBus.jobProgress[job.id];
-                const isActive = job.status === 'pending' || job.status === 'running' || Boolean(live);
                 const localPack = job.audiobookPackId ? localPackById.get(job.audiobookPackId) : undefined;
-                const canDownloadPack =
-                  isNative &&
-                  job.kind === 'book_audiobook' &&
-                  job.status === 'done' &&
-                  Boolean(job.audiobookPackId) &&
-                  !localPack?.complete;
-                const isThisDownloading = Boolean(job.audiobookPackId && downloadingPackId === job.audiobookPackId);
-
                 return (
-                  <div
+                  <DesktopJobRow
                     key={job.id}
-                    className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-2.5 py-2 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex items-center gap-1.5">
-                        <span className="shrink-0 rounded-md bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
-                          {kindBadgeLabel(job.kind)}
-                        </span>
-                        <span className="truncate font-medium text-[var(--plip-ink)]">
-                          {job.bookTitle || job.bookId}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {isActive && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isDesktop && job.kind === 'book_audiobook' && job.audiobookPackId) {
-                                void cancelOfflineAudiobookBuild(job.audiobookPackId);
-                              }
-                              void cancelDesktopComputeJob(job.id);
-                            }}
-                            className="cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
-                          >
-                            {translate('取消')}
-                          </button>
-                        )}
-                        {(job.status === 'failed' || job.status === 'cancelled') && (
-                          <button
-                            type="button"
-                            onClick={() => void retryDesktopComputeJob(job.id)}
-                            className="cursor-pointer rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)]"
-                          >
-                            {translate('重试')}
-                          </button>
-                        )}
-                        {canDownloadPack && job.audiobookPackId && (
-                          <button
-                            type="button"
-                            disabled={Boolean(downloadingPackId)}
-                            onClick={() => void handleDownload(job.audiobookPackId!)}
-                            className="cursor-pointer rounded-md bg-[var(--plip-accent)] px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-50"
-                          >
-                            {isThisDownloading ? translate('下载中…') : translate('离线下载')}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="text-[11px] text-[var(--plip-ink-soft)]">
-                      {isThisDownloading && downloadProgress && downloadProgress.total > 0
-                        ? translate('正在下载离线语音（{completed}/{total} 章）…', {
-                            completed: downloadProgress.completed,
-                            total: downloadProgress.total,
-                          })
-                        : live?.message
-                          ? live.message
-                          : job.status === 'pending'
-                            ? translate('等待桌面端开始处理…')
-                            : job.status === 'running'
-                              ? job.totalChapters
-                                ? translate('桌面执行中（{completed}/{total} 章）…', {
-                                    completed: job.completedChapters ?? 0,
-                                    total: job.totalChapters,
-                                  })
-                                : translate('桌面端正在执行…')
-                              : job.status === 'done'
-                                ? job.kind === 'book_audiobook'
-                                  ? localPack?.complete
-                                    ? translate('已离线下载 · {size}', { size: formatPackBytes(localPack.localBytes) })
-                                    : translate('桌面已生成（{size}），可离线下载', { size: formatPackBytes(job.totalBytes) })
-                                  : job.kind === 'youtube_transcript'
-                                    ? translate('已完成（{count} 句字幕）', { count: job.cueCount ?? 0 })
-                                    : translate('已完成并同步至本机，可离线阅读')
-                                : job.status === 'cancelled'
-                                  ? translate('已取消')
-                                  : job.error || translate('执行失败')}
-                    </div>
-
-                    {(live || job.status === 'running') && (
-                      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
-                        <div
-                          className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
-                          style={{
-                            width: `${Math.max(
-                              6,
-                              Math.round(
-                                (live
-                                  ? live.progress
-                                  : job.totalChapters
-                                    ? (job.completedChapters ?? 0) / job.totalChapters
-                                    : 0.1) * 100,
-                              ),
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
+                    job={job}
+                    isDesktop={isDesktop}
+                    isNative={isNative}
+                    localPack={localPack}
+                    downloadingPackId={downloadingPackId}
+                    downloadProgress={downloadProgress}
+                    onDownloadPack={(packId) => void handleDownload(packId)}
+                  />
                 );
               })}
             </div>

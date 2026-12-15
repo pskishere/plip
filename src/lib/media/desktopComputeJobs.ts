@@ -102,7 +102,7 @@ export async function enqueueDesktopYoutubeTranscriptJob(params: {
   const next = upsertDesktopComputeJob(store, job, now);
   await saveDesktopComputeJobsStore(next);
   notifyJobsChanged();
-  requestCloudSyncWithJobEvent('job.requested', { jobId: job.id, kind: job.kind, bookId: job.bookId });
+  requestCloudSyncWithJobEvent('job.requested', { jobId: job.id, kind: job.kind, bookId: job.bookId, requestedBy: currentComputeOrigin() });
   return job;
 }
 
@@ -137,7 +137,7 @@ export async function enqueueDesktopBookTranslationJob(params: {
   const next = upsertDesktopComputeJob(store, job, now);
   await saveDesktopComputeJobsStore(next);
   notifyJobsChanged();
-  requestCloudSyncWithJobEvent('job.requested', { jobId: job.id, kind: job.kind, bookId: job.bookId });
+  requestCloudSyncWithJobEvent('job.requested', { jobId: job.id, kind: job.kind, bookId: job.bookId, requestedBy: currentComputeOrigin() });
   return job;
 }
 
@@ -186,7 +186,7 @@ export async function enqueueDesktopAudiobookPackJob(params: {
   const next = upsertDesktopComputeJob(store, job, now);
   await saveDesktopComputeJobsStore(next);
   notifyJobsChanged();
-  requestCloudSyncWithJobEvent('job.requested', { jobId: job.id, kind: job.kind, bookId: job.bookId });
+  requestCloudSyncWithJobEvent('job.requested', { jobId: job.id, kind: job.kind, bookId: job.bookId, requestedBy: currentComputeOrigin() });
   return job;
 }
 

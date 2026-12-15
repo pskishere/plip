@@ -106,6 +106,8 @@ import type { TranslationLanguage } from './lib/ai/bookTranslation';
 import { wholeBookTranslationManager } from './lib/ai/wholeBookTranslationManager';
 import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
 import { useDesktopComputeWorker } from './hooks/useDesktopComputeWorker';
+import { useDesktopTaskAnnouncer } from './hooks/useDesktopTaskAnnouncer';
+import { DesktopTasksTray } from './components/profile/DesktopJobRow';
 import { canRunDesktopComputeJobs, enqueueDesktopYoutubeTranscriptJob } from './lib/media/desktopComputeJobs';
 import { downloadTextFile } from './lib/utils';
 import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
@@ -1057,6 +1059,13 @@ export function App() {
     cloudConnected: Boolean(cloudSync.connected),
     onRefreshLibrary: refreshLibrary,
     onSyncNow: () => cloudSync.sync(true, false),
+    onToast: showToast,
+  });
+  // Jobs dispatched from this device announce their outcome through the
+  // shared toast, whether the desktop answers via the live bus or a later
+  // cloud sync.
+  useDesktopTaskAnnouncer({
+    cloudConnected: Boolean(cloudSync.connected),
     onToast: showToast,
   });
   const macUpdate = useMacUpdate(() =>
@@ -2678,6 +2687,15 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
           </ul>
         </Drawer>
       )}</MotionPresence>
+      {/* The desktop tray surfaces shared compute jobs from any device —
+          phones dispatch, desktops answer, and the corner pill keeps the
+          conversation visible without opening the profile. */}
+      {canRunDesktopComputeJobs() && !activeReader && (
+        <DesktopTasksTray
+          cloudConnected={Boolean(cloudSync.connected)}
+          onOpenProfile={() => setActiveTabState('profile')}
+        />
+      )}
       <div role="status" className="sr-only">{toast}</div>
       <PopoverPresence>{toast ? (
         <div

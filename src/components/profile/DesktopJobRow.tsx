@@ -1,0 +1,308 @@
+import { useEffect, useState } from 'react';
+import { translate } from '../../lib/i18n';
+import {
+  cancelDesktopComputeJob,
+  DESKTOP_JOBS_CHANGED_EVENT,
+  loadDesktopComputeJobs,
+  retryDesktopComputeJob,
+  type DesktopComputeJob,
+} from '../../lib/media/desktopComputeJobs';
+import { useDeviceBusState } from '../../lib/media/deviceEventBus';
+import {
+  cancelOfflineAudiobookBuild,
+  formatPackBytes,
+  type LocalAudiobookPackSummary,
+  type OfflineAudiobookDownloadProgress,
+} from '../../lib/audio/offlineAudiobook';
+
+// The same job row travels three journeys: inside the profile's task section,
+// inside the desktop tray, and (via the completion announcer) it sets the
+// wording for the toast a phone shows when a job finishes. Keeping one row
+// here means one vocabulary for all of them.
+
+export function kindBadgeLabel(kind: DesktopComputeJob['kind']): string {
+  switch (kind) {
+    case 'youtube_transcript':
+      return translate('字幕');
+    case 'book_translation':
+      return translate('整书翻译');
+    case 'book_audiobook':
+      return translate('离线语音');
+  }
+}
+
+export function jobStatusLabel(
+  job: DesktopComputeJob,
+  context: {
+    live?: { message?: string };
+    localPack?: LocalAudiobookPackSummary;
+    isDownloading?: boolean;
+    downloadProgress?: OfflineAudiobookDownloadProgress | null;
+  } = {},
+): string {
+  const { live, localPack, isDownloading, downloadProgress } = context;
+  if (isDownloading && downloadProgress && downloadProgress.total > 0) {
+    return translate('正在下载离线语音（{completed}/{total} 章）…', {
+      completed: downloadProgress.completed,
+      total: downloadProgress.total,
+    });
+  }
+  if (live?.message) return live.message;
+  switch (job.status) {
+    case 'pending':
+      return translate('等待桌面端开始处理…');
+    case 'running':
+      return job.totalChapters
+        ? translate('桌面执行中（{completed}/{total} 章）…', {
+            completed: job.completedChapters ?? 0,
+            total: job.totalChapters,
+          })
+        : translate('桌面端正在执行…');
+    case 'done':
+      if (job.kind === 'book_audiobook') {
+        return localPack?.complete
+          ? translate('已离线下载 · {size}', { size: formatPackBytes(localPack.localBytes) })
+          : translate('桌面已生成（{size}），可离线下载', { size: formatPackBytes(job.totalBytes) });
+      }
+      if (job.kind === 'youtube_transcript') {
+        return translate('已完成（{count} 句字幕）', { count: job.cueCount ?? 0 });
+      }
+      return translate('已完成并同步至本机，可离线阅读');
+    case 'cancelled':
+      return translate('已取消');
+    default:
+      return job.error || translate('执行失败');
+  }
+}
+
+export function jobProgressRatio(
+  job: DesktopComputeJob,
+  live?: { progress: number },
+): number {
+  return Math.max(
+    6,
+    Math.round(
+      (live
+        ? live.progress
+        : job.totalChapters
+          ? (job.completedChapters ?? 0) / job.totalChapters
+          : 0.1) * 100,
+    ),
+  );
+}
+
+export function isJobActive(
+  job: DesktopComputeJob,
+  live?: unknown,
+): boolean {
+  return job.status === 'pending' || job.status === 'running' || Boolean(live);
+}
+
+interface DesktopJobRowProps {
+  job: DesktopComputeJob;
+  isDesktop: boolean;
+  isNative: boolean;
+  localPack?: LocalAudiobookPackSummary;
+  downloadingPackId?: string | null;
+  downloadProgress?: OfflineAudiobookDownloadProgress | null;
+  onDownloadPack?: (packId: string) => void;
+  /** Hides the retry button when the tray wants its own layout. */
+  hideRetry?: boolean;
+}
+
+export function DesktopJobRow({
+  job,
+  isDesktop,
+  isNative,
+  localPack,
+  downloadingPackId,
+  downloadProgress,
+  onDownloadPack,
+  hideRetry,
+}: DesktopJobRowProps) {
+  const deviceBus = useDeviceBusState();
+  const live = deviceBus.jobProgress[job.id];
+  const isActive = isJobActive(job, live);
+  const canDownloadPack =
+    isNative &&
+    job.kind === 'book_audiobook' &&
+    job.status === 'done' &&
+    Boolean(job.audiobookPackId) &&
+    !localPack?.complete;
+  const isThisDownloading = Boolean(job.audiobookPackId && downloadingPackId === job.audiobookPackId);
+
+  return (
+    <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-2.5 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-1.5">
+          <span className="shrink-0 rounded-md bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
+            {kindBadgeLabel(job.kind)}
+          </span>
+          <span className="truncate font-medium text-[var(--plip-ink)]">
+            {job.bookTitle || job.bookId}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isActive && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isDesktop && job.kind === 'book_audiobook' && job.audiobookPackId) {
+                  void cancelOfflineAudiobookBuild(job.audiobookPackId);
+                }
+                void cancelDesktopComputeJob(job.id);
+              }}
+              className="cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+            >
+              {translate('取消')}
+            </button>
+          )}
+          {!hideRetry && (job.status === 'failed' || job.status === 'cancelled') && (
+            <button
+              type="button"
+              onClick={() => void retryDesktopComputeJob(job.id)}
+              className="cursor-pointer rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)]"
+            >
+              {translate('重试')}
+            </button>
+          )}
+          {canDownloadPack && job.audiobookPackId && onDownloadPack && (
+            <button
+              type="button"
+              disabled={Boolean(downloadingPackId)}
+              onClick={() => onDownloadPack(job.audiobookPackId!)}
+              className="cursor-pointer rounded-md bg-[var(--plip-accent)] px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-50"
+            >
+              {isThisDownloading ? translate('下载中…') : translate('离线下载')}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="text-[11px] text-[var(--plip-ink-soft)]">
+        {jobStatusLabel(job, { live, localPack, isDownloading: isThisDownloading, downloadProgress })}
+      </div>
+
+      {(live || job.status === 'running') && (
+        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+          <div
+            className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+            style={{ width: `${jobProgressRatio(job, live)}%` }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The tray lives in the corner of a desktop window and only shows itself when
+// there is something to report: an active job, a recent completion, or a
+// recent failure. The announcer in the main app consumes the same store to
+// raise toasts, so a phone never has to guess what its computer did.
+
+interface DesktopTasksTrayProps {
+  cloudConnected: boolean;
+  onOpenProfile?: () => void;
+}
+
+const TRAY_FINISHED_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasksTrayProps) {
+  const [open, setOpen] = useState(false);
+  const [dismissedAt, setDismissedAt] = useState(0);
+  const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
+  useTrayJobs(setJobs);
+
+  const visibleJobs = jobs
+    .filter(
+      (job) =>
+        job.status === 'pending' ||
+        job.status === 'running' ||
+        ((job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') &&
+          Date.now() - job.updatedAt < TRAY_FINISHED_WINDOW_MS),
+    )
+    .slice(0, 8);
+  if (!cloudConnected || visibleJobs.length === 0 || Date.now() < dismissedAt) return null;
+
+  const activeCount = visibleJobs.filter((job) => job.status === 'pending' || job.status === 'running').length;
+
+  return (
+    <div
+      dir="auto"
+      className="fixed bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[70] pointer-fine:bottom-4 pointer-fine:left-4"
+    >
+      {open ? (
+        <div className="w-[min(320px,calc(100vw-24px))] space-y-2 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-popover-bg)] p-3 shadow-xl">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px] font-medium text-[var(--plip-ink)]">
+              {translate('协同任务队列')}
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label={translate('清空已结束任务记录')}
+                title={translate('清空已结束任务记录')}
+                onClick={() => setDismissedAt(Date.now() + TRAY_FINISHED_WINDOW_MS + 60_000)}
+                className="cursor-pointer rounded-md bg-[var(--plip-surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+              >
+                ✕
+              </button>
+              {onOpenProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenProfile();
+                  }}
+                  className="cursor-pointer rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)]"
+                >
+                  {translate('去管理')}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="max-h-[40vh] space-y-1.5 overflow-y-auto overscroll-contain">
+            {visibleJobs.map((job) => (
+              <DesktopJobRow key={job.id} job={job} isDesktop isNative={false} />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex min-h-9 cursor-pointer items-center gap-2 rounded-full border border-[var(--plip-border)] bg-[var(--plip-popover-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--plip-ink)] shadow-lg hover:opacity-90"
+        >
+          <span
+            className={`size-2 rounded-full ${activeCount > 0 ? 'animate-pulse bg-[var(--plip-accent)]' : 'bg-emerald-500'}`}
+            aria-hidden="true"
+          />
+          {activeCount > 0
+            ? translate('桌面正在处理 {count} 个任务', { count: activeCount })
+            : translate('桌面任务已更新')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Subscribes the tray to the shared job store events. Kept as its own hook so
+// the tray component above stays a pure render target.
+function useTrayJobs(setJobs: (jobs: DesktopComputeJob[]) => void) {
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void loadDesktopComputeJobs()
+        .then((store) => { if (active) setJobs(store.jobs); })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+    window.addEventListener('plip:library-synced', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
+      window.removeEventListener('plip:library-synced', refresh);
+    };
+  }, [setJobs]);
+}

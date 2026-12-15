@@ -664,6 +664,21 @@ export function useDesktopComputeWorker({
         return;
       }
       if (detail?.type === 'job.requested') {
+        // A person at this desk deserves to know the moment a phone sends
+        // work over; the tray takes it from here.
+        const requestedByMobile =
+          detail.payload?.requestedBy === 'ios' ||
+          detail.payload?.requestedBy === 'android' ||
+          detail.payload?.requestedBy === 'web';
+        if (requestedByMobile) {
+          const bookId = typeof detail.payload?.bookId === 'string' ? detail.payload.bookId : '';
+          const title = booksRef.current.find((b) => b.id === bookId)?.title || '';
+          callbacksRef.current.onToast(
+            title
+              ? translate('手机发来了「{title}」的任务，本机开始处理', { title })
+              : translate('手机发来了新任务，本机开始处理', {}),
+          );
+        }
         // Small jitter reduces double-claim races when two desktops are online.
         window.clearTimeout(wakeTimer);
         wakeTimer = window.setTimeout(() => {
