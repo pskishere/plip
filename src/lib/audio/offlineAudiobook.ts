@@ -142,12 +142,44 @@ export async function downloadOfflineAudiobookPack(
   return summary;
 }
 
+export interface CloudAudiobookPackSummary {
+  packId: string;
+  bookId: string;
+  bookTitle: string;
+  engine: string;
+  voice: string;
+  voiceLabel: string;
+  language: string | null;
+  mime: string;
+  totalChapters: number;
+  totalBytes: number;
+  finalized: boolean;
+  updatedAt: number;
+  downloadedChapters: number[];
+  missingChapters: number[];
+  localBytes: number;
+  complete: boolean;
+}
+
 export async function listLocalOfflineAudiobookPacks(
   bookId?: string,
 ): Promise<LocalAudiobookPackSummary[]> {
   if (!isTauriApp()) return [];
   try {
     return await invoke<LocalAudiobookPackSummary[]>('offline_audiobook_list_local', {
+      bookId: bookId ?? undefined,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function listCloudOfflineAudiobookPacks(
+  bookId?: string,
+): Promise<CloudAudiobookPackSummary[]> {
+  if (!isTauriApp()) return [];
+  try {
+    return await invoke<CloudAudiobookPackSummary[]>('offline_audiobook_list_cloud', {
       bookId: bookId ?? undefined,
     });
   } catch {

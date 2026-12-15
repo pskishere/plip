@@ -1347,6 +1347,125 @@ pub(crate) async fn download_named_asset(
     load_named_asset(&session, asset_name).await
 }
 
+/// List the names of every independent offline asset the connected cloud
+/// holds, so a device can discover results another device left behind
+/// (an audiobook manifest, a comic shard) without guessing their names.
+///
+/// Part files (`plip-part-v1-*`) and part manifests (`plip-parts-v1-*`) are
+/// internal machinery and never surface here.
+pub(crate) async fn list_named_assets(app: &AppHandle) -> Result<Vec<String>, String> {
+    let Some((provider, credential)) = connected_provider(app)? else {
+        return Err(NOT_CONNECTED.to_owned());
+    };
+    let entry = credential_entry(app, provider)?;
+    let session = Session::new(
+        provider,
+        entry,
+        credential,
+        #[cfg(target_os = "android")]
+        app.clone(),
+    );
+    let names = match provider {
+        Provider::Drive => drive_list_named(&session).await?,
+        Provider::Dropbox => dropbox_list_named(&session).await?,
+    };
+    Ok(names
+        .into_iter()
+        .filter(|name| !name.starts_with("plip-part-v1-") && !name.starts_with("plip-parts-v1-"))
+        .collect())
+}
+
+/// Every file the connected Drive appDataFolder holds, a page at a time.
+async fn drive_list_named(session: &Session) -> Result<Vec<String>, String> {
+    let token = session.access_token().await?;
+    let http = oauth_common::http_client(60, FAILED)?;
+    let mut names = Vec::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..40 {
+        let mut request = http
+            .get(DRIVE_FILES_URL)
+            .query(&[
+                ("spaces", "appDataFolder"),
+                ("fields", "nextPageToken,files(name)"),
+                ("pageSize", "1000"),
+            ]);
+        if let Some(token) = &page_token {
+            request = request.query(&[("pageToken", token.as_str())]);
+        }
+        let response = request
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?;
+        check_status(response.status(), false)?;
+        let page: DriveNamePage = response.json().await.map_err(|_| FAILED.to_owned())?;
+        names.extend(page.files.into_iter().filter_map(|file| file.name));
+        page_token = page.next_page_token;
+        if page_token.is_none() {
+            break;
+        }
+    }
+    Ok(names)
+}
+
+/// Every file the connected Dropbox App Folder holds, a page at a time.
+async fn dropbox_list_named(session: &Session) -> Result<Vec<String>, String> {
+    let token = session.access_token().await?;
+    let http = oauth_common::http_client(60, FAILED)?;
+    let mut names = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..40 {
+        let mut body = serde_json::json!({ "path": "", "recursive": false });
+        if let Some(cursor) = &cursor {
+            body["cursor"] = serde_json::Value::String(cursor.clone());
+        }
+        let response = http
+            .post(format!("{DROPBOX_API_URL}/files/list_folder"))
+            .bearer_auth(&token)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?;
+        check_status(response.status(), false)?;
+        let page: DropboxNamePage = response.json().await.map_err(|_| FAILED.to_owned())?;
+        names.extend(
+            page.entries
+                .into_iter()
+                .filter(|entry| entry.tag.as_deref() != Some("deleted"))
+                .map(|entry| entry.name),
+        );
+        cursor = page.has_more.then_some(page.cursor);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(names)
+}
+
+#[derive(Deserialize)]
+struct DriveNamePage {
+    #[serde(default)]
+    files: Vec<DriveNamedFile>,
+    #[serde(default)]
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DriveNamedFile {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DropboxNamePage {
+    entries: Vec<DropboxEntry>,
+    #[serde(default)]
+    cursor: String,
+    #[serde(default)]
+    has_more: bool,
+}
+
 /// Delete an independent offline asset from the user's connected cloud drive.
 pub(crate) async fn delete_named_asset(app: &AppHandle, asset_name: &str) -> Result<(), String> {
     validate_named_asset_name(asset_name)?;

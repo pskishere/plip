@@ -838,6 +838,137 @@ pub async fn offline_audiobook_get_manifest(
     Ok(Some(manifest))
 }
 
+/// A desktop-prepared audiobook pack discovered in the connected cloud drive,
+/// summarized against what is already downloaded locally. Lets phones surface
+/// "desktop generated this for you in the cloud" even when the live device bus
+/// or sync loop has not delivered the pack yet.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAudiobookPackSummary {
+    pub pack_id: String,
+    pub book_id: String,
+    pub book_title: String,
+    pub engine: String,
+    pub voice: String,
+    pub voice_label: String,
+    pub language: Option<String>,
+    pub mime: String,
+    pub total_chapters: usize,
+    pub total_bytes: u64,
+    pub finalized: bool,
+    pub updated_at: u64,
+    pub downloaded_chapters: Vec<usize>,
+    pub missing_chapters: Vec<usize>,
+    pub local_bytes: u64,
+    pub complete: bool,
+}
+
+/// Extract `pack_id` from a manifest asset name like
+/// `plip-audiobook-v1-<pack_id>-manifest.json`.
+fn parse_manifest_asset_name(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("plip-audiobook-v1-")?;
+    let pack_id = rest.strip_suffix("-manifest.json")?;
+    validate_pack_id(pack_id).ok()?;
+    Some(pack_id)
+}
+
+/// List desktop-generated audiobook packs waiting in the connected cloud drive
+/// (optionally filtered by book_id), each compared against local storage so the
+/// caller knows which chapters are still missing.
+#[tauri::command]
+pub async fn offline_audiobook_list_cloud(
+    app: AppHandle,
+    book_id: Option<String>,
+) -> Result<Vec<CloudAudiobookPackSummary>, String> {
+    let names = crate::cloud_library::list_named_assets(&app).await?;
+    let local_packs: HashMap<String, LocalAudiobookPackSummary> = {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn_blocking(move || match packs_root(&app_clone) {
+            Ok(root) => {
+                let mut map = HashMap::new();
+                if let Ok(entries) = fs::read_dir(root) {
+                    for entry in entries.flatten() {
+                        let dir = entry.path();
+                        if dir.is_dir() {
+                            if let Some(summary) = summarize_pack_dir(&dir) {
+                                map.insert(summary.pack_id.clone(), summary);
+                            }
+                        }
+                    }
+                }
+                map
+            }
+            Err(_) => HashMap::new(),
+        })
+        .await
+        .map_err(|e| format!("读取本地语音包失败: {e}"))?
+    };
+
+    let mut out = Vec::new();
+    let mut seen_packs: Vec<String> = Vec::new();
+    for name in names {
+        let Some(pack_id) = parse_manifest_asset_name(&name) else {
+            continue;
+        };
+        if seen_packs.iter().any(|p| p == pack_id) {
+            continue;
+        }
+        seen_packs.push(pack_id.to_owned());
+        let manifest_bytes = match crate::cloud_library::download_named_asset(&app, &name).await {
+            Ok(Some(bytes)) => bytes,
+            _ => continue,
+        };
+        let manifest: OfflineAudiobookManifest = match serde_json::from_slice(&manifest_bytes) {
+            Ok(manifest) => manifest,
+            Err(_) => continue,
+        };
+        if book_id.as_deref().is_some_and(|id| manifest.book_id != id) {
+            continue;
+        }
+        let local = local_packs.get(pack_id);
+        let downloaded_chapters: Vec<usize> = local
+            .map(|summary| summary.downloaded_chapters.clone())
+            .unwrap_or_default();
+        let local_bytes = local.map(|summary| summary.local_bytes).unwrap_or(0);
+        let missing_chapters: Vec<usize> = manifest
+            .chapters
+            .iter()
+            .map(|ch| ch.chapter_index)
+            .filter(|idx| {
+                local
+                    .map(|summary| !summary.downloaded_chapters.contains(idx))
+                    .unwrap_or(true)
+            })
+            .collect();
+        let complete = if manifest.finalized {
+            missing_chapters.is_empty() && !manifest.chapters.is_empty()
+        } else {
+            let expected = manifest.total_chapters.max(manifest.chapters.len());
+            expected > 0 && downloaded_chapters.len() >= expected
+        };
+        out.push(CloudAudiobookPackSummary {
+            pack_id: pack_id.to_owned(),
+            book_id: manifest.book_id,
+            book_title: manifest.book_title,
+            engine: manifest.engine,
+            voice: manifest.voice,
+            voice_label: manifest.voice_label,
+            language: manifest.language,
+            mime: manifest.mime,
+            total_chapters: manifest.total_chapters,
+            total_bytes: manifest.total_bytes,
+            finalized: manifest.finalized,
+            updated_at: manifest.updated_at,
+            downloaded_chapters,
+            missing_chapters,
+            local_bytes,
+            complete,
+        });
+    }
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(out)
+}
+
 /// Delete a locally downloaded offline audiobook pack (and optionally its cloud assets).
 #[tauri::command]
 pub async fn offline_audiobook_delete_pack(

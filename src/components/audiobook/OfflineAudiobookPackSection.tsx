@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { translate } from '../../lib/i18n';
 import type { BookMeta, TtsSettings } from '../../types/book';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
@@ -20,8 +20,10 @@ import {
   downloadOfflineAudiobookPack,
   formatPackBytes,
   listenOfflineAudiobookDownloadProgress,
+  listCloudOfflineAudiobookPacks,
   listLocalOfflineAudiobookPacks,
   OFFLINE_AUDIOBOOK_CHANGED_EVENT,
+  type CloudAudiobookPackSummary,
   type LocalAudiobookPackSummary,
   type OfflineAudiobookDownloadProgress,
 } from '../../lib/audio/offlineAudiobook';
@@ -48,6 +50,7 @@ export function OfflineAudiobookPackSection({
   const deviceBus = useDeviceBusState();
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [localPacks, setLocalPacks] = useState<LocalAudiobookPackSummary[]>([]);
+  const [cloudPacks, setCloudPacks] = useState<CloudAudiobookPackSummary[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<OfflineAudiobookDownloadProgress | null>(null);
@@ -97,6 +100,43 @@ export function OfflineAudiobookPackSection({
     };
   }, [book.id]);
 
+  // Phones only: once per book, quietly check whether the desktop already
+  // prepared an audiobook pack in the cloud even when the live device bus or
+  // the sync loop has not delivered it yet. The manual "检查云端" button
+  // re-runs the same lookup through `checkCloud`.
+  const [checkingCloud, setCheckingCloud] = useState(false);
+  const checkCloud = useCallback(() => {
+    if (isDesktop || !isNative) return;
+    setCheckingCloud(true);
+    void listCloudOfflineAudiobookPacks(book.id)
+      .then((nextCloudPacks) => {
+        setCloudPacks(nextCloudPacks);
+      })
+      .finally(() => {
+        setCheckingCloud(false);
+      });
+  }, [book.id, isDesktop, isNative]);
+
+  useEffect(() => {
+    if (isDesktop || !isNative) return;
+    let active = true;
+    const initialCheck = window.setTimeout(() => {
+      if (!active) return;
+      setCheckingCloud(true);
+      void listCloudOfflineAudiobookPacks(book.id)
+        .then((nextCloudPacks) => {
+          if (active) setCloudPacks(nextCloudPacks);
+        })
+        .finally(() => {
+          if (active) setCheckingCloud(false);
+        });
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearTimeout(initialCheck);
+    };
+  }, [book.id, isDesktop, isNative]);
+
   useEffect(() => {
     if (!isNative) return;
     let dispose: (() => void) | undefined;
@@ -126,15 +166,27 @@ export function OfflineAudiobookPackSection({
     jobs.find((j) => (j.audiobookLanguage ?? null) === (narrationLanguage ?? null)) ??
     null;
 
+  // Desktop may have finished a pack while the phone was away: it lives in the
+  // cloud drive as independent named assets, not necessarily in the job list
+  // the phone synced. Prefer the exact pack, then any pack for this language.
+  const matchingCloudPack =
+    !isDesktop && !matchingLocalPack && !matchingJob
+      ? cloudPacks.find((p) => p.packId === currentPackId) ??
+        cloudPacks.find((p) => (p.language ?? null) === (narrationLanguage ?? null)) ??
+        null
+      : null;
+
   const liveProgress = matchingJob ? deviceBus.jobProgress[matchingJob.id] : undefined;
   const isGenerating =
     Boolean(liveProgress) || matchingJob?.status === 'pending' || matchingJob?.status === 'running';
   const downloadablePackId =
     !isGenerating && matchingJob?.status === 'done' && matchingJob.audiobookPackId
       ? matchingJob.audiobookPackId
-      : !isGenerating && !isDesktop && matchingLocalPack && !matchingLocalPack.complete
-        ? matchingLocalPack.packId
-        : null;
+      : !isGenerating && !isDesktop && matchingCloudPack && !matchingCloudPack.complete
+        ? matchingCloudPack.packId
+        : !isGenerating && !isDesktop && matchingLocalPack && !matchingLocalPack.complete
+          ? matchingLocalPack.packId
+          : null;
   const isDownloading = downloadingPackId != null;
 
   const handleGenerate = async () => {
@@ -307,10 +359,15 @@ export function OfflineAudiobookPackSection({
         <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
           <div className="min-w-0">
             <p className="truncate font-medium text-[var(--plip-ink)]">
-              {translate('桌面已生成语音包')}
+              {matchingCloudPack ? translate('云端有桌面已生成的语音包') : translate('桌面已生成语音包')}
             </p>
             <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
-              {(matchingJob?.audiobookVoiceLabel || matchingLocalPack?.voiceLabel || voiceLabel)} · {formatPackBytes(matchingJob?.totalBytes ?? matchingLocalPack?.totalBytes)}
+              {matchingCloudPack
+                ? translate('{count} 章 · {size} · 无需电脑在线', {
+                    count: matchingCloudPack.totalChapters,
+                    size: formatPackBytes(matchingCloudPack.totalBytes),
+                  })
+                : `${(matchingJob?.audiobookVoiceLabel || matchingLocalPack?.voiceLabel || voiceLabel)} · ${formatPackBytes(matchingJob?.totalBytes ?? matchingLocalPack?.totalBytes)}`}
             </p>
           </div>
           <button
@@ -376,6 +433,27 @@ export function OfflineAudiobookPackSection({
                 ? translate('在本机批量合成并压成紧凑 MP3 上传云盘，手机可完全离线下载听书。')
                 : translate('由电脑合成并压成紧凑 MP3 上传云盘，下载后断网零耗电听书。')}
           </p>
+          {!isDesktop && isNative && (
+            <div className="flex items-center gap-2 text-[10.5px]">
+              <button
+                type="button"
+                disabled={checkingCloud}
+                onClick={() => checkCloud()}
+                className="cursor-pointer font-medium text-[var(--plip-accent)] disabled:opacity-50"
+              >
+                {checkingCloud ? translate('正在检查云端…') : translate('检查云端')}
+              </button>
+              {checkingCloud || cloudPacks.length > 0 ? (
+                <span className="truncate text-[var(--plip-ink-muted)]">
+                  {checkingCloud
+                    ? translate('正在查看电脑是否已生成…')
+                    : cloudPacks.length > 0
+                      ? translate('云端已有 {count} 个语音包', { count: cloudPacks.length })
+                      : translate('云端暂无已生成的语音包')}
+                </span>
+              ) : null}
+            </div>
+          )}
         </div>
       )}
 

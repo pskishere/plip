@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { translate } from '../../lib/i18n';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
@@ -15,8 +15,10 @@ import {
   downloadOfflineAudiobookPack,
   formatPackBytes,
   listenOfflineAudiobookDownloadProgress,
+  listCloudOfflineAudiobookPacks,
   listLocalOfflineAudiobookPacks,
   OFFLINE_AUDIOBOOK_CHANGED_EVENT,
+  type CloudAudiobookPackSummary,
   type LocalAudiobookPackSummary,
   type OfflineAudiobookDownloadProgress,
 } from '../../lib/audio/offlineAudiobook';
@@ -33,6 +35,8 @@ export function DesktopTasksAndOfflineSection({
   const deviceBus = useDeviceBusState();
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [packs, setPacks] = useState<LocalAudiobookPackSummary[]>([]);
+  const [cloudPacks, setCloudPacks] = useState<CloudAudiobookPackSummary[]>([]);
+  const [checkingCloud, setCheckingCloud] = useState(false);
   const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<OfflineAudiobookDownloadProgress | null>(null);
   const [error, setError] = useState('');
@@ -61,6 +65,36 @@ export function DesktopTasksAndOfflineSection({
     };
   }, []);
 
+  // Phones only: discover desktop-generated packs waiting in the cloud even
+  // when the live device bus / sync loop hasn't delivered them yet.
+  const refreshCloudPacks = useCallback(() => {
+    if (isDesktop || !isNative || !cloudConnected) return;
+    setCheckingCloud(true);
+    void listCloudOfflineAudiobookPacks()
+      .then((nextCloudPacks) => setCloudPacks(nextCloudPacks))
+      .finally(() => setCheckingCloud(false));
+  }, [isDesktop, isNative, cloudConnected]);
+
+  useEffect(() => {
+    if (isDesktop || !isNative || !cloudConnected) return;
+    let active = true;
+    const initialCheck = window.setTimeout(() => {
+      if (!active) return;
+      setCheckingCloud(true);
+      void listCloudOfflineAudiobookPacks()
+        .then((nextCloudPacks) => {
+          if (active) setCloudPacks(nextCloudPacks);
+        })
+        .finally(() => {
+          if (active) setCheckingCloud(false);
+        });
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearTimeout(initialCheck);
+    };
+  }, [isDesktop, isNative, cloudConnected]);
+
   useEffect(() => {
     if (!isNative) return;
     let dispose: (() => void) | undefined;
@@ -81,8 +115,12 @@ export function DesktopTasksAndOfflineSection({
   const totalLocalBytes = packs.reduce((sum, pack) => sum + pack.localBytes, 0);
   const localPackById = new Map(packs.map((p) => [p.packId, p]));
   const visibleJobs = jobs.slice(0, 12);
+  // Cloud packs the desktop prepared that aren't fully on this device yet.
+  const pendingCloudPacks = cloudPacks.filter(
+    (pack) => !localPackById.has(pack.packId) || !pack.complete,
+  );
 
-  if (!cloudConnected && visibleJobs.length === 0 && packs.length === 0) {
+  if (!cloudConnected && visibleJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0) {
     return null;
   }
 
@@ -158,7 +196,7 @@ export function DesktopTasksAndOfflineSection({
         )}
       </div>
 
-      {visibleJobs.length === 0 && packs.length === 0 ? (
+      {visibleJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {isDesktop
             ? translate('保持此电脑在线并开启云同步，手机端发送的视频字幕、整书翻译和离线语音包任务会自动在此后台处理并同步。')
@@ -223,6 +261,55 @@ export function DesktopTasksAndOfflineSection({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {pendingCloudPacks.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
+              {translate('云端待下载语音包')}
+            </div>
+            {!checkingCloud && pendingCloudPacks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => refreshCloudPacks()}
+                className="cursor-pointer text-[10.5px] font-medium text-[var(--plip-accent)]"
+              >
+                {translate('刷新')}
+              </button>
+            )}
+          </div>
+          {checkingCloud && (
+            <p className="text-[11px] text-[var(--plip-ink-soft)]">{translate('正在检查云端…')}</p>
+          )}
+          {pendingCloudPacks.map((pack) => (
+            <div
+              key={pack.packId}
+              className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/50 px-2.5 py-2 text-xs"
+            >
+              <div className="min-w-0">
+                <p className="truncate font-medium text-[var(--plip-ink)]">{pack.bookTitle || pack.bookId}</p>
+                <p className="truncate text-[11px] text-[var(--plip-ink-soft)]">
+                  {pack.voiceLabel} ·{' '}
+                  {translate('{count} 章 · {size} · 无需电脑在线', {
+                    count: pack.totalChapters,
+                    size: formatPackBytes(pack.totalBytes),
+                  })}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={downloadingPackId === pack.packId}
+                onClick={() => void handleDownload(pack.packId)}
+                className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {downloadingPackId === pack.packId
+                  ? translate('下载中…')
+                  : translate('离线下载')}
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
