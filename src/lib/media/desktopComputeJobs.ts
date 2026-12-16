@@ -67,7 +67,7 @@ export function requestCloudSyncWithJobEvent(
  */
 export function buildAudiobookPackId(params: {
   bookId: string;
-  engine: 'local_zipvoice' | 'edge' | 'omnivoice';
+  engine: 'local_zipvoice' | 'edge';
   voice: string;
   language?: string | null;
 }): string {
@@ -155,7 +155,7 @@ export async function enqueueDesktopBookTranslationJob(params: {
 export async function enqueueDesktopAudiobookPackJob(params: {
   bookId: string;
   bookTitle: string;
-  engine: 'local_zipvoice' | 'edge' | 'omnivoice';
+  engine: 'local_zipvoice' | 'edge';
   voice: string;
   voiceLabel: string;
   language: string | null;

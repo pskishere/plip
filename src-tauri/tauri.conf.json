@@ -52,8 +52,7 @@
     "resources": [
       "resources/bin/yt-dlp*",
       "resources/bin/qjs*",
-      "resources/bin/ffmpeg*",
-      "resources/bin/omnivoice_sidecar.py"
+      "resources/bin/ffmpeg*"
     ]
   },
   "plugins": {

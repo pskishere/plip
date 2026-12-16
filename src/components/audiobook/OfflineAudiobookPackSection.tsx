@@ -57,21 +57,14 @@ export function OfflineAudiobookPackSection({
   const [actionError, setActionError] = useState('');
 
   const effectiveLang = narrationLanguage ?? activeLanguage ?? null;
-  // OmniVoice only ever runs on this desktop (Python sidecar), so it is
-  // offered as an offline-pack engine there; phones keep the ZipVoice/Edge
-  // pair they already receive packs from.
-  const targetEngine: 'local_zipvoice' | 'edge' | 'omnivoice' =
-    isDesktop && ttsSettings.engine === 'omnivoice'
-      ? 'omnivoice'
-      : ttsSettings.engine === 'local_zipvoice' && supportsLocalZipVoice(effectiveLang)
-        ? 'local_zipvoice'
-        : 'edge';
+  const targetEngine: 'local_zipvoice' | 'edge' =
+    ttsSettings.engine === 'local_zipvoice' && supportsLocalZipVoice(effectiveLang)
+      ? 'local_zipvoice'
+      : 'edge';
   const targetVoice =
-    targetEngine === 'omnivoice'
-      ? 'omnivoice-default'
-      : targetEngine === 'local_zipvoice'
-        ? resolveLocalPlaybackVoice(ttsSettings, effectiveLang)
-        : narrationVoice(ttsSettings.edgeVoice, effectiveLang);
+    targetEngine === 'local_zipvoice'
+      ? resolveLocalPlaybackVoice(ttsSettings, effectiveLang)
+      : narrationVoice(ttsSettings.edgeVoice, effectiveLang);
   const currentPackId = useMemo(
     () =>
       buildAudiobookPackId({

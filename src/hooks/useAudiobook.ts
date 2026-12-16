@@ -1235,11 +1235,6 @@ export function useAudiobook({
         onToast(translate("请先在「我的 → 设置 → 语音朗读」下载离线语音包"));
         return;
       }
-      if (engine === 'omnivoice') {
-        // OmniVoice only powers offline audiobook packs for now; live reading
-        // keeps using the streaming engine so playback never stalls.
-        onToast(translate("OmniVoice 暂用于电脑离线语音包生成，实时朗读仍使用在线语音"));
-      }
       onUpdateTtsSettings({ engine });
       settingsRef.current = { ...settingsRef.current, engine };
       if (statusRef.current === 'playing' || statusRef.current === 'loading') void play();

@@ -372,21 +372,6 @@ fn transcode_wav_to_mp3(_app: &AppHandle, _wav_bytes: &[u8]) -> Option<Vec<u8>> 
     None
 }
 
-/// Map a PLiP voice id to an OmniVoice voice-design instruction. OmniVoice
-/// has no named-voice registry, so built-in voices are expressed as speaker
-/// attributes; unknown ids fall back to a neutral adult narration voice.
-fn translate_voice_instruct(voice: &str) -> String {
-    let v = voice.trim();
-    match v {
-        "gentle-female" => "female, gentle, medium pitch".to_owned(),
-        "british-male" => "male, british accent".to_owned(),
-        "zh_female" | "female" => "女性, 语气柔和".to_owned(),
-        "zh_male" | "male" => "男性, 语气稳重".to_owned(),
-        _ if v.starts_with("custom") => "自然, 流畅的普通话".to_owned(),
-        _ => "自然, 流畅的普通话".to_owned(),
-    }
-}
-
 fn read_manifest(dir: &Path) -> Option<OfflineAudiobookManifest> {
     let raw = fs::read_to_string(dir.join("manifest.json")).ok()?;
     serde_json::from_str(&raw).ok()
@@ -583,7 +568,6 @@ pub async fn offline_audiobook_build_and_upload_chapter(
     let mut blob = Vec::new();
     let mut has_wav_fallback = false;
     let use_local = request.engine == "local_zipvoice";
-    let use_omnivoice = request.engine == "omnivoice";
     let fallback_edge = request
         .fallback_edge_voice
         .as_deref()
@@ -605,50 +589,7 @@ pub async fn offline_audiobook_build_and_upload_chapter(
         if trimmed.is_empty() {
             continue;
         }
-        let clip_bytes: Vec<u8> = if use_omnivoice {
-            // OmniVoice covers 600+ languages, so no per-script fallback.
-            // Voice design (instruct) is the stable path without a reference
-            // clip; a saved custom prompt text steers it via `instruct`.
-            let instruct = request
-                .custom_prompt_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| translate_voice_instruct(&request.voice));
-            let pack_id_check = request.pack_id.clone();
-            let wav = crate::omnivoice_tts::synthesize_wav_bytes(
-                &app,
-                trimmed,
-                Some(&instruct),
-                None,
-                None,
-                request.num_steps,
-                None,
-                move || current_build_generation(&pack_id_check) == build_gen,
-            )
-            .await
-            .map_err(|err| {
-                if current_build_generation(&request.pack_id) != build_gen {
-                    "离线语音包生成已取消".to_owned()
-                } else {
-                    err
-                }
-            })?;
-            let app_clone = app.clone();
-            let (clip, used_fallback) = tauri::async_runtime::spawn_blocking(move || {
-                match transcode_wav_to_mp3(&app_clone, &wav) {
-                    Some(mp3) => (mp3, false),
-                    None => (wav, true),
-                }
-            })
-            .await
-            .map_err(|e| format!("音频压缩失败: {e}"))?;
-            if used_fallback {
-                has_wav_fallback = true;
-            }
-            clip
-        } else if use_local && !crate::edge_tts::is_non_zh_en_script(trimmed) {
+        let clip_bytes: Vec<u8> = if use_local && !crate::edge_tts::is_non_zh_en_script(trimmed) {
             let pack_id_check = request.pack_id.clone();
             let wav = crate::local_tts::synthesize_wav_bytes_background_cancellable(
                 &app,

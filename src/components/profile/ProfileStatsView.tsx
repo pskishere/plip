@@ -9,7 +9,6 @@ import { AgentSettingsFields, ExternalAiSettings } from './AgentSettingsFields';
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings';
 import { SettingsModule } from './SettingsModule';
 import { OfflineModelsSettings } from './OfflineModelsSettings';
-import { canRunDesktopComputeJobs } from '../../lib/media/desktopComputeJobs';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import { formatDate, languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, translate } from '../../lib/i18n';
@@ -736,10 +735,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
                       <button
                         type="button"
-                        aria-pressed={ttsSettings.engine === 'edge'}
+                        aria-pressed={ttsSettings.engine !== 'local_zipvoice'}
                         onClick={() => onUpdateTtsSettings({ engine: 'edge' })}
                         className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                          ttsSettings.engine === 'edge'
+                          ttsSettings.engine !== 'local_zipvoice'
                             ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
                             : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
                         }`}
@@ -758,20 +757,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       >
                         {translate("本地离线语音")}
                       </button>
-                      {canRunDesktopComputeJobs() && (
-                        <button
-                          type="button"
-                          aria-pressed={ttsSettings.engine === 'omnivoice'}
-                          onClick={() => onUpdateTtsSettings({ engine: 'omnivoice' })}
-                          className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                            ttsSettings.engine === 'omnivoice'
-                              ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
-                              : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-                          }`}
-                        >
-                          {translate("OmniVoice 语音")}
-                        </button>
-                      )}
                     </div>
                   ) : (
                     // The option is not hidden: the reader has to know it
