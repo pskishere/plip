@@ -1324,7 +1324,7 @@ export const english = {
   "温和台湾国语女声 · 适合夜间睡前听书": "Gentle Taiwanese Mandarin voice for bedtime listening",
   "参考音色示例 · 清晰沉稳的演讲风格": "Sample voice · clear, steady presentation style",
   "自定义人声": "Custom Voice",
-  "在线翻译": "Online Translation",
+  "在线 AI 翻译": "Online AI translation",
   "离线高精度": "Offline HD",
   "离线高精度翻译": "Offline HD Translation",
   "翻译方式": "Translation Method",

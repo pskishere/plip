@@ -741,7 +741,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                           aria-pressed={(translationPrefs.engine ?? 'llm') === 'llm'}
                           onClick={() => updateTranslationPrefs({ engine: 'llm' })}
                         >
-                          {translate("在线翻译")}
+                          {translate("在线 AI 翻译")}
                         </button>
                         {localMtStatus?.supported && (
                           <button

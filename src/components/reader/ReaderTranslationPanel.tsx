@@ -148,7 +148,7 @@ export function ReaderTranslationPanel({
             <div role="group" aria-label={translate("翻译方式")}
               className="plip-chat-config plip-chat-connection-modes ml-auto">
               <button type="button" disabled={translationSettingsDisabled} onClick={() => translation.changeEngine('llm')} aria-pressed={engine === 'llm'}>
-                {translate("在线翻译")}
+                {translate("在线 AI 翻译")}
               </button>
               {localMtStatus?.supported && (
                 <button type="button" disabled={translationSettingsDisabled} onClick={() => translation.changeEngine('hy_mt')} aria-pressed={engine === 'hy_mt'}>
