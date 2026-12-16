@@ -544,15 +544,15 @@ export function useDesktopComputeWorker({
 
           if (next.kind === 'youtube_transcript') {
             callbacksRef.current.onToast(
-              translate('收到云端任务，正在为「{title}」生成字幕…', { title }),
+              translate('收到手机发来的任务，正在为「{title}」生成字幕…', { title }),
             );
           } else if (next.kind === 'book_translation') {
             callbacksRef.current.onToast(
-              translate('收到云端任务，正在为「{title}」翻译整本书…', { title }),
+              translate('收到手机发来的任务，正在为「{title}」翻译整本书…', { title }),
             );
           } else if (next.kind === 'book_audiobook') {
             callbacksRef.current.onToast(
-              translate('收到云端任务，正在为「{title}」生成离线语音包…', { title }),
+              translate('收到手机发来的任务，正在为「{title}」生成语音…', { title }),
             );
           }
 

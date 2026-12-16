@@ -213,7 +213,7 @@ export function DesktopTasksAndOfflineSection({
           {visibleJobs.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
-                {translate('协同任务队列')}
+                {translate('电脑上的任务')}
               </div>
               {visibleJobs.map((job) => {
                 const localPack = job.audiobookPackId ? localPackById.get(job.audiobookPackId) : undefined;

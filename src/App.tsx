@@ -1814,6 +1814,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   );
 
   const isDark = settings.appAppearance === 'dark';
+
   const activeBookForReader = activeReader
     ? accessibleBooks.find((b) => b.id === activeReader.bookId) ?? null
     : null;
@@ -2131,6 +2132,12 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     (section: 'stats' | 'settings') => setActiveTab('profile', section),
     [setActiveTab],
   );
+
+  const showUpdateNotice =
+    !macUpdate.dismissed && Boolean(macUpdate.currentVersion)
+    && (macUpdate.phase === 'downloading' || macUpdate.phase === 'ready' || macUpdate.phase === 'installing'
+      || macUpdate.phase === 'downloadFailed' || macUpdate.phase === 'installFailed' || macUpdate.phase === 'restart')
+    && Boolean(activeBookForReader || activeTab !== 'profile' || profileSection !== 'settings');
 
   return (
     <div
@@ -2616,10 +2623,10 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
         )}</MotionPresence>
       </Suspense>
 
-      {!macUpdate.dismissed && Boolean(macUpdate.currentVersion)
-        && (macUpdate.phase === 'downloading' || macUpdate.phase === 'ready' || macUpdate.phase === 'installing'
-          || macUpdate.phase === 'downloadFailed' || macUpdate.phase === 'installFailed' || macUpdate.phase === 'restart')
-        && (activeBookForReader || activeTab !== 'profile' || profileSection !== 'settings') && (
+      {/* The update notice and the task tray both live in the bottom-right
+          corner. The notice is the louder of the two, so the tray steps
+          aside while it is on screen. */}
+      {showUpdateNotice && (
           <Suspense fallback={null}>
             <MacSoftwareUpdate update={macUpdate} notice />
           </Suspense>
@@ -2697,6 +2704,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
         <DesktopTasksTray
           cloudConnected={Boolean(cloudSync.connected)}
           onOpenProfile={() => setActiveTabState('profile')}
+          offsetForNotice={showUpdateNotice}
         />
       )}
       <div role="status" className="sr-only">{toast}</div>

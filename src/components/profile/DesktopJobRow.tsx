@@ -50,19 +50,19 @@ export function jobStatusLabel(
   if (live?.message) return live.message;
   switch (job.status) {
     case 'pending':
-      return translate('等待桌面端开始处理…');
+      return translate('等待电脑开始处理…');
     case 'running':
       return job.totalChapters
-        ? translate('桌面执行中（{completed}/{total} 章）…', {
+        ? translate('电脑正在处理（{completed}/{total} 章）…', {
             completed: job.completedChapters ?? 0,
             total: job.totalChapters,
           })
-        : translate('桌面端正在执行…');
+        : translate('电脑正在处理…');
     case 'done':
       if (job.kind === 'book_audiobook') {
         return localPack?.complete
           ? translate('已离线下载 · {size}', { size: formatPackBytes(localPack.localBytes) })
-          : translate('桌面已生成（{size}），可离线下载', { size: formatPackBytes(job.totalBytes) });
+          : translate('电脑已生成（{size}），可以下载到本机', { size: formatPackBytes(job.totalBytes) });
       }
       if (job.kind === 'youtube_transcript') {
         return translate('已完成（{count} 句字幕）', { count: job.cueCount ?? 0 });
@@ -211,6 +211,8 @@ export function DesktopJobRow({
 interface DesktopTasksTrayProps {
   cloudConnected: boolean;
   onOpenProfile?: () => void;
+  /** Set when the update notice occupies the same corner. */
+  offsetForNotice?: boolean;
 }
 
 const TRAY_FINISHED_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -234,7 +236,7 @@ export function trayHeadline(
   const title = job.bookTitle || job.bookId;
   const label =
     active.length > 1
-      ? translate('桌面正在处理 {count} 个任务', { count: active.length })
+      ? translate('电脑正在处理 {count} 件事', { count: active.length })
       : translate('{kind}：{title}', { kind, title });
   const detail = progress?.message
     ? progress.message
@@ -244,7 +246,7 @@ export function trayHeadline(
   return { label, detail, ratio: jobProgressRatio(job, progress) };
 }
 
-export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasksTrayProps) {
+export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotice }: DesktopTasksTrayProps) {
   const [open, setOpen] = useState(false);
   const [dismissedAt, setDismissedAt] = useState(0);
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
@@ -268,13 +270,13 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
   return (
     <div
       dir="auto"
-      className="fixed bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[70] pointer-fine:bottom-4 pointer-fine:left-4"
+      className={`fixed bottom-[calc(12px+env(safe-area-inset-bottom,0px))] right-[calc(12px+env(safe-area-inset-right,0px))] z-[60] pointer-fine:bottom-4${offsetForNotice ? ' pointer-fine:bottom-[124px]' : ''}`}
     >
       {open ? (
         <div className="w-[min(320px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)]">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-3 py-2">
             <p className="text-[12px] font-medium text-[var(--plip-ink)]">
-              {translate('协同任务队列')}
+              {translate('电脑上的任务')}
             </p>
             <div className="flex items-center gap-1">
               {onOpenProfile && (
@@ -286,13 +288,13 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
                   }}
                   className="cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
                 >
-                  {translate('去管理')}
+                  {translate('查看全部')}
                 </button>
               )}
               <button
                 type="button"
-                aria-label={translate('清空已结束任务记录')}
-                title={translate('清空已结束任务记录')}
+                aria-label={translate('清除已完成的记录')}
+                title={translate('清除已完成的记录')}
                 onClick={() => setDismissedAt(Date.now() + TRAY_FINISHED_WINDOW_MS + 60_000)}
                 className="cursor-pointer rounded-md p-0.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
               >
@@ -317,7 +319,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex w-[min(300px,calc(100vw-32px))] cursor-pointer flex-col gap-1.5 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] px-3 py-2 text-left shadow-[var(--plip-shadow-lg)] transition-shadow hover:shadow-[var(--plip-shadow-lg)]"
+          className="flex w-[min(300px,calc(100vw-32px))] cursor-pointer flex-col gap-1.5 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] px-3 py-2 text-left shadow-[var(--plip-shadow-lg)]"
         >
           <div className="flex items-center gap-2">
             <span
@@ -325,7 +327,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
               aria-hidden="true"
             />
             <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--plip-ink)]">
-              {headline?.label ?? translate('桌面任务已更新')}
+              {headline?.label ?? translate('电脑上的任务有更新')}
             </span>
           </div>
           {headline && (
