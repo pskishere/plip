@@ -50,4 +50,5 @@ xcuserdata/
 /scratchpad/
 
 # Bundled yt-dlp binary: fetched by scripts/fetch-ytdlp.py at build time
-/src-tauri/resources/bin/
+/src-tauri/resources/bin/*
+!src-tauri/resources/bin/omnivoice_sidecar.py

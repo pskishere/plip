@@ -24,7 +24,7 @@ export interface DesktopComputeJob {
   translationEngine?: string;
   // book_audiobook
   audiobookPackId?: string;
-  audiobookEngine?: 'local_zipvoice' | 'edge';
+  audiobookEngine?: 'local_zipvoice' | 'edge' | 'omnivoice';
   audiobookVoice?: string;
   audiobookVoiceLabel?: string;
   audiobookLanguage?: string | null;
@@ -121,7 +121,7 @@ export function normalizeDesktopComputeJobStore(
       ...(typeof candidate.audiobookPackId === 'string' && candidate.audiobookPackId
         ? { audiobookPackId: candidate.audiobookPackId }
         : {}),
-      ...(candidate.audiobookEngine === 'local_zipvoice' || candidate.audiobookEngine === 'edge'
+      ...(candidate.audiobookEngine === 'local_zipvoice' || candidate.audiobookEngine === 'edge' || candidate.audiobookEngine === 'omnivoice'
         ? { audiobookEngine: candidate.audiobookEngine }
         : {}),
       ...(typeof candidate.audiobookVoice === 'string' && candidate.audiobookVoice

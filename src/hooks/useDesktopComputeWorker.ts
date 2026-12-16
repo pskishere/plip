@@ -254,8 +254,13 @@ async function runBookAudiobookJob(
   const packId = job.audiobookPackId!;
   const ttsSettings = await getTtsSettings().catch(() => undefined);
   const localTtsStatus = await getLocalTtsStatus().catch(() => null);
-  let engine: 'local_zipvoice' | 'edge' = job.audiobookEngine ?? 'local_zipvoice';
-  let voice = job.audiobookVoice || (engine === 'local_zipvoice' ? (ttsSettings?.localVoice || 'zh_female') : (ttsSettings?.edgeVoice || 'zh-CN-XiaoxiaoNeural'));
+  let engine: 'local_zipvoice' | 'edge' | 'omnivoice' = job.audiobookEngine ?? 'local_zipvoice';
+  let voice = job.audiobookVoice
+    || (engine === 'omnivoice'
+      ? 'omnivoice-default'
+      : engine === 'local_zipvoice'
+        ? (ttsSettings?.localVoice || 'zh_female')
+        : (ttsSettings?.edgeVoice || 'zh-CN-XiaoxiaoNeural'));
   if (engine === 'local_zipvoice' && !(localTtsStatus?.supported && localTtsStatus.ready)) {
     // Gracefully fall back to Edge Neural if desktop hasn't installed ZipVoice yet.
     engine = 'edge';
@@ -265,8 +270,12 @@ async function runBookAudiobookJob(
   const language = (job.audiobookLanguage ?? null) as TranslationLanguage | null;
   const numSteps = engine === 'local_zipvoice'
     ? localTtsQualitySteps(ttsSettings?.localQuality ?? 'balanced', localTtsStatus?.modelVariant)
-    : undefined;
-  const customPromptText = engine === 'local_zipvoice'
+    : engine === 'omnivoice'
+      ? 16
+      : undefined;
+  const customPromptText = engine === 'omnivoice'
+    ? (ttsSettings?.localPromptText?.trim() || undefined)
+    : engine === 'local_zipvoice'
     ? (voice.startsWith('custom_')
         ? ttsSettings?.customLocalVoices?.find((v) => v.id === voice)?.promptText?.trim() || undefined
         : voice === 'custom'

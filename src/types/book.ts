@@ -332,7 +332,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   embeddingModel: '',
 };
 
-export type TtsEngine = 'edge' | 'local_zipvoice';
+export type TtsEngine = 'edge' | 'local_zipvoice' | 'omnivoice';
 export type LocalTtsQuality = 'fast' | 'balanced' | 'high';
 export type TtsSentencePauseMs = 0 | 120 | 300;
 

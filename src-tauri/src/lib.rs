@@ -28,6 +28,7 @@ mod loopback;
 mod desktop_update;
 mod edge_tts;
 mod local_tts;
+mod omnivoice_tts;
 mod offline_audiobook;
 mod library_sync;
 mod local_asr;
@@ -244,6 +245,7 @@ pub fn run() {
             local_asr::asr_model_ready,
             local_asr::asr_runtime_ready,
             local_asr::asr_install_model,
+            omnivoice_tts::omnivoice_status,
             youtube_collections::youtube_playlist_info,
             youtube_collections::youtube_subscriptions,
             youtube_innertube::youtube_playlist_info_http,

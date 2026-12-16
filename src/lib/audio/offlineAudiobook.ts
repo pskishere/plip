@@ -18,7 +18,7 @@ export interface OfflineAudiobookManifest {
   packId: string;
   bookId: string;
   bookTitle: string;
-  engine: 'local_zipvoice' | 'edge';
+  engine: 'local_zipvoice' | 'edge' | 'omnivoice';
   voice: string;
   voiceLabel: string;
   language: string | null;
@@ -53,7 +53,7 @@ export interface BuildOfflineAudiobookChapterRequest {
   bookId: string;
   chapterIndex: number;
   chapterTitle: string;
-  engine: 'local_zipvoice' | 'edge';
+  engine: 'local_zipvoice' | 'edge' | 'omnivoice';
   voice: string;
   fallbackEdgeVoice?: string;
   customPromptText?: string;

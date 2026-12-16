@@ -1236,6 +1236,8 @@ export const english = {
   "API": "API",
   "微软在线语音": "Microsoft Online Voices",
   "本地离线语音": "Local Offline Voices",
+  "OmniVoice 暂用于电脑离线语音包生成，实时朗读仍使用在线语音": "OmniVoice currently powers desktop offline audiobook packs; live reading still uses online voices",
+  "OmniVoice 语音": "OmniVoice Voices",
   "微软在线语音播放失败，已暂停": "Microsoft Online Voice playback failed and was paused",
   "微软在线语音暂不可用，已暂停：{value1}": "Microsoft Online Voice is unavailable. Playback paused. {value1}",
   "微软在线语音未就绪": "Microsoft Online Voice is unavailable.",
