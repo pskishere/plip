@@ -392,13 +392,9 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   const native = isTauriApp();
   const iosDevice = isIosDevice();
   const handheld = iosDevice || /Android/i.test(navigator.userAgent);
-  const translationAllowed = !handheld;
-  const audiobookAllowed = !handheld;
-  const visibleSettingsPages = useMemo(() => SETTINGS_PAGES
-    .filter((page) => (page.id === 'voice' ? audiobookAllowed : true))
-    .map((page) => (page.id === 'ai' && !translationAllowed
-      ? { ...page, description: '对话模型、外部 AI' as Message }
-      : page)), [audiobookAllowed, translationAllowed]);
+  const translationAllowed = true;
+  const audiobookAllowed = true;
+  const visibleSettingsPages = SETTINGS_PAGES;
   const retainStats = READING_STATS_ENABLED && native && iosDevice && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const knowledgeModuleRef = useRef<HTMLElement>(null);
@@ -424,10 +420,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
     window.addEventListener('hashchange', syncFromHash);
     return () => window.removeEventListener('hashchange', syncFromHash);
   }, []);
-
-  useEffect(() => {
-    if (handheld && settingsPage === 'voice') setSettingsPage(null);
-  }, [handheld, settingsPage]);
 
   const statsMap = useMemo(() => new Map(dailyStats.map((d) => [d.date, d.seconds])), [dailyStats]);
   const todaySeconds = statsMap.get(getLocalDateKey()) ?? 0;
@@ -755,7 +747,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                         >
                           {translate("在线 AI 翻译")}
                         </button>
-                        {localMtStatus?.supported && (
+                        {!handheld && localMtStatus?.supported && (
                           <button
                             type="button"
                             disabled={!translationPrefsReady}

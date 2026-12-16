@@ -1,18 +1,18 @@
 import { isAndroidRuntime, isIosRuntime } from './tauriBridge';
 
 /**
- * The phone apps are focused on staying linked with the desktop app for now.
- * Translation and read-aloud are turned off there until those flows are wired
- * end to end, so the phone only keeps sync, devices and desktop tasks.
+ * Phones can still use online translation, cloud-synced translations,
+ * read-aloud, and desktop-delegated jobs; only heavy on-device ML compute
+ * (local 1.35 GB MT / local TTS synthesis / desktop compute jobs) is kept off phones.
  */
 export function isHandheldApp(): boolean {
   return isIosRuntime() || isAndroidRuntime();
 }
 
 export function translationEnabledOnThisDevice(): boolean {
-  return !isHandheldApp();
+  return true;
 }
 
 export function audiobookEnabledOnThisDevice(): boolean {
-  return !isHandheldApp();
+  return true;
 }
