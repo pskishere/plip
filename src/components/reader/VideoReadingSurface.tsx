@@ -250,7 +250,7 @@ const TranscriptListInner = function TranscriptList({
           onToggleControls();
         }}
         style={{ fontSize: `${fontSize}px`, lineHeight }}
-        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2 plip-content plip-reading-width ${fontClass ?? ''}`}
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2 pointer-fine:md:pr-20 plip-content plip-reading-width ${fontClass ?? ''}`}
       >
         {!hasAnyCues && (
           <p className="px-3 py-10 text-center text-[12px] leading-[1.7] text-[var(--plip-ink-muted)]">
