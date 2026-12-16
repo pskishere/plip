@@ -167,12 +167,12 @@ export function DesktopJobRow({
       )}
 
       {hasRowActions && (
-        <div className="-mt-0.5 flex flex-wrap items-center justify-end gap-1.5">
+        <div className="-mt-0.5 flex flex-wrap items-center justify-end gap-1">
           {onRemove && isFinished && (
             <button
               type="button"
               onClick={() => onRemove(job.id)}
-              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg px-2.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+              className="inline-flex min-h-6 cursor-pointer items-center rounded-md px-1.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
             >
               {translate('移除记录')}
             </button>
@@ -186,7 +186,7 @@ export function DesktopJobRow({
                 }
                 void cancelDesktopComputeJob(job.id);
               }}
-              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-surface-muted)] px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+              className="inline-flex min-h-6 cursor-pointer items-center rounded-md bg-[var(--plip-surface-muted)] px-2 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
             >
               {translate('取消')}
             </button>
@@ -195,7 +195,7 @@ export function DesktopJobRow({
             <button
               type="button"
               onClick={() => void retryDesktopComputeJob(job.id)}
-              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-accent-soft)] px-3 text-[11px] font-medium text-[var(--plip-accent)]"
+              className="inline-flex min-h-6 cursor-pointer items-center rounded-md bg-[var(--plip-accent-soft)] px-2 text-[11px] font-medium text-[var(--plip-accent)]"
             >
               {translate('重试')}
             </button>
@@ -205,7 +205,7 @@ export function DesktopJobRow({
               type="button"
               disabled={Boolean(downloadingPackId)}
               onClick={() => onDownloadPack(job.audiobookPackId!)}
-              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-accent)] px-3 text-[11px] font-medium text-white disabled:opacity-50"
+              className="inline-flex min-h-6 cursor-pointer items-center rounded-md bg-[var(--plip-accent)] px-2 text-[11px] font-medium text-white disabled:opacity-50"
             >
               {isThisDownloading ? translate('下载中…') : translate('离线下载')}
             </button>
