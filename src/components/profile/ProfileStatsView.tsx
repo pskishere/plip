@@ -644,28 +644,25 @@ export const ProfileStatsView = memo(function ProfileStatsView({
           >
             <div className="plip-profile-settings">
               {settingsPage === null ? (
-                <nav aria-label={translate('设置')} className="plip-settings-card">
-                  <ul className="divide-y divide-[var(--plip-border)]">
-                    {SETTINGS_PAGES.map((page) => {
-                      const PageIcon = page.icon;
-                      return (
-                        <li key={page.id}>
-                          <button
-                            type="button"
-                            onClick={() => openSettingsPage(page.id)}
-                            className="flex w-full cursor-pointer items-center gap-3 py-3 text-left"
-                          >
-                            <PageIcon className="plip-settings-row-icon shrink-0" aria-hidden="true" />
-                            <span className="min-w-0 flex-1">
-                              <span className="block plip-settings-row-label">{translate(page.label)}</span>
-                              <span className="block text-[11.5px] text-[var(--plip-ink-soft)]">{translate(page.description)}</span>
-                            </span>
-                            <ChevronRight className="size-4 shrink-0 text-[var(--plip-ink-muted)]" aria-hidden="true" />
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                <nav aria-label={translate('设置')} className="flex flex-col gap-2">
+                  {SETTINGS_PAGES.map((page) => {
+                    const PageIcon = page.icon;
+                    return (
+                      <button
+                        key={page.id}
+                        type="button"
+                        onClick={() => openSettingsPage(page.id)}
+                        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl bg-[var(--plip-surface)] px-4 py-3 text-left"
+                      >
+                        <PageIcon className="plip-settings-row-icon shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block plip-settings-row-label">{translate(page.label)}</span>
+                          <span className="block text-[11.5px] text-[var(--plip-ink-soft)]">{translate(page.description)}</span>
+                        </span>
+                        <ChevronRight className="size-4 shrink-0 text-[var(--plip-ink-muted)]" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
                 </nav>
               ) : (
                 <>
