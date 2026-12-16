@@ -812,12 +812,12 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     await runDownload();
   };
 
-  const scheduleHudHide = () => {
+  const scheduleHudHide = (delayMs = 4500) => {
     window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setHudVisible(false), 2200);
+    hideTimer.current = window.setTimeout(() => setHudVisible(false), delayMs);
   };
 
-  // Auto-hide the HUD after brief inactivity (both while playing and paused)
+  // Auto-hide the HUD after inactivity (both while playing and paused)
   // so its bottom gradient never stays parked over the video's own subtitles.
   useEffect(() => {
     setHudVisible(true);
@@ -830,9 +830,8 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     scheduleHudHide();
   };
 
-  const hideHud = () => {
-    window.clearTimeout(hideTimer.current);
-    setHudVisible(false);
+  const hideHudSoon = () => {
+    scheduleHudHide(1200);
   };
 
 
@@ -1438,7 +1437,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         <div
           ref={floatRef}
           onMouseMove={revealHud}
-          onMouseLeave={hideHud}
+          onMouseLeave={hideHudSoon}
           onPointerDownCapture={revealHud}
           className={`fixed z-40 overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
             miniModeRef.current ? 'pointer-events-none opacity-0' : ''

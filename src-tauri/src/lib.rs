@@ -21,6 +21,7 @@ mod oauth_common;
 mod cloud_library;
 mod db;
 mod http_client;
+mod news;
 mod dropbox_oauth;
 mod google_oauth;
 mod loopback;
@@ -204,6 +205,7 @@ pub fn run() {
             cloud_library::cloud_library_cancel_connect,
             cloud_library::cloud_library_disconnect,
             cloud_library::cloud_library_sync,
+            news::fetch_news_feed,
             chatgpt::chatgpt_account,
             chatgpt::chatgpt_models,
             chatgpt::chatgpt_response,

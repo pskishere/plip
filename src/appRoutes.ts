@@ -5,8 +5,8 @@ import { READING_STATS_ENABLED, ZLIBRARY_ENABLED } from './lib/distribution';
 import { uid } from './lib/utils';
 import type { PendingBookImport } from './components/bookshelf/ShelfBookCards';
 
-export type AppTab = 'shelf' | 'search' | 'agent' | 'notes' | 'profile';
-export type AiSettingsPanel = 'chat' | 'knowledge';
+export type AppTab = 'shelf' | 'search' | 'news' | 'agent' | 'notes' | 'profile';
+export type AiSettingsPanel = 'chat' | 'knowledge' | 'tasks' | 'news';
 export type ImportFailure = { name: string; reason: string };
 
 export const ZLIB_LOGIN_HASH = '#/search/login';
@@ -37,6 +37,7 @@ export function isZLibraryRoute(hash: string) {
 export function readAppTab(): AppTab {
   const path = window.location.hash.slice(2);
   if (ZLIBRARY_ENABLED && isZLibraryRoute(window.location.hash)) return 'search';
+  if (path === 'news') return 'news';
   if (path === 'agent') return 'agent';
   if (path === 'notes') return 'notes';
   if (path === 'profile' || path.startsWith('profile/')) return 'profile';
@@ -50,5 +51,10 @@ export function readProfileSection(): 'stats' | 'settings' {
 
 export function readAiSettingsPanel(): AiSettingsPanel | undefined {
   const panel = window.location.hash.split('/')[3];
-  if (window.location.hash.startsWith('#/profile/settings/') && (panel === 'chat' || panel === 'knowledge')) return panel;
+  if (
+    window.location.hash.startsWith('#/profile/settings/') &&
+    (panel === 'chat' || panel === 'knowledge' || panel === 'tasks' || panel === 'news')
+  ) {
+    return panel;
+  }
 }

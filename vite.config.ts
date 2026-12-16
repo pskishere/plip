@@ -8,6 +8,7 @@ import { MAGPIE_CHAT_DEFAULTS } from './src/types/book.ts';
 import { zlibApi } from './server/zlib-api.mjs';
 import { edgeTtsApi } from './server/edge-tts.mjs';
 import { translationModelsApi } from './server/translation-models.mjs';
+import { newsFeedApi } from './server/news-feed.mjs';
 
 const offlineModules = [
   '/src/components/agent/PlipAgentDrawer.tsx',
@@ -129,7 +130,7 @@ export default defineConfig({
       server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
       server.middlewares.use((req, res, next) => translationModelsApi(req, res, next, { basePath: '' }));
     },
-  }],
+  }, newsFeedApi()],
   server: {
     port: 5173,
     host: true,

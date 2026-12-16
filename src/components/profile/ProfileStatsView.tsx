@@ -4,6 +4,7 @@ import { MacSoftwareUpdate } from './MacSoftwareUpdate';
 import { AndroidSoftwareUpdate } from './AndroidSoftwareUpdate';
 import { CloudSyncSettings } from './CloudSyncSettings';
 import { DesktopTasksAndOfflineSection } from './DesktopTasksAndOfflineSection';
+import { NewsSettingsSection } from './NewsSettingsSection';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
 import { AgentSettingsFields, ExternalAiSettings } from './AgentSettingsFields';
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings';
@@ -27,9 +28,11 @@ import {
   FileText,
   Flame,
   Headphones,
+  Layers,
   MessageSquare,
   Mic2,
   Plus,
+  ScrollText,
   Sliders,
   Trash2,
   Type,
@@ -83,7 +86,7 @@ interface ProfileStatsViewProps {
   androidUpdate: AndroidUpdate;
   cloudSync: ReturnType<typeof useCloudLibrarySync>;
   section: 'stats' | 'settings';
-  requestedAiPanel?: 'chat' | 'knowledge';
+  requestedAiPanel?: 'chat' | 'knowledge' | 'tasks' | 'news';
   onSectionChange: (section: 'stats' | 'settings') => void;
   books: BookMeta[];
   annotations: Annotation[];
@@ -117,12 +120,14 @@ function displayedVoices<T extends { id: string }>(voices: readonly T[], selecte
   return selected < limit ? voices.slice(0, limit) : [...voices.slice(0, limit - 1), voices[selected]];
 }
 
-type SettingsPage = 'ai' | 'voice' | 'library';
+type SettingsPage = 'tasks' | 'ai' | 'voice' | 'library' | 'news';
 
 const SETTINGS_PAGES: { id: SettingsPage; icon: IconComponent; label: Message; description: Message }[] = [
+  { id: 'tasks', icon: Layers, label: '任务管理', description: '桌面任务、离线内容' },
   { id: 'ai', icon: Bot, label: 'AI 与翻译', description: '对话模型、阅读翻译、外部 AI' },
   { id: 'voice', icon: Headphones, label: '语音与离线', description: '朗读方式、离线资源' },
   { id: 'library', icon: BookOpen, label: '知识库', description: '书库内容的整理' },
+  { id: 'news', icon: ScrollText, label: '新闻', description: 'NewsAPI 密钥与数据源' },
 ];
 
 function readSettingsPageFromHash(): SettingsPage | null {
@@ -409,7 +414,9 @@ export const ProfileStatsView = memo(function ProfileStatsView({
 
   useEffect(() => {
     if (!requestedAiPanel || section !== 'settings') return;
-    setSettingsPage(requestedAiPanel === 'chat' ? 'ai' : 'library');
+    if (requestedAiPanel === 'chat') setSettingsPage('ai');
+    else if (requestedAiPanel === 'knowledge') setSettingsPage('library');
+    else setSettingsPage(requestedAiPanel);
   }, [requestedAiPanel, section]);
 
   useEffect(() => {
@@ -677,10 +684,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </div>
                   </div>
                 </section>
-                <div className="flex flex-col gap-4">
-                  <CloudSyncSettings cloudSync={cloudSync} />
-                  <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
-                </div>
+                <CloudSyncSettings cloudSync={cloudSync} />
                 <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
                   {visibleSettingsPages.map((page) => {
                     const PageIcon = page.icon;
@@ -719,6 +723,14 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       {translate(SETTINGS_PAGES.find((page) => page.id === settingsPage)!.label)}
                     </h2>
                   </div>
+
+                  {settingsPage === 'tasks' && (
+                    <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
+                  )}
+
+                  {settingsPage === 'news' && (
+                    <NewsSettingsSection />
+                  )}
 
                   {settingsPage === 'ai' && (
                     <>

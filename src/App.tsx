@@ -19,6 +19,7 @@ import {
   Highlighter,
   LoaderCircle,
   Moon,
+  ScrollText,
   Search,
   Sun,
   Upload,
@@ -177,6 +178,7 @@ const loadReaderView = () => import('./components/reader/ReaderView');
 const [PlipAgentDrawer, agentTabFallback] = deferredTab(() => import('./components/agent/PlipAgentDrawer').then(module => ({ default: module.PlipAgentDrawer })));
 const [ZlibSearchView, searchTabFallback] = deferredTab(() => import('./components/bookshelf/ZlibSearchView').then(module => ({ default: module.ZlibSearchView })));
 const [NotesCenterView, notesTabFallback] = deferredTab(() => import('./components/notes/NotesCenterView').then(module => ({ default: module.NotesCenterView })));
+const [NewsView, newsTabFallback] = deferredTab(() => import('./components/news/NewsView').then(module => ({ default: module.NewsView })));
 const [ProfileStatsView, profileTabFallback] = deferredTab(() => import('./components/profile/ProfileStatsView').then(module => ({ default: module.ProfileStatsView })));
 
 import {
@@ -1865,6 +1867,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   }> = [
     { id: 'shelf', label: translate("书架"), icon: BookOpen, badge: books.length || undefined },
     ...(ZLIBRARY_ENABLED ? [{ id: 'search' as const, label: 'zlib', icon: Search }] : []),
+    { id: 'news', label: translate("新闻"), icon: ScrollText },
     { id: 'agent', label: translate("AI"), icon: Bot },
     { id: 'notes', label: translate("笔记"), icon: Highlighter, badge: accessibleAnnotations.length || undefined },
     { id: 'profile', label: translate("我的"), icon: User },
@@ -1893,6 +1896,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     }
     const firstPublicBook = books.find((book) => !book.isPrivate) ?? null;
     if (ZLIBRARY_ENABLED && activeTab === 'search') return { area: 'shelf', label: translate("z-library 搜书"), book: null };
+    if (activeTab === 'news') return { area: 'shelf', label: translate("新闻"), book: firstPublicBook };
     if (activeTab === 'notes') {
       return {
         area: 'notes',
@@ -2401,6 +2405,13 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                 />
               </DeferredView>}
 
+              {activeTab === 'news' && <DeferredView fallback={newsTabFallback}>
+                <NewsView
+                  onToast={showToast}
+                  onOpenSettings={() => setActiveTab('profile', 'settings', 'news')}
+                />
+              </DeferredView>}
+
               {activeTab === 'agent' && <div ref={setAgentPageHost} className="h-full min-h-0 flex-1" />}
 
               {activeTab === 'notes' && <DeferredView fallback={notesTabFallback}>
@@ -2496,7 +2507,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
-                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-full max-w-[390px] sm:max-w-[540px] md:max-w-[600px] ${ZLIBRARY_ENABLED ? 'grid-cols-5' : 'grid-cols-4'} items-center gap-0.5 sm:gap-1 rounded-[26px] sm:rounded-[30px] p-1 sm:p-1.5 backdrop-blur-2xl backdrop-saturate-150`}
+                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-full max-w-[390px] sm:max-w-[540px] md:max-w-[600px] ${ZLIBRARY_ENABLED ? 'grid-cols-6' : 'grid-cols-5'} items-center gap-0.5 sm:gap-1 rounded-[26px] sm:rounded-[30px] p-1 sm:p-1.5 backdrop-blur-2xl backdrop-saturate-150`}
                   >
                     <span aria-hidden="true" className="pointer-events-none absolute inset-1 sm:inset-1.5">
                       <span className="plip-tab-highlight" />
@@ -2709,7 +2720,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
       {canRunDesktopComputeJobs() && !activeReader && (
         <DesktopTasksTray
           cloudConnected={Boolean(cloudSync.connected)}
-          onOpenProfile={() => setActiveTabState('profile')}
+          onOpenProfile={() => setActiveTab('profile', 'settings', 'tasks')}
           offsetForNotice={showUpdateNotice}
         />
       )}

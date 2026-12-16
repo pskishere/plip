@@ -37,7 +37,7 @@ interface CommandPaletteProps {
   onOpenBook: (book: BookMeta, destination?: ReaderDestination) => void;
   onListenBook: (book: BookMeta) => void;
   onTriggerImport: () => void;
-  onSwitchTab: (tab: 'shelf' | 'search' | 'agent' | 'notes' | 'profile') => void;
+  onSwitchTab: (tab: 'shelf' | 'search' | 'news' | 'agent' | 'notes' | 'profile') => void;
   onChangeTheme: (theme: ReaderTheme) => void;
   onSelectVoice: (voiceId: string) => void;
 }
