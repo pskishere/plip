@@ -278,8 +278,8 @@ const TranscriptListInner = function TranscriptList({
                     key={`${chapter.index}:${firstCue.blockIndex}`}
                     className="flex flex-col gap-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-2.5"
                   >
-                    <div className="flex items-start gap-2.5">
-                      <span className="mt-[0.15em] shrink-0 select-none text-[10px] font-medium tabular-nums leading-5 text-[var(--plip-ink-muted)]">
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="shrink-0 select-none text-[10px] font-medium tabular-nums leading-5 text-[var(--plip-ink-muted)]">
                         {formatDuration(firstCue.cueStart)}
                       </span>
                       <p className="min-w-0 flex-1 text-[12px] leading-[1.6] text-[var(--plip-ink-soft)]">
@@ -304,13 +304,13 @@ const TranscriptListInner = function TranscriptList({
                       if (target.closest('button, a, .plip-mark, .plip-annotation')) return;
                       seekToCue(chapter.index, firstCue.blockIndex);
                     }}
-                    className={`group flex w-full cursor-pointer items-start gap-3 rounded-xl px-3 py-0.5 transition ${
+                    className={`group flex w-full cursor-pointer items-baseline gap-3 rounded-xl px-3 py-0.5 transition ${
                       active && !(ttsActiveCue?.chapterIndex === chapter.index && blockIndexSet.has(ttsActiveCue.blockIndex))
                         ? 'plip-tts-active'
                         : 'hover:bg-[var(--plip-surface-hover)]'
                     }`}
                   >
-                    <span className={`shrink-0 select-none pt-[0.15em] text-[0.62em] font-medium tabular-nums leading-[1.7] ${
+                    <span className={`shrink-0 select-none text-[0.62em] font-medium tabular-nums leading-[1.7] ${
                       active ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]'
                     }`}>
                       {formatDuration(firstCue.cueStart)}
