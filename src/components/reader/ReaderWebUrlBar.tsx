@@ -143,6 +143,8 @@ export function ReaderWebUrlBar({
   );
 }
 
+let latestReaderWebViewRequestId = 0;
+
 interface ReaderOriginalWebSurfaceProps {
   sourceUrl: string;
   revision: number;
@@ -159,6 +161,7 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
   // Desktop Tauri: mount a real embedded native child WebView (full JS/CSS/interactive browser)
   useEffect(() => {
     if (!useNativeBrowser) return;
+    const reqId = ++latestReaderWebViewRequestId;
     let active = true;
     setLoading(true);
     setError('');
@@ -175,7 +178,7 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
     };
 
     const syncBounds = async () => {
-      if (!active) return;
+      if (!active || reqId !== latestReaderWebViewRequestId) return;
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('update_reader_webview_bounds', getBounds());
@@ -193,17 +196,16 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
           ...bounds,
           reload: revision > 0,
         });
-        if (!active) {
-          void invoke('hide_reader_webview', { destroy: true }).catch(() => {});
+        if (!active || reqId !== latestReaderWebViewRequestId) {
           return;
         }
         setNativeReady(true);
       } catch (err) {
-        if (!active) return;
+        if (!active || reqId !== latestReaderWebViewRequestId) return;
         const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
         setError(msg || translate('加载原网页失败'));
       } finally {
-        if (active) setLoading(false);
+        if (active && reqId === latestReaderWebViewRequestId) setLoading(false);
       }
     })();
 
@@ -219,9 +221,12 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
       active = false;
       observer?.disconnect();
       window.removeEventListener('resize', onResize);
-      void import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke('hide_reader_webview', { destroy: true }))
-        .catch(() => {});
+      window.setTimeout(() => {
+        if (reqId !== latestReaderWebViewRequestId) return;
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) => invoke('hide_reader_webview', { destroy: false }))
+          .catch(() => {});
+      }, 0);
     };
   }, [useNativeBrowser, sourceUrl, revision]);
 
