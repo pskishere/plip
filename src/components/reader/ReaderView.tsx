@@ -3660,36 +3660,39 @@ export const ReaderView = React.memo(function ReaderView({
       >
         <div
           data-tauri-drag-region
-          className={`flex h-11 w-full items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-6 ${
-            macOverlayTitlebar ? 'pointer-fine:h-9 pointer-fine:pl-20' : ''
+          className={`flex h-11 w-full items-center gap-2 px-2.5 sm:gap-3 sm:px-5 ${
+            macOverlayTitlebar ? 'pointer-fine:h-11 pointer-fine:pl-20' : ''
           }`}
         >
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
             <button
               onClick={returnToBookshelf}
               title={translate("返回书架")}
               aria-label={translate("返回书架")}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 sm:px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg px-1.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:px-2"
             >
-              <ChevronLeft aria-hidden="true" className="size-3.5" />
+              <ChevronLeft aria-hidden="true" className="size-4" />
               <span className="hidden sm:inline">{translate("书架")}</span>
             </button>
-            <div className="h-3.5 w-px bg-[var(--plip-border)] hidden sm:block shrink-0" />
-            <span className="text-[12.5px] sm:text-[13px] font-semibold text-[var(--plip-ink)] truncate">
-              {book.title}
-            </span>
+            <div className="hidden h-4 w-px shrink-0 bg-[var(--plip-border)] sm:block" />
+            <div className="flex min-w-0 flex-col justify-center gap-0.5">
+              <span className="truncate text-[13px] font-semibold leading-[1.15] tracking-tight text-[var(--plip-ink)] sm:text-[13.5px]">
+                {book.title}
+              </span>
+              {currentChapter?.title && currentChapter.title.trim() !== book.title.trim() && (
+                <span className="truncate text-[11px] leading-[1.15] text-[var(--plip-ink-muted)]">
+                  {currentChapter.title}
+                </span>
+              )}
+            </div>
           </div>
 
-          {currentChapter?.title && currentChapter.title.trim() !== book.title.trim() && (
-            <div
-              data-tauri-drag-region
-              className="hidden md:block truncate max-w-md text-xs text-[var(--plip-ink-muted)]"
-            >
-              {currentChapter.title}
-            </div>
-          )}
-
-          <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-[var(--plip-ink-muted)] shrink-0">
+          <div className="flex shrink-0 items-center gap-1 text-xs text-[var(--plip-ink-muted)] sm:gap-1.5">
+            {book.readingSeconds >= 60 && (
+              <span className="mr-1.5 hidden text-[11px] tabular-nums lg:inline">
+                {translate("已读 {duration}", { duration: formatDuration(book.readingSeconds) })}
+              </span>
+            )}
             {book.format === 'pdf' && (
               <button
                 ref={pdfToggleRef}
@@ -3698,9 +3701,9 @@ export const ReaderView = React.memo(function ReaderView({
                 disabled={openingPdfOriginal}
                 aria-busy={openingPdfOriginal || undefined}
                 onClick={pdfOriginalOpen ? closePdfOriginal : () => { void openPdfOriginal(); }}
-                className={`shrink-0 cursor-pointer rounded-full px-2.5 py-1.5 text-[11px] font-semibold sm:text-xs ${pdfOriginalOpen
-                  ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                  : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'}`}
+                className={`inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 text-[11.5px] font-medium transition sm:text-xs ${pdfOriginalOpen
+                  ? 'border-transparent bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                  : 'border-[var(--plip-border)]/70 bg-[var(--plip-surface)]/60 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]'}`}
               >
                 {openingPdfOriginal ? <LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />
                   : pdfOriginalOpen ? translate("电子书") : "PDF"}
@@ -3712,13 +3715,15 @@ export const ReaderView = React.memo(function ReaderView({
                 onClick={() => setActivePanel(panel => panel === 'translation' ? 'none' : 'translation')}
                 title={translate("阅读翻译")}
                 aria-label={translate("阅读翻译")}
-                className={`flex h-6 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold sm:text-xs cursor-pointer ${
+                aria-pressed={translation.visible || activePanel === 'translation'}
+                className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition sm:text-xs ${
                   translation.visible || activePanel === 'translation'
-                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                    : 'text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
+                    ? 'border-transparent bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                    : 'border-[var(--plip-border)]/70 bg-[var(--plip-surface)]/60 text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]'
                 }`}
               >
-                {translate("翻译")}
+                <Type aria-hidden="true" className="size-3.5" />
+                <span>{translate("翻译")}</span>
               </button>
             )}
             {media && mediaEnabled && (
@@ -3738,16 +3743,11 @@ export const ReaderView = React.memo(function ReaderView({
                   type="button"
                   aria-pressed={videoCollapsed}
                   onClick={() => setVideoCollapsed(!videoCollapsed)}
-                  className="hidden md:flex h-6 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold sm:text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+                  className="hidden h-8 shrink-0 cursor-pointer items-center rounded-lg border border-[var(--plip-border)]/70 bg-[var(--plip-surface)]/60 px-2.5 text-[11.5px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:text-xs md:inline-flex"
                 >
                   {videoCollapsed ? translate("显示视频") : translate("收起视频")}
                 </button>
               </>
-            )}
-            {book.readingSeconds >= 60 && (
-              <span className="hidden lg:inline text-[11px]">
-                {translate("已读 {duration}", { duration: formatDuration(book.readingSeconds) })}
-              </span>
             )}
           </div>
         </div>
