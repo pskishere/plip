@@ -353,7 +353,103 @@ pub async fn hide_reader_webview(app: tauri::AppHandle, destroy: bool) -> Result
     Ok(())
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn plip_ios_show_reader_webview(
+        webview: *mut std::ffi::c_void,
+        url: *const std::ffi::c_char,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        reload: i32,
+    );
+    fn plip_ios_update_reader_webview_bounds(
+        webview: *mut std::ffi::c_void,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    );
+    fn plip_ios_hide_reader_webview(webview: *mut std::ffi::c_void, destroy: i32);
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn show_reader_webview(
+    window: tauri::WebviewWindow,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    reload: bool,
+) -> Result<(), String> {
+    let trimmed = url.trim().to_owned();
+    if !is_allowed_article_url(&trimmed) {
+        return Err("Unsupported article URL".to_owned());
+    }
+    let c_url = std::ffi::CString::new(trimmed).map_err(|_| "Invalid article URL".to_owned())?;
+    window
+        .with_webview(move |platform| {
+            let view = platform.inner();
+            if !view.is_null() {
+                unsafe {
+                    plip_ios_show_reader_webview(
+                        view,
+                        c_url.as_ptr(),
+                        x,
+                        y,
+                        width,
+                        height,
+                        i32::from(reload),
+                    );
+                }
+            }
+        })
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn update_reader_webview_bounds(
+    window: tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    window
+        .with_webview(move |platform| {
+            let view = platform.inner();
+            if !view.is_null() {
+                unsafe {
+                    plip_ios_update_reader_webview_bounds(view, x, y, width, height);
+                }
+            }
+        })
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn hide_reader_webview(
+    window: tauri::WebviewWindow,
+    destroy: bool,
+) -> Result<(), String> {
+    window
+        .with_webview(move |platform| {
+            let view = platform.inner();
+            if !view.is_null() {
+                unsafe {
+                    plip_ios_hide_reader_webview(view, i32::from(destroy));
+                }
+            }
+        })
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn show_reader_webview(
     _app: tauri::AppHandle,
@@ -364,10 +460,10 @@ pub async fn show_reader_webview(
     _height: f64,
     _reload: bool,
 ) -> Result<(), String> {
-    Err("Embedded reader browser is only supported on desktop".to_owned())
+    Err("Embedded reader browser is not yet supported on Android".to_owned())
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn update_reader_webview_bounds(
     _app: tauri::AppHandle,
@@ -379,7 +475,7 @@ pub async fn update_reader_webview_bounds(
     Ok(())
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn hide_reader_webview(_app: tauri::AppHandle, _destroy: bool) -> Result<(), String> {
     Ok(())

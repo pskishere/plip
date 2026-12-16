@@ -94,3 +94,110 @@ public func setIOSReaderSelection(_ pointer: UnsafeMutableRawPointer, _ active: 
         menu.setActive(active != 0)
     }
 }
+
+private var embeddedReaderBrowserKey: UInt8 = 0
+private var embeddedReaderBrowserUrlKey: UInt8 = 0
+
+@_cdecl("plip_ios_show_reader_webview")
+public func plipIOSShowReaderWebView(
+    _ pointer: UnsafeMutableRawPointer,
+    _ urlPtr: UnsafePointer<CChar>,
+    _ x: Double,
+    _ y: Double,
+    _ width: Double,
+    _ height: Double,
+    _ reload: Int32
+) {
+    let urlString = String(cString: urlPtr)
+    guard let url = URL(string: urlString) else { return }
+    MainActor.assumeIsolated {
+        let parentWebView = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
+        let container: UIView = parentWebView.superview ?? parentWebView
+        let frame = CGRect(
+            x: max(0, x),
+            y: max(0, y),
+            width: max(100, width),
+            height: max(100, height)
+        )
+
+        let child: WKWebView
+        if let existing = objc_getAssociatedObject(parentWebView, &embeddedReaderBrowserKey) as? WKWebView {
+            child = existing
+            if child.superview !== container {
+                container.addSubview(child)
+            }
+        } else {
+            let config = WKWebViewConfiguration()
+            config.allowsInlineMediaPlayback = true
+            child = WKWebView(frame: frame, configuration: config)
+            child.allowsBackForwardNavigationGestures = true
+            child.isOpaque = true
+            child.backgroundColor = .systemBackground
+            child.scrollView.contentInsetAdjustmentBehavior = .never
+            container.addSubview(child)
+            objc_setAssociatedObject(
+                parentWebView,
+                &embeddedReaderBrowserKey,
+                child,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
+
+        child.frame = frame
+        child.isHidden = false
+        container.bringSubviewToFront(child)
+
+        let lastUrl = objc_getAssociatedObject(parentWebView, &embeddedReaderBrowserUrlKey) as? String
+        if reload != 0 || lastUrl != urlString {
+            objc_setAssociatedObject(
+                parentWebView,
+                &embeddedReaderBrowserUrlKey,
+                urlString,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            child.load(URLRequest(url: url))
+        }
+    }
+}
+
+@_cdecl("plip_ios_update_reader_webview_bounds")
+public func plipIOSUpdateReaderWebViewBounds(
+    _ pointer: UnsafeMutableRawPointer,
+    _ x: Double,
+    _ y: Double,
+    _ width: Double,
+    _ height: Double
+) {
+    MainActor.assumeIsolated {
+        let parentWebView = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
+        guard let child = objc_getAssociatedObject(parentWebView, &embeddedReaderBrowserKey) as? WKWebView else {
+            return
+        }
+        child.frame = CGRect(
+            x: max(0, x),
+            y: max(0, y),
+            width: max(100, width),
+            height: max(100, height)
+        )
+    }
+}
+
+@_cdecl("plip_ios_hide_reader_webview")
+public func plipIOSHideReaderWebView(
+    _ pointer: UnsafeMutableRawPointer,
+    _ destroy: Int32
+) {
+    MainActor.assumeIsolated {
+        let parentWebView = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
+        guard let child = objc_getAssociatedObject(parentWebView, &embeddedReaderBrowserKey) as? WKWebView else {
+            return
+        }
+        child.isHidden = true
+        if destroy != 0 {
+            child.stopLoading()
+            child.removeFromSuperview()
+            objc_setAssociatedObject(parentWebView, &embeddedReaderBrowserKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            objc_setAssociatedObject(parentWebView, &embeddedReaderBrowserUrlKey, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+    }
+}

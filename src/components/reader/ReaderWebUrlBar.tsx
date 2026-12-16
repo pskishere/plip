@@ -4,9 +4,9 @@ import { isTauriApp } from '../../lib/native/tauriBridge';
 import { fetchOriginalWebPageSrcDoc } from '../../lib/news/newsArticleExtractor';
 import { ExternalLink, LoaderCircle, RefreshCw } from '../icons/IconfontIcons';
 
-function isDesktopTauri(): boolean {
+function supportsNativeEmbeddedBrowser(): boolean {
   if (!isTauriApp() || typeof navigator === 'undefined') return false;
-  return !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  return !/Android/i.test(navigator.userAgent);
 }
 
 export type WebReaderMode = 'reader' | 'source';
@@ -152,7 +152,7 @@ interface ReaderOriginalWebSurfaceProps {
 
 export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginalWebSurfaceProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const useNativeBrowser = isDesktopTauri();
+  const useNativeBrowser = supportsNativeEmbeddedBrowser();
   const [nativeReady, setNativeReady] = useState(false);
   const [srcDoc, setSrcDoc] = useState<string>('');
   const [loading, setLoading] = useState(true);
