@@ -386,9 +386,6 @@ export const ReaderView = React.memo(function ReaderView({
     { chapterIndex: number; chapterTitle: string } | { comicPage: ComicPosition } | null
   >(null);
 
-  // Pull-down to Bookmark gesture indicator
-  const [pullDownPx, setPullDownPx] = useState(0);
-
   const [pageTurn, setPageTurn] = useState<{
     dir: 'next' | 'prev';
     seq: number;
@@ -504,8 +501,6 @@ export const ReaderView = React.memo(function ReaderView({
     paper: undefined as PaperDragController | undefined,
     idleTimer: 0,
   });
-  const pullWheelAccumRef = useRef<number>(0);
-  const pullResetTimerRef = useRef<number | null>(null);
   const bookRef = useRef(book);
   bookRef.current = book;
 
@@ -2179,33 +2174,6 @@ export const ReaderView = React.memo(function ReaderView({
     return () => sheet.removeEventListener('wheel', onWheel);
   }, [isPaginatedMode]);
 
-  const handleScrollWheel = useEffectEvent((e: WheelEvent) => {
-    const container = scrollContainerRef.current;
-    if (!container || activePanel !== 'none' || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-
-    // Pull-down bookmark gesture at the very start of the book.
-    if (chapterIndex === 0 && container.scrollTop <= 0 && e.deltaY < -8) {
-      pullWheelAccumRef.current = Math.min(95, pullWheelAccumRef.current + Math.abs(e.deltaY) * 0.45);
-      setPullDownPx(pullWheelAccumRef.current);
-      if (pullResetTimerRef.current) window.clearTimeout(pullResetTimerRef.current);
-      pullResetTimerRef.current = window.setTimeout(() => {
-        if (pullWheelAccumRef.current >= 76) {
-          handleToggleBookmark();
-        }
-        pullWheelAccumRef.current = 0;
-        setPullDownPx(0);
-      }, 220);
-    }
-  });
-
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (isPaginatedMode || !container) return;
-    const onWheel = (event: WheelEvent) => handleScrollWheel(event);
-    container.addEventListener('wheel', onWheel, { passive: true });
-    return () => container.removeEventListener('wheel', onWheel);
-  }, [isPaginatedMode]);
-
   const updateReaderSettings = useCallback((patch: Partial<ReaderSettings>) => {
     if (comicEnabled && patch.readingMode) {
       const { readingMode, ...rest } = patch;
@@ -3037,15 +3005,6 @@ export const ReaderView = React.memo(function ReaderView({
     }
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
-    const container = scrollContainerRef.current;
-
-    if (!start.direction && Math.abs(dy) > Math.abs(dx) * 1.6) {
-      // In scroll mode, pull-to-bookmark is available at the beginning of the book.
-      if (dy > 80 && (isPaginatedMode || (chapterIndex === 0 && isAtScrollStart(container)))) {
-        handleToggleBookmark();
-        return;
-      }
-    }
 
     const elapsed = performance.now() - start.time;
     const dir = isPaginatedMode ? completedReaderSwipe(dx, dy, elapsed) : undefined;
@@ -3620,27 +3579,6 @@ export const ReaderView = React.memo(function ReaderView({
           className="pointer-events-none fixed inset-0 z-[54]"
           style={{ backgroundColor: 'rgba(255, 168, 56, 0.14)', mixBlendMode: 'multiply' }}
         />
-      )}
-
-      {/* Pull-Down Bookmark Ribbon Feedback */}
-      {pullDownPx > 8 && (
-        <div
-          style={{ transform: `translateY(${Math.min(54, pullDownPx - 20)}px)` }}
-          className="plip-safe-x pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top,0px)] z-40 flex justify-center transition-transform"
-        >
-          <div className="flex items-center gap-1.5 rounded-full bg-[var(--plip-popover-bg)] px-3.5 py-1.5 text-xs text-white shadow-lg">
-            <BookmarkIcon
-              className={`h-3.5 w-3.5 ${pullDownPx >= 76 ? 'text-red-400 fill-red-400' : 'text-white/70'}`}
-            />
-            <span>
-              {pullDownPx >= 76
-                ? hasCurrentChapterBookmark
-                  ? translate("松开撕下本章书签")
-                  : translate("松开夹入书签")
-                : translate("继续下拉添加书签")}
-            </span>
-          </div>
-        </div>
       )}
 
       {/* Subtle macOS Drag Strip even when HUD is hidden (so window is always draggable!) */}
