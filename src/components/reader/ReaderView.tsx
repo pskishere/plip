@@ -3746,7 +3746,7 @@ export const ReaderView = React.memo(function ReaderView({
                   type="button"
                   aria-pressed={videoCollapsed}
                   onClick={() => setVideoCollapsed(!videoCollapsed)}
-                  className="hidden h-8 shrink-0 cursor-pointer items-center rounded-lg border border-[var(--plip-border)]/70 bg-[var(--plip-surface)]/60 px-2.5 text-[11.5px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:text-xs md:inline-flex"
+                  className="hidden h-8 shrink-0 cursor-pointer items-center rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:text-xs md:inline-flex"
                 >
                   {videoCollapsed ? translate("显示视频") : translate("收起视频")}
                 </button>
