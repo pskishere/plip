@@ -116,10 +116,9 @@ function displayedVoices<T extends { id: string }>(voices: readonly T[], selecte
   return selected < limit ? voices.slice(0, limit) : [...voices.slice(0, limit - 1), voices[selected]];
 }
 
-type SettingsPage = 'general' | 'ai' | 'voice' | 'library';
+type SettingsPage = 'ai' | 'voice' | 'library';
 
 const SETTINGS_PAGES: { id: SettingsPage; icon: IconComponent; label: Message; description: Message }[] = [
-  { id: 'general', icon: Sliders, label: '通用', description: '界面语言、软件更新' },
   { id: 'ai', icon: Bot, label: 'AI 与翻译', description: '对话模型、阅读翻译、外部 AI' },
   { id: 'voice', icon: Headphones, label: '语音与离线', description: '朗读方式、离线资源' },
   { id: 'library', icon: BookOpen, label: '知识库', description: '书库内容的整理' },
@@ -132,6 +131,7 @@ function readSettingsPageFromHash(): SettingsPage | null {
   const slug = hash.split('/')[3];
   if (slug === 'chat') return 'ai';
   if (slug === 'knowledge') return 'library';
+  if (slug === 'general') return null;
   return SETTINGS_PAGES.some((page) => page.id === slug) ? (slug as SettingsPage) : null;
 }
 
@@ -661,6 +661,25 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   <CloudSyncSettings cloudSync={cloudSync} />
                   <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
                 </div>
+                <section aria-labelledby="profile-language-label">
+                  <div className="plip-settings-card">
+                    <div className="plip-settings-row">
+                      <Type className="plip-settings-row-icon" aria-hidden="true" />
+                      <span id="profile-language-label" className="plip-settings-row-label">{translate("界面语言")}</span>
+                      <SelectMenu<LanguagePreference>
+                        id="interface-language"
+                        label={translate("界面语言")}
+                        chevronDirection="right"
+                        value={languagePreference}
+                        onChange={setLanguagePreference}
+                        options={[{ value: 'system', label: translate("跟随系统") }, ...languageOptions]}
+                        className="plip-settings-language"
+                      />
+                    </div>
+                  </div>
+                </section>
+                <MacSoftwareUpdate update={macUpdate} />
+                <AndroidSoftwareUpdate update={androidUpdate} />
                 <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
                   {visibleSettingsPages.map((page) => {
                     const PageIcon = page.icon;
@@ -697,30 +716,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       {translate(SETTINGS_PAGES.find((page) => page.id === settingsPage)!.label)}
                     </h2>
                   </div>
-
-                  {settingsPage === 'general' && (
-                    <>
-                <section aria-labelledby="profile-language-label">
-                  <div className="plip-settings-card">
-                    <div className="plip-settings-row">
-                      <Type className="plip-settings-row-icon" aria-hidden="true" />
-                      <span id="profile-language-label" className="plip-settings-row-label">{translate("界面语言")}</span>
-                      <SelectMenu<LanguagePreference>
-                        id="interface-language"
-                        label={translate("界面语言")}
-                        chevronDirection="right"
-                        value={languagePreference}
-                        onChange={setLanguagePreference}
-                        options={[{ value: 'system', label: translate("跟随系统") }, ...languageOptions]}
-                        className="plip-settings-language"
-                      />
-                    </div>
-                  </div>
-                </section>
-                <MacSoftwareUpdate update={macUpdate} />
-                <AndroidSoftwareUpdate update={androidUpdate} />
-                    </>
-                  )}
 
                   {settingsPage === 'ai' && (
                     <>
