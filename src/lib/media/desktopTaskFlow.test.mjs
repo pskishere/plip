@@ -233,3 +233,28 @@ function jobIdOf(device, bookId, kind) {
   assert.ok(job, `job for ${bookId} exists`);
   return job.id;
 }
+
+test('a phone delegates the work while the desktop runs it', async () => {
+  const { setRuntimePlatformOverride } = await import('../native/tauriBridge.ts');
+  const {
+    canRunDesktopComputeJobs,
+    currentComputeOrigin,
+    shouldDelegateYoutubeTranscript,
+  } = await import('./desktopComputeJobs.ts');
+
+  setRuntimePlatformOverride('ios');
+  assert.equal(shouldDelegateYoutubeTranscript(), true, 'a phone always delegates');
+  assert.equal(currentComputeOrigin(), 'ios');
+  assert.equal(canRunDesktopComputeJobs(), false, 'a phone never runs the worker');
+
+  setRuntimePlatformOverride('desktop');
+  assert.equal(shouldDelegateYoutubeTranscript(), false);
+  assert.equal(currentComputeOrigin(), 'desktop');
+  assert.equal(canRunDesktopComputeJobs(), true);
+
+  setRuntimePlatformOverride('android');
+  assert.equal(shouldDelegateYoutubeTranscript(), true);
+  assert.equal(currentComputeOrigin(), 'android');
+
+  setRuntimePlatformOverride(null);
+});
