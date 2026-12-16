@@ -1734,6 +1734,15 @@ export const english = {
   "返回分类": "Back to categories",
   "正在加载新闻…": "Loading news…",
   "暂时没有相关新闻": "No matching news articles",
+  "输入网址并回车解析…": "Enter URL and press Enter to parse…",
+  "源网页地址": "Source webpage URL",
+  "重新解析网页": "Re-parse webpage",
+  "网页阅读模式": "Web reading mode",
+  "原网页": "Original",
+  "在浏览器中打开": "Open in browser",
+  "正在加载原网页…": "Loading original webpage…",
+  "加载原网页失败": "Failed to load original webpage",
+  "解析网页失败，请检查链接或稍后重试": "Failed to parse webpage. Check the URL or try again later.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

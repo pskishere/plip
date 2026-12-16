@@ -136,7 +136,11 @@ import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
 import { startsWithOriginalPdf } from './components/reader/pdfPageLocations';
 import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
 import type { NewsArticle } from './lib/news/newsClient';
-import { buildNewsReaderBook, fetchFullNewsArticleBlocks } from './lib/news/newsArticleExtractor';
+import {
+  buildNewsReaderBook,
+  fetchFullNewsArticleBlocks,
+  fetchWebPageAsReaderBook,
+} from './lib/news/newsArticleExtractor';
 
 const CommandPalette = lazy(() =>
   import('./components/common/CommandPalette').then((m) => ({ default: m.CommandPalette })),
@@ -627,6 +631,30 @@ export function App() {
       if (readerOpenAttempt.current === attempt) cancelOpenBook();
     }
   }, [cancelOpenBook, showToast]);
+
+  const openWebPageUrl = useCallback(async (rawUrl: string, force = false) => {
+    try {
+      const [{ ReaderView: View }, { book, chapter }] = await Promise.all([
+        loadReaderView(),
+        fetchWebPageAsReaderBook(rawUrl, undefined, force),
+      ]);
+      setActiveReader({
+        bookId: book.id,
+        ephemeralBook: book,
+        View,
+        initialData: {
+          chapters: [chapter],
+          chaptersFullyLoaded: true,
+          annotations: [],
+          bookmarks: [],
+          chat: [],
+        },
+      });
+    } catch (error) {
+      console.error('Could not fetch webpage for reading', error);
+      showToast(translate('解析网页失败，请检查链接或稍后重试'));
+    }
+  }, [showToast]);
 
   const openAgentDrawer = useCallback(
     (opts?: { prompt?: string; quote?: string; imageDataUrl?: string; bookId?: string; autoSend?: boolean }) => {
@@ -2312,6 +2340,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                 onUpdateBook={handleUpdateBook}
                 onUpdateSettings={handleUpdateSettings}
                 onOpenAgentDrawer={openAgentDrawer}
+                onOpenSourceUrl={activeBookForReader.sourceUrl ? openWebPageUrl : undefined}
                 onToast={showToast}
               />
               </FloatingPlayerContext.Provider>

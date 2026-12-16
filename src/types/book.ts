@@ -125,6 +125,9 @@ export interface BookMeta {
   /** YouTube videos: the owner forbids embedding, or the video is
    *  members-only, so the embed cannot play it and a local copy is needed. */
   youtubeRestricted?: boolean;
+  /** Web articles (e.g. News): the original source webpage URL so the reader
+   *  can show a floating URL bar and switch between converted reader view and the original webpage. */
+  sourceUrl?: string;
 }
 
 /**

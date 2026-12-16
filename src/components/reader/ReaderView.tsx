@@ -80,6 +80,7 @@ import { beginPaperDrag, beginPaperSlide, beginPaperTurn, bouncePaperBoundary, c
 import { ImagePageSpread, type ImagePage } from './ImagePageSpread';
 import { ComicReadingSurface } from './ComicReadingSurface';
 import { VideoReadingSurface } from './VideoReadingSurface';
+import { ReaderOriginalWebSurface, ReaderWebUrlBar, type WebReaderMode } from './ReaderWebUrlBar';
 import { useBookTranslation } from '../../hooks/useBookTranslation';
 import { useComicReading, type ComicPosition } from '../../hooks/useComicReading';
 import { useVideoSubtitles } from '../../hooks/useVideoSubtitles';
@@ -178,6 +179,7 @@ interface ReaderViewProps {
     bookId?: string;
     autoSend?: boolean;
   }) => void;
+  onOpenSourceUrl?: (url: string, force?: boolean) => Promise<void>;
   onToast: (message: string) => void;
 }
 
@@ -228,8 +230,12 @@ export const ReaderView = React.memo(function ReaderView({
   onReadingActivity,
   onUpdateSettings,
   onOpenAgentDrawer,
+  onOpenSourceUrl,
   onToast,
 }: ReaderViewProps) {
+  const [webMode, setWebMode] = useState<WebReaderMode>('reader');
+  const [webReloadRevision, setWebReloadRevision] = useState(0);
+  const sourceWebOpen = Boolean(book.sourceUrl) && webMode === 'source';
   const leavingScreen = useMotionClosing();
   const comicEnabled = COMIC_FORMATS.has(book.format) || Boolean(initialData.comicPageBlocks);
   const [comicOptions, setComicOptions] = useState(() =>
@@ -3650,14 +3656,14 @@ export const ReaderView = React.memo(function ReaderView({
       <header
         ref={readerHeaderRef}
         data-tauri-drag-region
-        inert={!showHud}
-        aria-hidden={showHud ? undefined : true}
+        inert={!(showHud || sourceWebOpen)}
+        aria-hidden={showHud || sourceWebOpen ? undefined : true}
         className={`plip-reader-chrome absolute top-0 left-0 z-30 border-b border-[var(--plip-border)]/75 bg-[var(--plip-paper)]/88 backdrop-blur-xl backdrop-saturate-150 ${
           foldable.isDuoRightRail
             ? 'right-[env(safe-area-inset-right,84px)] pt-1.5 pl-[max(10px,env(safe-area-inset-left,0px))] sm:pl-[max(20px,env(safe-area-inset-left,0px))]'
             : 'right-0 pt-[env(safe-area-inset-top,0px)] plip-safe-x'
         } ${
-          showHud ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
+          showHud || sourceWebOpen ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
         }`}
       >
         <div
@@ -3669,12 +3675,12 @@ export const ReaderView = React.memo(function ReaderView({
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
             <button
               onClick={returnToBookshelf}
-              title={translate("返回书架")}
-              aria-label={translate("返回书架")}
+              title={translate(book.group === 'news' ? "返回新闻" : "返回书架")}
+              aria-label={translate(book.group === 'news' ? "返回新闻" : "返回书架")}
               className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg px-1.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:px-2"
             >
               <ChevronLeft aria-hidden="true" className="size-4" />
-              <span className="hidden sm:inline">{translate("书架")}</span>
+              <span className="hidden sm:inline">{translate(book.group === 'news' ? "新闻" : "书架")}</span>
             </button>
             <div className="hidden h-4 w-px shrink-0 bg-[var(--plip-border)] sm:block" />
             <div className="flex min-w-0 flex-col justify-center gap-0.5">
@@ -3747,6 +3753,31 @@ export const ReaderView = React.memo(function ReaderView({
         </div>
       </header>
 
+      {book.sourceUrl && (
+        <ReaderWebUrlBar
+          sourceUrl={book.sourceUrl}
+          mode={webMode}
+          visible={showHud}
+          onModeChange={(nextMode) => {
+            setWebMode(nextMode);
+            if (nextMode === 'source') {
+              setActivePanel('none');
+              setShowHud(true);
+            }
+          }}
+          onNavigateUrl={async (url, force) => {
+            setWebReloadRevision((r) => r + 1);
+            if (onOpenSourceUrl) {
+              await onOpenSourceUrl(url, force);
+            }
+          }}
+        />
+      )}
+
+      {sourceWebOpen && book.sourceUrl && (
+        <ReaderOriginalWebSurface sourceUrl={book.sourceUrl} revision={webReloadRevision} />
+      )}
+
       {pdfOriginalOpen && (
         <Suspense fallback={pdfLoading}>
           <OriginalPdfView
@@ -3777,7 +3808,7 @@ export const ReaderView = React.memo(function ReaderView({
         </Suspense>
       )}
 
-      <div className={pdfOriginalOpen ? 'invisible absolute inset-0 flex flex-col' : 'contents'} inert={pdfOriginalOpen}>
+      <div className={pdfOriginalOpen || sourceWebOpen ? 'invisible absolute inset-0 flex flex-col' : 'contents'} inert={pdfOriginalOpen || sourceWebOpen}>
       {/* Main Reading Stage */}
       {media && mediaEnabled ? (
         <VideoReadingSurface

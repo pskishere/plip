@@ -3,6 +3,7 @@ import type { BookBlock, BookMeta, ChapterData } from '../../types/book';
 import type { NewsArticle } from './newsClient';
 
 const articleBlocksCache = new Map<string, BookBlock[]>();
+const articleHtmlCache = new Map<string, string>();
 
 const NOISE_SELECTORS = [
   'script',
@@ -45,18 +46,53 @@ const BOILERPLATE_PATTERNS = [
   /^click here to\b/i,
 ];
 
-async function fetchArticleHtml(url: string, signal?: AbortSignal): Promise<string> {
+async function fetchArticleHtml(url: string, signal?: AbortSignal, force = false): Promise<string> {
+  if (!force) {
+    const cached = articleHtmlCache.get(url);
+    if (cached) return cached;
+  }
+
+  let html = '';
   if (isTauriApp()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<string>('fetch_news_article', { url });
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      html = await invoke<string>('fetch_news_article', { url });
+    } catch {
+      // Fall back to the local dev/web proxy if the running Tauri binary hasn't registered fetch_news_article yet.
+    }
   }
-  const response = await fetch(`/api/news-article?url=${encodeURIComponent(url)}`, {
-    signal,
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+
+  if (!html) {
+    const response = await fetch(`/api/news-article?url=${encodeURIComponent(url)}`, {
+      signal,
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    html = await response.text();
   }
-  return await response.text();
+
+  if (html) {
+    articleHtmlCache.set(url, html);
+  }
+  return html;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export async function fetchOriginalWebPageSrcDoc(url: string, signal?: AbortSignal, force = false): Promise<string> {
+  const rawHtml = await fetchArticleHtml(url, signal, force);
+  const stripped = rawHtml.replace(
+    /<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi,
+    '',
+  );
+  const baseTag = `<base href="${escapeHtmlAttr(url)}" target="_blank">`;
+  if (/<head[\s>]/i.test(stripped)) {
+    return stripped.replace(/<head([^>]*)>/i, `<head$1>${baseTag}`);
+  }
+  return `<!doctype html><html><head>${baseTag}</head><body>${stripped}</body></html>`;
 }
 
 function normalizeWhitespace(value: string): string {
@@ -64,9 +100,6 @@ function normalizeWhitespace(value: string): string {
 }
 
 function isBoilerplateLine(text: string): boolean {
-  if (text.length < 18) {
-    return BOILERPLATE_PATTERNS.some((re) => re.test(text));
-  }
   return BOILERPLATE_PATTERNS.some((re) => re.test(text));
 }
 
@@ -99,10 +132,11 @@ function extractJsonLdArticleBody(doc: Document): string[] {
           queue.push(...record['@graph']);
         }
         if (typeof record.articleBody === 'string' && record.articleBody.trim().length > 160) {
-          return record.articleBody
-            .split(/\n{2,}|\r\n\r\n/)
+          const split = record.articleBody
+            .split(/\n{2,}|\r\n\r\n|\n/)
             .map((part) => normalizeWhitespace(part))
             .filter((part) => part.length > 20 && !isBoilerplateLine(part));
+          if (split.length > 0) return split;
         }
       }
     } catch {
@@ -127,10 +161,12 @@ function scoreContainer(el: Element): number {
 function findMainContentElement(doc: Document): Element | null {
   const preferredSelectors = [
     '[itemprop="articleBody"]',
+    '.RichTextArticleBody',
+    '[class*="ArticleBody"]',
+    '[class*="article-body"]',
     'article',
     'main',
     '[role="main"]',
-    '.article-body',
     '.article-content',
     '.post-content',
     '.entry-content',
@@ -165,9 +201,28 @@ function findMainContentElement(doc: Document): Element | null {
   return bestScore >= 120 ? best : doc.body;
 }
 
-function extractBlocksFromHtml(html: string, article: NewsArticle): BookBlock[] {
+function extractBlocksFromHtml(
+  html: string,
+  baseUrl: string,
+  heroImageUrl?: string,
+): { title: string; description: string; heroImage?: string; blocks: BookBlock[] } {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
+
+  const metaTitle =
+    doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+    doc.querySelector('h1')?.textContent ||
+    doc.title ||
+    '';
+  const metaDescription =
+    doc.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
+    doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
+    '';
+  const metaImage = resolveImageUrl(
+    doc.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+    baseUrl,
+  );
+  const resolvedHero = heroImageUrl || metaImage || undefined;
 
   const jsonLdParagraphs = extractJsonLdArticleBody(doc);
 
@@ -178,8 +233,8 @@ function extractBlocksFromHtml(html: string, article: NewsArticle): BookBlock[] 
   const seenText = new Set<string>();
   const seenImages = new Set<string>();
 
-  if (article.urlToImage) {
-    seenImages.add(article.urlToImage);
+  if (resolvedHero) {
+    seenImages.add(resolvedHero);
   }
 
   const pushText = (text: string, factory: (clean: string) => BookBlock) => {
@@ -202,7 +257,7 @@ function extractBlocksFromHtml(html: string, article: NewsArticle): BookBlock[] 
         if ((widthAttr > 0 && widthAttr < 160) || (heightAttr > 0 && heightAttr < 100)) continue;
         const src = resolveImageUrl(
           node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src'),
-          article.url,
+          baseUrl,
         );
         if (!src || seenImages.has(src)) continue;
         seenImages.add(src);
@@ -236,11 +291,17 @@ function extractBlocksFromHtml(html: string, article: NewsArticle): BookBlock[] 
   );
   const jsonLdChars = jsonLdParagraphs.reduce((sum, p) => sum + p.length, 0);
 
-  if (jsonLdChars > domTextChars && jsonLdParagraphs.length >= 2) {
-    return jsonLdParagraphs.map((text) => ({ type: 'paragraph', text }));
-  }
+  const blocks =
+    jsonLdChars > domTextChars && jsonLdParagraphs.length >= 2
+      ? jsonLdParagraphs.map((text): BookBlock => ({ type: 'paragraph', text }))
+      : extracted;
 
-  return extracted;
+  return {
+    title: normalizeWhitespace(metaTitle),
+    description: normalizeWhitespace(metaDescription),
+    heroImage: resolvedHero,
+    blocks,
+  };
 }
 
 function buildFallbackBlocks(article: NewsArticle): BookBlock[] {
@@ -272,7 +333,7 @@ export async function fetchFullNewsArticleBlocks(
   if (article.url) {
     try {
       const html = await fetchArticleHtml(article.url, signal);
-      bodyBlocks = extractBlocksFromHtml(html, article);
+      bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage).blocks;
     } catch {
       // Fall back to NewsAPI summary/snippet if upstream blocks scraping or times out.
     }
@@ -302,18 +363,56 @@ export async function fetchFullNewsArticleBlocks(
 
   finalBlocks.push(...bodyBlocks);
 
-  if (article.url) {
-    finalBlocks.push({ type: 'divider' });
-    finalBlocks.push({
-      type: 'paragraph',
-      text: `${article.source || article.urlDomain} · ${article.url}`,
-    });
-  }
-
   if (finalBlocks.length > 0) {
     articleBlocksCache.set(cacheKey, finalBlocks);
   }
   return finalBlocks;
+}
+
+export async function fetchWebPageAsReaderBook(
+  rawUrl: string,
+  signal?: AbortSignal,
+  force = false,
+): Promise<{ book: BookMeta; chapter: ChapterData }> {
+  const normalizedUrl = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+  const html = await fetchArticleHtml(normalizedUrl, signal, force);
+  const extracted = extractBlocksFromHtml(html, normalizedUrl);
+  let hostname = normalizedUrl;
+  try {
+    hostname = new URL(normalizedUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    // ignore
+  }
+
+  const blocks: BookBlock[] = [];
+  if (extracted.heroImage) {
+    blocks.push({ type: 'image', src: extracted.heroImage, alt: extracted.title || hostname });
+  }
+  const firstParagraphText = extracted.blocks.find((b) => b.type === 'paragraph')?.text?.toLowerCase() ?? '';
+  if (
+    extracted.description &&
+    !firstParagraphText.includes(extracted.description.slice(0, 40).toLowerCase())
+  ) {
+    blocks.push({ type: 'quote', text: extracted.description });
+  }
+  blocks.push(...extracted.blocks);
+
+  const syntheticArticle: NewsArticle = {
+    id: `web-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: extracted.title || hostname,
+    description: extracted.description,
+    content: '',
+    url: normalizedUrl,
+    urlDomain: hostname,
+    urlToImage: extracted.heroImage,
+    source: hostname,
+    category: 'general',
+    publishedAt: new Date().toISOString(),
+    duplicateCount: 1,
+  };
+
+  articleBlocksCache.set(normalizedUrl, blocks);
+  return buildNewsReaderBook(syntheticArticle, blocks);
 }
 
 export function buildNewsReaderBook(
@@ -372,6 +471,7 @@ export function buildNewsReaderBook(
     },
     readingSeconds: 0,
     finished: false,
+    sourceUrl: article.url || undefined,
   };
 
   return { book, chapter };
