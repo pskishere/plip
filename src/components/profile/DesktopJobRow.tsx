@@ -174,7 +174,7 @@ export function DesktopJobRow({
               onClick={() => onRemove(job.id)}
               className="inline-flex min-h-6 cursor-pointer items-center rounded-md px-1.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
             >
-              {translate('移除记录')}
+              {translate('删除记录')}
             </button>
           )}
           {isActive && (
