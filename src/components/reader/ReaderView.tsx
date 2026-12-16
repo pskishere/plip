@@ -3683,36 +3683,16 @@ export const ReaderView = React.memo(function ReaderView({
               <span className="hidden sm:inline">{translate(book.group === 'news' ? "新闻" : "书架")}</span>
             </button>
             <div className="hidden h-4 w-px shrink-0 bg-[var(--plip-border)] sm:block" />
-            {book.sourceUrl ? (
-              <ReaderWebUrlBar
-                sourceUrl={book.sourceUrl}
-                mode={webMode}
-                onModeChange={(nextMode) => {
-                  setWebMode(nextMode);
-                  if (nextMode === 'source') {
-                    setActivePanel('none');
-                    setShowHud(true);
-                  }
-                }}
-                onNavigateUrl={async (url, force) => {
-                  setWebReloadRevision((r) => r + 1);
-                  if (onOpenSourceUrl) {
-                    await onOpenSourceUrl(url, force);
-                  }
-                }}
-              />
-            ) : (
-              <div className="flex min-w-0 flex-col justify-center gap-0.5">
-                <span className="truncate text-[13px] font-semibold leading-[1.15] tracking-tight text-[var(--plip-ink)] sm:text-[13.5px]">
-                  {book.title}
+            <div className="flex min-w-0 flex-col justify-center gap-0.5">
+              <span className="truncate text-[13px] font-semibold leading-[1.15] tracking-tight text-[var(--plip-ink)] sm:text-[13.5px]">
+                {book.title}
+              </span>
+              {currentChapter?.title && currentChapter.title.trim() !== book.title.trim() && (
+                <span className="truncate text-[11px] leading-[1.15] text-[var(--plip-ink-muted)]">
+                  {currentChapter.title}
                 </span>
-                {currentChapter?.title && currentChapter.title.trim() !== book.title.trim() && (
-                  <span className="truncate text-[11px] leading-[1.15] text-[var(--plip-ink-muted)]">
-                    {currentChapter.title}
-                  </span>
-                )}
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1 text-xs text-[var(--plip-ink-muted)] sm:gap-1.5">
@@ -3772,6 +3752,27 @@ export const ReaderView = React.memo(function ReaderView({
           </div>
         </div>
       </header>
+
+      {book.sourceUrl && (
+        <ReaderWebUrlBar
+          sourceUrl={book.sourceUrl}
+          mode={webMode}
+          visible={showHud}
+          onModeChange={(nextMode) => {
+            setWebMode(nextMode);
+            if (nextMode === 'source') {
+              setActivePanel('none');
+              setShowHud(true);
+            }
+          }}
+          onNavigateUrl={async (url, force) => {
+            setWebReloadRevision((r) => r + 1);
+            if (onOpenSourceUrl) {
+              await onOpenSourceUrl(url, force);
+            }
+          }}
+        />
+      )}
 
       {sourceWebOpen && book.sourceUrl && (
         <ReaderOriginalWebSurface sourceUrl={book.sourceUrl} revision={webReloadRevision} />
@@ -3920,7 +3921,11 @@ export const ReaderView = React.memo(function ReaderView({
             paddingBottom: `calc(var(--plip-safe-bottom) + ${scrollBottomPad}px)`,
             overflowAnchor: 'none',
           }}
-          className="plip-page-gutter plip-gutter w-full max-w-full min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-none touch-pan-y pt-[calc(env(safe-area-inset-top,0px)+52px)]"
+          className={`plip-page-gutter plip-gutter w-full max-w-full min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-x-none overscroll-y-none touch-pan-y ${
+            book.sourceUrl
+              ? 'pt-[calc(env(safe-area-inset-top,0px)+96px)]'
+              : 'pt-[calc(env(safe-area-inset-top,0px)+52px)]'
+          }`}
         >
           {prevScrollChapter && (
             <section ref={prevChapterElRef} data-scroll-chapter={chapterIndex - 1} aria-label={prevScrollChapter.title} className="w-full max-w-full overflow-x-hidden">
@@ -4015,22 +4020,24 @@ export const ReaderView = React.memo(function ReaderView({
               </div>
             )}
 
-            <div
-              className={`mb-5 flex items-center justify-between gap-2 text-[11px] text-[var(--plip-ink-muted)] font-sans ${
-                hasCurrentChapterBookmark ? 'pr-8' : ''
-              }`}
-            >
-              <span className="truncate">{currentChapter?.title}</span>
-              <span className="shrink-0 tabular-nums">
-                {translate("第 {chapter} / {total} 章 · {percent}%", { chapter: chapterIndex + 1, total: allChapters.length, percent: Math.round(book.progress.percent) })}
-                {chapterReadingMinutes >= 1 && (
-                  <span className="hidden sm:inline opacity-80">
-                    {' · '}
-                    {translate("本章余约 {minutes} 分钟", { minutes: Math.max(1, Math.round(chapterReadingMinutes)) })}
-                  </span>
-                )}
-              </span>
-            </div>
+            {!book.sourceUrl && (
+              <div
+                className={`mb-5 flex items-center justify-between gap-2 text-[11px] text-[var(--plip-ink-muted)] font-sans ${
+                  hasCurrentChapterBookmark ? 'pr-8' : ''
+                }`}
+              >
+                <span className="truncate">{currentChapter?.title}</span>
+                <span className="shrink-0 tabular-nums">
+                  {translate("第 {chapter} / {total} 章 · {percent}%", { chapter: chapterIndex + 1, total: allChapters.length, percent: Math.round(book.progress.percent) })}
+                  {chapterReadingMinutes >= 1 && (
+                    <span className="hidden sm:inline opacity-80">
+                      {' · '}
+                      {translate("本章余约 {minutes} 分钟", { minutes: Math.max(1, Math.round(chapterReadingMinutes)) })}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
 
             {scrollBlocks}
 
@@ -4086,7 +4093,9 @@ export const ReaderView = React.memo(function ReaderView({
         /* ==================== FULL-VIEWPORT ADAPTIVE PAGED / DUAL-COLUMN PAPER MODE ==================== */
         <div
           data-comic-mode={comic?.mode}
-          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pinch-zoom] ${imagePages || comic ? 'plip-image-spread-viewport' : ''}`}
+          className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pinch-zoom] ${
+            imagePages || comic ? 'plip-image-spread-viewport' : ''
+          } ${book.sourceUrl ? 'pt-12' : ''}`}
           onMouseDown={handlePagedMouseDown}
           onPointerDown={handlePagedPointerDown}
           onTouchStart={handleTouchStart}
