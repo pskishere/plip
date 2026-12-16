@@ -294,47 +294,50 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
                   {translate('暂时没有相关新闻')}
                 </div>
               ) : (
-                <div className="divide-y divide-[var(--plip-border)]/70">
+                <div className="-mx-3 divide-y divide-[var(--plip-border)]/50">
                   {articles.map((article) => {
                     const showThumb = Boolean(article.urlToImage && !brokenImages[article.id]);
                     const isOpening = openingId === article.id;
                     return (
-                      <button
-                        key={article.id}
-                        type="button"
-                        onClick={() => void handleArticleClick(article)}
-                        className="group flex w-full cursor-pointer items-start gap-3.5 py-3.5 text-left transition hover:bg-[var(--plip-surface-hover)]/45 sm:gap-4"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <h2 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] group-hover:text-[var(--plip-accent)]">
-                            {article.title}
-                          </h2>
-                          {article.description && (
-                            <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-                              {article.description}
-                            </p>
-                          )}
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--plip-ink-muted)]">
-                            {article.source && <span className="font-medium">{article.source}</span>}
-                            {article.publishedAt && <span>{formatNewsTime(article.publishedAt)}</span>}
-                            {article.duplicateCount > 1 && (
-                              <span>{translate('{count} 家报道', { count: article.duplicateCount })}</span>
+                      <div key={article.id} className="py-1 first:pt-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleArticleClick(article)}
+                          className="group flex w-full cursor-pointer items-start gap-3.5 rounded-xl px-3 py-3 text-left transition-colors duration-150 hover:bg-[var(--plip-surface-muted)]/75 active:bg-[var(--plip-surface-muted)] sm:gap-4"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <h2 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] transition-colors duration-150 group-hover:text-[var(--plip-accent)]">
+                              {article.title}
+                            </h2>
+                            {article.description && (
+                              <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
+                                {article.description}
+                              </p>
                             )}
-                            {isOpening && (
-                              <LoaderCircle className="size-3 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
-                            )}
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--plip-ink-muted)]">
+                              {article.source && <span className="font-medium">{article.source}</span>}
+                              {article.publishedAt && <span>{formatNewsTime(article.publishedAt)}</span>}
+                              {article.duplicateCount > 1 && (
+                                <span>{translate('{count} 家报道', { count: article.duplicateCount })}</span>
+                              )}
+                              {isOpening && (
+                                <LoaderCircle className="size-3 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        {showThumb && (
-                          <img
-                            src={article.urlToImage!}
-                            alt=""
-                            loading="lazy"
-                            onError={() => markImageBroken(article.id)}
-                            className="h-20 w-28 shrink-0 rounded-xl bg-[var(--plip-surface-muted)] object-cover sm:h-22 sm:w-32"
-                          />
-                        )}
-                      </button>
+                          {showThumb && (
+                            <div className="h-20 w-28 shrink-0 overflow-hidden rounded-xl bg-[var(--plip-surface-muted)] sm:h-22 sm:w-32">
+                              <img
+                                src={article.urlToImage!}
+                                alt=""
+                                loading="lazy"
+                                onError={() => markImageBroken(article.id)}
+                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                              />
+                            </div>
+                          )}
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
