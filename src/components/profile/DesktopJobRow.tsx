@@ -300,7 +300,6 @@ export function trayHeadline(
 
 export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotice }: DesktopTasksTrayProps) {
   const [open, setOpen] = useState(false);
-  const [dismissedAt, setDismissedAt] = useState(0);
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [position, setPosition] = useState<TrayPosition | null>(() => readTrayPosition());
   const trayRef = useRef<HTMLDivElement | null>(null);
@@ -317,7 +316,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
           Date.now() - job.updatedAt < TRAY_FINISHED_WINDOW_MS),
     )
     .slice(0, 8);
-  const shown = cloudConnected && visibleJobs.length > 0 && Date.now() >= dismissedAt;
+  const shown = cloudConnected && visibleJobs.length > 0;
 
   // Keep a dragged tray inside the viewport when mounting, expanding, collapsing, or resizing.
   useLayoutEffect(() => {
@@ -417,9 +416,9 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
               )}
               <button
                 type="button"
-                aria-label={translate('清除已完成的记录')}
-                title={translate('清除已完成的记录')}
-                onClick={() => setDismissedAt(Date.now() + TRAY_FINISHED_WINDOW_MS + 60_000)}
+                aria-label={translate('关闭')}
+                title={translate('关闭')}
+                onClick={() => setOpen(false)}
                 className="cursor-pointer rounded-md p-0.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
               >
                 <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
