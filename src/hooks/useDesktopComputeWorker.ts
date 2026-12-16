@@ -10,6 +10,11 @@ import {
   type DesktopComputeJob,
 } from '../lib/media/desktopComputeJobs';
 import {
+  applyJobOutcome,
+  selectNextJob,
+  shouldContinueQueue,
+} from '../lib/media/desktopWorkerPolicy';
+import {
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
   getOrCreateDeviceId,
@@ -518,7 +523,7 @@ export function useDesktopComputeWorker({
           const localDeviceId = getOrCreateDeviceId();
           const claimable = await listClaimableDesktopComputeJobs(localDeviceId);
           const bookById = new Map(booksRef.current.map((b) => [b.id, b]));
-          const next = claimable.find((job) => bookById.has(job.bookId));
+          const next = selectNextJob(claimable, booksRef.current);
           if (!next) break;
 
           const book = bookById.get(next.bookId)!;
@@ -580,42 +585,17 @@ export function useDesktopComputeWorker({
               }
             }
 
-            if ('cancelled' in outcome) {
-              if (connectedRef.current) {
-                await callbacksRef.current.onSyncNow();
-              }
-              void emitDeviceEvent('job.cancelled', {
-                jobId: next.id,
-                kind: next.kind,
-                bookId: next.bookId,
-              });
-              callbacksRef.current.onToast(translate('已取消「{title}」的桌面任务', { title }));
-            } else if (outcome.ok) {
-              await callbacksRef.current.onRefreshLibrary();
-              if (connectedRef.current) {
-                await callbacksRef.current.onSyncNow();
-              }
-              void emitDeviceEvent('job.completed', {
-                jobId: next.id,
-                kind: next.kind,
-                bookId: next.bookId,
-              });
-              callbacksRef.current.onToast(outcome.toast);
-            } else {
-              await updateDesktopComputeJobStatus(next.id, {
-                status: 'failed',
-                error: outcome.error,
-              });
-              if (connectedRef.current) {
-                await callbacksRef.current.onSyncNow();
-              }
-              void emitDeviceEvent('job.failed', {
-                jobId: next.id,
-                kind: next.kind,
-                bookId: next.bookId,
-                error: outcome.error,
-              });
-            }
+            await applyJobOutcome({
+              job: next,
+              outcome,
+              cloudConnected: connectedRef.current,
+              onRefreshLibrary: () => callbacksRef.current.onRefreshLibrary(),
+              onSyncNow: () => callbacksRef.current.onSyncNow(),
+              onEvent: (type, payload) => {
+                void emitDeviceEvent(type, payload);
+              },
+              onToast: (message) => callbacksRef.current.onToast(message),
+            });
           } catch (error) {
             const message = localizeNativeError(error) || translate('桌面计算任务执行失败');
             console.warn('Desktop compute job failed:', next.id, error);
@@ -634,7 +614,10 @@ export function useDesktopComputeWorker({
             });
           }
 
-          if (!rerunRequestedRef.current) {
+          if (!shouldContinueQueue({
+            rerunRequested: rerunRequestedRef.current,
+            disposed,
+          })) {
             continue;
           }
         }
