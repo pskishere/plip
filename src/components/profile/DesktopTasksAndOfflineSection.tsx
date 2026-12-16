@@ -10,7 +10,12 @@ import {
   removeDesktopComputeJob,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
-import { DesktopJobRow } from './DesktopJobRow';
+import {
+  DesktopJobRow,
+  DESKTOP_TRAY_VISIBLE_EVENT,
+  isDesktopTasksTrayEnabled,
+  setDesktopTasksTrayEnabled,
+} from './DesktopJobRow';
 import { peerDisplayName, useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
   deleteOfflineAudiobookPack,
@@ -45,6 +50,17 @@ export function DesktopTasksAndOfflineSection({
   const [downloadProgress, setDownloadProgress] = useState<OfflineAudiobookDownloadProgress | null>(null);
   const [error, setError] = useState('');
   const [jobFilter, setJobFilter] = useState<'all' | 'active' | 'finished'>('all');
+  const [trayEnabled, setTrayEnabled] = useState<boolean>(() => isDesktopTasksTrayEnabled());
+
+  useEffect(() => {
+    const syncTray = () => setTrayEnabled(isDesktopTasksTrayEnabled());
+    window.addEventListener(DESKTOP_TRAY_VISIBLE_EVENT, syncTray);
+    window.addEventListener('storage', syncTray);
+    return () => {
+      window.removeEventListener(DESKTOP_TRAY_VISIBLE_EVENT, syncTray);
+      window.removeEventListener('storage', syncTray);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -239,6 +255,30 @@ export function DesktopTasksAndOfflineSection({
           </div>
         )}
       </div>
+
+      {isDesktop && (
+        <label className="flex cursor-pointer items-center justify-between gap-3 border-b border-[var(--plip-border)]/60 pb-3">
+          <div className="min-w-0">
+            <span className="block text-xs font-medium text-[var(--plip-ink)]">
+              {translate('显示桌面悬浮任务栏')}
+            </span>
+            <span className="block text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+              {translate('有进行中或刚完成的桌面任务时，在页面角落显示悬浮任务栏。')}
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={trayEnabled}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setTrayEnabled(next);
+              setDesktopTasksTrayEnabled(next);
+            }}
+            className="plip-setting-switch shrink-0"
+          />
+        </label>
+      )}
 
       {jobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">

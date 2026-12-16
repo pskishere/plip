@@ -298,7 +298,30 @@ export function trayHeadline(
   return { label, detail, ratio: jobProgressRatio(job, progress) };
 }
 
+const DESKTOP_TRAY_VISIBLE_KEY = 'plip:desktop-tasks-tray-visible';
+export const DESKTOP_TRAY_VISIBLE_EVENT = 'plip:desktop-tray-visible-changed';
+
+export function isDesktopTasksTrayEnabled(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    return window.localStorage.getItem(DESKTOP_TRAY_VISIBLE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function setDesktopTasksTrayEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(DESKTOP_TRAY_VISIBLE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(new Event(DESKTOP_TRAY_VISIBLE_EVENT));
+}
+
 export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotice }: DesktopTasksTrayProps) {
+  const [enabled, setEnabled] = useState<boolean>(() => isDesktopTasksTrayEnabled());
   const [open, setOpen] = useState(false);
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [position, setPosition] = useState<TrayPosition | null>(() => readTrayPosition());
@@ -306,6 +329,16 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
   const suppressClickRef = useRef(false);
   const deviceBus = useDeviceBusState();
   useTrayJobs(setJobs);
+
+  useEffect(() => {
+    const sync = () => setEnabled(isDesktopTasksTrayEnabled());
+    window.addEventListener(DESKTOP_TRAY_VISIBLE_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(DESKTOP_TRAY_VISIBLE_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   const visibleJobs = jobs
     .filter(
@@ -316,7 +349,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
           Date.now() - job.updatedAt < TRAY_FINISHED_WINDOW_MS),
     )
     .slice(0, 8);
-  const shown = cloudConnected && visibleJobs.length > 0;
+  const shown = enabled && cloudConnected && visibleJobs.length > 0;
 
   // Keep a dragged tray inside the viewport when mounting, expanding, collapsing, or resizing.
   useLayoutEffect(() => {

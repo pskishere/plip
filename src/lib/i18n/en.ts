@@ -1743,6 +1743,8 @@ export const english = {
   "正在加载原网页…": "Loading original webpage…",
   "加载原网页失败": "Failed to load original webpage",
   "解析网页失败，请检查链接或稍后重试": "Failed to parse webpage. Check the URL or try again later.",
+  "显示桌面悬浮任务栏": "Show floating desktop tasks tray",
+  "有进行中或刚完成的桌面任务时，在页面角落显示悬浮任务栏。": "Show a floating tray in the corner when desktop tasks are running or recently finished.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;
