@@ -3,6 +3,7 @@ import { localizeLabel, translate, useLocale } from '../../lib/i18n';
 import { Drawer, DrawerHeader } from './Drawer';
 import { useMemo, useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Bot,
   Command,
@@ -23,7 +24,7 @@ import type { BookMeta, ReaderDestination, ReaderTheme } from '../../types/book'
 import { EDGE_NEURAL_VOICES } from '../../lib/audio/edgeVoices';
 import { useLibraryTextSearch } from '../../hooks/useLibraryTextSearch';
 import { BookCover } from './BookCover';
-import { ZLIBRARY_ENABLED } from '../../lib/distribution';
+import { READING_STATS_ENABLED, ZLIBRARY_ENABLED } from '../../lib/distribution';
 
 interface CommandPaletteProps {
   books: BookMeta[];
@@ -173,8 +174,17 @@ export function CommandPalette({
                 }}
                 className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
               >
-                <Sliders className="h-3.5 w-3.5 text-emerald-500" />
-                <span>{translate("设置")}</span>
+                {READING_STATS_ENABLED ? (
+                  <>
+                    <BarChart3 className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{translate("阅读统计")}</span>
+                  </>
+                ) : (
+                  <>
+                    <Sliders className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{translate("设置")}</span>
+                  </>
+                )}
               </button>
               <button
                 onClick={() => {

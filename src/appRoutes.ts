@@ -1,7 +1,7 @@
 import { bookFileType } from './lib/parsers/bookFormats';
 import { parseTitleAndAuthorFromFilename, pickCoverTheme } from './lib/parsers/coverGenerator';
 import { translate } from './lib/i18n';
-import { ZLIBRARY_ENABLED } from './lib/distribution';
+import { READING_STATS_ENABLED, ZLIBRARY_ENABLED } from './lib/distribution';
 import { uid } from './lib/utils';
 import type { PendingBookImport } from './components/bookshelf/ShelfBookCards';
 
@@ -41,6 +41,11 @@ export function readAppTab(): AppTab {
   if (path === 'notes') return 'notes';
   if (path === 'profile' || path.startsWith('profile/')) return 'profile';
   return 'shelf';
+}
+
+export function readProfileSection(): 'stats' | 'settings' {
+  if (!READING_STATS_ENABLED) return 'settings';
+  return window.location.hash.slice(2).startsWith('profile/') ? 'settings' : 'stats';
 }
 
 export function readAiSettingsPanel(): AiSettingsPanel | undefined {

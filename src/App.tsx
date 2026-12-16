@@ -10,7 +10,7 @@ import { localizeNativeError } from './lib/native/localizedErrors';
 import { hasLocalMediaCopy } from './lib/native/mediaArchive';
 import type { YoutubeCaptionTrack } from './lib/native/youtube';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
-import { IS_WEB_PLATFORM, ZLIBRARY_ENABLED } from './lib/distribution';
+import { IS_WEB_PLATFORM, READING_STATS_ENABLED, ZLIBRARY_ENABLED } from './lib/distribution';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
@@ -184,6 +184,7 @@ import {
   pendingBookImport,
   readAiSettingsPanel,
   readAppTab,
+  readProfileSection,
   ZLIB_LOGIN_HASH,
   type AiSettingsPanel,
   type AppTab,
@@ -201,6 +202,7 @@ export function App() {
     syncNativeLanguage(locale);
   }, [locale]);
   const [activeTab, setActiveTabState] = useState<AppTab>(readAppTab);
+  const [profileSection, setProfileSection] = useState(readProfileSection);
   const [aiSettingsPanel, setAiSettingsPanel] = useState(readAiSettingsPanel);
   const [zlibLoginOpen, setZlibLoginOpen] = useState(() => ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
   const [zlibLoginInDrawer] = useState(() => {
@@ -276,6 +278,7 @@ export function App() {
       cancelOpenBook();
       redirectUnavailableRoute();
       setActiveTabState(readAppTab());
+      setProfileSection(readProfileSection());
       setAiSettingsPanel(readAiSettingsPanel());
       setZlibLoginOpen(ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
       setActiveReader(null);
@@ -304,7 +307,7 @@ export function App() {
     setZlibLoginOpen(false);
   }, []);
 
-  const setActiveTab = useCallback((tab: AppTab, panel?: AiSettingsPanel) => {
+  const setActiveTab = useCallback((tab: AppTab, section?: 'stats' | 'settings', panel?: AiSettingsPanel) => {
     if (!ZLIBRARY_ENABLED && tab === 'search') return;
     cancelOpenBook();
     if (tab === 'search' && window.location.hash === ZLIB_LOGIN_HASH) {
@@ -312,15 +315,19 @@ export function App() {
       return;
     }
     if (tab === 'profile') {
-      const hash = '#/profile/settings' + (panel ? '/' + panel : '');
+      const next = !READING_STATS_ENABLED
+        ? 'settings'
+        : (section ?? (activeTab === 'profile' ? profileSection : 'settings'));
+      const hash = next === 'settings' ? '#/profile/settings' + (panel ? '/' + panel : '') : '#/profile';
       if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+      setProfileSection(next);
       setAiSettingsPanel(panel);
     } else if (readAppTab() !== tab) {
       window.history.pushState(null, '', `#/${tab}`);
     }
     setActiveTabState(tab);
     setZlibLoginOpen(false);
-  }, [cancelOpenBook, closeZlibLogin]);
+  }, [activeTab, profileSection, cancelOpenBook, closeZlibLogin]);
 
   const [mindMapTarget, setMindMapTarget] = useState<{
     book: BookMeta;
@@ -661,7 +668,7 @@ export function App() {
   const paperStage = useRef<HTMLDivElement>(null);
   const workspaceStage = useRef<HTMLDivElement>(null);
   const readerOpen = Boolean(activeReader);
-  const isSettingsStage = activeTab === 'profile';
+  const isSettingsStage = activeTab === 'profile' && profileSection === 'settings';
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = settings.appAppearance;
@@ -752,14 +759,18 @@ export function App() {
     void refreshAnnotations().catch(error => console.error('Could not reload annotations', error));
   }, [cancelOpenBook, refreshAnnotations]);
 
+  const profileSubpage = READING_STATS_ENABLED && activeTab === 'profile' && profileSection === 'settings';
   const backRoute = activeReader ? `reader:${activeReader.bookId}`
-    : zlibLoginPageOpen ? 'zlib-login' : '';
+    : zlibLoginPageOpen ? 'zlib-login'
+      : profileSubpage ? 'profile-settings' : '';
   useIosBackGesture(backRoute, () => readerViewRef.current?.isLeavingReader() ?? true, () => {
     if (activeReader) {
       if (readerViewRef.current) readerViewRef.current.goBack();
       else returnToBookshelf();
     } else if (zlibLoginPageOpen) {
       closeZlibLogin();
+    } else if (profileSubpage) {
+      setActiveTab('profile', 'stats');
     }
   });
 
@@ -792,6 +803,10 @@ export function App() {
     }
     if (zlibLoginPageOpen) {
       closeZlibLogin();
+      return true;
+    }
+    if (profileSubpage) {
+      setActiveTab('profile', 'stats');
       return true;
     }
     if (activeTab !== 'shelf') {
@@ -1824,7 +1839,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   const openAiSettings = useCallback((panel: AiSettingsPanel = 'chat') => {
     if (workspaceBehindReader) returnToBookshelf();
     setAgentDrawerOpen(false);
-    setActiveTab('profile', panel);
+    setActiveTab('profile', 'settings', panel);
   }, [workspaceBehindReader, returnToBookshelf, setActiveTab]);
 
   const renderAgentFallback = (failed: boolean) => {
@@ -2093,6 +2108,8 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     handleUpdateBook(bookId, update);
   }, [listeningBookId, stopListening, handleUpdateBook, nativeApple]);
 
+  const handleOpenStatsProfile = useCallback(() => setActiveTab('profile', 'stats'), [setActiveTab]);
+
   const handleAskAiAboutNote = useCallback((book: BookMeta, annotation: Annotation) => {
     const opened = openAgentDrawer({
       bookId: book.id,
@@ -2116,11 +2133,16 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     showToast(translate("已删除该条笔记"));
   }, [showToast]);
 
+  const handleProfileSectionChange = useCallback(
+    (section: 'stats' | 'settings') => setActiveTab('profile', section),
+    [setActiveTab],
+  );
+
   const showUpdateNotice =
     !macUpdate.dismissed && Boolean(macUpdate.currentVersion)
     && (macUpdate.phase === 'downloading' || macUpdate.phase === 'ready' || macUpdate.phase === 'installing'
       || macUpdate.phase === 'downloadFailed' || macUpdate.phase === 'installFailed' || macUpdate.phase === 'restart')
-    && Boolean(activeBookForReader || activeTab !== 'profile');
+    && Boolean(activeBookForReader || activeTab !== 'profile' || profileSection !== 'settings');
 
   return (
     <div
@@ -2347,6 +2369,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   onDeleteBooks={handleDeleteBooks}
                   onUpdateBook={handleUpdateBookFromShelf}
                   onExportBookNotes={handleExportBookNotes}
+                  onOpenStatsProfile={handleOpenStatsProfile}
                   collections={collections}
                   onDeleteCollection={handleDeleteCollection}
                   onToggleBookInCollection={handleToggleBookInCollection}
@@ -2400,8 +2423,12 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   macUpdate={macUpdate}
                   androidUpdate={androidUpdate}
                   cloudSync={cloudSync}
+                  section={profileSection}
                   requestedAiPanel={aiSettingsPanel}
+                  onSectionChange={handleProfileSectionChange}
                   books={accessibleBooks}
+                  annotations={accessibleAnnotations}
+                  dailyStats={dailyStats}
                   ttsSettings={ttsSettings}
                   aiSettings={aiSettings}
                   edgeStatus={audiobook.edgeStatus}
