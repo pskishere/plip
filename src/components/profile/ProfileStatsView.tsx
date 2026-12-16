@@ -11,15 +11,19 @@ import { SettingsModule } from './SettingsModule';
 import { OfflineModelsSettings } from './OfflineModelsSettings';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
-import { formatDate, languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, translate } from '../../lib/i18n';
+import { formatDate, languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, type Message, translate } from '../../lib/i18n';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BarChart3,
   BookOpen,
+  Bot,
   Calendar,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock,
+  CloudRain,
   ExternalLink,
   FileText,
   Flame,
@@ -33,6 +37,7 @@ import {
   Upload,
   Volume2,
   X,
+  type IconComponent,
 } from '../icons/IconfontIcons';
 import type {
   AiSettings,
@@ -109,6 +114,26 @@ function displayedVoices<T extends { id: string }>(voices: readonly T[], selecte
   const limit = 3;
   const selected = voices.findIndex((voice) => voice.id === selectedId);
   return selected < limit ? voices.slice(0, limit) : [...voices.slice(0, limit - 1), voices[selected]];
+}
+
+type SettingsPage = 'general' | 'devices' | 'ai' | 'voice' | 'library';
+
+const SETTINGS_PAGES: { id: SettingsPage; icon: IconComponent; label: Message; description: Message }[] = [
+  { id: 'general', icon: Sliders, label: '通用', description: '界面语言、软件更新' },
+  { id: 'devices', icon: CloudRain, label: '同步与设备', description: '云盘同步、在线设备、电脑上的任务' },
+  { id: 'ai', icon: Bot, label: 'AI 与翻译', description: '对话模型、阅读翻译、外部 AI' },
+  { id: 'voice', icon: Headphones, label: '语音与离线', description: '朗读方式、离线资源' },
+  { id: 'library', icon: BookOpen, label: '知识库', description: '书库内容的整理' },
+];
+
+function readSettingsPageFromHash(): SettingsPage | null {
+  if (typeof window === 'undefined') return null;
+  const hash = window.location.hash;
+  if (!hash.startsWith('#/profile/settings')) return null;
+  const slug = hash.split('/')[3];
+  if (slug === 'chat') return 'ai';
+  if (slug === 'knowledge') return 'library';
+  return SETTINGS_PAGES.some((page) => page.id === slug) ? (slug as SettingsPage) : null;
 }
 
 export const ProfileStatsView = memo(function ProfileStatsView({
@@ -363,13 +388,26 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   const retainStats = native && iosDevice && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const knowledgeModuleRef = useRef<HTMLElement>(null);
+  const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(() => readSettingsPageFromHash());
+
+  const openSettingsPage = (page: SettingsPage | null) => {
+    setSettingsPage(page);
+    if (typeof window !== 'undefined') {
+      const hash = page ? `#/profile/settings/${page}` : '#/profile/settings';
+      if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+    }
+  };
 
   useEffect(() => {
     if (!requestedAiPanel || section !== 'settings') return;
-    const module = (requestedAiPanel === 'chat' ? chatModuleRef : knowledgeModuleRef).current;
-    module?.scrollIntoView({ block: 'start' });
-    module?.focus({ preventScroll: true });
+    setSettingsPage(requestedAiPanel === 'chat' ? 'ai' : 'library');
   }, [requestedAiPanel, section]);
+
+  useEffect(() => {
+    const syncFromHash = () => setSettingsPage(readSettingsPageFromHash());
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
+  }, []);
 
   const statsMap = useMemo(() => new Map(dailyStats.map((d) => [d.date, d.seconds])), [dailyStats]);
   const todaySeconds = statsMap.get(getLocalDateKey()) ?? 0;
@@ -452,7 +490,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
             <button
               type="button"
               aria-pressed={section === 'settings'}
-              onClick={() => onSectionChange('settings')}
+              onClick={() => {
+                openSettingsPage(null);
+                onSectionChange('settings');
+              }}
               className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold transition cursor-pointer @[520px]/page:px-3 @[520px]/page:py-1.5 ${
                 section === 'settings'
                   ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
@@ -602,708 +643,742 @@ export const ProfileStatsView = memo(function ProfileStatsView({
             className={`${retainStats ? 'plip-motion-screen relative z-10' : 'plip-motion-page'} plip-page-gutter plip-content-scroll plip-settings-stage min-h-0 flex-1 overflow-y-auto overscroll-contain`}
           >
             <div className="plip-profile-settings">
-              <CloudSyncSettings cloudSync={cloudSync} />
-              <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
-              <section aria-labelledby="profile-language-label">
-                <div className="plip-settings-card">
-                  <div className="plip-settings-row">
-                    <Type className="plip-settings-row-icon" aria-hidden="true" />
-                    <span id="profile-language-label" className="plip-settings-row-label">{translate("界面语言")}</span>
-                    <SelectMenu<LanguagePreference>
-                      id="interface-language"
-                      label={translate("界面语言")}
-                      chevronDirection="right"
-                      value={languagePreference}
-                      onChange={setLanguagePreference}
-                      options={[{ value: 'system', label: translate("跟随系统") }, ...languageOptions]}
-                      className="plip-settings-language"
-                    />
+              {settingsPage === null ? (
+                <nav aria-label={translate('设置')} className="plip-settings-card">
+                  <ul className="divide-y divide-[var(--plip-border)]">
+                    {SETTINGS_PAGES.map((page) => {
+                      const PageIcon = page.icon;
+                      return (
+                        <li key={page.id}>
+                          <button
+                            type="button"
+                            onClick={() => openSettingsPage(page.id)}
+                            className="flex w-full cursor-pointer items-center gap-3 py-3 text-left"
+                          >
+                            <PageIcon className="plip-settings-row-icon shrink-0" aria-hidden="true" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block plip-settings-row-label">{translate(page.label)}</span>
+                              <span className="block text-[11.5px] text-[var(--plip-ink-soft)]">{translate(page.description)}</span>
+                            </span>
+                            <ChevronRight className="size-4 shrink-0 text-[var(--plip-ink-muted)]" aria-hidden="true" />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </nav>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openSettingsPage(null)}
+                      aria-label={translate('返回设置')}
+                      className="-ml-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
+                    >
+                      <ArrowLeft className="size-4" aria-hidden="true" />
+                    </button>
+                    <h2 className="text-[15px] font-semibold text-[var(--plip-ink)]">
+                      {translate(SETTINGS_PAGES.find((page) => page.id === settingsPage)!.label)}
+                    </h2>
                   </div>
-                </div>
-              </section>
 
-              <SettingsModule icon={MessageSquare} label={translate("对话模型")} titleId="profile-chat-title"
-                ref={chatModuleRef} className="scroll-mt-3 outline-none">
-                <AgentSettingsFields settings={aiSettings} onChange={onUpdateAiSettings} />
-              </SettingsModule>
+                  {settingsPage === 'general' && (
+                    <>
+                <section aria-labelledby="profile-language-label">
+                  <div className="plip-settings-card">
+                    <div className="plip-settings-row">
+                      <Type className="plip-settings-row-icon" aria-hidden="true" />
+                      <span id="profile-language-label" className="plip-settings-row-label">{translate("界面语言")}</span>
+                      <SelectMenu<LanguagePreference>
+                        id="interface-language"
+                        label={translate("界面语言")}
+                        chevronDirection="right"
+                        value={languagePreference}
+                        onChange={setLanguagePreference}
+                        options={[{ value: 'system', label: translate("跟随系统") }, ...languageOptions]}
+                        className="plip-settings-language"
+                      />
+                    </div>
+                  </div>
+                </section>
+                <MacSoftwareUpdate update={macUpdate} />
+                <AndroidSoftwareUpdate update={androidUpdate} />
+                    </>
+                  )}
 
-              <SettingsModule icon={FileText} label={translate("阅读翻译")} titleId="profile-translation-title">
-                <div className="space-y-1">
-                  <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <span className="text-xs font-medium text-[var(--plip-ink-soft)]">{translate("翻译方式")}</span>
-                    <div role="group" aria-label={translate("翻译方式")} className="plip-chat-config plip-chat-connection-modes ml-auto">
-                      <button
-                        type="button"
-                        disabled={!translationPrefsReady}
-                        aria-pressed={(translationPrefs.engine ?? 'llm') === 'llm'}
-                        onClick={() => updateTranslationPrefs({ engine: 'llm' })}
-                      >
-                        {translate("在线翻译")}
-                      </button>
-                      {localMtStatus?.supported && (
+                  {settingsPage === 'devices' && (
+                    <>
+                <CloudSyncSettings cloudSync={cloudSync} />
+                <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
+                    </>
+                  )}
+
+                  {settingsPage === 'ai' && (
+                    <>
+                <SettingsModule icon={MessageSquare} label={translate("对话模型")} titleId="profile-chat-title"
+                  ref={chatModuleRef} className="scroll-mt-3 outline-none">
+                  <AgentSettingsFields settings={aiSettings} onChange={onUpdateAiSettings} />
+                </SettingsModule>
+
+                <SettingsModule icon={FileText} label={translate("阅读翻译")} titleId="profile-translation-title">
+                  <div className="space-y-1">
+                    <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <span className="text-xs font-medium text-[var(--plip-ink-soft)]">{translate("翻译方式")}</span>
+                      <div role="group" aria-label={translate("翻译方式")} className="plip-chat-config plip-chat-connection-modes ml-auto">
                         <button
                           type="button"
                           disabled={!translationPrefsReady}
-                          aria-pressed={translationPrefs.engine === 'hy_mt'}
-                          onClick={() => updateTranslationPrefs({ engine: 'hy_mt' })}
+                          aria-pressed={(translationPrefs.engine ?? 'llm') === 'llm'}
+                          onClick={() => updateTranslationPrefs({ engine: 'llm' })}
                         >
-                          {translate("离线高精度")}
+                          {translate("在线翻译")}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!translationPrefsReady}
-                        aria-pressed={translationPrefs.engine === 'local'}
-                        onClick={() => updateTranslationPrefs({ engine: 'local' })}
-                      >
-                        {translate("本地离线")}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <span className="text-xs font-medium text-[var(--plip-ink-soft)]">{translate("默认目标语言")}</span>
-                    <SelectMenu<'auto' | TranslationLanguage>
-                      id="default-translation-language"
-                      label={translate("默认目标语言")}
-                      chevronDirection="right"
-                      disabled={!translationPrefsReady}
-                      value={translationPrefs.language}
-                      onChange={(language) => updateTranslationPrefs({ language })}
-                      options={translationTargetOptions}
-                      className="plip-settings-language ml-auto -mr-2 max-w-[60%] !px-2 !min-h-8 text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
-                    />
-                  </div>
-                  <label className="flex min-h-9 cursor-pointer items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-[var(--plip-ink-soft)]">{translate("默认开启边读边译")}</span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      disabled={!translationPrefsReady}
-                      checked={translationPrefs.autoShow}
-                      onChange={(event) => updateTranslationPrefs({ autoShow: event.target.checked })}
-                      className="plip-setting-switch shrink-0 disabled:opacity-50"
-                    />
-                  </label>
-                  {translationPrefs.engine === 'hy_mt' && localMtStatus?.supported && !localMtStatus.ready && (
-                    <div className="mt-2 space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 p-3 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <p className="font-medium text-[var(--plip-ink)]">
-                            {translate("离线高精度翻译")}
-                          </p>
-                          <p className="text-[11px] text-[var(--plip-ink-soft)]">
-                            {localMtProgress?.message || translate("首次需下载约 1.35 GB 的离线翻译内容，下载完成后即可离线翻译。")}
-                          </p>
-                        </div>
+                        {localMtStatus?.supported && (
+                          <button
+                            type="button"
+                            disabled={!translationPrefsReady}
+                            aria-pressed={translationPrefs.engine === 'hy_mt'}
+                            onClick={() => updateTranslationPrefs({ engine: 'hy_mt' })}
+                          >
+                            {translate("离线高精度")}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={localMtStatus.installing}
-                          onClick={() => void translationModelDownload.install().catch(() => {})}
-                          className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
+                          disabled={!translationPrefsReady}
+                          aria-pressed={translationPrefs.engine === 'local'}
+                          onClick={() => updateTranslationPrefs({ engine: 'local' })}
                         >
-                          {localMtStatus.installing ? translate("正在下载…") : translate("下载离线翻译包")}
+                          {translate("本地离线")}
                         </button>
                       </div>
-                      {localMtProgress && (
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
-                          <div
-                            className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
-                            style={{ width: `${Math.max(4, Math.round(localMtProgress.progress * 100))}%` }}
-                          />
+                    </div>
+                    <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <span className="text-xs font-medium text-[var(--plip-ink-soft)]">{translate("默认目标语言")}</span>
+                      <SelectMenu<'auto' | TranslationLanguage>
+                        id="default-translation-language"
+                        label={translate("默认目标语言")}
+                        chevronDirection="right"
+                        disabled={!translationPrefsReady}
+                        value={translationPrefs.language}
+                        onChange={(language) => updateTranslationPrefs({ language })}
+                        options={translationTargetOptions}
+                        className="plip-settings-language ml-auto -mr-2 max-w-[60%] !px-2 !min-h-8 text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                      />
+                    </div>
+                    <label className="flex min-h-9 cursor-pointer items-center justify-between gap-3">
+                      <span className="text-xs font-medium text-[var(--plip-ink-soft)]">{translate("默认开启边读边译")}</span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        disabled={!translationPrefsReady}
+                        checked={translationPrefs.autoShow}
+                        onChange={(event) => updateTranslationPrefs({ autoShow: event.target.checked })}
+                        className="plip-setting-switch shrink-0 disabled:opacity-50"
+                      />
+                    </label>
+                    {translationPrefs.engine === 'hy_mt' && localMtStatus?.supported && !localMtStatus.ready && (
+                      <div className="mt-2 space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <p className="font-medium text-[var(--plip-ink)]">
+                              {translate("离线高精度翻译")}
+                            </p>
+                            <p className="text-[11px] text-[var(--plip-ink-soft)]">
+                              {localMtProgress?.message || translate("首次需下载约 1.35 GB 的离线翻译内容，下载完成后即可离线翻译。")}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={localMtStatus.installing}
+                            onClick={() => void translationModelDownload.install().catch(() => {})}
+                            className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
+                          >
+                            {localMtStatus.installing ? translate("正在下载…") : translate("下载离线翻译包")}
+                          </button>
                         </div>
-                      )}
-                      {localMtError && (
-                        <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localMtError}</p>
-                      )}
-                    </div>
-                  )}
-                  <p className="pt-1 text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
-                    {(translationPrefs.engine ?? 'llm') === 'llm'
-                      ? translate("默认使用上方选定的服务进行翻译，单本书可在阅读页单独调整。")
-                      : translationPrefs.engine === 'hy_mt'
-                        ? hunyuanUnavailable
-                          ? translate("当前设备暂不支持高精度离线翻译，可切换到「本地离线」。")
-                          : translate("在本机离线翻译当前段落，译文会自动保存。")
-                        : translate("阅读时在本机翻译可见段落，单本书可在阅读页单独调整。首次使用语言组合时需下载语言包。")}
-                  </p>
-                </div>
-              </SettingsModule>
+                        {localMtProgress && (
+                          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+                            <div
+                              className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+                              style={{ width: `${Math.max(4, Math.round(localMtProgress.progress * 100))}%` }}
+                            />
+                          </div>
+                        )}
+                        {localMtError && (
+                          <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localMtError}</p>
+                        )}
+                      </div>
+                    )}
+                    <p className="pt-1 text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+                      {(translationPrefs.engine ?? 'llm') === 'llm'
+                        ? translate("默认使用上方选定的服务进行翻译，单本书可在阅读页单独调整。")
+                        : translationPrefs.engine === 'hy_mt'
+                          ? hunyuanUnavailable
+                            ? translate("当前设备暂不支持高精度离线翻译，可切换到「本地离线」。")
+                            : translate("在本机离线翻译当前段落，译文会自动保存。")
+                          : translate("阅读时在本机翻译可见段落，单本书可在阅读页单独调整。首次使用语言组合时需下载语言包。")}
+                    </p>
+                  </div>
+                </SettingsModule>
 
-              <SettingsModule icon={Headphones} label={translate("语音朗读")} titleId="profile-voice-title">
-                <div className="space-y-3">
-                  {localTtsStatus.supported ? (
-                    <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
-                      <button
-                        type="button"
-                        aria-pressed={ttsSettings.engine !== 'local_zipvoice'}
-                        onClick={() => onUpdateTtsSettings({ engine: 'edge' })}
-                        className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                          ttsSettings.engine !== 'local_zipvoice'
-                            ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
-                            : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-                        }`}
-                      >
-                        {translate("微软在线语音")}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={ttsSettings.engine === 'local_zipvoice'}
-                        onClick={() => onUpdateTtsSettings({ engine: 'local_zipvoice' })}
-                        className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                          ttsSettings.engine === 'local_zipvoice'
-                            ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
-                            : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-                        }`}
-                      >
-                        {translate("本地离线语音")}
-                      </button>
-                    </div>
-                  ) : (
-                    // The option is not hidden: the reader has to know it
-                    // exists and why this build cannot do it.
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("本地离线语音")}</span>
-                      <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-                        {isTauriApp()
-                          ? translate("当前版本的 Plip 缺少离线朗读功能，暂时无法在本机朗读。")
-                          : translate("离线语音需要在电脑版应用中使用：网页版不具备离线朗读功能。")}
-                      </p>
-                    </div>
+                {native && !handheld && (
+                  <SettingsModule icon={ExternalLink} label={translate("外部 AI")} titleId="profile-external-title">
+                    <ExternalAiSettings showHeading={false} />
+                  </SettingsModule>
+                )}
+                    </>
                   )}
 
-                  {ttsSettings.engine === 'local_zipvoice' && localTtsStatus.supported ? (
-                    <div className="space-y-3">
+                  {settingsPage === 'voice' && (
+                    <>
+                <SettingsModule icon={Headphones} label={translate("语音朗读")} titleId="profile-voice-title">
+                  <div className="space-y-3">
+                    {localTtsStatus.supported ? (
+                      <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
+                        <button
+                          type="button"
+                          aria-pressed={ttsSettings.engine !== 'local_zipvoice'}
+                          onClick={() => onUpdateTtsSettings({ engine: 'edge' })}
+                          className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                            ttsSettings.engine !== 'local_zipvoice'
+                              ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
+                              : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                          }`}
+                        >
+                          {translate("微软在线语音")}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={ttsSettings.engine === 'local_zipvoice'}
+                          onClick={() => onUpdateTtsSettings({ engine: 'local_zipvoice' })}
+                          className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                            ttsSettings.engine === 'local_zipvoice'
+                              ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
+                              : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                          }`}
+                        >
+                          {translate("本地离线语音")}
+                        </button>
+                      </div>
+                    ) : (
+                      // The option is not hidden: the reader has to know it
+                      // exists and why this build cannot do it.
                       <div className="space-y-1.5">
-                        <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("离线语音版本")}</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {([
-                            { id: 'compact' as LocalTtsModelVariant, label: translate("轻量版 · 104 MB") },
-                            { id: 'fp32' as LocalTtsModelVariant, label: translate("高清版 · 455 MB") },
-                          ]).map((option) => {
-                            const active = (localTtsStatus.modelVariant ?? 'compact') === option.id;
-                            const installed = localTtsStatus.installedVariants?.includes(option.id);
-                            return (
+                        <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("本地离线语音")}</span>
+                        <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                          {isTauriApp()
+                            ? translate("当前版本的 Plip 缺少离线朗读功能，暂时无法在本机朗读。")
+                            : translate("离线语音需要在电脑版应用中使用：网页版不具备离线朗读功能。")}
+                        </p>
+                      </div>
+                    )}
+
+                    {ttsSettings.engine === 'local_zipvoice' && localTtsStatus.supported ? (
+                      <div className="space-y-3">
+                        <div className="space-y-1.5">
+                          <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("离线语音版本")}</span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {([
+                              { id: 'compact' as LocalTtsModelVariant, label: translate("轻量版 · 104 MB") },
+                              { id: 'fp32' as LocalTtsModelVariant, label: translate("高清版 · 455 MB") },
+                            ]).map((option) => {
+                              const active = (localTtsStatus.modelVariant ?? 'compact') === option.id;
+                              const installed = localTtsStatus.installedVariants?.includes(option.id);
+                              return (
+                                <button
+                                  key={option.id}
+                                  type="button"
+                                  disabled={localTtsStatus.installing}
+                                  aria-pressed={active}
+                                  onClick={() => {
+                                    if (active) return;
+                                    setModelSwitchError(null);
+                                    void setLocalTtsModelVariant(option.id)
+                                      .then(() => speechModelDownload.refresh())
+                                      .catch((err) => setModelSwitchError(localizeNativeError(err) || translate("切换版本失败")));
+                                  }}
+                                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors disabled:opacity-55 cursor-pointer ${
+                                    active
+                                      ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                                      : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                                  }`}
+                                >
+                                  <span>{option.label}</span>
+                                  {installed && <Check className="size-3 shrink-0" aria-hidden="true" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {modelSwitchError && (
+                            <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{modelSwitchError}</p>
+                          )}
+                        </div>
+                        {!localTtsStatus.ready ? (
+                          <div className="space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 p-3 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="space-y-0.5">
+                                <p className="font-medium text-[var(--plip-ink)]">
+                                  {localTtsStatus.modelVariant === 'fp32'
+                                    ? translate("离线语音高清版")
+                                    : translate("离线语音轻量版")}
+                                </p>
+                                <p className="text-[11px] text-[var(--plip-ink-soft)]">
+                                  {localTtsProgress?.message || localTtsStatus.message || translate("无需联网即可朗读中英文并使用自定义声音，首次使用需下载约 165 MB 的离线语音。")}
+                                </p>
+                              </div>
                               <button
-                                key={option.id}
                                 type="button"
                                 disabled={localTtsStatus.installing}
-                                aria-pressed={active}
-                                onClick={() => {
-                                  if (active) return;
-                                  setModelSwitchError(null);
-                                  void setLocalTtsModelVariant(option.id)
-                                    .then(() => speechModelDownload.refresh())
-                                    .catch((err) => setModelSwitchError(localizeNativeError(err) || translate("切换版本失败")));
-                                }}
-                                className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors disabled:opacity-55 cursor-pointer ${
-                                  active
-                                    ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                                    : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                                onClick={() => void onInstallLocalTts()}
+                                className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
+                              >
+                                {localTtsStatus.installing ? translate("正在下载…") : translate("下载离线语音")}
+                              </button>
+                            </div>
+                            {localTtsProgress && (
+                              <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+                                  style={{ width: `${Math.max(4, Math.round(localTtsProgress.progress * 100))}%` }}
+                                />
+                              </div>
+                            )}
+                            {localTtsError && (
+                              <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localTtsError}</p>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div id="profile-local-voice-options" className="space-y-3">
+                              {([
+                                { label: translate("中文音色"), voices: visibleLocalZhVoices, isEn: false },
+                                { label: translate("英文音色"), voices: visibleLocalEnVoices, isEn: true },
+                              ]).map((group) => (
+                                <div key={group.label} className="space-y-1.5">
+                                  <p className="px-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)]">{group.label}</p>
+                                  <div className="grid gap-x-2.5 gap-y-1 @[720px]/page:grid-cols-2">
+                                    {group.voices.map((voice) => {
+                                      const name = localizeLabel(voice.name);
+                                      const active = !customVoiceActive && (group.isEn
+                                        ? activeLocalEnVoice === voice.id
+                                        : ttsSettings.localVoice === voice.id);
+                                      return (
+                                        <div key={voice.id} className={`plip-voice-option grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg pl-2.5 pr-1.5 pointer-coarse:pr-0.5 ${active ? 'bg-[var(--plip-accent-soft)]' : ''}`}>
+                                          <button
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => onUpdateTtsSettings(
+                                              group.isEn
+                                                ? (customVoiceActive ? { localVoice: 'gentle-female', localEnglishVoice: voice.id } : { localEnglishVoice: voice.id })
+                                                : { localVoice: voice.id }
+                                            )}
+                                            className="flex min-h-10 min-w-0 cursor-pointer flex-col justify-center gap-0.5 py-1.5 text-start text-[var(--plip-ink)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11"
+                                          >
+                                            <span className="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 font-semibold">
+                                              <span>{name}</span>
+                                              {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
+                                            </span>
+                                            <span className="text-[11px] leading-[15px] text-[var(--plip-ink-soft)]">
+                                              {localizeLabel(voice.tagline)}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label={translate("试听 {name}", { name })}
+                                            title={translate("试听 {name}", { name })}
+                                            onClick={() => onPreviewLocalVoice(voice.id, voice.lang)}
+                                            className="grid size-7 place-items-center rounded-md text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] disabled:opacity-35 pointer-coarse:size-11"
+                                          >
+                                            <Volume2 className="size-3.5" aria-hidden="true" />
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+                              {customLocalVoices.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <p className="px-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)]">{translate("我的人声")}</p>
+                                  <div className="grid gap-x-2.5 gap-y-1 @[720px]/page:grid-cols-2">
+                                    {customLocalVoices.map((voice) => {
+                                      const active = ttsSettings.localVoice === voice.id;
+                                      return (
+                                        <div key={voice.id} className={`plip-voice-option grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg pl-2.5 pr-1.5 pointer-coarse:pr-0.5 ${active ? 'bg-[var(--plip-accent-soft)]' : ''}`}>
+                                          <button
+                                            type="button"
+                                            aria-pressed={active}
+                                            onClick={() => onUpdateTtsSettings({ localVoice: voice.id })}
+                                            className="flex min-h-10 min-w-0 cursor-pointer flex-col justify-center gap-0.5 py-1.5 text-start text-[var(--plip-ink)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11"
+                                          >
+                                            <span className="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 font-semibold">
+                                              <span className="truncate">{voice.name}</span>
+                                              <span className="rounded bg-[var(--plip-surface-muted)] px-1 py-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
+                                                {translate("自建")}
+                                              </span>
+                                              {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
+                                            </span>
+                                            <span className="truncate text-[11px] leading-[15px] text-[var(--plip-ink-soft)]">
+                                              {voice.promptText}
+                                            </span>
+                                          </button>
+                                          <div className="flex items-center gap-0.5">
+                                            <button
+                                              type="button"
+                                              aria-label={translate("试听 {name}", { name: voice.name })}
+                                              title={translate("试听 {name}", { name: voice.name })}
+                                              onClick={() => onPreviewLocalVoice(voice.id, 'zh')}
+                                              className="grid size-7 place-items-center rounded-md text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] cursor-pointer"
+                                            >
+                                              <Volume2 className="size-3.5" aria-hidden="true" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-label={translate("删除 {name}", { name: voice.name })}
+                                              title={translate("删除 {name}", { name: voice.name })}
+                                              onClick={() => handleDeleteCustomVoice(voice.id)}
+                                              className="grid size-7 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
+                                            >
+                                              <Trash2 className="size-3.5" aria-hidden="true" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button type="button" aria-expanded={showAllLocalVoices} aria-controls="profile-local-voice-options"
+                                onClick={() => setShowAllLocalVoices((value) => !value)}
+                                className="flex min-h-[1.875rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)]">
+                                {translate(showAllLocalVoices ? '收起音色' : '显示全部音色')}
+                                <ChevronDown className={`size-3 transition-transform motion-reduce:transition-none ${showAllLocalVoices ? 'rotate-180' : ''}`} aria-hidden="true" />
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+
+                              {!cloneOpen && (
+                                <button
+                                  type="button"
+                                  onClick={openCloneComposer}
+                                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--plip-surface-muted)]/75 px-2.5 text-xs font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)] cursor-pointer transition-colors"
+                                >
+                                  <Plus className="size-3.5" aria-hidden="true" />
+                                  <span>{translate("添加我的人声")}</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {cloneOpen && (
+                              <div className="space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/55 p-3 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-medium text-[var(--plip-ink)]">
+                                    {translate("添加自定义克隆音色")}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label={translate("取消")}
+                                    onClick={closeCloneComposer}
+                                    className="plip-close-button plip-press-control grid size-6 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
+                                  >
+                                    <X className="size-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+
+                                <input
+                                  type="text"
+                                  value={cloneName}
+                                  onChange={(event) => setCloneName(event.target.value)}
+                                  placeholder={translate("音色名称（如：我的声音）")}
+                                  className="h-8 w-full rounded-lg bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
+                                />
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={cloneBusy}
+                                    onClick={() => void handleToggleMicRecord()}
+                                    className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                                      micRecording
+                                        ? 'bg-red-500 text-white'
+                                        : 'bg-[var(--plip-surface)] text-[var(--plip-ink)] hover:bg-[var(--plip-surface-hover)]'
+                                    }`}
+                                  >
+                                    <Mic2 className="size-3.5" aria-hidden="true" />
+                                    <span>
+                                      {micRecording
+                                        ? translate("停止录制 ({sec}s)", { sec: micElapsedSec.toFixed(1) })
+                                        : translate("麦克风录制")}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={cloneBusy || micRecording}
+                                    onClick={() => void handleImportCloneFile()}
+                                    className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-hover)] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Upload className="size-3.5" aria-hidden="true" />
+                                    <span>{translate("导入音频文件")}</span>
+                                  </button>
+                                  <span className="truncate text-[11px] text-[var(--plip-ink-soft)]">
+                                    {cloneAudioReady
+                                      ? translate("已就绪：{name}", { name: cloneFileName || 'custom.wav' })
+                                      : translate("尚未录制或导入参考音频（建议 3～10 秒清晰人声）")}
+                                  </span>
+                                </div>
+
+                                <p className="text-[11px] text-[var(--plip-ink-muted)]">
+                                  {translate("录制建议：请安静朗读下方参考文本约 4～8 秒，完成后点击停止录制。")}
+                                </p>
+
+                                <textarea
+                                  rows={3}
+                                  value={clonePromptText}
+                                  onChange={(event) => setClonePromptText(event.target.value)}
+                                  placeholder={translate("输入与参考音频完全一致的文字内容…")}
+                                  className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
+                                />
+
+                                {cloneError && (
+                                  <p role="alert" className="text-[11px] text-[var(--plip-danger)]">
+                                    {cloneError}
+                                  </p>
+                                )}
+
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={closeCloneComposer}
+                                    className="h-7 rounded-lg px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] cursor-pointer"
+                                  >
+                                    {translate("取消")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={cloneBusy || micRecording}
+                                    onClick={handleSaveCustomVoice}
+                                    className="h-7 rounded-lg bg-[var(--plip-accent)] px-3 text-[11px] font-medium text-white disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {translate("保存并试听")}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {ttsSettings.localVoice === 'custom' && (
+                              <div className="space-y-2 rounded-xl bg-[var(--plip-surface-muted)]/55 p-3 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="truncate text-[11px] text-[var(--plip-ink-soft)]">
+                                    {localTtsStatus.customPromptReady
+                                      ? translate("已导入参考音频：{name}", { name: ttsSettings.localPromptName || 'custom.wav' })
+                                      : translate("尚未导入参考音频（支持 wav / m4a / mp3，建议 3～10 秒）")}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void onImportLocalVoicePrompt()}
+                                    className="h-7 shrink-0 rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)] cursor-pointer"
+                                  >
+                                    {translate("选择参考音频")}
+                                  </button>
+                                </div>
+                                <textarea
+                                  rows={3}
+                                  value={ttsSettings.localPromptText}
+                                  onChange={(event) => onUpdateTtsSettings({ localPromptText: event.target.value })}
+                                  placeholder={translate("输入与参考音频完全一致的文字内容…")}
+                                  className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
+                                />
+                              </div>
+                            )}
+
+                            <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+                              {translate("朗读不同语言的书籍时，会自动选用对应语种的声音。内容仅留在本机，无需联网。")}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {!edgeStatus.ready && (
+                          <p role="status" className="text-xs text-[var(--plip-ink-soft)]">
+                            {translate("当前设备的微软语音不可用。")}
+                          </p>
+                        )}
+                        <div id="profile-voice-options" className="space-y-3">
+                          {([
+                            { label: translate("多语种通用"), voices: visibleVoices.filter((v) => v.category === 'english') },
+                            { label: translate("中文音色"), voices: visibleVoices.filter((v) => v.category === 'featured') },
+                            { label: translate("方言音色"), voices: visibleVoices.filter((v) => v.category === 'dialect') },
+                            { label: translate("日语音色"), voices: visibleVoices.filter((v) => v.category === 'japanese') },
+                            { label: translate("韩语音色"), voices: visibleVoices.filter((v) => v.category === 'korean') },
+                            { label: translate("其他语种"), voices: visibleVoices.filter((v) => v.category === 'international') },
+                          ]).filter((g) => g.voices.length > 0).map((group) => (
+                            <div key={group.label} className="space-y-1.5">
+                              <p className="px-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)]">{group.label}</p>
+                              <div className="grid gap-x-2.5 gap-y-1 @[720px]/page:grid-cols-2">
+                                {group.voices.map((voice) => {
+                                  const name = localizeLabel(voice.name);
+                                  const active = ttsSettings.edgeVoice === voice.id;
+                                  return (
+                                    <div key={voice.id} className={`plip-voice-option grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg pl-2.5 pr-1.5 pointer-coarse:pr-0.5 ${active ? 'bg-[var(--plip-accent-soft)]' : ''}`}>
+                                      <button
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => onUpdateTtsSettings({ edgeVoice: voice.id })}
+                                        className="flex min-h-10 min-w-0 cursor-pointer flex-col justify-center gap-0.5 py-1.5 text-start text-[var(--plip-ink)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11"
+                                      >
+                                        <span className="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 font-semibold">
+                                          <span>{name}</span>
+                                          {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
+                                        </span>
+                                        <span className="text-[11px] leading-[15px] text-[var(--plip-ink-soft)]">
+                                          {localizeLabel(voice.tagline)}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label={translate("试听 {name}", { name })}
+                                        title={translate("试听 {name}", { name })}
+                                        disabled={!edgeStatus.ready}
+                                        onClick={() => onPreviewEdgeVoice(voice.id, voice.lang)}
+                                        className="grid size-7 place-items-center rounded-md text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] disabled:opacity-35 pointer-coarse:size-11"
+                                      >
+                                        <Volume2 className="size-3.5" aria-hidden="true" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button type="button" aria-expanded={showAllVoices} aria-controls="profile-voice-options"
+                            onClick={() => setShowAllVoices(value => !value)}
+                            className="flex min-h-[1.875rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)]">
+                            {translate(showAllVoices ? '收起音色' : '显示全部音色')}
+                            <ChevronDown className={`size-3 transition-transform motion-reduce:transition-none ${showAllVoices ? 'rotate-180' : ''}`} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+                          {translate("朗读不同语言的书籍时，会自动选用对应语种的声音。")}
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="border-t border-[var(--plip-border)]/70 pt-2">
+                      <button
+                        type="button"
+                        aria-expanded={showVoicePrefs}
+                        aria-controls="profile-voice-prefs"
+                        onClick={() => setShowVoicePrefs((value) => !value)}
+                        className="flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
+                      >
+                        <span className="font-medium text-[var(--plip-ink)]">{translate("朗读设置")}</span>
+                        <span className="flex items-center gap-1.5 text-[11px] text-[var(--plip-ink-muted)]">
+                          <span className="tabular-nums">
+                            {ttsSettings.rate.toFixed(2).replace(/0$/, '')}x
+                          </span>
+                          <ChevronDown
+                            className={`size-3.5 transition-transform motion-reduce:transition-none ${showVoicePrefs ? 'rotate-180' : ''}`}
+                            aria-hidden="true"
+                          />
+                        </span>
+                      </button>
+
+                      {showVoicePrefs && (
+                        <div id="profile-voice-prefs" className="space-y-3 px-2 pt-2.5 pb-1">
+                      <div className="max-w-[440px] space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-[var(--plip-ink)]">{translate("默认语速")}</span>
+                          <div className="flex items-center gap-1.5">
+                            {Math.abs(ttsSettings.rate - 1.0) >= 0.01 && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateTtsSettings({ rate: 1.0 })}
+                                className="cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
+                              >
+                                {translate("恢复 1.0x")}
+                              </button>
+                            )}
+                            <span className="font-semibold tabular-nums text-[var(--plip-ink)]">
+                              {ttsSettings.rate.toFixed(2).replace(/0$/, '')}x
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            aria-label={translate("降低语速")}
+                            disabled={ttsSettings.rate <= 0.5}
+                            onClick={() => onUpdateTtsSettings({ rate: Math.max(0.5, Math.round((ttsSettings.rate - 0.05) * 100) / 100) })}
+                            className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--plip-surface-muted)] text-xs font-semibold text-[var(--plip-ink-soft)] transition-colors hover:text-[var(--plip-ink)] disabled:opacity-35"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.0}
+                            step={0.05}
+                            value={Math.min(2.0, Math.max(0.5, ttsSettings.rate))}
+                            aria-label={translate("默认语速")}
+                            style={{
+                              '--slider-progress': `${((Math.min(2.0, Math.max(0.5, ttsSettings.rate)) - 0.5) / 1.5) * 100}%`,
+                            } as React.CSSProperties}
+                            onChange={(event) => onUpdateTtsSettings({ rate: Number(event.target.value) })}
+                            className="plip-appearance-range min-w-0 flex-1"
+                          />
+                          <button
+                            type="button"
+                            aria-label={translate("提高语速")}
+                            disabled={ttsSettings.rate >= 2.0}
+                            onClick={() => onUpdateTtsSettings({ rate: Math.min(2.0, Math.round((ttsSettings.rate + 0.05) * 100) / 100) })}
+                            className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--plip-surface-muted)] text-xs font-semibold text-[var(--plip-ink-soft)] transition-colors hover:text-[var(--plip-ink)] disabled:opacity-35"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between px-7 text-[10px] tabular-nums text-[var(--plip-ink-muted)]">
+                          {[0.5, 1.0, 1.5, 2.0].map((mark) => {
+                            const active = Math.abs(ttsSettings.rate - mark) < 0.01;
+                            return (
+                              <button
+                                key={mark}
+                                type="button"
+                                onClick={() => onUpdateTtsSettings({ rate: mark })}
+                                className={`cursor-pointer rounded px-1 py-0.5 transition-colors ${
+                                  active ? 'font-semibold text-[var(--plip-accent)]' : 'hover:text-[var(--plip-ink)]'
                                 }`}
                               >
-                                <span>{option.label}</span>
-                                {installed && <Check className="size-3 shrink-0" aria-hidden="true" />}
+                                {mark.toFixed(1)}x
                               </button>
                             );
                           })}
                         </div>
-                        {modelSwitchError && (
-                          <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{modelSwitchError}</p>
-                        )}
                       </div>
-                      {!localTtsStatus.ready ? (
-                        <div className="space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/60 p-3 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="space-y-0.5">
-                              <p className="font-medium text-[var(--plip-ink)]">
-                                {localTtsStatus.modelVariant === 'fp32'
-                                  ? translate("离线语音高清版")
-                                  : translate("离线语音轻量版")}
-                              </p>
-                              <p className="text-[11px] text-[var(--plip-ink-soft)]">
-                                {localTtsProgress?.message || localTtsStatus.message || translate("无需联网即可朗读中英文并使用自定义声音，首次使用需下载约 165 MB 的离线语音。")}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={localTtsStatus.installing}
-                              onClick={() => void onInstallLocalTts()}
-                              className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
-                            >
-                              {localTtsStatus.installing ? translate("正在下载…") : translate("下载离线语音")}
-                            </button>
-                          </div>
-                          {localTtsProgress && (
-                            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
-                              <div
-                                className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
-                                style={{ width: `${Math.max(4, Math.round(localTtsProgress.progress * 100))}%` }}
-                              />
-                            </div>
-                          )}
-                          {localTtsError && (
-                            <p role="alert" className="text-[11px] text-[var(--plip-danger)]">{localTtsError}</p>
-                          )}
-                        </div>
-                      ) : (
-                        <>
-                          <div id="profile-local-voice-options" className="space-y-3">
-                            {([
-                              { label: translate("中文音色"), voices: visibleLocalZhVoices, isEn: false },
-                              { label: translate("英文音色"), voices: visibleLocalEnVoices, isEn: true },
-                            ]).map((group) => (
-                              <div key={group.label} className="space-y-1.5">
-                                <p className="px-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)]">{group.label}</p>
-                                <div className="grid gap-x-2.5 gap-y-1 @[720px]/page:grid-cols-2">
-                                  {group.voices.map((voice) => {
-                                    const name = localizeLabel(voice.name);
-                                    const active = !customVoiceActive && (group.isEn
-                                      ? activeLocalEnVoice === voice.id
-                                      : ttsSettings.localVoice === voice.id);
-                                    return (
-                                      <div key={voice.id} className={`plip-voice-option grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg pl-2.5 pr-1.5 pointer-coarse:pr-0.5 ${active ? 'bg-[var(--plip-accent-soft)]' : ''}`}>
-                                        <button
-                                          type="button"
-                                          aria-pressed={active}
-                                          onClick={() => onUpdateTtsSettings(
-                                            group.isEn
-                                              ? (customVoiceActive ? { localVoice: 'gentle-female', localEnglishVoice: voice.id } : { localEnglishVoice: voice.id })
-                                              : { localVoice: voice.id }
-                                          )}
-                                          className="flex min-h-10 min-w-0 cursor-pointer flex-col justify-center gap-0.5 py-1.5 text-start text-[var(--plip-ink)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11"
-                                        >
-                                          <span className="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 font-semibold">
-                                            <span>{name}</span>
-                                            {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
-                                          </span>
-                                          <span className="text-[11px] leading-[15px] text-[var(--plip-ink-soft)]">
-                                            {localizeLabel(voice.tagline)}
-                                          </span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          aria-label={translate("试听 {name}", { name })}
-                                          title={translate("试听 {name}", { name })}
-                                          onClick={() => onPreviewLocalVoice(voice.id, voice.lang)}
-                                          className="grid size-7 place-items-center rounded-md text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] disabled:opacity-35 pointer-coarse:size-11"
-                                        >
-                                          <Volume2 className="size-3.5" aria-hidden="true" />
-                                        </button>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            ))}
-                            {customLocalVoices.length > 0 && (
-                              <div className="space-y-1.5">
-                                <p className="px-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)]">{translate("我的人声")}</p>
-                                <div className="grid gap-x-2.5 gap-y-1 @[720px]/page:grid-cols-2">
-                                  {customLocalVoices.map((voice) => {
-                                    const active = ttsSettings.localVoice === voice.id;
-                                    return (
-                                      <div key={voice.id} className={`plip-voice-option grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg pl-2.5 pr-1.5 pointer-coarse:pr-0.5 ${active ? 'bg-[var(--plip-accent-soft)]' : ''}`}>
-                                        <button
-                                          type="button"
-                                          aria-pressed={active}
-                                          onClick={() => onUpdateTtsSettings({ localVoice: voice.id })}
-                                          className="flex min-h-10 min-w-0 cursor-pointer flex-col justify-center gap-0.5 py-1.5 text-start text-[var(--plip-ink)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11"
-                                        >
-                                          <span className="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 font-semibold">
-                                            <span className="truncate">{voice.name}</span>
-                                            <span className="rounded bg-[var(--plip-surface-muted)] px-1 py-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
-                                              {translate("自建")}
-                                            </span>
-                                            {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
-                                          </span>
-                                          <span className="truncate text-[11px] leading-[15px] text-[var(--plip-ink-soft)]">
-                                            {voice.promptText}
-                                          </span>
-                                        </button>
-                                        <div className="flex items-center gap-0.5">
-                                          <button
-                                            type="button"
-                                            aria-label={translate("试听 {name}", { name: voice.name })}
-                                            title={translate("试听 {name}", { name: voice.name })}
-                                            onClick={() => onPreviewLocalVoice(voice.id, 'zh')}
-                                            className="grid size-7 place-items-center rounded-md text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] cursor-pointer"
-                                          >
-                                            <Volume2 className="size-3.5" aria-hidden="true" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            aria-label={translate("删除 {name}", { name: voice.name })}
-                                            title={translate("删除 {name}", { name: voice.name })}
-                                            onClick={() => handleDeleteCustomVoice(voice.id)}
-                                            className="grid size-7 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
-                                          >
-                                            <Trash2 className="size-3.5" aria-hidden="true" />
-                                          </button>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <button type="button" aria-expanded={showAllLocalVoices} aria-controls="profile-local-voice-options"
-                              onClick={() => setShowAllLocalVoices((value) => !value)}
-                              className="flex min-h-[1.875rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)]">
-                              {translate(showAllLocalVoices ? '收起音色' : '显示全部音色')}
-                              <ChevronDown className={`size-3 transition-transform motion-reduce:transition-none ${showAllLocalVoices ? 'rotate-180' : ''}`} aria-hidden="true" />
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-end gap-2">
-
-                            {!cloneOpen && (
-                              <button
-                                type="button"
-                                onClick={openCloneComposer}
-                                className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--plip-surface-muted)]/75 px-2.5 text-xs font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)] cursor-pointer transition-colors"
-                              >
-                                <Plus className="size-3.5" aria-hidden="true" />
-                                <span>{translate("添加我的人声")}</span>
-                              </button>
-                            )}
-                          </div>
-
-                          {cloneOpen && (
-                            <div className="space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/55 p-3 text-xs">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-medium text-[var(--plip-ink)]">
-                                  {translate("添加自定义克隆音色")}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={translate("取消")}
-                                  onClick={closeCloneComposer}
-                                  className="plip-close-button plip-press-control grid size-6 place-items-center rounded-md text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
-                                >
-                                  <X className="size-3.5" aria-hidden="true" />
-                                </button>
-                              </div>
-
-                              <input
-                                type="text"
-                                value={cloneName}
-                                onChange={(event) => setCloneName(event.target.value)}
-                                placeholder={translate("音色名称（如：我的声音）")}
-                                className="h-8 w-full rounded-lg bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
-                              />
-
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={cloneBusy}
-                                  onClick={() => void handleToggleMicRecord()}
-                                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
-                                    micRecording
-                                      ? 'bg-red-500 text-white'
-                                      : 'bg-[var(--plip-surface)] text-[var(--plip-ink)] hover:bg-[var(--plip-surface-hover)]'
-                                  }`}
-                                >
-                                  <Mic2 className="size-3.5" aria-hidden="true" />
-                                  <span>
-                                    {micRecording
-                                      ? translate("停止录制 ({sec}s)", { sec: micElapsedSec.toFixed(1) })
-                                      : translate("麦克风录制")}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={cloneBusy || micRecording}
-                                  onClick={() => void handleImportCloneFile()}
-                                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-hover)] cursor-pointer disabled:opacity-50"
-                                >
-                                  <Upload className="size-3.5" aria-hidden="true" />
-                                  <span>{translate("导入音频文件")}</span>
-                                </button>
-                                <span className="truncate text-[11px] text-[var(--plip-ink-soft)]">
-                                  {cloneAudioReady
-                                    ? translate("已就绪：{name}", { name: cloneFileName || 'custom.wav' })
-                                    : translate("尚未录制或导入参考音频（建议 3～10 秒清晰人声）")}
-                                </span>
-                              </div>
-
-                              <p className="text-[11px] text-[var(--plip-ink-muted)]">
-                                {translate("录制建议：请安静朗读下方参考文本约 4～8 秒，完成后点击停止录制。")}
-                              </p>
-
-                              <textarea
-                                rows={3}
-                                value={clonePromptText}
-                                onChange={(event) => setClonePromptText(event.target.value)}
-                                placeholder={translate("输入与参考音频完全一致的文字内容…")}
-                                className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
-                              />
-
-                              {cloneError && (
-                                <p role="alert" className="text-[11px] text-[var(--plip-danger)]">
-                                  {cloneError}
-                                </p>
-                              )}
-
-                              <div className="flex items-center justify-end gap-2">
-                                <button
-                                  type="button"
-                                  onClick={closeCloneComposer}
-                                  className="h-7 rounded-lg px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] cursor-pointer"
-                                >
-                                  {translate("取消")}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={cloneBusy || micRecording}
-                                  onClick={handleSaveCustomVoice}
-                                  className="h-7 rounded-lg bg-[var(--plip-accent)] px-3 text-[11px] font-medium text-white disabled:opacity-50 cursor-pointer"
-                                >
-                                  {translate("保存并试听")}
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          {ttsSettings.localVoice === 'custom' && (
-                            <div className="space-y-2 rounded-xl bg-[var(--plip-surface-muted)]/55 p-3 text-xs">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="truncate text-[11px] text-[var(--plip-ink-soft)]">
-                                  {localTtsStatus.customPromptReady
-                                    ? translate("已导入参考音频：{name}", { name: ttsSettings.localPromptName || 'custom.wav' })
-                                    : translate("尚未导入参考音频（支持 wav / m4a / mp3，建议 3～10 秒）")}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void onImportLocalVoicePrompt()}
-                                  className="h-7 shrink-0 rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)] cursor-pointer"
-                                >
-                                  {translate("选择参考音频")}
-                                </button>
-                              </div>
-                              <textarea
-                                rows={3}
-                                value={ttsSettings.localPromptText}
-                                onChange={(event) => onUpdateTtsSettings({ localPromptText: event.target.value })}
-                                placeholder={translate("输入与参考音频完全一致的文字内容…")}
-                                className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
-                              />
-                            </div>
-                          )}
-
-                          <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
-                            {translate("朗读不同语言的书籍时，会自动选用对应语种的声音。内容仅留在本机，无需联网。")}
-                          </p>
-                        </>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {!edgeStatus.ready && (
-                        <p role="status" className="text-xs text-[var(--plip-ink-soft)]">
-                          {translate("当前设备的微软语音不可用。")}
-                        </p>
-                      )}
-                      <div id="profile-voice-options" className="space-y-3">
-                        {([
-                          { label: translate("多语种通用"), voices: visibleVoices.filter((v) => v.category === 'english') },
-                          { label: translate("中文音色"), voices: visibleVoices.filter((v) => v.category === 'featured') },
-                          { label: translate("方言音色"), voices: visibleVoices.filter((v) => v.category === 'dialect') },
-                          { label: translate("日语音色"), voices: visibleVoices.filter((v) => v.category === 'japanese') },
-                          { label: translate("韩语音色"), voices: visibleVoices.filter((v) => v.category === 'korean') },
-                          { label: translate("其他语种"), voices: visibleVoices.filter((v) => v.category === 'international') },
-                        ]).filter((g) => g.voices.length > 0).map((group) => (
-                          <div key={group.label} className="space-y-1.5">
-                            <p className="px-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)]">{group.label}</p>
-                            <div className="grid gap-x-2.5 gap-y-1 @[720px]/page:grid-cols-2">
-                              {group.voices.map((voice) => {
-                                const name = localizeLabel(voice.name);
-                                const active = ttsSettings.edgeVoice === voice.id;
-                                return (
-                                  <div key={voice.id} className={`plip-voice-option grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-lg pl-2.5 pr-1.5 pointer-coarse:pr-0.5 ${active ? 'bg-[var(--plip-accent-soft)]' : ''}`}>
-                                    <button
-                                      type="button"
-                                      aria-pressed={active}
-                                      onClick={() => onUpdateTtsSettings({ edgeVoice: voice.id })}
-                                      className="flex min-h-10 min-w-0 cursor-pointer flex-col justify-center gap-0.5 py-1.5 text-start text-[var(--plip-ink)] aria-pressed:text-[var(--plip-accent)] pointer-coarse:min-h-11"
-                                    >
-                                      <span className="flex flex-wrap items-center gap-x-1.5 text-xs leading-4 font-semibold">
-                                        <span>{name}</span>
-                                        {active && <Check className="size-3 shrink-0" aria-hidden="true" />}
-                                      </span>
-                                      <span className="text-[11px] leading-[15px] text-[var(--plip-ink-soft)]">
-                                        {localizeLabel(voice.tagline)}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-label={translate("试听 {name}", { name })}
-                                      title={translate("试听 {name}", { name })}
-                                      disabled={!edgeStatus.ready}
-                                      onClick={() => onPreviewEdgeVoice(voice.id, voice.lang)}
-                                      className="grid size-7 place-items-center rounded-md text-[var(--plip-accent)] enabled:cursor-pointer enabled:hover:bg-[var(--plip-accent-soft)] disabled:opacity-35 pointer-coarse:size-11"
-                                    >
-                                      <Volume2 className="size-3.5" aria-hidden="true" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <button type="button" aria-expanded={showAllVoices} aria-controls="profile-voice-options"
-                          onClick={() => setShowAllVoices(value => !value)}
-                          className="flex min-h-[1.875rem] cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)]">
-                          {translate(showAllVoices ? '收起音色' : '显示全部音色')}
-                          <ChevronDown className={`size-3 transition-transform motion-reduce:transition-none ${showAllVoices ? 'rotate-180' : ''}`} aria-hidden="true" />
-                        </button>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
-                        {translate("朗读不同语言的书籍时，会自动选用对应语种的声音。")}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="border-t border-[var(--plip-border)]/70 pt-2">
-                    <button
-                      type="button"
-                      aria-expanded={showVoicePrefs}
-                      aria-controls="profile-voice-prefs"
-                      onClick={() => setShowVoicePrefs((value) => !value)}
-                      className="flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
-                    >
-                      <span className="font-medium text-[var(--plip-ink)]">{translate("朗读设置")}</span>
-                      <span className="flex items-center gap-1.5 text-[11px] text-[var(--plip-ink-muted)]">
-                        <span className="tabular-nums">
-                          {ttsSettings.rate.toFixed(2).replace(/0$/, '')}x
-                        </span>
-                        <ChevronDown
-                          className={`size-3.5 transition-transform motion-reduce:transition-none ${showVoicePrefs ? 'rotate-180' : ''}`}
-                          aria-hidden="true"
-                        />
-                      </span>
-                    </button>
-
-                    {showVoicePrefs && (
-                      <div id="profile-voice-prefs" className="space-y-3 px-2 pt-2.5 pb-1">
-                    <div className="max-w-[440px] space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-[var(--plip-ink)]">{translate("默认语速")}</span>
-                        <div className="flex items-center gap-1.5">
-                          {Math.abs(ttsSettings.rate - 1.0) >= 0.01 && (
-                            <button
-                              type="button"
-                              onClick={() => onUpdateTtsSettings({ rate: 1.0 })}
-                              className="cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
-                            >
-                              {translate("恢复 1.0x")}
-                            </button>
-                          )}
-                          <span className="font-semibold tabular-nums text-[var(--plip-ink)]">
-                            {ttsSettings.rate.toFixed(2).replace(/0$/, '')}x
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          aria-label={translate("降低语速")}
-                          disabled={ttsSettings.rate <= 0.5}
-                          onClick={() => onUpdateTtsSettings({ rate: Math.max(0.5, Math.round((ttsSettings.rate - 0.05) * 100) / 100) })}
-                          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--plip-surface-muted)] text-xs font-semibold text-[var(--plip-ink-soft)] transition-colors hover:text-[var(--plip-ink)] disabled:opacity-35"
-                        >
-                          −
-                        </button>
-                        <input
-                          type="range"
-                          min={0.5}
-                          max={2.0}
-                          step={0.05}
-                          value={Math.min(2.0, Math.max(0.5, ttsSettings.rate))}
-                          aria-label={translate("默认语速")}
-                          style={{
-                            '--slider-progress': `${((Math.min(2.0, Math.max(0.5, ttsSettings.rate)) - 0.5) / 1.5) * 100}%`,
-                          } as React.CSSProperties}
-                          onChange={(event) => onUpdateTtsSettings({ rate: Number(event.target.value) })}
-                          className="plip-appearance-range min-w-0 flex-1"
-                        />
-                        <button
-                          type="button"
-                          aria-label={translate("提高语速")}
-                          disabled={ttsSettings.rate >= 2.0}
-                          onClick={() => onUpdateTtsSettings({ rate: Math.min(2.0, Math.round((ttsSettings.rate + 0.05) * 100) / 100) })}
-                          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md bg-[var(--plip-surface-muted)] text-xs font-semibold text-[var(--plip-ink-soft)] transition-colors hover:text-[var(--plip-ink)] disabled:opacity-35"
-                        >
-                          +
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between px-7 text-[10px] tabular-nums text-[var(--plip-ink-muted)]">
-                        {[0.5, 1.0, 1.5, 2.0].map((mark) => {
-                          const active = Math.abs(ttsSettings.rate - mark) < 0.01;
-                          return (
-                            <button
-                              key={mark}
-                              type="button"
-                              onClick={() => onUpdateTtsSettings({ rate: mark })}
-                              className={`cursor-pointer rounded px-1 py-0.5 transition-colors ${
-                                active ? 'font-semibold text-[var(--plip-accent)]' : 'hover:text-[var(--plip-ink)]'
-                              }`}
-                            >
-                              {mark.toFixed(1)}x
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("句间停顿")}</span>
-                      <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
-                        {([
-                          { value: 0 as TtsSentencePauseMs, label: translate("紧凑") },
-                          { value: 120 as TtsSentencePauseMs, label: translate("标准") },
-                          { value: 300 as TtsSentencePauseMs, label: translate("舒缓") },
-                        ]).map((option) => {
-                          const active = (ttsSettings.sentencePauseMs ?? 0) === option.value;
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => onUpdateTtsSettings({ sentencePauseMs: option.value })}
-                              className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                                active
-                                  ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
-                                  : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-                              }`}
-                            >
-                              {option.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {ttsSettings.engine === 'local_zipvoice' && localTtsStatus.supported && localTtsStatus.ready && (
                       <div className="space-y-1.5">
-                        <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("离线语音质量")}</span>
+                        <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("句间停顿")}</span>
                         <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
                           {([
-                            { value: 'fast' as LocalTtsQuality, label: translate("流畅") },
-                            { value: 'balanced' as LocalTtsQuality, label: translate("均衡") },
-                            { value: 'high' as LocalTtsQuality, label: translate("高质") },
+                            { value: 0 as TtsSentencePauseMs, label: translate("紧凑") },
+                            { value: 120 as TtsSentencePauseMs, label: translate("标准") },
+                            { value: 300 as TtsSentencePauseMs, label: translate("舒缓") },
                           ]).map((option) => {
-                            const active = (ttsSettings.localQuality ?? 'balanced') === option.value;
+                            const active = (ttsSettings.sentencePauseMs ?? 0) === option.value;
                             return (
                               <button
                                 key={option.value}
                                 type="button"
                                 aria-pressed={active}
-                                onClick={() => onUpdateTtsSettings({ localQuality: option.value })}
+                                onClick={() => onUpdateTtsSettings({ sentencePauseMs: option.value })}
                                 className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
                                   active
                                     ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
@@ -1315,31 +1390,59 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                             );
                           })}
                         </div>
-                        <p className="text-[11px] text-[var(--plip-ink-muted)]">
-                          {translate("音质越高声音越自然，但加载会稍慢、耗电略增。")}
-                        </p>
                       </div>
-                    )}
-                      </div>
-                    )}
+
+                      {ttsSettings.engine === 'local_zipvoice' && localTtsStatus.supported && localTtsStatus.ready && (
+                        <div className="space-y-1.5">
+                          <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("离线语音质量")}</span>
+                          <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-xs">
+                            {([
+                              { value: 'fast' as LocalTtsQuality, label: translate("流畅") },
+                              { value: 'balanced' as LocalTtsQuality, label: translate("均衡") },
+                              { value: 'high' as LocalTtsQuality, label: translate("高质") },
+                            ]).map((option) => {
+                              const active = (ttsSettings.localQuality ?? 'balanced') === option.value;
+                              return (
+                                <button
+                                  key={option.value}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() => onUpdateTtsSettings({ localQuality: option.value })}
+                                  className={`h-6 rounded-md px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
+                                      : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                                  }`}
+                                >
+                                  {option.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[11px] text-[var(--plip-ink-muted)]">
+                            {translate("音质越高声音越自然，但加载会稍慢、耗电略增。")}
+                          </p>
+                        </div>
+                      )}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </SettingsModule>
-
-              <OfflineModelsSettings speech={localTtsStatus} speechProgress={localTtsProgress}
-                translation={localMtStatus} translationProgress={localMtProgress}
-                onRemoveSpeech={onRemoveLocalTts} onRemoveTranslation={translationModelDownload.remove} />
-
-              <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
-
-              {native && !handheld && (
-                <SettingsModule icon={ExternalLink} label={translate("外部 AI")} titleId="profile-external-title">
-                  <ExternalAiSettings showHeading={false} />
                 </SettingsModule>
-              )}
 
-              <MacSoftwareUpdate update={macUpdate} />
-              <AndroidSoftwareUpdate update={androidUpdate} />
+                <OfflineModelsSettings speech={localTtsStatus} speechProgress={localTtsProgress}
+                  translation={localMtStatus} translationProgress={localMtProgress}
+                  onRemoveSpeech={onRemoveLocalTts} onRemoveTranslation={translationModelDownload.remove} />
+                    </>
+                  )}
+
+                  {settingsPage === 'library' && (
+                    <>
+                <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
+                    </>
+                  )}
+                </>
+              )}
             </div>
           </div>
         )}
