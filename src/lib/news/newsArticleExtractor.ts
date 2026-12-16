@@ -83,8 +83,32 @@ function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+export function isBlockedOrInterstitialHtml(html: string): boolean {
+  const sample = html.slice(0, 12000).toLowerCase();
+  const hasGatePhrase =
+    sample.includes('javascript is disabled') ||
+    sample.includes("verify that you're not a robot") ||
+    sample.includes('verify you are human') ||
+    sample.includes('enable javascript and cookies to continue') ||
+    sample.includes('please enable js and disable any ad blocker') ||
+    sample.includes('checking if the site connection is secure') ||
+    (sample.includes('<title>just a moment') && sample.includes('cloudflare'));
+  if (!hasGatePhrase) return false;
+  // Treat as interstitial when the document has little actual article text.
+  const strippedLen = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim().length;
+  return strippedLen < 1200;
+}
+
 export async function fetchOriginalWebPageSrcDoc(url: string, signal?: AbortSignal, force = false): Promise<string> {
   const rawHtml = await fetchArticleHtml(url, signal, force);
+  if (isBlockedOrInterstitialHtml(rawHtml)) {
+    throw new Error('INTERSTITIAL_BLOCKED');
+  }
   const stripped = rawHtml.replace(
     /<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi,
     '',
@@ -361,7 +385,9 @@ export async function fetchFullNewsArticleBlocks(
   if (article.url) {
     try {
       const html = await fetchArticleHtml(article.url, signal);
-      bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage, article.title).blocks;
+      if (!isBlockedOrInterstitialHtml(html)) {
+        bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage, article.title).blocks;
+      }
     } catch {
       // Fall back to NewsAPI summary/snippet if upstream blocks scraping or times out.
     }

@@ -158,7 +158,12 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : translate('加载原网页失败'));
+        const msg = err instanceof Error ? err.message : '';
+        setError(
+          msg === 'INTERSTITIAL_BLOCKED'
+            ? translate('该网站需要启用 JavaScript 或完成人机验证，无法在内嵌原网页中直接显示，请使用浏览器打开。')
+            : msg || translate('加载原网页失败'),
+        );
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);

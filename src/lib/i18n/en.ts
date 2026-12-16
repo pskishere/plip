@@ -1745,6 +1745,7 @@ export const english = {
   "解析网页失败，请检查链接或稍后重试": "Failed to parse webpage. Check the URL or try again later.",
   "显示桌面悬浮任务栏": "Show floating desktop tasks tray",
   "有进行中或刚完成的桌面任务时，在页面角落显示悬浮任务栏。": "Show a floating tray in the corner when desktop tasks are running or recently finished.",
+  "该网站需要启用 JavaScript 或完成人机验证，无法在内嵌原网页中直接显示，请使用浏览器打开。": "This site requires JavaScript or human verification and cannot be previewed inline. Open it in your browser instead.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;
