@@ -45,3 +45,50 @@ pub async fn fetch_news_feed(url: String, api_key: String) -> Result<String, Str
 
     Ok(body)
 }
+
+fn is_allowed_article_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+#[tauri::command]
+pub async fn fetch_news_article(url: String) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !is_allowed_article_url(trimmed) {
+        return Err("Unsupported article URL".to_owned());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(6))
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|err| format!("Failed to create HTTP client: {err}"))?;
+
+    let response = client
+        .get(trimmed)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7")
+        .send()
+        .await
+        .map_err(|err| format!("Article request failed: {err}"))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| format!("Failed to read article response: {err}"))?;
+
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+    let slice = if bytes.len() > MAX_BYTES {
+        &bytes[..MAX_BYTES]
+    } else {
+        &bytes[..]
+    };
+
+    Ok(String::from_utf8_lossy(slice).into_owned())
+}

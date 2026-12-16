@@ -11,9 +11,6 @@ import {
   type NewsCategory,
 } from '../../lib/news/newsClient';
 import {
-  ArrowLeft,
-  Copy,
-  ExternalLink,
   LoaderCircle,
   RefreshCw,
   Search,
@@ -47,22 +44,21 @@ function formatNewsTime(iso?: string | null): string {
 }
 
 interface NewsViewProps {
-  onToast?: (message: string) => void;
+  onOpenArticle: (article: NewsArticle) => Promise<void> | void;
   onOpenSettings?: () => void;
 }
 
-export const NewsView = memo(function NewsView({ onToast, onOpenSettings }: NewsViewProps) {
+export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }: NewsViewProps) {
   useLocale();
 
   const [apiKey, setApiKey] = useState<string>(() => getSavedNewsApiKey());
-
   const [category, setCategory] = useState<NewsCategory>('general');
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
   const [articles, setArticles] = useState<NewsArticle[]>(() => readCachedCategoryNews('general') ?? []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [selected, setSelected] = useState<NewsArticle | null>(null);
+  const [openingId, setOpeningId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, true>>({});
   const abortRef = useRef<AbortController | null>(null);
 
@@ -131,140 +127,32 @@ export const NewsView = memo(function NewsView({ onToast, onOpenSettings }: News
 
   const handleSubmitSearch = (event: React.FormEvent) => {
     event.preventDefault();
-    setSelected(null);
     setActiveQuery(searchInput.trim());
   };
 
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
-    setSelected(null);
   };
 
   const handleSelectCategory = (next: NewsCategory) => {
-    setSelected(null);
     setSearchInput('');
     setActiveQuery('');
     setCategory(next);
   };
 
-  const handleCopyLink = async (url?: string | null) => {
-    if (!url) return;
+  const handleArticleClick = async (article: NewsArticle) => {
+    setOpeningId(article.id);
     try {
-      await navigator.clipboard.writeText(url);
-      onToast?.(translate('已复制原文链接'));
-    } catch {
-      onToast?.(translate('复制失败'));
+      await onOpenArticle(article);
+    } finally {
+      setOpeningId((current) => (current === article.id ? null : current));
     }
   };
 
   const markImageBroken = (id: string) => {
     setBrokenImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
   };
-
-  if (selected) {
-    const bodyText = selected.content || selected.description;
-    const paragraphs = bodyText
-      .split(/\n{2,}|\r\n\r\n/)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    const showHero = Boolean(selected.urlToImage && !brokenImages[selected.id]);
-
-    return (
-      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]">
-        <div className="plip-page-gutter shrink-0 border-b border-[var(--plip-border)]/70 py-2.5">
-          <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setSelected(null)}
-              className="-ml-1.5 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-              <span>{translate('返回新闻')}</span>
-            </button>
-            <div className="flex items-center gap-1.5">
-              {selected.url && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyLink(selected.url)}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
-                  >
-                    <Copy className="size-3.5" aria-hidden="true" />
-                    <span>{translate('复制链接')}</span>
-                  </button>
-                  <a
-                    href={selected.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:opacity-90"
-                  >
-                    <ExternalLink className="size-3.5" aria-hidden="true" />
-                    <span>{translate('查看原文')}</span>
-                  </a>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <article className="plip-motion-page plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-5">
-          <div className="mx-auto max-w-3xl space-y-4">
-            <header className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--plip-ink-muted)]">
-                {selected.source && (
-                  <span className="font-medium text-[var(--plip-ink-soft)]">{selected.source}</span>
-                )}
-                {selected.publishedAt && (
-                  <span>{formatNewsTime(selected.publishedAt)}</span>
-                )}
-                {selected.duplicateCount > 1 && (
-                  <span className="rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[11px]">
-                    {translate('{count} 家媒体报道', { count: selected.duplicateCount })}
-                  </span>
-                )}
-              </div>
-              <h1 className="text-xl leading-snug font-bold tracking-tight text-[var(--plip-ink)] sm:text-2xl">
-                {selected.title}
-              </h1>
-            </header>
-
-            {showHero && (
-              <div className="overflow-hidden rounded-xl bg-[var(--plip-surface-muted)]">
-                <img
-                  src={selected.urlToImage!}
-                  alt=""
-                  loading="lazy"
-                  onError={() => markImageBroken(selected.id)}
-                  className="max-h-[360px] w-full object-cover"
-                />
-              </div>
-            )}
-
-            {selected.description && selected.description !== selected.content && (
-              <p className="border-l-2 border-[var(--plip-accent)] py-0.5 pl-3.5 text-[14px] leading-relaxed text-[var(--plip-ink-soft)]">
-                {selected.description}
-              </p>
-            )}
-
-            <div className="space-y-3.5 pt-1 text-[15px] leading-[1.8] text-[var(--plip-ink)]">
-              {paragraphs.length > 0 ? (
-                paragraphs.map((para, idx) => (
-                  <p key={idx} className="whitespace-pre-wrap break-words">
-                    {para}
-                  </p>
-                ))
-              ) : (
-                <p className="text-sm text-[var(--plip-ink-muted)]">
-                  {translate('暂无正文内容，可点击右上角查看原文。')}
-                </p>
-              )}
-            </div>
-          </div>
-        </article>
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]">
@@ -409,11 +297,12 @@ export const NewsView = memo(function NewsView({ onToast, onOpenSettings }: News
                 <div className="divide-y divide-[var(--plip-border)]/70">
                   {articles.map((article) => {
                     const showThumb = Boolean(article.urlToImage && !brokenImages[article.id]);
+                    const isOpening = openingId === article.id;
                     return (
                       <button
                         key={article.id}
                         type="button"
-                        onClick={() => setSelected(article)}
+                        onClick={() => void handleArticleClick(article)}
                         className="group flex w-full cursor-pointer items-start gap-3.5 py-3.5 text-left transition hover:bg-[var(--plip-surface-hover)]/45 sm:gap-4"
                       >
                         <div className="min-w-0 flex-1 space-y-1.5">
@@ -430,6 +319,9 @@ export const NewsView = memo(function NewsView({ onToast, onOpenSettings }: News
                             {article.publishedAt && <span>{formatNewsTime(article.publishedAt)}</span>}
                             {article.duplicateCount > 1 && (
                               <span>{translate('{count} 家报道', { count: article.duplicateCount })}</span>
+                            )}
+                            {isOpening && (
+                              <LoaderCircle className="size-3 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
                             )}
                           </div>
                         </div>

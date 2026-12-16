@@ -135,6 +135,8 @@ import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
 import { startsWithOriginalPdf } from './components/reader/pdfPageLocations';
 import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
+import type { NewsArticle } from './lib/news/newsClient';
+import { buildNewsReaderBook, fetchFullNewsArticleBlocks } from './lib/news/newsArticleExtractor';
 
 const CommandPalette = lazy(() =>
   import('./components/common/CommandPalette').then((m) => ({ default: m.CommandPalette })),
@@ -156,6 +158,7 @@ const TAB_LOADING_DELAY_MS = 150;
 
 type ActiveReader = ReaderDestination & {
   bookId: string;
+  ephemeralBook?: BookMeta;
   View: Awaited<ReturnType<typeof loadReaderView>>['ReaderView'];
   initialData: ReaderInitialData;
 };
@@ -587,6 +590,44 @@ export function App() {
     }
   }, [activeReader, canReadPrivate, cancelOpenBook, prepareVideoSubtitlesBeforeReading, showToast]);
 
+  const openNewsArticle = useCallback(async (article: NewsArticle) => {
+    const bookId = `news:${article.id}`;
+    cancelOpenBook();
+    const attempt = { bookId };
+    readerOpenAttempt.current = attempt;
+    const loadingTimer = window.setTimeout(() => {
+      if (readerOpenAttempt.current === attempt) setOpeningBook(true);
+    }, 120);
+    try {
+      const [{ ReaderView: View }, blocks] = await Promise.all([
+        loadReaderView(),
+        fetchFullNewsArticleBlocks(article),
+      ]);
+      if (readerOpenAttempt.current !== attempt) return;
+      const { book, chapter } = buildNewsReaderBook(article, blocks);
+      setActiveReader({
+        bookId: book.id,
+        ephemeralBook: book,
+        View,
+        initialData: {
+          chapters: [chapter],
+          chaptersFullyLoaded: true,
+          annotations: [],
+          bookmarks: [],
+          chat: [],
+        },
+      });
+    } catch (error) {
+      if (readerOpenAttempt.current === attempt) {
+        console.error('Could not open news article for reading', error);
+        showToast(translate('加载新闻失败，请稍后重试'));
+      }
+    } finally {
+      window.clearTimeout(loadingTimer);
+      if (readerOpenAttempt.current === attempt) cancelOpenBook();
+    }
+  }, [cancelOpenBook, showToast]);
+
   const openAgentDrawer = useCallback(
     (opts?: { prompt?: string; quote?: string; imageDataUrl?: string; bookId?: string; autoSend?: boolean }) => {
       const source = opts?.bookId ? books.find((book) => book.id === opts.bookId) : undefined;
@@ -967,6 +1008,31 @@ export function App() {
   }, [allAnnotations]);
 
   const handleUpdateBook = useCallback((bookId: string, update: BookMetaUpdate) => {
+    if (bookId.startsWith('news:')) {
+      setActiveReader((prev) => {
+        if (!prev || prev.bookId !== bookId || !prev.ephemeralBook) return prev;
+        const nextBook: BookMeta = {
+          ...prev.ephemeralBook,
+          ...update,
+          progress: update.progress
+            ? {
+                ...prev.ephemeralBook.progress,
+                ...update.progress,
+                pageIndex:
+                  update.progress.pageIndex === null
+                    ? undefined
+                    : (update.progress.pageIndex ?? prev.ephemeralBook.progress.pageIndex),
+              }
+            : prev.ephemeralBook.progress,
+          coverDataUrl:
+            update.coverDataUrl === null
+              ? undefined
+              : (update.coverDataUrl ?? prev.ephemeralBook.coverDataUrl),
+        };
+        return { ...prev, ephemeralBook: nextBook };
+      });
+      return;
+    }
     pendingBookUpdate.current = pendingBookUpdate.current.then(async () => {
       const updated = await updateBookMeta(bookId, update);
       if (updated) setBooks(prev => prev.map(book => book.id === bookId ? updated : book));
@@ -1822,7 +1888,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   const isDark = settings.appAppearance === 'dark';
 
   const activeBookForReader = activeReader
-    ? accessibleBooks.find((b) => b.id === activeReader.bookId) ?? null
+    ? accessibleBooks.find((b) => b.id === activeReader.bookId) ?? activeReader.ephemeralBook ?? null
     : null;
   const ReaderView = activeReader?.View;
   const workspaceBehindReader = Boolean(activeBookForReader);
@@ -2407,7 +2473,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
 
               {activeTab === 'news' && <DeferredView fallback={newsTabFallback}>
                 <NewsView
-                  onToast={showToast}
+                  onOpenArticle={openNewsArticle}
                   onOpenSettings={() => setActiveTab('profile', 'settings', 'news')}
                 />
               </DeferredView>}
