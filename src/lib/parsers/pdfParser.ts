@@ -363,7 +363,7 @@ export async function parsePdfFile(
       if (!renderOriginal && index !== 0) continue;
       const completedRenders = index === 0 ? 0 : renderedPages + 1;
       if (onProgress && shouldReportReadProgress(completedRenders, renderSteps)) {
-        onProgress(translate("正在渲染 PDF（第 {page}/{numPages} 页）…", { page: content.page, numPages }),
+        onProgress(translate("正在打开 PDF（第 {page}/{numPages} 页）…", { page: content.page, numPages }),
           analysisShare + renderShare * completedRenders / renderSteps);
       }
       const page = await pdf.getPage(content.page);
@@ -380,7 +380,7 @@ export async function parsePdfFile(
           renderedPages++;
         }
       } catch (error) {
-        throw new Error(translate("PDF 第 {page} 页无法渲染", { page: content.page }), { cause: error });
+        throw new Error(translate("无法显示 PDF 第 {page} 页", { page: content.page }), { cause: error });
       } finally {
         page.cleanup();
       }

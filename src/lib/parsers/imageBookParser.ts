@@ -72,7 +72,7 @@ async function comicFiles(file: File, format: BookFormat) {
 
 export async function parseComicBook(file: File, format: BookFormat, progress?: BookParseProgress) {
   if (file.size > ARCHIVE_SIZE_LIMIT) throw new Error(translate("漫画压缩包超过 512 MB"));
-  progress?.(translate("正在读取漫画压缩包…"));
+  progress?.(translate("正在导入漫画…"));
   const files = await comicFiles(file, format);
   files.sort((a, b) => orderedPages.compare(a.path, b.path));
   const pages: ImagePage[] = [];

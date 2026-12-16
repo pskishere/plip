@@ -2004,7 +2004,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
                                 ? translate("重新发送")
                                 : activeTab.running
                                 ? sendMode === 'queue'
-                                  ? translate("加入队列")
+                                  ? translate("排队发送")
                                   : translate("发送引导")
                                 : translate("发送")}
                             </span>

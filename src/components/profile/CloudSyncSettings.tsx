@@ -17,8 +17,8 @@ const cloudErrors: Record<string, Message> = {
   cloudConflict: '书架正在更新，请稍后重试。',
   cloud_sync_failed: '云盘同步失败，请重试。',
   cloudSyncFailed: '云盘同步失败，请重试。',
-  cloud_not_configured: '云盘同步尚未配置客户端凭据。',
-  cloudNotConfigured: '云盘同步尚未配置客户端凭据。',
+  cloud_not_configured: '云盘同步还没有设置好。',
+  cloudNotConfigured: '云盘同步还没有设置好。',
   cloud_unavailable: '暂时连不上云盘，稍后会自动重试。',
   cloudInvalid: '云盘同步失败，请重试。',
   cloudFailed: '云盘同步失败，请重试。',
@@ -97,9 +97,9 @@ export function CloudSyncSettings({
               </button>
               <label className="mt-2 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--plip-border)]/60 pt-2.5">
                 <div className="min-w-0">
-                  <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate('同步 AI API 密钥')}</span>
+                  <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate('同步 AI 服务密钥')}</span>
                   <span className="block text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-                    {translate('默认仅同步模型偏好，开启后可将 API Key 同步至你的云盘。')}
+                    {translate('默认只同步你选择的 AI 模型，开启后会把 AI 服务密钥一并保存到你的云盘。')}
                   </span>
                 </div>
                 <input

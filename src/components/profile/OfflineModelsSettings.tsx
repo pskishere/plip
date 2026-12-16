@@ -59,7 +59,7 @@ export function OfflineModelsSettings({ speech, speechProgress, translation, tra
 
   const models: DownloadedModel[] = [];
   if (speech.installing || (speech.removable ?? speech.modelReady)) {
-    models.push({ id: 'zipvoice', name: translate('离线语音包'), kind: translate('语音朗读'),
+    models.push({ id: 'zipvoice', name: translate('离线语音'), kind: translate('语音朗读'),
       busy: speech.installing, progress: speechProgress, remove: onRemoveSpeech });
   }
   if (translation && (translation.installing || (translation.removable ?? translation.modelReady))) {
@@ -103,7 +103,7 @@ export function OfflineModelsSettings({ speech, speechProgress, translation, tra
   return (
     <SettingsModule icon={Database} label={translate('离线资源')} titleId="profile-offline-models-title">
       {models.length === 0 && (
-        <p className="text-xs text-[var(--plip-ink-soft)]">{translate('暂无已下载的离线包')}</p>
+        <p className="text-xs text-[var(--plip-ink-soft)]">{translate('还没有下载离线内容')}</p>
       )}
       {models.length > 0 && (
         <ul className="space-y-1.5">

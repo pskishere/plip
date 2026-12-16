@@ -1090,7 +1090,7 @@ function FollowingPanel({
               )}
               {runningNames.length > 0 && (
                 <p className={lockedElsewhereNames.length > 0 ? 'mt-2' : ''}>
-                  {translate('{browsers} 还在运行，Plip 读不到它的 Cookie 数据库。请完全退出浏览器（包括托盘里的后台进程），再点「重新检测」。', { browsers: runningNames.join('、') })}
+                  {translate('{browsers} 还在运行，Plip 无法读取它的登录数据。请完全退出浏览器（包括系统托盘里仍在运行的浏览器），再点「重新检测」。', { browsers: runningNames.join('、') })}
                 </p>
               )}
               {protectedProbes.length > 0 && (
@@ -1100,7 +1100,7 @@ function FollowingPanel({
                   </p>
                   <ol className="mt-1.5 list-decimal space-y-1.5 pl-5 marker:text-[var(--plip-ink-muted)]">
                     <li>{translate('点下面的按钮，把浏览器的「应用绑定加密」策略关掉。普通用户改不了注册表策略时，用「以管理员身份」那个按钮。')}</li>
-                    <li>{translate('完全退出浏览器（包括托盘里的后台进程），重新打开并登录一次 YouTube —— 已经加密的旧 Cookie 不会自动解开。')}</li>
+                    <li>{translate('完全退出浏览器（包括系统托盘里仍在运行的浏览器），重新打开并登录一次 YouTube —— 已经加密的旧 Cookie 不会自动解开。')}</li>
                     <li>{translate('回到这里点「重新检测」。')}</li>
                   </ol>
                   <div className="mt-3 space-y-1.5">
@@ -1246,7 +1246,7 @@ function FollowingPanel({
                 disabled={loading || probing}
                 className="min-h-9 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-3 text-xs font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-60"
               >
-                {loading ? translate('正在读取…') : translate('用 {browser} 读取关注', { browser: signedInNames[0] })}
+                {loading ? translate('正在加载…') : translate('用 {browser} 读取关注', { browser: signedInNames[0] })}
               </button>
             ) : (
               <>
@@ -1271,7 +1271,7 @@ function FollowingPanel({
           </div>
           <p className="mt-2 w-full text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
             {isAndroidRuntime() || isIosRuntime()
-              ? translate('登录在应用内的窗口里完成：登录后点「完成登录」，会话就会保存下来。也可以用扩展导出 cookies.txt 后在这里导入。')
+              ? translate('在应用内弹出的窗口里登录：登录后点「完成登录」，登录状态就会保存下来。也可以用浏览器扩展导出 cookies.txt 后再到这里导入。')
               : protectedProbes.length > 0
                 ? translate('Chrome 和 Edge 默认加密 Cookie，按上面的步骤关掉加密就能直接读取；也可以用扩展导出 cookies.txt 后在这里导入。')
                 : translate('也可以用浏览器扩展导出 cookies.txt 后在这里导入。')}

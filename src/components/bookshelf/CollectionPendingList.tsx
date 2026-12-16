@@ -33,7 +33,7 @@ export const CollectionPendingList = memo(function CollectionPendingList({
     if (busy === '__refresh__') {
       return (
         <p className="rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-3 text-center text-[11px] text-[var(--plip-ink-muted)]">
-          {translate('正在读取…')}
+          {translate('正在加载…')}
         </p>
       );
     }
@@ -56,7 +56,7 @@ export const CollectionPendingList = memo(function CollectionPendingList({
             disabled={busy !== null}
             className="mt-2 h-8 cursor-pointer rounded-xl bg-[var(--plip-surface-muted)] px-3 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-60"
           >
-            {busy === '__refresh__' ? translate('正在读取…') : translate('读取合集视频')}
+            {busy === '__refresh__' ? translate('正在加载…') : translate('读取合集视频')}
           </button>
         </div>
       );

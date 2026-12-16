@@ -692,7 +692,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                             {translate("离线高精度翻译")}
                           </p>
                           <p className="text-[11px] text-[var(--plip-ink-soft)]">
-                            {localMtProgress?.message || translate("首次需下载约 1.35 GB 离线包，完成后即可离线翻译。")}
+                            {localMtProgress?.message || translate("首次需下载约 1.35 GB 的离线翻译内容，下载完成后即可离线翻译。")}
                           </p>
                         </div>
                         <button
@@ -765,8 +765,8 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       <span className="block text-xs font-medium text-[var(--plip-ink)]">{translate("本地离线语音")}</span>
                       <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
                         {isTauriApp()
-                          ? translate("此安装包缺少可用的离线语音运行库，无法在本机朗读。")
-                          : translate("离线语音需要在桌面客户端中使用：浏览器里没有本机的语音模型和运行库。")}
+                          ? translate("当前版本的 Plip 缺少离线朗读功能，暂时无法在本机朗读。")
+                          : translate("离线语音需要在电脑版应用中使用：网页版不具备离线朗读功能。")}
                       </p>
                     </div>
                   )}
@@ -821,7 +821,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                   : translate("离线语音轻量版")}
                               </p>
                               <p className="text-[11px] text-[var(--plip-ink-soft)]">
-                                {localTtsProgress?.message || localTtsStatus.message || translate("无需联网即可中英朗读与自定义人声，首次使用需下载约 165 MB 语音包。")}
+                                {localTtsProgress?.message || localTtsStatus.message || translate("无需联网即可朗读中英文并使用自定义声音，首次使用需下载约 165 MB 的离线语音。")}
                               </p>
                             </div>
                             <button
@@ -830,7 +830,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                               onClick={() => void onInstallLocalTts()}
                               className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
                             >
-                              {localTtsStatus.installing ? translate("正在下载…") : translate("下载离线语音包")}
+                              {localTtsStatus.installing ? translate("正在下载…") : translate("下载离线语音")}
                             </button>
                           </div>
                           {localTtsProgress && (

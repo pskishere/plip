@@ -237,7 +237,7 @@ export function OfflineAudiobookPackSection({
   return (
     <div className="space-y-2 border-t border-[var(--plip-border)]/70 pt-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--plip-ink)]">{translate('离线语音包')}</span>
+        <span className="text-xs font-medium text-[var(--plip-ink)]">{translate('离线语音')}</span>
         {!isDesktop && (
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--plip-ink-soft)]">
             <span

@@ -1190,7 +1190,7 @@ export function App() {
             let archive: ParsedBookResult | undefined;
             const importKind = bookFileType(name)?.format;
             if (nativeSource && importKind === 'cbz') {
-              updatePendingImport(id, { status: translate('正在读取漫画压缩包…') });
+              updatePendingImport(id, { status: translate('正在导入漫画…') });
               archive = await importNativeComic(nativeSource);
             } else if (importKind === 'video' || importKind === 'audio') {
               updatePendingImport(id, { status: translate('正在导入媒体文件…') });

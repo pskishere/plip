@@ -332,7 +332,7 @@ export default function PdfOriginalView({
     };
     if (entry.rendered) present();
     else void entry.ready.then(present, () => {
-      if (active) setError(translate("PDF 第 {page} 页无法渲染", { page }));
+      if (active) setError(translate("无法显示 PDF 第 {page} 页", { page }));
     });
 
     return () => {

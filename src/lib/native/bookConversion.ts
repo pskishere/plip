@@ -23,7 +23,7 @@ export function bookImportProblem(name: string, support: BookConversionSupport |
   if (!tool) return;
   if (!support) return translate('暂时无法确认本机转换工具是否可用。');
   if (!support.desktop) {
-    return translate('{value1} 需要使用桌面客户端本地转换', { value1: kind.extension.toUpperCase() });
+    return translate('{value1} 格式需要在电脑版应用中转换', { value1: kind.extension.toUpperCase() });
   }
   if (tool === 'calibre' && !support.calibre) {
     return translate('导入 {format} 需要安装桌面版 Calibre。', { format: kind.extension.toUpperCase() });
@@ -35,7 +35,7 @@ export function bookImportProblem(name: string, support: BookConversionSupport |
 
 export async function convertBookLocally(file: File, extension: string): Promise<File> {
   if (!isTauriApp()) {
-    throw new Error(translate("{value1} 需要使用桌面客户端本地转换", { value1: extension.toUpperCase() }));
+    throw new Error(translate("{value1} 格式需要在电脑版应用中转换", { value1: extension.toUpperCase() }));
   }
   const outputExtension = extension === 'doc' ? 'html' : 'epub';
   const stem = file.name.slice(0, -extension.length - 1);

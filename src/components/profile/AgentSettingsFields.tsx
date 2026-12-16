@@ -76,7 +76,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
       </div>
       {invalidAddress && (
         <span id={`${id}-error`} className="text-[11px] text-[var(--plip-danger)]">
-          {translate("请输入完整的 HTTP 或 HTTPS 接口地址。")}
+          {translate("请输入完整的网址（以 http:// 或 https:// 开头）。")}
         </span>
       )}
     </div>
@@ -467,12 +467,12 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
       : Boolean(account && (nativeApp || webConnectionFor(account)));
   const canAuthorize = canAuthorizeAccount(availableAccount);
   const authorizationUnavailable = availableAccount ? loginProviders[availableAccount].unavailable
-    : '此服务的移动端连接需要 API Key。';
+    : '在手机上连接此服务需要填写访问密钥。';
   const showAuthorization = mobileDevice
     ? Boolean(canAuthorize || provider)
     : Boolean(availableAccount);
   const providerOptions: SelectMenuOption<ProviderOption>[] = [
-    { value: 'compatible', label: translate('自定义接口'), icon: <Sliders className="size-[1.125rem] shrink-0" aria-hidden="true" /> },
+    { value: 'compatible', label: translate('自定义服务'), icon: <Sliders className="size-[1.125rem] shrink-0" aria-hidden="true" /> },
   ];
   for (const [value, { label }] of Object.entries(chatProviderPresets)) {
     providerOptions.push(providerOption(value as ApiChatProvider, label));
@@ -576,9 +576,9 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
         <div className={preset?.bases.length === 1 ? 'grid gap-3 @[500px]/ai-settings:grid-cols-2' : endpointFieldsClass}>
           {preset ? preset.bases.length > 1 && (
             <div className="grid min-w-0 content-start gap-1 text-xs text-[var(--plip-ink-soft)]">
-              <span>{translate('接口地址')}</span>
+              <span>{translate('服务地址')}</span>
               <SelectMenu<string>
-                label={translate('接口地址')}
+                label={translate('服务地址')}
                 value={baseUrl}
                 options={preset.bases.map(value => ({ value, label: value }))}
                 onChange={baseUrl => {
@@ -588,7 +588,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
                 className="plip-chat-select w-full"
               />
             </div>
-          ) : <SettingField label={translate("接口地址")} value={baseUrl} address focus={missing === 'baseUrl'}
+          ) : <SettingField label={translate("服务地址")} value={baseUrl} address focus={missing === 'baseUrl'}
             onChange={baseUrl => {
               setLookup(undefined);
               onChange(current => {
@@ -598,7 +598,7 @@ export function AgentSettingsFields({ settings, onChange }: AgentSettingsFieldsP
               });
             }} />}
           <SettingField label={translate("模型名称")} value={model} focus={missing === 'model'} models={models} onChange={model => updateEndpoint({ model })} />
-          <SettingField label={preset ? translate('API Key') : translate("API Key（可选）")} value={apiKey} focus={missing === 'apiKey'} secret onChange={apiKey => {
+          <SettingField label={preset ? translate('API Key') : translate("访问密钥（可选）")} value={apiKey} focus={missing === 'apiKey'} secret onChange={apiKey => {
             setLookup(undefined);
             updateEndpoint({ apiKey });
           }} />

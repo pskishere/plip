@@ -11,7 +11,7 @@ export async function listChatModels(
 ): Promise<string[]> {
   const { baseUrl, apiKey } = endpoint;
   if (!serviceOrigin(baseUrl) || (provider && !officialChatBase(provider, baseUrl))) {
-    throw new Error(translate('请输入完整的 HTTP 或 HTTPS 接口地址。'));
+    throw new Error(translate('请输入完整的网址（以 http:// 或 https:// 开头）。'));
   }
   const loopback = magpieBaseUrl(baseUrl);
   const url = new URL(loopback ?? baseUrl.trim());
@@ -25,7 +25,7 @@ export async function listChatModels(
   } catch {
     signal.throwIfAborted();
     throw new Error(translate(loopback
-      ? '连接不到 Magpie。请确认本机网关已启动，地址和端口正确。'
+      ? '无法连接到 Magpie。请确认本机的 Magpie 已启动，并且填写的信息正确。'
       : '无法连接模型接口，请检查地址与网络。'));
   }
   if (response.status === 401 || response.status === 403) {

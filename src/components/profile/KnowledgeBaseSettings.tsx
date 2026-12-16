@@ -36,7 +36,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
       const visibleChunks = stats.books.reduce((sum, book) => visibleBookIds.has(book.bookId) ? sum + book.chunkCount : sum, 0);
       showFeedback(translate("已重新整理 {totalChunks} 段内容", { totalChunks: formatNumber(visibleChunks) }));
     } catch (err) {
-      setErrorBanner(translate("重建索引失败：{message}", { message: localizeNativeError(err) }));
+      setErrorBanner(translate("重新整理失败：{message}", { message: localizeNativeError(err) }));
     } finally {
       setRebuilding(null);
     }
@@ -51,7 +51,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
       setRagStats(await getRagIndexStats());
       showFeedback(translate("《{title}》已重新整理 {chunks} 段内容", { title, chunks: formatNumber(chunks) }));
     } catch (err) {
-      setErrorBanner(translate("索引失败：{message}", { message: localizeNativeError(err) }));
+      setErrorBanner(translate("整理失败：{message}", { message: localizeNativeError(err) }));
     } finally {
       setRebuilding(null);
     }
@@ -70,7 +70,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
       )}>
       <dl className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--plip-surface-muted)]/65 px-3 py-2.5 leading-tight">
         <div className="min-w-0">
-          <dt className="text-[11px] text-[var(--plip-ink-soft)]">{translate("已建索引")}</dt>
+          <dt className="text-[11px] text-[var(--plip-ink-soft)]">{translate("已整理")}</dt>
           <dd className="mt-1 text-sm font-semibold tabular-nums">
             {translate("{indexed}/{total} 本", { indexed: formatNumber(indexedCount), total: formatNumber(visibleBookIds.size) })}
           </dd>
@@ -80,8 +80,8 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
           <dd className="mt-1 text-sm font-semibold tabular-nums text-[var(--plip-accent)]">{formatNumber(totalChunks)}</dd>
         </div>
         <div className="min-w-0">
-          <dt className="text-[11px] text-[var(--plip-ink-soft)]">{translate("召回模式")}</dt>
-          <dd className="mt-1 text-xs font-semibold leading-[1.46]">{translate("本地精准")}</dd>
+          <dt className="text-[11px] text-[var(--plip-ink-soft)]">{translate("搜索方式")}</dt>
+          <dd className="mt-1 text-xs font-semibold leading-[1.46]">{translate("本地关键词搜索")}</dd>
         </div>
       </dl>
 
@@ -101,7 +101,7 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
             className="flex min-h-[1.875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-xs font-semibold text-[var(--plip-ink)] hover:bg-[var(--plip-surface-muted)]/60 transition-colors"
           >
             <span className="inline-flex items-center gap-1.5">
-              <span>{translate("书籍索引明细")}</span>
+              <span>{translate("书籍整理明细")}</span>
               <span className="font-normal tabular-nums text-[var(--plip-ink-muted)]">({formatNumber(indexedRows.length)})</span>
             </span>
             <ChevronDown

@@ -141,7 +141,7 @@ export function DesktopJobRow({
     <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-2.5 py-2 text-xs">
       <div className={hasRowActions ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'flex items-center justify-between gap-2'}>
         <div className="min-w-0 flex-1 basis-0 flex items-center gap-1.5">
-          <span className="shrink-0 rounded-md bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
+          <span className="shrink-0 text-[10px] font-medium tracking-wide text-[var(--plip-ink-muted)]">
             {kindBadgeLabel(job.kind)}
           </span>
           <span className="truncate font-medium text-[var(--plip-ink)]">
@@ -159,7 +159,7 @@ export function DesktopJobRow({
                 }
                 void cancelDesktopComputeJob(job.id);
               }}
-              className="cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+              className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
             >
               {translate('取消')}
             </button>
@@ -309,9 +309,11 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
               </button>
             </div>
           </div>
-          <div className="max-h-[40vh] space-y-1.5 overflow-y-auto overscroll-contain p-2">
+          <div className="max-h-[40vh] overflow-y-auto overscroll-contain px-3">
             {visibleJobs.map((job) => (
-              <DesktopJobRow key={job.id} job={job} isDesktop isNative={false} />
+              <div key={job.id} className="border-t border-[var(--plip-border)] first:border-t-0">
+                <DesktopJobRow job={job} isDesktop isNative={false} />
+              </div>
             ))}
           </div>
         </div>

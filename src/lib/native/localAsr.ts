@@ -29,7 +29,7 @@ export interface AsrProgress {
  */
 export async function transcribeMediaLocally(bookId: string): Promise<AsrCue[]> {
   if (!isTauriApp()) {
-    throw new Error(translate('本地转写目前需要在桌面客户端中使用。'));
+    throw new Error(translate('在本机生成字幕目前需要在电脑版应用中使用。'));
   }
   // The mobile build ships no ffmpeg and no downloader, so there is no local
   // copy of the video to recognise in the first place.
@@ -54,7 +54,7 @@ export async function asrModelReady(): Promise<boolean> {
  *  transcribed on the device. */
 export async function installAsrModel(): Promise<void> {
   if (!isTauriApp()) {
-    throw new Error(translate('本地转写目前需要在桌面客户端中使用。'));
+    throw new Error(translate('在本机生成字幕目前需要在电脑版应用中使用。'));
   }
   if (isAndroidRuntime() || isIosRuntime()) {
     throw new Error(translate('当前平台不支持从 YouTube 视频提取音轨，请改用字幕导入。'));

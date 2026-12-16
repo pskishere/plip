@@ -170,7 +170,7 @@ export function DesktopTasksAndOfflineSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 id="profile-desktop-tasks-title" className="text-[13px] font-medium text-[var(--plip-ink)]">
-            {translate('桌面任务与离线资源')}
+            {translate('电脑处理与离线内容')}
           </h2>
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] text-[var(--plip-ink-soft)]">
             <span
@@ -205,7 +205,7 @@ export function DesktopTasksAndOfflineSection({
       {visibleJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {isDesktop
-            ? translate('保持此电脑在线并开启云同步，手机端发送的视频字幕、整书翻译和离线语音包任务会自动在此后台处理并同步。')
+            ? translate('让这台电脑保持在线并连好云盘，手机发来的视频字幕、整本书翻译和离线语音会自动在这台电脑上处理并传回手机。')
             : translate('可在视频阅读页、翻译面板或听书音色菜单中将耗时任务交给在线电脑处理，完成后离线保存到本机。')}
         </p>
       ) : (
@@ -271,9 +271,9 @@ export function DesktopTasksAndOfflineSection({
       )}
 
       {pendingCloudPacks.length > 0 && (
-        <div className="space-y-1.5 rounded-xl bg-[var(--plip-accent-soft)]/60 px-2.5 py-2">
+        <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 text-[11px] font-medium text-[var(--plip-accent)]">
+            <div className="min-w-0 text-[11px] font-medium text-[var(--plip-ink-muted)]">
               {translate('云端待下载语音包')}
             </div>
             <button
@@ -288,7 +288,7 @@ export function DesktopTasksAndOfflineSection({
           {pendingCloudPacks.map((pack) => (
             <div
               key={pack.packId}
-              className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface)]/80 px-2.5 py-2 text-xs"
+              className="flex items-center justify-between gap-2 border-t border-[var(--plip-border)] py-2 text-xs first:border-t-0"
             >
               <div className="min-w-0">
                 <p className="truncate font-medium text-[var(--plip-ink)]">{pack.bookTitle || pack.bookId}</p>

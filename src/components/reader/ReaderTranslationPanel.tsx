@@ -256,7 +256,7 @@ export function ReaderTranslationPanel({
                           ? '网络恢复后将自动继续翻译…'
                           : wholeBook.waiting === 'background'
                             ? '返回应用后将自动继续翻译…'
-                            : '正在后台翻译整本书…'
+                            : '正在翻译整本书…'
                         : wholeBookStatus[wholeBook.phase],
                     )}
                   </p>
@@ -271,7 +271,7 @@ export function ReaderTranslationPanel({
                 </div>
                 {wholeBookRunning && !wholeBook.waiting && (
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-                    {translate('离开当前书籍或切换应用后，翻译仍会在后台继续。')}
+                    {translate('离开当前书籍或切换到其他应用后，翻译仍会继续。')}
                   </p>
                 )}
                 {wholeBook.total > 0 && (
@@ -291,7 +291,7 @@ export function ReaderTranslationPanel({
             ) : (
               <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
                 {translate(engine === 'llm'
-                  ? '待译原文会发送到当前 AI 接口，译文保存在本机。'
+                  ? '待翻译的原文会发送到你当前使用的 AI 服务，译文会保存在本机。'
                   : '逐章翻译，已翻译的段落会保存在本机。')}
               </p>
             )}
@@ -357,7 +357,7 @@ export function ReaderTranslationPanel({
                 {(liveDesktopProgress || desktopJob?.status === 'running') && (
                   <div className="space-y-1">
                     <p className="text-[11px] text-[var(--plip-accent)]">
-                      {liveDesktopProgress?.message || translate('电脑正在后台翻译整本书…')}
+                      {liveDesktopProgress?.message || translate('电脑正在翻译整本书…')}
                     </p>
                     <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
                       <div
@@ -382,7 +382,7 @@ export function ReaderTranslationPanel({
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
                     {deviceBus.hasOnlineDesktop
                       ? translate('已发送给电脑，译文生成后会自动同步到本机离线阅读。')
-                      : translate('已加入桌面队列，电脑上线并云同步后会自动翻译并回传。')}
+                      : translate('已交给电脑处理，电脑上线并连好云盘后会自动翻译并传回本机。')}
                   </p>
                 )}
                 {desktopJob?.status === 'done' && !liveDesktopProgress && (
@@ -525,7 +525,7 @@ export function ReaderTranslationPanel({
                 <div className="min-w-0 space-y-0.5">
                   <p className="font-medium text-[var(--plip-ink)]">{translate("离线高精度翻译")}</p>
                   <p className="text-[11px] text-[var(--plip-ink-soft)]">
-                    {localMtProgress?.message || translate("首次需下载约 1.35 GB 离线包，完成后即可离线翻译。")}
+                    {localMtProgress?.message || translate("首次需下载约 1.35 GB 的离线翻译内容，下载完成后即可离线翻译。")}
                   </p>
                 </div>
                 <button

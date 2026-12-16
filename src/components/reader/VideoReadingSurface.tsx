@@ -858,7 +858,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
             <span className="text-[var(--plip-ink-soft)]">
               {deviceBus.hasOnlineDesktop
                 ? translate('已发送给电脑，等待开始处理…')
-                : translate('已交给电脑队列，电脑端打开并云同步后会自动识别回传字幕。')}
+                : translate('已交给电脑处理，在电脑上打开 Plip 并连好云盘后会自动识别并传回字幕。')}
             </span>
             <button
               type="button"
@@ -884,7 +884,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         ) : desktopJob?.status === 'done' ? (
           <>
             <span className="text-[var(--plip-ink-soft)]">
-              {translate('电脑端已完成字幕生成，点击同步即可拉取最新字幕。')}
+              {translate('电脑已完成字幕，点击同步即可获取最新字幕。')}
             </span>
             <button
               type="button"
@@ -913,7 +913,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
             <span className="text-[var(--plip-ink-muted)]">
               {desktopJob?.status === 'failed' && desktopJob.error
                 ? desktopJob.error
-                : translate('通过云同步通知电脑端自动跑本地语音识别并回传')}
+                : translate('通过云盘通知电脑自动识别语音并传回字幕')}
             </span>
           </>
         )}
