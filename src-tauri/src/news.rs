@@ -257,3 +257,127 @@ pub async fn scrape_webpage_webview(
 ) -> Result<ScrapedWebPage, String> {
     Err("WebView scraper is only supported on desktop".to_owned())
 }
+
+const READER_EMBEDDED_WEBVIEW_LABEL: &str = "plip-reader-browser";
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[tauri::command]
+pub async fn show_reader_webview(
+    app: tauri::AppHandle,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    reload: bool,
+) -> Result<(), String> {
+    use tauri::{LogicalPosition, LogicalSize, Manager};
+
+    let trimmed = url.trim();
+    if !is_allowed_article_url(trimmed) {
+        return Err("Unsupported article URL".to_owned());
+    }
+    let parsed_url = tauri::Url::parse(trimmed)
+        .map_err(|err| format!("Invalid article URL: {err}"))?;
+
+    let w = width.max(100.0);
+    let h = height.max(100.0);
+
+    if let Some(existing) = app.get_webview(READER_EMBEDDED_WEBVIEW_LABEL) {
+        let _ = existing.set_position(LogicalPosition::new(x, y));
+        let _ = existing.set_size(LogicalSize::new(w, h));
+        let current_url = existing.url().ok().map(|u| u.to_string()).unwrap_or_default();
+        if reload || current_url != parsed_url.as_str() {
+            existing
+                .navigate(parsed_url)
+                .map_err(|err| format!("Failed to navigate embedded browser: {err}"))?;
+        }
+        existing
+            .show()
+            .map_err(|err| format!("Failed to show embedded browser: {err}"))?;
+        return Ok(());
+    }
+
+    let main_window = app
+        .get_window("main")
+        .ok_or_else(|| "Main window not found".to_owned())?;
+
+    let builder = tauri::webview::WebviewBuilder::new(
+        READER_EMBEDDED_WEBVIEW_LABEL,
+        tauri::WebviewUrl::External(parsed_url),
+    )
+    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15");
+
+    main_window
+        .add_child(
+            builder,
+            LogicalPosition::new(x, y),
+            LogicalSize::new(w, h),
+        )
+        .map_err(|err| format!("Failed to embed browser webview: {err}"))?;
+
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[tauri::command]
+pub async fn update_reader_webview_bounds(
+    app: tauri::AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    use tauri::{LogicalPosition, LogicalSize, Manager};
+    if let Some(existing) = app.get_webview(READER_EMBEDDED_WEBVIEW_LABEL) {
+        let _ = existing.set_position(LogicalPosition::new(x, y));
+        let _ = existing.set_size(LogicalSize::new(width.max(100.0), height.max(100.0)));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[tauri::command]
+pub async fn hide_reader_webview(app: tauri::AppHandle, destroy: bool) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(existing) = app.get_webview(READER_EMBEDDED_WEBVIEW_LABEL) {
+        if destroy {
+            let _ = existing.close();
+        } else {
+            let _ = existing.hide();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[tauri::command]
+pub async fn show_reader_webview(
+    _app: tauri::AppHandle,
+    _url: String,
+    _x: f64,
+    _y: f64,
+    _width: f64,
+    _height: f64,
+    _reload: bool,
+) -> Result<(), String> {
+    Err("Embedded reader browser is only supported on desktop".to_owned())
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[tauri::command]
+pub async fn update_reader_webview_bounds(
+    _app: tauri::AppHandle,
+    _x: f64,
+    _y: f64,
+    _width: f64,
+    _height: f64,
+) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[tauri::command]
+pub async fn hide_reader_webview(_app: tauri::AppHandle, _destroy: bool) -> Result<(), String> {
+    Ok(())
+}

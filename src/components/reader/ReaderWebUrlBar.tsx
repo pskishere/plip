@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { translate } from '../../lib/i18n';
+import { isTauriApp } from '../../lib/native/tauriBridge';
 import { fetchOriginalWebPageSrcDoc } from '../../lib/news/newsArticleExtractor';
 import { ExternalLink, LoaderCircle, RefreshCw } from '../icons/IconfontIcons';
+
+function isDesktopTauri(): boolean {
+  if (!isTauriApp() || typeof navigator === 'undefined') return false;
+  return !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+}
 
 export type WebReaderMode = 'reader' | 'source';
 
@@ -143,11 +149,84 @@ interface ReaderOriginalWebSurfaceProps {
 }
 
 export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginalWebSurfaceProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const useNativeBrowser = isDesktopTauri();
+  const [nativeReady, setNativeReady] = useState(false);
   const [srcDoc, setSrcDoc] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  // Desktop Tauri: mount a real embedded native child WebView (full JS/CSS/interactive browser)
   useEffect(() => {
+    if (!useNativeBrowser) return;
+    let active = true;
+    setLoading(true);
+    setError('');
+    setNativeReady(false);
+
+    const getBounds = () => {
+      const rect = hostRef.current?.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.round(rect?.left ?? 0)),
+        y: Math.max(0, Math.round(rect?.top ?? 96)),
+        width: Math.max(100, Math.round(rect?.width ?? window.innerWidth)),
+        height: Math.max(100, Math.round(rect?.height ?? Math.max(200, window.innerHeight - 96))),
+      };
+    };
+
+    const syncBounds = async () => {
+      if (!active) return;
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('update_reader_webview_bounds', getBounds());
+      } catch {
+        // ignore resize sync errors
+      }
+    };
+
+    void (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const bounds = getBounds();
+        await invoke('show_reader_webview', {
+          url: sourceUrl,
+          ...bounds,
+          reload: revision > 0,
+        });
+        if (!active) {
+          void invoke('hide_reader_webview', { destroy: true }).catch(() => {});
+          return;
+        }
+        setNativeReady(true);
+      } catch (err) {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : translate('加载原网页失败'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    const observer =
+      typeof ResizeObserver !== 'undefined' && hostRef.current
+        ? new ResizeObserver(() => { void syncBounds(); })
+        : null;
+    if (observer && hostRef.current) observer.observe(hostRef.current);
+    const onResize = () => { void syncBounds(); };
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      active = false;
+      observer?.disconnect();
+      window.removeEventListener('resize', onResize);
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke('hide_reader_webview', { destroy: true }))
+        .catch(() => {});
+    };
+  }, [useNativeBrowser, sourceUrl, revision]);
+
+  // Web / mobile fallback: fetch sanitized HTML into srcDoc
+  useEffect(() => {
+    if (useNativeBrowser) return;
     const controller = new AbortController();
     setLoading(true);
     setError('');
@@ -169,37 +248,41 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [sourceUrl, revision]);
+  }, [useNativeBrowser, sourceUrl, revision]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col bg-white pt-[calc(env(safe-area-inset-top,0px)+96px)]">
-      {loading ? (
-        <div className="flex flex-1 items-center justify-center gap-2 bg-[var(--plip-paper)] text-xs text-[var(--plip-ink-muted)]">
-          <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
-          <span>{translate('正在加载原网页…')}</span>
-        </div>
-      ) : error ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-[var(--plip-paper)] px-6 text-center text-xs text-[var(--plip-ink-soft)]">
-          <p>{error}</p>
-          <a
-            href={sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--plip-accent)] px-3 text-xs font-medium text-white hover:opacity-90"
-          >
-            <ExternalLink className="size-3.5" aria-hidden="true" />
-            <span>{translate('在浏览器中打开')}</span>
-          </a>
-        </div>
-      ) : (
-        <iframe
-          key={`${sourceUrl}:${revision}`}
-          title={sourceUrl}
-          srcDoc={srcDoc}
-          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-          className="h-full w-full flex-1 border-0 bg-white"
-        />
-      )}
+      <div ref={hostRef} className="relative flex min-h-0 flex-1 flex-col">
+        {loading ? (
+          <div className="flex flex-1 items-center justify-center gap-2 bg-[var(--plip-paper)] text-xs text-[var(--plip-ink-muted)]">
+            <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+            <span>{translate('正在加载原网页…')}</span>
+          </div>
+        ) : error ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-[var(--plip-paper)] px-6 text-center text-xs text-[var(--plip-ink-soft)]">
+            <p>{error}</p>
+            <a
+              href={sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--plip-accent)] px-3 text-xs font-medium text-white hover:opacity-90"
+            >
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+              <span>{translate('在浏览器中打开')}</span>
+            </a>
+          </div>
+        ) : useNativeBrowser && nativeReady ? (
+          <div className="flex-1 bg-white" />
+        ) : (
+          <iframe
+            key={`${sourceUrl}:${revision}`}
+            title={sourceUrl}
+            srcDoc={srcDoc}
+            sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+            className="h-full w-full flex-1 border-0 bg-white"
+          />
+        )}
+      </div>
     </div>
   );
 }
