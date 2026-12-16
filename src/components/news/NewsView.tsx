@@ -356,7 +356,7 @@ export const NewsView = memo(function NewsView({ onToast, onOpenSettings }: News
       </div>
 
       <div className="plip-motion-page plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto max-w-4xl">
+        <div className="w-full">
           {!apiKey ? (
             <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-[var(--plip-ink-soft)]">
               <p>{translate('尚未配置 NewsAPI 密钥，请先在设置中填写后再浏览新闻。')}</p>
