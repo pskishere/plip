@@ -215,10 +215,40 @@ interface DesktopTasksTrayProps {
 
 const TRAY_FINISHED_WINDOW_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * The one line the tray shows when it is closed.
+ *
+ * A tray that only says "one task" leaves the reader guessing. The desktop
+ * is busy with something they asked for, so the collapsed tray names it:
+ * what kind of work, for which book, and how far along it is.
+ */
+export function trayHeadline(
+  jobs: DesktopComputeJob[],
+  live: Record<string, { progress: number; message?: string }>,
+): { label: string; detail: string; ratio: number } | null {
+  const active = jobs.filter((job) => job.status === 'running' || job.status === 'pending');
+  if (active.length === 0) return null;
+  const job = active[0];
+  const progress = live[job.id];
+  const kind = kindBadgeLabel(job.kind);
+  const title = job.bookTitle || job.bookId;
+  const label =
+    active.length > 1
+      ? translate('桌面正在处理 {count} 个任务', { count: active.length })
+      : translate('{kind}：{title}', { kind, title });
+  const detail = progress?.message
+    ? progress.message
+    : job.status === 'pending'
+      ? translate('等待开始…')
+      : jobStatusLabel(job, { live: progress });
+  return { label, detail, ratio: jobProgressRatio(job, progress) };
+}
+
 export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasksTrayProps) {
   const [open, setOpen] = useState(false);
   const [dismissedAt, setDismissedAt] = useState(0);
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
+  const deviceBus = useDeviceBusState();
   useTrayJobs(setJobs);
 
   const visibleJobs = jobs
@@ -233,6 +263,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
   if (!cloudConnected || visibleJobs.length === 0 || Date.now() < dismissedAt) return null;
 
   const activeCount = visibleJobs.filter((job) => job.status === 'pending' || job.status === 'running').length;
+  const headline = trayHeadline(visibleJobs, deviceBus.jobProgress);
 
   return (
     <div
@@ -240,21 +271,12 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
       className="fixed bottom-[calc(12px+env(safe-area-inset-bottom,0px))] left-[calc(12px+env(safe-area-inset-left,0px))] z-[70] pointer-fine:bottom-4 pointer-fine:left-4"
     >
       {open ? (
-        <div className="w-[min(320px,calc(100vw-24px))] space-y-2 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-popover-bg)] p-3 shadow-xl">
-          <div className="flex items-center justify-between gap-2">
+        <div className="w-[min(320px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-3 py-2">
             <p className="text-[12px] font-medium text-[var(--plip-ink)]">
               {translate('协同任务队列')}
             </p>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-label={translate('清空已结束任务记录')}
-                title={translate('清空已结束任务记录')}
-                onClick={() => setDismissedAt(Date.now() + TRAY_FINISHED_WINDOW_MS + 60_000)}
-                className="cursor-pointer rounded-md bg-[var(--plip-surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
-              >
-                ✕
-              </button>
+            <div className="flex items-center gap-1">
               {onOpenProfile && (
                 <button
                   type="button"
@@ -262,14 +284,30 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
                     setOpen(false);
                     onOpenProfile();
                   }}
-                  className="cursor-pointer rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)]"
+                  className="cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
                 >
                   {translate('去管理')}
                 </button>
               )}
+              <button
+                type="button"
+                aria-label={translate('清空已结束任务记录')}
+                title={translate('清空已结束任务记录')}
+                onClick={() => setDismissedAt(Date.now() + TRAY_FINISHED_WINDOW_MS + 60_000)}
+                className="cursor-pointer rounded-md p-0.5 text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M2.5 2.5l7 7M9.5 2.5l-7 7"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
             </div>
           </div>
-          <div className="max-h-[40vh] space-y-1.5 overflow-y-auto overscroll-contain">
+          <div className="max-h-[40vh] space-y-1.5 overflow-y-auto overscroll-contain p-2">
             {visibleJobs.map((job) => (
               <DesktopJobRow key={job.id} job={job} isDesktop isNative={false} />
             ))}
@@ -279,15 +317,30 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile }: DesktopTasks
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex min-h-9 cursor-pointer items-center gap-2 rounded-full border border-[var(--plip-border)] bg-[var(--plip-popover-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--plip-ink)] shadow-lg hover:opacity-90"
+          className="flex w-[min(300px,calc(100vw-32px))] cursor-pointer flex-col gap-1.5 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] px-3 py-2 text-left shadow-[var(--plip-shadow-lg)] transition-shadow hover:shadow-[var(--plip-shadow-lg)]"
         >
-          <span
-            className={`size-2 rounded-full ${activeCount > 0 ? 'animate-pulse bg-[var(--plip-accent)]' : 'bg-emerald-500'}`}
-            aria-hidden="true"
-          />
-          {activeCount > 0
-            ? translate('桌面正在处理 {count} 个任务', { count: activeCount })
-            : translate('桌面任务已更新')}
+          <div className="flex items-center gap-2">
+            <span
+              className={`size-2 shrink-0 rounded-full ${activeCount > 0 ? 'animate-pulse bg-[var(--plip-accent)]' : 'bg-emerald-500'}`}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--plip-ink)]">
+              {headline?.label ?? translate('桌面任务已更新')}
+            </span>
+          </div>
+          {headline && (
+            <>
+              <span className="truncate pl-4 text-[11px] text-[var(--plip-ink-soft)]">
+                {headline.detail}
+              </span>
+              <span className="ml-4 block h-1 w-[calc(100%-1rem)] overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+                <span
+                  className="block h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+                  style={{ width: `${headline.ratio}%` }}
+                />
+              </span>
+            </>
+          )}
         </button>
       )}
     </div>
