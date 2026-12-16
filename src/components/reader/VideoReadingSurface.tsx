@@ -488,7 +488,7 @@ const Hud = memo(function Hud({
           {formatDuration(controller.currentTime)}
         </span>
         <div className="flex flex-1 items-center justify-end gap-1.5">
-          <div className="relative shrink-0">
+          <div className="relative flex shrink-0">
             <button
               type="button"
               onClick={() => setRateMenuOpen((open) => !open)}
