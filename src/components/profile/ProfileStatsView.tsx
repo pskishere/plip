@@ -23,7 +23,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  CloudRain,
   ExternalLink,
   FileText,
   Flame,
@@ -116,11 +115,10 @@ function displayedVoices<T extends { id: string }>(voices: readonly T[], selecte
   return selected < limit ? voices.slice(0, limit) : [...voices.slice(0, limit - 1), voices[selected]];
 }
 
-type SettingsPage = 'general' | 'devices' | 'ai' | 'voice' | 'library';
+type SettingsPage = 'general' | 'ai' | 'voice' | 'library';
 
 const SETTINGS_PAGES: { id: SettingsPage; icon: IconComponent; label: Message; description: Message }[] = [
   { id: 'general', icon: Sliders, label: '通用', description: '界面语言、软件更新' },
-  { id: 'devices', icon: CloudRain, label: '同步与设备', description: '云盘同步、在线设备、电脑上的任务' },
   { id: 'ai', icon: Bot, label: 'AI 与翻译', description: '对话模型、阅读翻译、外部 AI' },
   { id: 'voice', icon: Headphones, label: '语音与离线', description: '朗读方式、离线资源' },
   { id: 'library', icon: BookOpen, label: '知识库', description: '书库内容的整理' },
@@ -644,6 +642,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
           >
             <div className="plip-profile-settings">
               {settingsPage === null ? (
+                <>
                 <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
                   {SETTINGS_PAGES.map((page) => {
                     const PageIcon = page.icon;
@@ -664,6 +663,11 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     );
                   })}
                 </nav>
+                <div className="flex flex-col gap-4">
+                  <CloudSyncSettings cloudSync={cloudSync} />
+                  <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
+                </div>
+                </>
               ) : (
                 <>
                   <div className="flex items-center gap-2">
@@ -701,13 +705,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                 </section>
                 <MacSoftwareUpdate update={macUpdate} />
                 <AndroidSoftwareUpdate update={androidUpdate} />
-                    </>
-                  )}
-
-                  {settingsPage === 'devices' && (
-                    <>
-                <CloudSyncSettings cloudSync={cloudSync} />
-                <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
                     </>
                   )}
 
