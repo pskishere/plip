@@ -383,6 +383,13 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   const native = isTauriApp();
   const iosDevice = isIosDevice();
   const handheld = iosDevice || /Android/i.test(navigator.userAgent);
+  const translationAllowed = !handheld;
+  const audiobookAllowed = !handheld;
+  const visibleSettingsPages = useMemo(() => SETTINGS_PAGES
+    .filter((page) => (page.id === 'voice' ? audiobookAllowed : true))
+    .map((page) => (page.id === 'ai' && !translationAllowed
+      ? { ...page, description: '对话模型、外部 AI' as Message }
+      : page)), [audiobookAllowed, translationAllowed]);
   const retainStats = native && iosDevice && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const knowledgeModuleRef = useRef<HTMLElement>(null);
@@ -406,6 +413,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
     window.addEventListener('hashchange', syncFromHash);
     return () => window.removeEventListener('hashchange', syncFromHash);
   }, []);
+
+  useEffect(() => {
+    if (handheld && settingsPage === 'voice') setSettingsPage(null);
+  }, [handheld, settingsPage]);
 
   const statsMap = useMemo(() => new Map(dailyStats.map((d) => [d.date, d.seconds])), [dailyStats]);
   const todaySeconds = statsMap.get(getLocalDateKey()) ?? 0;
@@ -648,7 +659,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
                 </div>
                 <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
-                  {SETTINGS_PAGES.map((page) => {
+                  {visibleSettingsPages.map((page) => {
                     const PageIcon = page.icon;
                     return (
                       <button
@@ -715,6 +726,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   <AgentSettingsFields settings={aiSettings} onChange={onUpdateAiSettings} />
                 </SettingsModule>
 
+                {translationAllowed && (
                 <SettingsModule icon={FileText} label={translate("阅读翻译")} titleId="profile-translation-title">
                   <div className="space-y-1">
                     <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -816,6 +828,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </p>
                   </div>
                 </SettingsModule>
+                )}
 
                 {native && !handheld && (
                   <SettingsModule icon={ExternalLink} label={translate("外部 AI")} titleId="profile-external-title">
@@ -825,7 +838,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </>
                   )}
 
-                  {settingsPage === 'voice' && (
+                  {settingsPage === 'voice' && audiobookAllowed && (
                     <>
                 <SettingsModule icon={Headphones} label={translate("语音朗读")} titleId="profile-voice-title">
                   <div className="space-y-3">

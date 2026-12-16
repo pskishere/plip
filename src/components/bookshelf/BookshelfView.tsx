@@ -39,6 +39,7 @@ import { PendingShelfBook, ShelfBookCard, ShelfBookRow, type PendingBookImport }
 import { CollectionCard } from './CollectionCard';
 import { CollectionPendingList } from './CollectionPendingList';
 import { useListTransition } from '../../hooks/useListTransition';
+import { audiobookEnabledOnThisDevice } from '../../lib/native/mobileFeatures';
 
 const YoutubeImportDrawer = lazy(() =>
   import('./YoutubeImportDrawer').then((m) => ({ default: m.YoutubeImportDrawer })),
@@ -229,6 +230,7 @@ export const BookshelfView = memo(function BookshelfView({
     [activeTranslations, bookMap, showPrivateShelf],
   );
   const privateCount = useMemo(() => books.filter((b) => b.isPrivate).length, [books]);
+  const audiobookAllowed = audiobookEnabledOnThisDevice();
   const trackedImportIds = new Set(visibleImports.flatMap(item => item.bookId ? [item.bookId] : []));
   const savedImportBooks = new Map<string, BookMeta>();
   const shownSavedIds = new Set<string>();
@@ -880,6 +882,7 @@ export const BookshelfView = memo(function BookshelfView({
                         ? translate("已读完")
                         : `${heroBook.progress.percent.toFixed(1)}%`}
                     </span>
+                    {audiobookAllowed && (
                     <button
                       type="button"
                       onClick={() => onListenBook(heroBook)}
@@ -890,6 +893,7 @@ export const BookshelfView = memo(function BookshelfView({
                       <Headphones className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
                       <span className="hidden @[480px]/shelf:inline">{translate("听书")}</span>
                     </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenBook(heroBook)}
@@ -1203,6 +1207,7 @@ export const BookshelfView = memo(function BookshelfView({
             <GitBranch className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
             <span>{translate("全书大纲 / 思维导图")}</span>
           </button>
+          {audiobookAllowed && (
           <button
             onClick={() => {
               onListenBook(menuBook);
@@ -1213,6 +1218,7 @@ export const BookshelfView = memo(function BookshelfView({
             <Headphones className="h-3.5 w-3.5" />
             <span>{translate("开始 AI 听书")}</span>
           </button>
+          )}
           <button
             onClick={() => {
               onUpdateBook(menuBook.id, { pinned: !menuBook.pinned });
@@ -1389,7 +1395,8 @@ export const BookshelfView = memo(function BookshelfView({
             </div>
           </div>
 
-          <div className="grid shrink-0 grid-cols-2 gap-2.5 border-t border-[var(--plip-border)] p-4">
+          <div className={`grid shrink-0 ${audiobookAllowed ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5 border-t border-[var(--plip-border)] p-4`}>
+            {audiobookAllowed && (
             <button
               onClick={() => {
                 const target = detailBook;
@@ -1401,6 +1408,7 @@ export const BookshelfView = memo(function BookshelfView({
               <Headphones className="h-4 w-4 text-[var(--plip-accent)]" />
               <span>{translate("AI 听书")}</span>
             </button>
+            )}
             <button
               onClick={() => {
                 const target = detailBook;

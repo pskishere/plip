@@ -58,6 +58,7 @@ import {
   saveBookmark,
 } from '../../lib/storage/db';
 import { hasMacOverlayTitlebar, isTauriApp, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
+import { audiobookEnabledOnThisDevice, translationEnabledOnThisDevice } from '../../lib/native/mobileFeatures';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { isMobilePerfProfile, selectChaptersToEvict, toChapterStub } from '../../lib/mobilePerf';
 import { useFoldableViewport } from '../../lib/foldable';
@@ -686,11 +687,12 @@ export const ReaderView = React.memo(function ReaderView({
       (index > 0 || block.type !== 'heading' || block.text !== chapter.title)) ||
     chapter.blocks.every(block => block.type !== 'image'),
   ), [pdfOriginalOpen, allChapters]);
-  const canTranslateBook = useMemo(() => !usesImageSpreads &&
+  const canTranslateBook = useMemo(() => translationEnabledOnThisDevice() && !usesImageSpreads &&
     ((!chaptersFullyLoaded && book.totalChars > 0) ||
       allChapters.some(chapter => chapter.blocks.some(block => 'text' in block && block.type !== 'code' && block.text.trim()))),
   [allChapters, book.totalChars, chaptersFullyLoaded, usesImageSpreads]);
   const canTranslate = !pdfOriginalOpen && canTranslateBook;
+  const audiobookAllowed = audiobookEnabledOnThisDevice();
   const translation = useBookTranslation(book.id, allChapters, currentChapter, book.language,
     translationViewport?.chapterId === currentChapter?.id ? translationViewport?.indices : undefined, canTranslate, aiSettings, {
       bookTitle: book.title,
@@ -1441,6 +1443,7 @@ export const ReaderView = React.memo(function ReaderView({
   };
 
   const handleListenButton = () => {
+    if (!audiobookAllowed) return;
     if (!onToggleAudioPlay || (!isAudioPlayingForThisBook && !isAudioPausedForThisBook)) {
       startAtReadingPosition();
       return;
@@ -3429,13 +3432,13 @@ export const ReaderView = React.memo(function ReaderView({
       active: autoScrollActive,
       onClick: toggleAutoScroll,
     },
-    {
+    ...(audiobookAllowed ? [{
       id: 'tts',
       label: translate("AI 听书"),
       icon: Headphones,
       active: isAudioPlayingForThisBook,
       onClick: handleListenButton,
-    },
+    }] : []),
     {
       id: 'ai',
       label: translate("AI 问书"),
@@ -4543,7 +4546,7 @@ export const ReaderView = React.memo(function ReaderView({
               </div>
             )}
             {!foldable.isDuoRightRail && (
-            <div className="plip-reader-tool-actions grid grid-cols-5 px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]">
+            <div className={`plip-reader-tool-actions grid ${audiobookAllowed ? 'grid-cols-5' : 'grid-cols-4'} px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]`}>
               <button
                 onClick={() => setActivePanel('toc')}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
@@ -4565,6 +4568,7 @@ export const ReaderView = React.memo(function ReaderView({
                 <Type className="size-5" />
                 <span>{translate("排版")}</span>
               </button>
+              {audiobookAllowed && (
               <button
                 onClick={handleListenButton}
                 disabled={pdfOriginalOpen && !hasOriginalPdfText}
@@ -4573,6 +4577,7 @@ export const ReaderView = React.memo(function ReaderView({
                 <Headphones className="size-5" />
                 <span>{translate("听书")}</span>
               </button>
+              )}
               <button
                 onClick={() => {
                   if (onOpenAgentDrawer) {
@@ -4634,6 +4639,7 @@ export const ReaderView = React.memo(function ReaderView({
               <Type className="size-[18px]" />
               <span>{translate("排版")}</span>
             </button>
+            {audiobookAllowed && (
             <button
               onClick={handleListenButton}
               disabled={pdfOriginalOpen && !hasOriginalPdfText}
@@ -4642,6 +4648,7 @@ export const ReaderView = React.memo(function ReaderView({
               <Headphones className="size-[18px]" />
               <span>{translate("听书")}</span>
             </button>
+            )}
             <button
               onClick={() => {
                 if (onOpenAgentDrawer) onOpenAgentDrawer({ bookId: book.id });
@@ -4724,7 +4731,7 @@ export const ReaderView = React.memo(function ReaderView({
               setActivePanel('ai');
             }
           }}
-          onSpeakHere={() => {
+          onSpeakHere={audiobookAllowed ? () => {
             const targetChapter = selectionState?.chapterIndex ?? editingAnnotation?.annotation.chapterIndex ?? chapterIndex;
             const surface = targetChapter === chapterIndex ? readerContentRef.current
               : targetChapter < chapterIndex ? prevChapterElRef.current : nextChapterElRef.current;
@@ -4739,7 +4746,7 @@ export const ReaderView = React.memo(function ReaderView({
             setEditingAnnotation(null);
             window.getSelection()?.removeAllRanges();
             onToast(translate("已从此处开始朗读"));
-          }}
+          } : undefined}
           onDelete={
             editingAnnotation
               ? () => void handleDeleteAnnotation(editingAnnotation.annotation.id)
@@ -4816,7 +4823,7 @@ export const ReaderView = React.memo(function ReaderView({
         />
       )}
 
-      {activePanel === 'translation' && (
+      {activePanel === 'translation' && translationEnabledOnThisDevice() && (
         <ReaderTranslationPanel
           bookId={book.id}
           bookTitle={book.title}

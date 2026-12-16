@@ -5,6 +5,7 @@ import { formatCharCount, formatDuration, formatFileSize, formatRelativeTime } f
 import type { BookMeta } from '../../types/book';
 import { BookCover } from '../common/BookCover';
 import { Check, FileText, Headphones, Lock, MoreHorizontal, Pin } from '../icons/IconfontIcons';
+import { audiobookEnabledOnThisDevice } from '../../lib/native/mobileFeatures';
 
 export interface PendingBookImport {
   id: string;
@@ -209,6 +210,7 @@ export const ShelfBookRow = memo(function ShelfBookRow({
   const pct = Math.round(book.progress.percent);
   const finished = book.finished || pct >= 99;
   const author = formatBookAuthor(book.author);
+  const audiobookAllowed = audiobookEnabledOnThisDevice();
   return (
     <div
       className={`group flex items-center gap-1 rounded-lg px-1 transition hover:bg-[var(--plip-surface-hover)]/60 page-desktop:gap-3.5 page-desktop:px-4 ${deferred ? '[content-visibility:auto] [contain-intrinsic-block-size:auto_84px]' : ''}`}
@@ -293,6 +295,7 @@ export const ShelfBookRow = memo(function ShelfBookRow({
           >
             {translate("详情")}
           </button>
+          {audiobookAllowed && (
           <button
             type="button"
             onClick={() => onListenBook(book)}
@@ -305,6 +308,7 @@ export const ShelfBookRow = memo(function ShelfBookRow({
             </span>
             <span className="hidden page-desktop:inline">{translate("听书")}</span>
           </button>
+          )}
           <button
             type="button"
             onClick={(e) => onBookMenu(book.id, e.currentTarget)}

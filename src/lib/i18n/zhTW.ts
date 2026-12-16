@@ -1687,4 +1687,6 @@ export const traditional = {
   "没有已完成的任务": "沒有已完成的任務",
   "暂无任务": "暫無任務",
   "桌面任务未完成": "桌面任務未完成",
+  "对话模型、外部 AI": "對話模型、外部 AI",
+  "听书暂未开放": "聽書暫未開放",
 } satisfies Record<Message, string>;

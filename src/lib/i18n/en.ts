@@ -1690,6 +1690,8 @@ export const english = {
   "没有已完成的任务": "No finished tasks",
   "暂无任务": "No tasks yet",
   "桌面任务未完成": "The desktop task didn't finish",
+  "对话模型、外部 AI": "Chat model, external AI",
+  "听书暂未开放": "Read-aloud is not available yet",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

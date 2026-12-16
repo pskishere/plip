@@ -39,7 +39,7 @@ interface SelectionToolbarProps {
   onWriteThought: () => void;
   onLookupWord: () => void;
   onAskAi: () => void;
-  onSpeakHere: () => void;
+  onSpeakHere?: () => void;
   onSnapToSentence?: () => void;
   onDelete?: () => void;
 }
@@ -160,7 +160,7 @@ export function SelectionToolbar({
       />
 
       {/* Row 1: Core Reading Actions (Zero duplicates with Row 2 highlight styles) */}
-      <div className="plip-selection-actions grid grid-cols-5 gap-0.5 text-[10px] sm:text-[10.5px] font-medium whitespace-nowrap">
+      <div className={`plip-selection-actions grid ${onSpeakHere ? 'grid-cols-5' : 'grid-cols-4'} gap-0.5 text-[10px] sm:text-[10.5px] font-medium whitespace-nowrap`}>
         <button
           type="button"
           onClick={onCopy}
@@ -197,6 +197,7 @@ export function SelectionToolbar({
           <span>{translate("AI 问书")}</span>
         </button>
 
+        {onSpeakHere && (
         <button
           type="button"
           onClick={onSpeakHere}
@@ -206,6 +207,7 @@ export function SelectionToolbar({
           <Volume2 className="h-3.5 w-3.5" />
           <span>{translate("听此段")}</span>
         </button>
+        )}
       </div>
 
       {/* Row 2: Unified Highlight Styles + Snap-to-Sentence + Colors + Delete */}

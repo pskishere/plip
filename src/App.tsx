@@ -5,6 +5,7 @@ import { useAndroidUpdate } from './hooks/useAndroidUpdate';
 import { isOfflineModelDownloading } from './hooks/useOfflineModelDownload';
 import { isIosDevice, observeIosKeyboard } from './lib/iosKeyboard';
 import { observeFoldableViewport, useFoldableViewport } from './lib/foldable';
+import { audiobookEnabledOnThisDevice } from './lib/native/mobileFeatures';
 import { localizeNativeError } from './lib/native/localizedErrors';
 import { hasLocalMediaCopy } from './lib/native/mediaArchive';
 import type { YoutubeCaptionTrack } from './lib/native/youtube';
@@ -1138,6 +1139,7 @@ export function App() {
   }
 
   async function startAgentListening(book: BookMeta, chapterIndex?: number) {
+    if (!audiobookEnabledOnThisDevice()) return { error: translate("听书暂未开放") };
     if (!(await openBook(book, { chapterIndex: chapterIndex ?? book.progress.chapterIndex }))) {
       return { error: translate("无法加载书籍正文。") };
     }
@@ -2072,7 +2074,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
 
   const handleStartReaderListening = useCallback(
     (chIdx: number, blockIdx?: number, translationLanguage?: TranslationLanguage | null, textOffset?: number) => {
-      if (!activeBookForReader) return;
+      if (!activeBookForReader || !audiobookEnabledOnThisDevice()) return;
       openBookForListening(activeBookForReader, {
         chapterIndex: chIdx,
         blockIndex: blockIdx,
@@ -2091,6 +2093,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   }, [setActiveTab]);
 
   const handleListenBookFromShelf = useCallback(async (book: BookMeta) => {
+    if (!audiobookEnabledOnThisDevice()) return;
     if (!(await openBook(book, {
       chapterIndex: book.progress.chapterIndex,
       blockIndex: book.progress.blockIndex,
@@ -2599,6 +2602,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
             onClose={() => setCommandPaletteOpen(false)}
             onOpenBook={openBook}
             onListenBook={async (book) => {
+              if (!audiobookEnabledOnThisDevice()) return;
               if (!(await openBook(book, {
                 chapterIndex: book.progress.chapterIndex,
                 blockIndex: book.progress.blockIndex,
