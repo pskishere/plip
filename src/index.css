@@ -2297,6 +2297,10 @@ html.plip-paper-dragging * {
   --plip-panel-y: 44px;
 }
 
+.plip-app-drawer:has(> .plip-settings-stage) {
+  background: color-mix(in srgb, var(--plip-ink) 3%, var(--plip-surface));
+}
+
 .plip-app-drawer[data-drawer-placement="side"] {
   --plip-panel-y: 0px;
   --plip-panel-x: 28px;

@@ -166,7 +166,7 @@ export function DrawerCloseButton({ onClose }: { onClose?: () => void }) {
 
 export function DrawerHeader({ title, onClose, icon }: { title: string; onClose?: () => void; icon?: ReactNode }) {
   return (
-    <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--plip-border)] px-4 py-3 sm:px-5">
+    <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--plip-border)] bg-[var(--plip-surface)] px-4 py-3 sm:px-5">
       <div className="flex min-w-0 items-center gap-2">
         {icon}
         <h2 className="text-[15px] font-bold leading-snug [overflow-wrap:anywhere]">{title}</h2>
