@@ -8,7 +8,29 @@ import { writeFile } from '@tauri-apps/plugin-fs';
 import type { EdgeTtsStatus, LocalMtProgress, LocalMtStatus, LocalTtsProgress, LocalTtsStatus } from '../../types/book';
 import { SUPPORTED_EXTENSIONS } from '../parsers/bookFormats';
 
+/**
+ * Test seam for the runtime identity.
+ *
+ * The desktop task queue behaves differently on a phone and on a desktop:
+ * a phone delegates work instead of running it, and the origin recorded on a
+ * job decides which device announces its outcome. A test of that handoff
+ * therefore has to be able to pretend it is running on either platform, and
+ * the user agent is the only thing that distinguishes them in production.
+ */
+export type RuntimePlatform = 'desktop' | 'ios' | 'android' | 'web';
+
+let runtimePlatformOverride: RuntimePlatform | null = null;
+
+export function setRuntimePlatformOverride(platform: RuntimePlatform | null): void {
+  runtimePlatformOverride = platform;
+}
+
+export function getRuntimePlatformOverride(): RuntimePlatform | null {
+  return runtimePlatformOverride;
+}
+
 export function isTauriApp(): boolean {
+  if (runtimePlatformOverride) return runtimePlatformOverride !== 'web';
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
@@ -23,6 +45,7 @@ export function hasMacOverlayTitlebar(): boolean {
  * bundles, so the features that need them have to be handled apart.
  */
 export function isAndroidRuntime(): boolean {
+  if (runtimePlatformOverride) return runtimePlatformOverride === 'android';
   return isTauriApp() && typeof navigator !== 'undefined' && /\bAndroid\b/i.test(navigator.userAgent);
 }
 
@@ -34,6 +57,7 @@ export function isAndroidRuntime(): boolean {
  * comes from an exported cookies.txt instead.
  */
 export function isIosRuntime(): boolean {
+  if (runtimePlatformOverride) return runtimePlatformOverride === 'ios';
   if (!isTauriApp() || typeof navigator === 'undefined') return false;
   if (/\b(iPhone|iPad|iPod)\b/i.test(navigator.userAgent)) return true;
   // The iPad asks for the desktop site, so it answers as a Mac. The touch

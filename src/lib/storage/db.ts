@@ -955,7 +955,38 @@ export async function getAgentHistory(): Promise<AgentMessage[]> {
   return saved ?? [];
 }
 
+/**
+ * Test seam for the key-value store.
+ *
+ * The desktop task queue lives entirely in one KV entry that every device
+ * syncs through the cloud, so an end-to-end test needs two devices that share
+ * a cloud but not a local database. Tests install a backend here and let the
+ * production code path run unchanged; without it, every test of the task
+ * flow would have to re-implement the queue by hand and would therefore
+ * prove nothing about the code the app actually runs.
+ */
+export interface KvBackend {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown): Promise<void>;
+}
+
+let kvBackendOverride: KvBackend | null = null;
+
+export function setKvBackendOverride(backend: KvBackend | null): void {
+  kvBackendOverride = backend;
+}
+
+export function getKvBackendOverride(): KvBackend | null {
+  return kvBackendOverride;
+}
+
 export async function getKV<T>(key: string): Promise<T | undefined> {
+  // The override wins over the native path: a test that pretends to be the
+  // desktop still needs its own storage, not the machine's real database.
+  if (kvBackendOverride) {
+    return (await kvBackendOverride.get(key)) as T | undefined;
+  }
+
   if (isTauriApp()) {
     const raw = await invoke<string | null>('db_get_kv', { key });
     return raw ? (JSON.parse(raw) as T) : undefined;
@@ -970,6 +1001,11 @@ export async function getKV<T>(key: string): Promise<T | undefined> {
 }
 
 export async function setKV<T>(key: string, value: T): Promise<void> {
+  if (kvBackendOverride) {
+    await kvBackendOverride.set(key, value);
+    return;
+  }
+
   if (isTauriApp()) {
     await invoke('db_set_kv', { key, value: JSON.stringify(value) });
     return;

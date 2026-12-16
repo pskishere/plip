@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test \"server/**/*.test.mjs\" \"src/**/*.test.mjs\"",
+    "test": "node --import ./scripts/ts-resolve-register.mjs --test \"server/**/*.test.mjs\" \"src/**/*.test.mjs\"",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "tauri": "tauri",
