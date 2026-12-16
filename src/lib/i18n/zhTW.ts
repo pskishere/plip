@@ -1667,6 +1667,4 @@ export const traditional = {
   "系统限制了 Plip 读取 {browsers} 的登录数据。": "系統限制了 Plip 讀取 {browsers} 的登入資料。",
   "请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」（或允许 Plip 访问其他 App 的数据）中授权后点「重新检测」，也可以点击下方「导入 cookies.txt」。": "請在「系統設定 → 隱私權與安全性 → 完全取用磁碟」（或允許 Plip 取用其他 App 的資料）中授權後點「重新偵測」，也可以點擊下方「匯入 cookies.txt」。",
   "也可以用浏览器扩展导出 cookies.txt 后在这里导入。": "也可以用瀏覽器擴充功能匯出 cookies.txt 後在這裡匯入。",
-  "删除账号": "刪除帳號",
-  "确认删除账号": "確認刪除帳號",
 } satisfies Record<Message, string>;
