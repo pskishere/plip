@@ -1106,7 +1106,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         onMinimize={() => { miniModeRef.current = !miniModeRef.current; forceRender((n) => n + 1); }}
         onZoomIn={() => zoomBy(1.25)}
         onZoomOut={() => zoomBy(0.8)}
-        canZoomIn={floatBounds.width < Math.round(Math.min(FLOAT_MAX_WIDTH, FLOAT_MAX_HEIGHT * videoRatio))}
+        canZoomIn={floatBounds.width < Math.round(Math.max(FLOAT_MIN_WIDTH, Math.min(FLOAT_MAX_WIDTH, FLOAT_MAX_HEIGHT * videoRatio, typeof window === 'undefined' ? FLOAT_MAX_WIDTH : window.innerWidth - 16, typeof window === 'undefined' ? FLOAT_MAX_HEIGHT * videoRatio : (window.innerHeight - 16) * videoRatio)))}
         canZoomOut={floatBounds.width > Math.round(Math.max(FLOAT_MIN_WIDTH, FLOAT_MIN_HEIGHT * videoRatio))}
         onDownloadLocal={
           controller.youtubeVideoId && !isAndroidRuntime() && !isIosRuntime()
@@ -1147,10 +1147,11 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         const maxHeight = narrow
           ? Math.max(110, Math.min(220, Math.round(window.innerHeight * 0.32)))
           : FLOAT_MAX_HEIGHT;
-        const width = Math.round(Math.min(b.width, maxWidth));
-        const height = Math.round(Math.min(b.height, maxHeight));
-        const left = Math.round(Math.max(8, Math.min(window.innerWidth - width - 8, b.left)));
-        const top = Math.round(Math.max(8, Math.min(window.innerHeight - height - 8, b.top)));
+        // Both limits must be respected without breaking the video's shape.
+        const maxW = Math.min(maxWidth, maxHeight * videoRatio);
+        const { width, height } = clampFloatSize(Math.min(b.width, maxW), videoRatio);
+        const left = Math.round(Math.max(8, Math.min(Math.max(8, window.innerWidth - width - 8), b.left)));
+        const top = Math.round(Math.max(8, Math.min(Math.max(8, window.innerHeight - height - 8), b.top)));
         const next = { left, top, width, height };
         return next.left === b.left && next.top === b.top
           && next.width === b.width && next.height === b.height ? b : next;
@@ -1159,7 +1160,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     reflow();
     window.addEventListener('resize', reflow);
     return () => window.removeEventListener('resize', reflow);
-  }, []);
+  }, [videoRatio]);
   const dragRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean; fromGrip: boolean } | null>(null);
   const lastVideoTapRef = useRef(0);
   const controllerRef = useRef(controller);
@@ -1236,7 +1237,8 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     const widthFromX = growRight ? r.width + dx : r.width - dx;
     const heightFromY = growBottom ? r.height + dy : r.height - dy;
     const desiredWidth = Math.abs(dx) >= Math.abs(dy) ? widthFromX : heightFromY * videoRatio;
-    const { width, height } = clampFloatSize(desiredWidth, videoRatio);
+    const maxViewportWidth = Math.max(FLOAT_MIN_WIDTH, Math.min(FLOAT_MAX_WIDTH, window.innerWidth - 16, (window.innerHeight - 16) * videoRatio));
+    const { width, height } = clampFloatSize(Math.min(desiredWidth, maxViewportWidth), videoRatio);
     // The corner opposite the grip stays anchored.
     const anchorRight = r.left + r.width;
     const anchorBottom = r.top + r.height;
@@ -1282,7 +1284,8 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   // the window inside the viewport.
   const zoomBy = (factor: number) => {
     setFloatBounds((b) => {
-      const { width, height } = clampFloatSize(b.width * factor, videoRatio);
+      const maxViewportWidth = Math.max(FLOAT_MIN_WIDTH, Math.min(FLOAT_MAX_WIDTH, window.innerWidth - 16, (window.innerHeight - 16) * videoRatio));
+      const { width, height } = clampFloatSize(Math.min(b.width * factor, maxViewportWidth), videoRatio);
       const centreX = b.left + b.width / 2;
       const centreY = b.top + b.height / 2;
       let left = Math.round(centreX - width / 2);

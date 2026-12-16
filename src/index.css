@@ -1684,7 +1684,12 @@ html[data-fold-posture="folded"] .plip-notes-empty {
 }
 
 .plip-video-hud-time {
+  display: inline-flex;
+  align-items: center;
+  block-size: 1.875rem;
   font-size: 0.625rem;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .plip-video-hud-menu {
@@ -1723,6 +1728,7 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   }
 
   .plip-video-hud-time {
+    block-size: 1.5rem;
     font-size: 0.5625rem;
   }
 
@@ -1763,6 +1769,7 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   }
 
   .plip-video-hud-time {
+    block-size: 1.25rem;
     font-size: 0.5rem;
   }
 }
