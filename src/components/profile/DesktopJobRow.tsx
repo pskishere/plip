@@ -138,7 +138,7 @@ export function DesktopJobRow({
     Boolean(canDownloadPack && job.audiobookPackId && onDownloadPack);
 
   return (
-    <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/60 px-2.5 py-2 text-xs">
+    <div className="space-y-1.5 py-2 text-xs">
       <div className={hasRowActions ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'flex items-center justify-between gap-2'}>
         <div className="min-w-0 flex-1 basis-0 flex items-center gap-1.5">
           <span className="shrink-0 text-[10px] font-medium tracking-wide text-[var(--plip-ink-muted)]">
