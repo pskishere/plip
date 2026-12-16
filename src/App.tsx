@@ -108,7 +108,7 @@ import { useCloudLibrarySync } from './hooks/useCloudLibrarySync';
 import { useDesktopComputeWorker } from './hooks/useDesktopComputeWorker';
 import { useDesktopTaskAnnouncer } from './hooks/useDesktopTaskAnnouncer';
 import { DesktopTasksTray } from './components/profile/DesktopJobRow';
-import { canRunDesktopComputeJobs, enqueueDesktopYoutubeTranscriptJob } from './lib/media/desktopComputeJobs';
+import { canRunDesktopComputeJobs, enqueueDesktopYoutubeTranscriptJob, shouldDelegateYoutubeTranscript } from './lib/media/desktopComputeJobs';
 import { downloadTextFile } from './lib/utils';
 import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
 import { maxAudiobookRate } from './lib/audio/iosAudiobook';
@@ -400,10 +400,11 @@ export function App() {
       } catch (error) {
         console.warn('the YouTube captions could not be read before opening', error);
       }
-      // No captions online: the local recogniser has to make them. It only
-      // runs where compute jobs can run; on mobile the job waits for the
-      // computer, and the reader opens as it is.
-      if (!canRunDesktopComputeJobs()) {
+      // No captions online: someone has to download the video and
+      // recognise the speech. A phone never runs that itself — with an
+      // online desktop the job is answered right away, and with none in
+      // sight it waits in the cloud queue for the next time one opens.
+      if (shouldDelegateYoutubeTranscript()) {
         try {
           const { enqueueDesktopYoutubeTranscriptJob } = await import('./lib/media/desktopComputeJobs');
           await enqueueDesktopYoutubeTranscriptJob({ bookId: book.id, bookTitle: book.title, videoId });
@@ -847,7 +848,9 @@ export function App() {
   // recognised on the device. That takes a while, so it runs on the shelf
   // with a progress bar instead of waiting inside the reader.
   const prepareTranscript = useCallback(async (importId: string, videoId: string, bookId: string, bookTitle = '') => {
-    if (!canRunDesktopComputeJobs()) {
+    // Phones delegate the recogniser to the desktop by definition: the
+    // phone build ships no downloader and no ASR model.
+    if (shouldDelegateYoutubeTranscript()) {
       try {
         await enqueueDesktopYoutubeTranscriptJob({ bookId, bookTitle, videoId });
         updatePendingImport(importId, {

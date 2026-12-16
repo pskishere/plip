@@ -22,6 +22,17 @@ export function canRunDesktopComputeJobs(): boolean {
   return isTauriApp() && !isIosRuntime() && !isAndroidRuntime();
 }
 
+/**
+ * Whether this device should hand a YouTube transcript job to the desktop
+ * instead of doing the work itself. Phones can never download the video or
+ * run the local recogniser, so they always delegate: when a desktop is
+ * online the queue is answered right away, and with none in sight the job
+ * waits in the cloud queue for the next time one opens the app.
+ */
+export function shouldDelegateYoutubeTranscript(): boolean {
+  return isIosRuntime() || isAndroidRuntime();
+}
+
 export function currentComputeOrigin(): DesktopComputeOrigin {
   if (isIosRuntime()) return 'ios';
   if (isAndroidRuntime()) return 'android';
