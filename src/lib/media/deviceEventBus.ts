@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import { useSyncExternalStore } from 'react';
 
 export type DeviceBusEventType =
@@ -20,6 +21,7 @@ export interface DeviceBusEvent {
 
 export interface OnlinePeerDevice {
   device: string;
+  name?: string;
   role: DeviceRole;
   platform?: string;
   capabilities: string[];
@@ -72,6 +74,33 @@ export async function deriveDeviceChannelId(
   return Array.from(new Uint8Array(hashBuffer))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
+}
+
+const DEVICE_NAME_STORAGE_KEY = 'plip_device_name_v1';
+
+/**
+ * A name for this device, so the other devices can say who is online.
+ *
+ * The reader names a device the first time they use it, and the name is
+ * kept with the device rather than with the account, so two phones of the
+ * same person stay apart.
+ */
+export function getOrCreateDeviceName(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const existing = window.localStorage.getItem(DEVICE_NAME_STORAGE_KEY);
+    if (existing && existing.trim()) return existing.trim().slice(0, 40);
+    const generated = `${translate('我的设备')} ${String(Math.floor(Math.random() * 90) + 10)}`;
+    window.localStorage.setItem(DEVICE_NAME_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return '';
+  }
+}
+
+/** The name this device announces, with a fallback when it has none. */
+export function activeDeviceName(): string {
+  return getOrCreateDeviceName();
 }
 
 export function getOrCreateDeviceId(): string {
@@ -179,6 +208,30 @@ export function getDeviceBusSnapshot(): DeviceBusSnapshot {
   return snapshot;
 }
 
+/**
+ * How a device is named in the list of online devices.
+ *
+ * A reader recognises "iPhone" and "Mac" more readily than an id, so the
+ * platform leads and the name they gave the device follows.
+ */
+export function peerDisplayName(peer: OnlinePeerDevice): string {
+  const platform = peer.platform === 'ios'
+    ? translate('iPhone')
+    : peer.platform === 'android'
+      ? translate('安卓手机')
+      : peer.platform === 'macos'
+        ? translate('Mac')
+        : peer.platform === 'windows'
+          ? translate('Windows 电脑')
+          : peer.platform === 'mac' || peer.platform === 'ios-simulator'
+            ? translate('模拟器')
+            : peer.platform === 'desktop'
+              ? translate('电脑')
+              : translate('网页');
+  if (peer.name && peer.name !== platform) return `${peer.name}（${platform}）`;
+  return platform;
+}
+
 export function useDeviceBusState(): DeviceBusSnapshot {
   return useSyncExternalStore(subscribeDeviceBus, getDeviceBusSnapshot, getDeviceBusSnapshot);
 }
@@ -224,6 +277,7 @@ function sendPresence(online = true) {
     online,
     role: activeConfig.role,
     platform: activeConfig.platform,
+    name: activeDeviceName(),
     capabilities: activeConfig.capabilities,
   });
 }
@@ -245,6 +299,7 @@ function handleIncomingEvent(event: DeviceBusEvent) {
         : [];
       peersMap.set(device, {
         device,
+        name: typeof payload?.name === 'string' ? payload.name : undefined,
         role,
         platform: typeof payload?.platform === 'string' ? payload.platform : undefined,
         capabilities,

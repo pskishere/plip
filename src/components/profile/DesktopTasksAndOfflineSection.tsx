@@ -9,7 +9,7 @@ import {
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
 import { DesktopJobRow } from './DesktopJobRow';
-import { useDeviceBusState } from '../../lib/media/deviceEventBus';
+import { peerDisplayName, useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
   deleteOfflineAudiobookPack,
   downloadOfflineAudiobookPack,
@@ -33,6 +33,8 @@ export function DesktopTasksAndOfflineSection({
   const isDesktop = canRunDesktopComputeJobs();
   const isNative = isTauriApp();
   const deviceBus = useDeviceBusState();
+  // Every device that is on the bus right now, this one included.
+  const onlineDevices = deviceBus.peers;
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [packs, setPacks] = useState<LocalAudiobookPackSummary[]>([]);
   const [cloudPacks, setCloudPacks] = useState<CloudAudiobookPackSummary[]>([]);
@@ -188,6 +190,20 @@ export function DesktopTasksAndOfflineSection({
                 : translate('桌面离线')}
           </span>
         </div>
+        {onlineDevices.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--plip-ink-soft)]">
+            <span>{translate('在线设备')}</span>
+            {onlineDevices.map((peer) => (
+              <span
+                key={peer.device}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5"
+              >
+                <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                {peerDisplayName(peer)}
+              </span>
+            ))}
+          </div>
+        )}
         {packs.length > 0 && (
           <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-[var(--plip-ink-soft)]">
             <span className="whitespace-nowrap">{translate('离线语音占 {size}', { size: formatPackBytes(totalLocalBytes) })}</span>
