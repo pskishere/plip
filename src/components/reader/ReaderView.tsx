@@ -825,7 +825,6 @@ export const ReaderView = React.memo(function ReaderView({
   });
   const mediaEnabled = MEDIA_FORMATS.has(book.format);
   // Video PiP collapse + header subtitle picker state (desktop reading-page top bar).
-  const [videoCollapsed, setVideoCollapsed] = useState(false);
   const {
     headerSubtitleParsing,
     headerSubtitleInputRef,
@@ -3742,14 +3741,6 @@ export const ReaderView = React.memo(function ReaderView({
                     void handleHeaderSubtitlePicked(file);
                   }}
                 />
-                <button
-                  type="button"
-                  aria-pressed={videoCollapsed}
-                  onClick={() => setVideoCollapsed(!videoCollapsed)}
-                  className="hidden h-8 shrink-0 cursor-pointer items-center rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:text-xs md:inline-flex"
-                >
-                  {videoCollapsed ? translate("显示视频") : translate("收起视频")}
-                </button>
               </>
             )}
           </div>
@@ -3794,7 +3785,7 @@ export const ReaderView = React.memo(function ReaderView({
           bookTitle={book.title}
           onToggleControls={() => setShowHud(value => !value)}
           controlsVisible={showHud || activePanel !== 'none'}
-          collapsed={videoCollapsed}
+          collapsed={false}
           onPlaybackStart={onVideoPlaybackStart}
           bookId={book.id}
           onDownloaded={async () => {
