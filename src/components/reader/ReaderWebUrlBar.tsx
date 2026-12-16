@@ -200,7 +200,8 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
         setNativeReady(true);
       } catch (err) {
         if (!active) return;
-        setError(err instanceof Error ? err.message : translate('加载原网页失败'));
+        const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+        setError(msg || translate('加载原网页失败'));
       } finally {
         if (active) setLoading(false);
       }

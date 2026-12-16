@@ -59,7 +59,7 @@ pub async fn fetch_news_article(url: String) -> Result<String, String> {
     }
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(7))
         .redirect(reqwest::redirect::Policy::limited(6))
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
@@ -153,7 +153,7 @@ const WEBVIEW_CAPTURE_SCRIPT: &str = r#"
     scheduleAfterLoad();
   } else {
     window.addEventListener('load', scheduleAfterLoad, { once: true });
-    setTimeout(emitSnapshot, 7500);
+    setTimeout(emitSnapshot, 4500);
   }
 })();
 "#;
@@ -235,7 +235,7 @@ pub async fn scrape_webpage_webview(
     .build()
     .map_err(|err| format!("Failed to create scraper webview: {err}"))?;
 
-    let result = match tokio::time::timeout(Duration::from_secs(16), rx).await {
+    let result = match tokio::time::timeout(Duration::from_secs(9), rx).await {
         Ok(Ok(res)) => res,
         Ok(Err(_)) => Err("WebView scraper channel closed".to_owned()),
         Err(_) => Err("WebView scraper timed out".to_owned()),
@@ -264,6 +264,7 @@ const READER_EMBEDDED_WEBVIEW_LABEL: &str = "plip-reader-browser";
 #[tauri::command]
 pub async fn show_reader_webview(
     app: tauri::AppHandle,
+    window: tauri::Window,
     url: String,
     x: f64,
     y: f64,
@@ -298,17 +299,13 @@ pub async fn show_reader_webview(
         return Ok(());
     }
 
-    let main_window = app
-        .get_window("main")
-        .ok_or_else(|| "Main window not found".to_owned())?;
-
     let builder = tauri::webview::WebviewBuilder::new(
         READER_EMBEDDED_WEBVIEW_LABEL,
         tauri::WebviewUrl::External(parsed_url),
     )
     .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15");
 
-    main_window
+    window
         .add_child(
             builder,
             LogicalPosition::new(x, y),

@@ -91,30 +91,34 @@ async function fetchArticleHtml(
   signal?: AbortSignal,
   force = false,
   preferWebView = false,
-): Promise<string> {
+): Promise<{ html: string; usedWebView: boolean }> {
   if (!force) {
     const cached = articleHtmlCache.get(url);
-    if (cached) return cached;
+    if (cached) return { html: cached, usedWebView: false };
   }
 
   let html = '';
+  let usedWebView = false;
   if (preferWebView && canUseDesktopWebViewScraper()) {
     html = await scrapeHtmlViaWebView(url);
+    usedWebView = true;
   }
 
   if (!html) {
     try {
       html = await fetchStaticHtml(url, signal);
     } catch (err) {
-      if (canUseDesktopWebViewScraper()) {
+      if (!usedWebView && canUseDesktopWebViewScraper()) {
         html = await scrapeHtmlViaWebView(url);
+        usedWebView = true;
       }
       if (!html) throw err;
     }
   }
 
-  if (html && isBlockedOrInterstitialHtml(html) && canUseDesktopWebViewScraper() && !preferWebView) {
+  if (html && isBlockedOrInterstitialHtml(html) && !usedWebView && canUseDesktopWebViewScraper()) {
     const rendered = await scrapeHtmlViaWebView(url);
+    usedWebView = true;
     if (rendered) {
       html = rendered;
     }
@@ -123,7 +127,7 @@ async function fetchArticleHtml(
   if (html) {
     articleHtmlCache.set(url, html);
   }
-  return html;
+  return { html, usedWebView };
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -152,7 +156,7 @@ export function isBlockedOrInterstitialHtml(html: string): boolean {
 }
 
 export async function fetchOriginalWebPageSrcDoc(url: string, signal?: AbortSignal, force = false): Promise<string> {
-  const rawHtml = await fetchArticleHtml(url, signal, force);
+  const { html: rawHtml } = await fetchArticleHtml(url, signal, force);
   if (isBlockedOrInterstitialHtml(rawHtml)) {
     throw new Error('INTERSTITIAL_BLOCKED');
   }
@@ -431,12 +435,12 @@ export async function fetchFullNewsArticleBlocks(
   let bodyBlocks: BookBlock[] = [];
   if (article.url) {
     try {
-      let html = await fetchArticleHtml(article.url, signal);
+      const { html, usedWebView } = await fetchArticleHtml(article.url, signal);
       if (!isBlockedOrInterstitialHtml(html)) {
         bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage, article.title).blocks;
       }
-      // Firecrawl-style waterfall: if static HTML was an SPA shell with little text, render in hidden native WebView.
-      if (countBlockChars(bodyBlocks) < 280 && canUseDesktopWebViewScraper()) {
+      // Firecrawl-style waterfall: if static HTML was an SPA shell with little text, render ONCE in hidden native WebView.
+      if (!usedWebView && countBlockChars(bodyBlocks) < 280 && canUseDesktopWebViewScraper()) {
         const renderedHtml = await scrapeHtmlViaWebView(article.url);
         if (renderedHtml && !isBlockedOrInterstitialHtml(renderedHtml)) {
           articleHtmlCache.set(article.url, renderedHtml);
@@ -490,15 +494,14 @@ export async function fetchWebPageAsReaderBook(
   force = false,
 ): Promise<{ book: BookMeta; chapter: ChapterData }> {
   const normalizedUrl = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
-  let html = await fetchArticleHtml(normalizedUrl, signal, force, force);
-  let extracted = extractBlocksFromHtml(html, normalizedUrl);
-  if (countBlockChars(extracted.blocks) < 280 && canUseDesktopWebViewScraper() && !force) {
+  const { html: initialHtml, usedWebView } = await fetchArticleHtml(normalizedUrl, signal, force, force);
+  let extracted = extractBlocksFromHtml(initialHtml, normalizedUrl);
+  if (!usedWebView && countBlockChars(extracted.blocks) < 280 && canUseDesktopWebViewScraper()) {
     const renderedHtml = await scrapeHtmlViaWebView(normalizedUrl);
     if (renderedHtml && !isBlockedOrInterstitialHtml(renderedHtml)) {
       articleHtmlCache.set(normalizedUrl, renderedHtml);
       const renderedExtracted = extractBlocksFromHtml(renderedHtml, normalizedUrl);
       if (countBlockChars(renderedExtracted.blocks) > countBlockChars(extracted.blocks)) {
-        html = renderedHtml;
         extracted = renderedExtracted;
       }
     }
