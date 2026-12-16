@@ -204,7 +204,7 @@ export function OfflineAudiobookPackSection({
         totalChapters: book.totalChapters,
       });
     } catch (err) {
-      setActionError(localizeNativeError(err) || translate('提交离线语音包任务失败'));
+      setActionError(localizeNativeError(err) || translate('提交任务失败'));
     } finally {
       setSubmitting(false);
     }
@@ -218,7 +218,7 @@ export function OfflineAudiobookPackSection({
     try {
       await downloadOfflineAudiobookPack(packId);
     } catch (err) {
-      setActionError(localizeNativeError(err) || translate('下载离线语音包失败'));
+      setActionError(localizeNativeError(err) || translate('下载语音失败'));
     } finally {
       setDownloadingPackId(null);
       setDownloadProgress(null);
@@ -230,7 +230,7 @@ export function OfflineAudiobookPackSection({
     try {
       await deleteOfflineAudiobookPack(packId, false);
     } catch (err) {
-      setActionError(localizeNativeError(err) || translate('清理离线语音包失败'));
+      setActionError(localizeNativeError(err) || translate('清理语音失败'));
     }
   };
 
@@ -258,7 +258,7 @@ export function OfflineAudiobookPackSection({
                   ? deviceBus.hasOnlineDesktop || isDesktop
                     ? translate('已发送给电脑，等待开始合成…')
                     : translate('已入队，电脑上线后将自动合成…')
-                  : translate('正在合成并压缩离线语音包…'))}
+                  : translate('正在制作语音…'))}
             </span>
             <div className="flex shrink-0 items-center gap-2">
               {matchingJob && (
@@ -321,7 +321,7 @@ export function OfflineAudiobookPackSection({
                   completed: downloadProgress.completed,
                   total: downloadProgress.total,
                 })
-              : translate('正在连接云盘下载离线语音包…')}
+              : translate('正在从云盘下载语音…')}
           </p>
           <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
             <div
@@ -359,7 +359,7 @@ export function OfflineAudiobookPackSection({
         <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
           <div className="min-w-0">
             <p className="truncate font-medium text-[var(--plip-ink)]">
-              {matchingCloudPack ? translate('云端有桌面已生成的语音包') : translate('桌面已生成语音包')}
+              {matchingCloudPack ? translate('电脑做好的语音') : translate('电脑做好的语音')}
             </p>
             <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
               {matchingCloudPack
@@ -421,10 +421,10 @@ export function OfflineAudiobookPackSection({
             {submitting
               ? translate('正在提交…')
               : isDesktop
-                ? translate('生成离线语音包并同步到云盘')
+                ? translate('制作语音并保存到云盘')
                 : deviceBus.hasOnlineDesktop
-                  ? translate('交给电脑生成离线语音包')
-                  : translate('交给电脑生成离线语音包')}
+                  ? translate('交给电脑制作语音')
+                  : translate('交给电脑制作语音')}
           </button>
           <p className="text-[10.5px] leading-relaxed text-[var(--plip-ink-muted)]">
             {matchingJob?.status === 'failed' && matchingJob.error
@@ -451,10 +451,10 @@ export function OfflineAudiobookPackSection({
                 aria-hidden="true"
               />
               {checkingCloud
-                ? translate('正在检查云端…')
+                ? translate('正在检查云盘…')
                 : cloudPacks.length > 0
-                  ? translate('云端已有 {count} 个语音包', { count: cloudPacks.length })
-                  : translate('检查云端')}
+                  ? translate('电脑做好的语音（{count} 个）', { count: cloudPacks.length })
+                  : translate('检查云盘')}
             </button>
           )}
         </div>

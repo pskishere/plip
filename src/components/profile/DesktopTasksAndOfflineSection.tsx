@@ -138,7 +138,7 @@ export function DesktopTasksAndOfflineSection({
     try {
       await downloadOfflineAudiobookPack(packId);
     } catch (err) {
-      setError(localizeNativeError(err) || translate('下载离线语音包失败'));
+      setError(localizeNativeError(err) || translate('下载语音失败'));
     } finally {
       setDownloadingPackId(null);
       setDownloadProgress(null);
@@ -150,7 +150,7 @@ export function DesktopTasksAndOfflineSection({
     try {
       await deleteOfflineAudiobookPack(packId, false);
     } catch (err) {
-      setError(localizeNativeError(err) || translate('清理离线语音包失败'));
+      setError(localizeNativeError(err) || translate('清理语音失败'));
     }
   };
 
@@ -161,7 +161,7 @@ export function DesktopTasksAndOfflineSection({
         await deleteOfflineAudiobookPack(pack.packId, false);
       }
     } catch (err) {
-      setError(localizeNativeError(err) || translate('清理离线语音包失败'));
+      setError(localizeNativeError(err) || translate('清理语音失败'));
     }
   };
 
@@ -236,7 +236,7 @@ export function DesktopTasksAndOfflineSection({
           {packs.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
-                {translate('本机已下载离线语音包')}
+                {translate('已下载到本机的语音')}
               </div>
               {packs.map((pack) => (
                 <div
@@ -274,7 +274,7 @@ export function DesktopTasksAndOfflineSection({
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 text-[11px] font-medium text-[var(--plip-ink-muted)]">
-              {translate('云端待下载语音包')}
+              {translate('电脑做好的语音，等你下载')}
             </div>
             <button
               type="button"
@@ -282,7 +282,7 @@ export function DesktopTasksAndOfflineSection({
               onClick={() => refreshCloudPacks()}
               className="shrink-0 cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] disabled:opacity-50"
             >
-              {checkingCloud ? translate('正在检查云端…') : translate('刷新')}
+              {checkingCloud ? translate('正在检查云盘…') : translate('刷新')}
             </button>
           </div>
           {pendingCloudPacks.map((pack) => (

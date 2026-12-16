@@ -119,7 +119,7 @@ async function runYoutubeTranscriptJob(
     });
     return {
       ok: true as const,
-      toast: translate('已为「{title}」生成字幕（{count} 句）并同步至云端', {
+      toast: translate('已为「{title}」生成字幕（{count} 句）并保存到云盘', {
         title,
         count: result.cueCount,
       }),
@@ -241,7 +241,7 @@ async function runBookTranslationJob(
     });
     return {
       ok: true as const,
-      toast: translate('已为「{title}」完成整书翻译并同步至云端', { title }),
+      toast: translate('已为「{title}」翻译完毕并保存到云盘', { title }),
     };
   } finally {
     translator.dispose();
@@ -470,7 +470,7 @@ async function runBookAudiobookJob(
   });
   return {
     ok: true as const,
-    toast: translate('已为「{title}」生成离线语音包（{size}）并上传至云端', {
+    toast: translate('已为「{title}」做好语音（{size}）并保存到云盘', {
       title,
       size: formatPackBytes(totalBytes),
     }),

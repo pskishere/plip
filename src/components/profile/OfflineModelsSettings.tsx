@@ -148,7 +148,7 @@ export function OfflineModelsSettings({ speech, speechProgress, translation, tra
         </ul>
       )}
       {notice === 'failed' && <p role="alert" className="text-xs text-[var(--plip-danger)]">{translate('删除失败，请稍后重试。')}</p>}
-      {notice === 'removed' && <p role="status" className="text-xs text-[var(--plip-ink-soft)]">{translate('已删除所选离线包')}</p>}
+      {notice === 'removed' && <p role="status" className="text-xs text-[var(--plip-ink-soft)]">{translate('已删除所选内容')}</p>}
     </SettingsModule>
   );
 }

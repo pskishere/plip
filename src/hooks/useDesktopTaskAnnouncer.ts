@@ -38,7 +38,7 @@ function jobOutcomeLabel(job: DesktopComputeJob): string {
     case 'book_translation':
       return translate('电脑已完成「{title}」整书翻译，云同步后即可离线阅读', { title });
     case 'book_audiobook':
-      return translate('电脑已生成「{title}」离线语音包，可在听书菜单下载', { title });
+      return translate('电脑已做好「{title}」的语音，可在听书菜单下载', { title });
   }
 }
 
