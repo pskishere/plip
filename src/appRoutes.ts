@@ -43,10 +43,6 @@ export function readAppTab(): AppTab {
   return 'shelf';
 }
 
-export function readProfileSection(): 'stats' | 'settings' {
-  return window.location.hash.slice(2).startsWith('profile/') ? 'settings' : 'stats';
-}
-
 export function readAiSettingsPanel(): AiSettingsPanel | undefined {
   const panel = window.location.hash.split('/')[3];
   if (window.location.hash.startsWith('#/profile/settings/') && (panel === 'chat' || panel === 'knowledge')) return panel;

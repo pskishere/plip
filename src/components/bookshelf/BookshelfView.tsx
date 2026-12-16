@@ -70,7 +70,6 @@ interface BookshelfViewProps {
   onDeleteBooks: (bookIds: string[]) => void;
   onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
   onExportBookNotes: (book: BookMeta) => void;
-  onOpenStatsProfile: () => void;
   /** Collections group books and videos together; the shelf shows them as cards. */
   collections: CollectionMeta[];
   onDeleteCollection: (collectionId: string) => void;

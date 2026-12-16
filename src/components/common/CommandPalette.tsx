@@ -3,7 +3,6 @@ import { localizeLabel, translate, useLocale } from '../../lib/i18n';
 import { Drawer, DrawerHeader } from './Drawer';
 import { useMemo, useState } from 'react';
 import {
-  BarChart3,
   BookOpen,
   Bot,
   Command,
@@ -13,6 +12,7 @@ import {
   Moon,
   Plus,
   Search,
+  Sliders,
   Sparkles,
   Sun,
   Volume2,
@@ -173,8 +173,8 @@ export function CommandPalette({
                 }}
                 className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
               >
-                <BarChart3 className="h-3.5 w-3.5 text-emerald-500" />
-                <span>{translate("阅读统计")}</span>
+                <Sliders className="h-3.5 w-3.5 text-emerald-500" />
+                <span>{translate("设置")}</span>
               </button>
               <button
                 onClick={() => {

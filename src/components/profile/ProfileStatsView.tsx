@@ -11,26 +11,21 @@ import { SettingsModule } from './SettingsModule';
 import { OfflineModelsSettings } from './OfflineModelsSettings';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
-import { formatDate, languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, type Message, translate } from '../../lib/i18n';
+import { languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, type Message, translate } from '../../lib/i18n';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  BarChart3,
   BookOpen,
   Bot,
-  Calendar,
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   ExternalLink,
   FileText,
-  Flame,
   Headphones,
   MessageSquare,
   Mic2,
   Plus,
-  Sliders,
   Trash2,
   Type,
   Upload,
@@ -40,10 +35,8 @@ import {
 } from '../icons/IconfontIcons';
 import type {
   AiSettings,
-  Annotation,
   BookMeta,
   CustomLocalVoice,
-  DailyReadingStats,
   EdgeTtsStatus,
   EdgeVoiceLang,
   LocalTtsModelVariant,
@@ -70,7 +63,6 @@ import {
 } from '../../lib/native/tauriBridge';
 import { speechModelDownload, translationModelDownload } from '../../hooks/useOfflineModelDownload';
 import { isIosDevice } from '../../lib/iosKeyboard';
-import { formatDuration, getLocalDateKey } from '../../lib/utils';
 import { SelectMenu } from '../common/SelectMenu';
 import type { BookConversionSupport } from '../../lib/native/bookConversion';
 import { normalizeTranslationEngine, translationLanguages, type DefaultTranslationPreferences, type TranslationLanguage } from '../../lib/ai/bookTranslation';
@@ -81,12 +73,8 @@ interface ProfileStatsViewProps {
   macUpdate: MacUpdate;
   androidUpdate: AndroidUpdate;
   cloudSync: ReturnType<typeof useCloudLibrarySync>;
-  section: 'stats' | 'settings';
   requestedAiPanel?: 'chat' | 'knowledge';
-  onSectionChange: (section: 'stats' | 'settings') => void;
   books: BookMeta[];
-  annotations: Annotation[];
-  dailyStats: DailyReadingStats[];
   ttsSettings: TtsSettings;
   aiSettings: AiSettings;
   edgeStatus: EdgeTtsStatus;
@@ -104,10 +92,6 @@ interface ProfileStatsViewProps {
   onImportCloudBook: (file: File) => Promise<void>;
 }
 
-
-function heatColor(level: number) {
-  return `color-mix(in srgb, var(--plip-accent) ${level * 25}%, var(--plip-stat-empty))`;
-}
 
 function displayedVoices<T extends { id: string }>(voices: readonly T[], selectedId: string, expanded: boolean) {
   if (expanded) return voices;
@@ -139,12 +123,8 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   macUpdate,
   androidUpdate,
   cloudSync,
-  section: requestedSection,
   requestedAiPanel,
-  onSectionChange,
   books,
-  annotations,
-  dailyStats,
   ttsSettings,
   aiSettings,
   edgeStatus,
@@ -159,7 +139,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   onImportLocalVoicePrompt,
   onPreviewLocalVoice,
 }: ProfileStatsViewProps) {
-  const section = requestedSection;
   const locale = useLocale();
   const languagePreference = useLanguagePreference();
   const [translationPrefs, setTranslationPrefs] = useState<DefaultTranslationPreferences>({
@@ -393,7 +372,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
     .map((page) => (page.id === 'ai' && !translationAllowed
       ? { ...page, description: '对话模型、外部 AI' as Message }
       : page)), [audiobookAllowed, translationAllowed]);
-  const retainStats = native && iosDevice && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const knowledgeModuleRef = useRef<HTMLElement>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(() => readSettingsPageFromHash());
@@ -407,9 +385,9 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   };
 
   useEffect(() => {
-    if (!requestedAiPanel || section !== 'settings') return;
+    if (!requestedAiPanel) return;
     setSettingsPage(requestedAiPanel === 'chat' ? 'ai' : 'library');
-  }, [requestedAiPanel, section]);
+  }, [requestedAiPanel]);
 
   useEffect(() => {
     const syncFromHash = () => setSettingsPage(readSettingsPageFromHash());
@@ -421,238 +399,21 @@ export const ProfileStatsView = memo(function ProfileStatsView({
     if (handheld && settingsPage === 'voice') setSettingsPage(null);
   }, [handheld, settingsPage]);
 
-  const statsMap = useMemo(() => new Map(dailyStats.map((d) => [d.date, d.seconds])), [dailyStats]);
-  const todaySeconds = statsMap.get(getLocalDateKey()) ?? 0;
-
-  const totalReadingSeconds = useMemo(
-    () => dailyStats.reduce((sum, day) => sum + day.seconds, 0),
-    [dailyStats]
-  );
-  const finishedCount = useMemo(
-    () => books.filter((b) => b.finished || b.progress.percent >= 99).length,
-    [books]
-  );
-
-  // Streak days (local timezone calendar dates)
-  const streakDays = useMemo(() => {
-    let streak = 0;
-    const d = new Date();
-    for (let i = 0; i < 365; i++) {
-      const k = getLocalDateKey(d);
-      if ((statsMap.get(k) ?? 0) >= 60) streak++;
-      else if (i > 0) break;
-      d.setDate(d.getDate() - 1);
-    }
-    return streak;
-  }, [statsMap]);
-
-  // Last 7 days bar chart
-  const last7Days = useMemo(() => {
-    const arr: Array<{ date: string; label: string; minutes: number }> = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const key = getLocalDateKey(d);
-      arr.push({
-        date: key,
-        label: i === 0 ? translate("今") : formatDate(d, { weekday: locale === "en" ? "short" : "narrow" }),
-        minutes: Math.floor((statsMap.get(key) ?? 0) / 60),
-      });
-    }
-    return arr;
-  }, [locale, statsMap]);
-
-  const maxWeekMin = Math.max(...last7Days.map((d) => d.minutes), 10);
-
-  // 16-week (112 days) calendar heatmap
-  const heatmapDays = useMemo(() => {
-    const arr: Array<{ date: string; minutes: number; level: number }> = [];
-    for (let i = 111; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const key = getLocalDateKey(d);
-      const mins = Math.floor((statsMap.get(key) ?? 0) / 60);
-      const level = mins === 0 ? 0 : mins < 10 ? 1 : mins < 30 ? 2 : mins < 60 ? 3 : 4;
-      arr.push({ date: key, minutes: mins, level });
-    }
-    return arr;
-  }, [statsMap]);
-
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]">
-      <div className={`plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5 ${section === 'settings' ? 'plip-settings-stage' : ''}`}>
+      <div className="plip-page-gutter plip-settings-stage shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5">
         <div className="flex min-h-7 items-center gap-3">
           <h1 className="text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
-            {translate("我的")}
+            {translate("设置")}
           </h1>
-          <div role="group" aria-label={translate("我的")} className="ms-auto flex items-center rounded-full bg-[var(--plip-surface-muted)] p-0.5 text-xs">
-            <button
-              type="button"
-              aria-pressed={section === 'stats'}
-              onClick={() => onSectionChange('stats')}
-              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold transition cursor-pointer @[520px]/page:px-3 @[520px]/page:py-1.5 ${
-                section === 'stats'
-                  ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
-                  : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-              }`}
-            >
-              <BarChart3 className="size-3 page-desktop:size-3.5" aria-hidden="true" />
-              <span>{translate("阅读统计")}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={section === 'settings'}
-              onClick={() => {
-                openSettingsPage(null);
-                onSectionChange('settings');
-              }}
-              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold transition cursor-pointer @[520px]/page:px-3 @[520px]/page:py-1.5 ${
-                section === 'settings'
-                  ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
-                  : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-              }`}
-            >
-              <Sliders className="size-3 page-desktop:size-3.5" aria-hidden="true" />
-              <span>{translate("设置")}</span>
-            </button>
-          </div>
         </div>
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {(section === 'stats' || retainStats) && (
-          <div
-            key="stats"
-            data-ios-back-reveal={retainStats ? '' : undefined}
-            inert={retainStats}
-            className={`plip-motion-page plip-page-gutter plip-content-scroll min-h-0 overflow-y-auto overscroll-contain pt-2.5 @[820px]/page:pt-4 ${retainStats ? 'plip-ios-back-retained absolute inset-0' : 'flex-1'}`}
-          >
-            <div className="plip-stats grid w-full gap-3 @[720px]/page:gap-4">
-              <div className="grid grid-cols-2 gap-3 @[720px]/page:grid-cols-3 @[720px]/page:gap-4">
-                <section className="plip-stat-card">
-                  <h2 className="plip-stat-label">
-                    <Clock aria-hidden="true" />
-                    {translate("今日阅读时长")}
-                  </h2>
-                  <p className="plip-stat-value">
-                    {todaySeconds > 0 ? formatDuration(todaySeconds) : translate("{minutes} 分钟", { minutes: 0 })}
-                  </p>
-                </section>
-
-                <section className="plip-stat-card">
-                  <h2 className="plip-stat-label">
-                    <Flame aria-hidden="true" />
-                    {translate("连续阅读打卡")}
-                  </h2>
-                  <p className="plip-stat-value">{translate("连续 {days} 天", { days: streakDays })}</p>
-                  <p className="plip-stat-caption">
-                    {translate("累计时长：{duration}", { duration: totalReadingSeconds > 0 ? formatDuration(totalReadingSeconds) : translate("{minutes} 分钟", { minutes: 0 }) })}
-                  </p>
-                </section>
-
-                <section className="plip-stat-card col-span-full @[720px]/page:col-span-1">
-                  <h2 className="plip-stat-label">
-                    <BookOpen aria-hidden="true" />
-                    {translate("藏书与沉淀")}
-                  </h2>
-                  <dl className="mt-3 grid grid-cols-3 gap-2">
-                    {[
-                      { label: translate("书架藏书"), count: books.length },
-                      { label: translate("已读完"), count: finishedCount },
-                      { label: translate("划线想法"), count: annotations.length },
-                    ].map(({ label, count }) => (
-                      <div key={label} className="flex min-w-0 flex-col gap-1">
-                        <dt className="plip-stat-caption">{label}</dt>
-                        <dd className="order-first text-2xl leading-tight font-semibold tabular-nums">{count}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <p className="plip-stat-caption mt-3">
-                    {translate("统计截至 {date}", { date: formatDate(Date.now(), { dateStyle: "medium" }) })}
-                  </p>
-                </section>
-              </div>
-
-              <div className="grid gap-3 @[820px]/page:grid-cols-2 @[820px]/page:gap-4">
-                <section className="plip-stat-card">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                    <h2 className="plip-stat-heading">
-                      <BarChart3 />
-                      {translate("近 7 天阅读 / 听书趋势")}
-                    </h2>
-                    <span className="plip-stat-caption">
-                      {translate("近一周合计 {minutes} 分钟", { minutes: last7Days.reduce((sum, day) => sum + day.minutes, 0) })}
-                    </span>
-                  </div>
-                  <ul className="mt-auto grid grid-cols-7 gap-1 pt-7">
-                    {last7Days.map(day => {
-                      const description = translate("{date}：阅读/听书 {minutes} 分钟", { date: day.date, minutes: day.minutes });
-                      return (
-                        <li key={day.date} title={description} className="min-w-0 text-center">
-                          <span className="sr-only">{description}</span>
-                          <div aria-hidden="true" className="mx-auto flex h-24 w-3/5 max-w-7 items-end">
-                            <div
-                              className="relative w-full rounded-t-md"
-                              style={{
-                                height: day.minutes ? `${(day.minutes / maxWeekMin) * 100}%` : 2,
-                                minHeight: 2,
-                                background: day.minutes ? 'var(--plip-accent)' : 'var(--plip-stat-empty)',
-                              }}
-                            >
-                              {day.minutes > 0 && <span className="plip-stat-caption absolute inset-x-0 bottom-full mb-1">{day.minutes}</span>}
-                            </div>
-                          </div>
-                          <span aria-hidden="true" className="plip-stat-caption mt-2 block">{day.label}</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-
-                <section className="plip-stat-card">
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <h2 className="plip-stat-heading">
-                      <Calendar />
-                      {translate("阅读日历热力图（近 16 周）")}
-                    </h2>
-                    <div className="plip-stat-caption flex items-center gap-1">
-                      <span>{translate("少")}</span>
-                      {[0, 1, 2, 3, 4].map(level => (
-                        <span key={level} aria-hidden="true" className="size-2 rounded-[2px]" style={{ backgroundColor: heatColor(level) }} />
-                      ))}
-                      <span>{translate("多")}</span>
-                    </div>
-                  </div>
-                  <div className="mx-auto mt-5 w-full max-w-96">
-                    <div className="grid grid-flow-col grid-cols-16 grid-rows-7 gap-[clamp(2px,0.4vw,5px)]">
-                      {heatmapDays.map(day => (
-                        <div
-                          key={day.date}
-                          title={translate("{date}：阅读/听书 {minutes} 分钟", { date: day.date, minutes: day.minutes })}
-                          className="aspect-square min-w-0 rounded-[3px]"
-                          style={{ backgroundColor: heatColor(day.level) }}
-                        />
-                      ))}
-                    </div>
-                    <div className="plip-stat-caption mt-2 flex justify-between">
-                      {[heatmapDays[0], heatmapDays[heatmapDays.length - 1]].map(day => (
-                        <time key={day.date} dateTime={day.date}>
-                          {formatDate(new Date(day.date + 'T12:00:00'), { month: 'short', day: 'numeric' })}
-                        </time>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-              </div>
-            </div>
-          </div>
-        )}
-        {section === 'settings' && (
           <div
             key="settings"
-            data-ios-back-screen={retainStats ? '' : undefined}
             data-keyboard-scroll=""
-            className={`${retainStats ? 'plip-motion-screen relative z-10' : 'plip-motion-page'} plip-page-gutter plip-content-scroll plip-settings-stage min-h-0 flex-1 overflow-y-auto overscroll-contain`}
+            className="plip-motion-page plip-page-gutter plip-content-scroll plip-settings-stage min-h-0 flex-1 overflow-y-auto overscroll-contain"
           >
             <div className="plip-profile-settings">
               {settingsPage === null ? (
@@ -1450,7 +1211,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
               )}
             </div>
           </div>
-        )}
       </div>
     </div>
   );
