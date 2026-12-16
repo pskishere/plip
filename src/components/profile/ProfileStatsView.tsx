@@ -644,7 +644,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
           >
             <div className="plip-profile-settings">
               {settingsPage === null ? (
-                <nav aria-label={translate('设置')} className="flex flex-col gap-2">
+                <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
                   {SETTINGS_PAGES.map((page) => {
                     const PageIcon = page.icon;
                     return (
@@ -652,7 +652,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                         key={page.id}
                         type="button"
                         onClick={() => openSettingsPage(page.id)}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl bg-[var(--plip-surface)] px-4 py-3 text-left"
+                        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl bg-[var(--plip-surface)] px-4 py-3.5 text-left"
                       >
                         <PageIcon className="plip-settings-row-icon shrink-0" aria-hidden="true" />
                         <span className="min-w-0 flex-1">
