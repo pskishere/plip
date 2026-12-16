@@ -1688,6 +1688,11 @@ export const english = {
   "朗读方式、离线资源": "Read-aloud voice, offline resources",
   "书库内容的整理": "Organizing your library",
   "返回设置": "Back to Settings",
+  "移除记录": "Remove",
+  "清除已完成": "Clear finished",
+  "没有进行中的任务": "No tasks in progress",
+  "没有已完成的任务": "No finished tasks",
+  "暂无任务": "No tasks yet",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

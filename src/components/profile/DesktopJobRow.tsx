@@ -106,6 +106,8 @@ interface DesktopJobRowProps {
   downloadingPackId?: string | null;
   downloadProgress?: OfflineAudiobookDownloadProgress | null;
   onDownloadPack?: (packId: string) => void;
+  /** Shows a remove button on finished jobs when the list lets readers tidy up. */
+  onRemove?: (jobId: string) => void;
   /** Hides the retry button when the tray wants its own layout. */
   hideRetry?: boolean;
 }
@@ -118,6 +120,7 @@ export function DesktopJobRow({
   downloadingPackId,
   downloadProgress,
   onDownloadPack,
+  onRemove,
   hideRetry,
 }: DesktopJobRowProps) {
   const deviceBus = useDeviceBusState();
@@ -130,11 +133,13 @@ export function DesktopJobRow({
     Boolean(job.audiobookPackId) &&
     !localPack?.complete;
   const isThisDownloading = Boolean(job.audiobookPackId && downloadingPackId === job.audiobookPackId);
+  const isFinished = job.status === 'done' || job.status === 'failed' || job.status === 'cancelled';
   // On narrow phone screens the badges + buttons must not squeeze the book
   // title: stack the action buttons under the title when they can't fit.
   const hasRowActions =
     isActive ||
     (!hideRetry && (job.status === 'failed' || job.status === 'cancelled')) ||
+    Boolean(onRemove && isFinished) ||
     Boolean(canDownloadPack && job.audiobookPackId && onDownloadPack);
 
   return (
@@ -181,6 +186,15 @@ export function DesktopJobRow({
               className="cursor-pointer rounded-md bg-[var(--plip-accent)] px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-50"
             >
               {isThisDownloading ? translate('下载中…') : translate('离线下载')}
+            </button>
+          )}
+          {onRemove && isFinished && (
+            <button
+              type="button"
+              onClick={() => onRemove(job.id)}
+              className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+            >
+              {translate('移除记录')}
             </button>
           )}
           </div>

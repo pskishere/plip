@@ -39,9 +39,13 @@ export interface DesktopComputeJob {
 export interface DesktopComputeJobStore {
   updatedAt: number;
   jobs: DesktopComputeJob[];
+  /** Jobs the reader removed from the list, keyed by id with the removal time. */
+  removedJobs?: Record<string, number>;
 }
 
 const MAX_STORED_JOBS = 60;
+const MAX_REMOVED_JOBS = 120;
+const REMOVED_JOB_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const FINISHED_JOB_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const STALE_RUNNING_JOB_MS = 30 * 60 * 1000;
 const VALID_KINDS = new Set<DesktopComputeJobKind>([
@@ -64,6 +68,15 @@ export function normalizeDesktopComputeJobStore(
 ): DesktopComputeJobStore {
   const input = raw && typeof raw === 'object' ? (raw as Partial<DesktopComputeJobStore>) : null;
   const rawJobs = Array.isArray(input?.jobs) ? input.jobs : [];
+  const removedJobs = new Map<string, number>();
+  const rawRemoved = input?.removedJobs && typeof input.removedJobs === 'object'
+    ? input.removedJobs as Record<string, unknown>
+    : {};
+  for (const [id, at] of Object.entries(rawRemoved)) {
+    if (!id || typeof at !== 'number' || !Number.isFinite(at)) continue;
+    if (now - at > REMOVED_JOB_TTL_MS) continue;
+    removedJobs.set(id, at);
+  }
   const byId = new Map<string, DesktopComputeJob>();
   for (const item of rawJobs) {
     if (!item || typeof item !== 'object') continue;
@@ -154,6 +167,13 @@ export function normalizeDesktopComputeJobStore(
         : {}),
     };
     const existing = byId.get(normalized.id);
+    const removedAt = removedJobs.get(normalized.id);
+    // A removal hides the record until the same job is genuinely started again
+    // (a newer request), so clearing finished jobs doesn't come back on sync.
+    if (removedAt !== undefined) {
+      if (!(normalized.status === 'pending' && normalized.updatedAt > removedAt)) continue;
+      removedJobs.delete(normalized.id);
+    }
     // Cancel is sticky: neither a newer progress write nor a retry may
     // resurrect a job another device already cancelled.
     if (!existing || normalized.updatedAt > existing.updatedAt) {
@@ -174,7 +194,14 @@ export function normalizeDesktopComputeJobStore(
   const storeUpdated = typeof input?.updatedAt === 'number' && Number.isFinite(input.updatedAt)
     ? Math.max(input.updatedAt, maxJobUpdated)
     : maxJobUpdated;
-  return { updatedAt: storeUpdated, jobs };
+  const keptRemoved = Array.from(removedJobs.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_REMOVED_JOBS);
+  return {
+    updatedAt: storeUpdated,
+    jobs,
+    ...(keptRemoved.length ? { removedJobs: Object.fromEntries(keptRemoved) } : {}),
+  };
 }
 
 export function mergeDesktopComputeJobStores(
@@ -184,10 +211,15 @@ export function mergeDesktopComputeJobStores(
 ): DesktopComputeJobStore {
   const left = normalizeDesktopComputeJobStore(a, now);
   const right = normalizeDesktopComputeJobStore(b, now);
+  const removedJobs: Record<string, number> = { ...(left.removedJobs ?? {}) };
+  for (const [id, at] of Object.entries(right.removedJobs ?? {})) {
+    removedJobs[id] = Math.max(removedJobs[id] ?? 0, at);
+  }
   return normalizeDesktopComputeJobStore(
     {
       updatedAt: Math.max(left.updatedAt, right.updatedAt),
       jobs: [...left.jobs, ...right.jobs],
+      ...(Object.keys(removedJobs).length ? { removedJobs } : {}),
     },
     now,
   );

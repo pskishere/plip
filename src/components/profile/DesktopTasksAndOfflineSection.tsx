@@ -4,8 +4,10 @@ import { isTauriApp } from '../../lib/native/tauriBridge';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import {
   canRunDesktopComputeJobs,
+  clearFinishedDesktopComputeJobs,
   DESKTOP_JOBS_CHANGED_EVENT,
   loadDesktopComputeJobs,
+  removeDesktopComputeJob,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
 import { DesktopJobRow } from './DesktopJobRow';
@@ -42,6 +44,7 @@ export function DesktopTasksAndOfflineSection({
   const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<OfflineAudiobookDownloadProgress | null>(null);
   const [error, setError] = useState('');
+  const [jobFilter, setJobFilter] = useState<'all' | 'active' | 'finished'>('all');
 
   useEffect(() => {
     let active = true;
@@ -116,7 +119,12 @@ export function DesktopTasksAndOfflineSection({
 
   const totalLocalBytes = packs.reduce((sum, pack) => sum + pack.localBytes, 0);
   const localPackById = new Map(packs.map((p) => [p.packId, p]));
-  const visibleJobs = jobs.slice(0, 12);
+  const visibleJobs = jobFilter === 'active'
+    ? jobs.filter((job) => job.status === 'pending' || job.status === 'running')
+    : jobFilter === 'finished'
+      ? jobs.filter((job) => job.status !== 'pending' && job.status !== 'running')
+      : jobs;
+  const finishedJobs = jobs.filter((job) => job.status !== 'pending' && job.status !== 'running');
   // Cloud packs the desktop prepared that aren't fully on this device yet.
   // Packs whose job is already visible in the queue above are excluded so the
   // same pack never shows twice with competing buttons.
@@ -128,7 +136,7 @@ export function DesktopTasksAndOfflineSection({
       !jobPackIds.has(pack.packId) && (!localPackById.has(pack.packId) || !pack.complete),
   );
 
-  if (!cloudConnected && visibleJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0) {
+  if (!cloudConnected && jobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0) {
     return null;
   }
 
@@ -165,6 +173,20 @@ export function DesktopTasksAndOfflineSection({
     } catch (err) {
       setError(localizeNativeError(err) || translate('清理语音失败'));
     }
+  };
+
+  const handleRemoveJob = (jobId: string) => {
+    setError('');
+    void removeDesktopComputeJob(jobId).catch((err) => {
+      setError(localizeNativeError(err) || translate('清理语音失败'));
+    });
+  };
+
+  const handleClearFinishedJobs = () => {
+    setError('');
+    void clearFinishedDesktopComputeJobs().catch((err) => {
+      setError(localizeNativeError(err) || translate('清理语音失败'));
+    });
   };
 
   return (
@@ -218,7 +240,7 @@ export function DesktopTasksAndOfflineSection({
         )}
       </div>
 
-      {visibleJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
+      {jobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {isDesktop
             ? translate('让这台电脑保持在线并连好云盘，手机发来的视频字幕、整本书翻译和离线语音会自动在这台电脑上处理并传回手机。')
@@ -226,26 +248,75 @@ export function DesktopTasksAndOfflineSection({
         </p>
       ) : (
         <div className="space-y-2.5">
-          {visibleJobs.length > 0 && (
+          {jobs.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
-                {translate('电脑上的任务')}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
+                    {translate('电脑上的任务')}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label={translate('电脑上的任务')}
+                    className="inline-flex items-center rounded-full bg-[var(--plip-surface-muted)] p-0.5 text-[11px]"
+                  >
+                    {([
+                      ['all', translate('全部')],
+                      ['active', translate('进行中')],
+                      ['finished', translate('已完成')],
+                    ] as const).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={jobFilter === id}
+                        onClick={() => setJobFilter(id)}
+                        className={`cursor-pointer rounded-full px-2 py-0.5 font-medium transition ${
+                          jobFilter === id
+                            ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
+                            : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {finishedJobs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearFinishedJobs}
+                    className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
+                  >
+                    {translate('清除已完成')}
+                  </button>
+                )}
               </div>
-              {visibleJobs.map((job) => {
-                const localPack = job.audiobookPackId ? localPackById.get(job.audiobookPackId) : undefined;
-                return (
-                  <DesktopJobRow
-                    key={job.id}
-                    job={job}
-                    isDesktop={isDesktop}
-                    isNative={isNative}
-                    localPack={localPack}
-                    downloadingPackId={downloadingPackId}
-                    downloadProgress={downloadProgress}
-                    onDownloadPack={(packId) => void handleDownload(packId)}
-                  />
-                );
-              })}
+              {visibleJobs.length === 0 ? (
+                <p className="text-[11px] text-[var(--plip-ink-soft)]">
+                  {jobFilter === 'active'
+                    ? translate('没有进行中的任务')
+                    : jobFilter === 'finished'
+                      ? translate('没有已完成的任务')
+                      : translate('暂无任务')}
+                </p>
+              ) : (
+                visibleJobs.map((job) => {
+                  const localPack = job.audiobookPackId ? localPackById.get(job.audiobookPackId) : undefined;
+                  return (
+                    <DesktopJobRow
+                      key={job.id}
+                      job={job}
+                      isDesktop={isDesktop}
+                      isNative={isNative}
+                      localPack={localPack}
+                      downloadingPackId={downloadingPackId}
+                      downloadProgress={downloadProgress}
+                      onDownloadPack={(packId) => void handleDownload(packId)}
+                      onRemove={handleRemoveJob}
+                    />
+                  );
+                })
+              )}
             </div>
           )}
 

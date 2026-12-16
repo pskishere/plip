@@ -293,3 +293,58 @@ export async function listClaimableDesktopComputeJobs(localDeviceId?: string): P
     .filter((job) => isClaimableDesktopJob(job, now, localDeviceId))
     .sort((a, b) => a.createdAt - b.createdAt);
 }
+
+function isFinishedJob(job: DesktopComputeJob): boolean {
+  return job.status === 'done' || job.status === 'failed' || job.status === 'cancelled';
+}
+
+/**
+ * Takes a finished job out of the list on every device. Active jobs can't be
+ * removed — they have to be cancelled first.
+ */
+export async function removeDesktopComputeJob(jobId: string): Promise<boolean> {
+  const store = await loadDesktopComputeJobs();
+  const job = store.jobs.find((entry) => entry.id === jobId);
+  if (!job || !isFinishedJob(job)) return false;
+  const now = Date.now();
+  const removedAt = Math.max(now, job.updatedAt);
+  const next = normalizeDesktopComputeJobStore(
+    {
+      updatedAt: removedAt,
+      jobs: store.jobs.filter((entry) => entry.id !== jobId),
+      removedJobs: { ...(store.removedJobs ?? {}), [jobId]: removedAt },
+    },
+    now,
+  );
+  await saveDesktopComputeJobsStore(next);
+  notifyJobsChanged();
+  requestCloudSyncWithJobEvent();
+  return true;
+}
+
+/** Clears every finished job record; active jobs are left alone. */
+export async function clearFinishedDesktopComputeJobs(): Promise<number> {
+  const store = await loadDesktopComputeJobs();
+  const finished = store.jobs.filter(isFinishedJob);
+  if (finished.length === 0) return 0;
+  const now = Date.now();
+  const removedJobs = { ...(store.removedJobs ?? {}) };
+  let newest = now;
+  for (const job of finished) {
+    const removedAt = Math.max(now, job.updatedAt);
+    removedJobs[job.id] = removedAt;
+    newest = Math.max(newest, removedAt);
+  }
+  const next = normalizeDesktopComputeJobStore(
+    {
+      updatedAt: newest,
+      jobs: store.jobs.filter((job) => !isFinishedJob(job)),
+      removedJobs,
+    },
+    now,
+  );
+  await saveDesktopComputeJobsStore(next);
+  notifyJobsChanged();
+  requestCloudSyncWithJobEvent();
+  return finished.length;
+}

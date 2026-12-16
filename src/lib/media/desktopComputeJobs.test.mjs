@@ -189,3 +189,53 @@ test('a cancel from one device is sticky against a newer running write from anot
   );
   assert.equal(both.jobs[0].status, 'cancelled');
 });
+
+test('removed finished jobs stay hidden when the other device still has them', () => {
+  const base = 1_700_000_000_000;
+  const job = {
+    id: desktopComputeJobId('book_translation', 'book-9', 'zh-CN'),
+    kind: 'book_translation',
+    bookId: 'book-9',
+    bookTitle: 'Book 9',
+    targetLanguage: 'zh-CN',
+    status: 'done',
+    createdAt: base,
+    updatedAt: base + 10,
+  };
+  const phoneAfterRemove = {
+    updatedAt: base + 50,
+    jobs: [],
+    removedJobs: { [job.id]: base + 50 },
+  };
+  const desktopStillHasIt = { updatedAt: base + 20, jobs: [job] };
+  const merged = mergeDesktopComputeJobStores(phoneAfterRemove, desktopStillHasIt, base + 60);
+  assert.equal(merged.jobs.length, 0);
+  assert.equal(merged.removedJobs?.[job.id], base + 50);
+});
+
+test('a fresh request for a removed job brings it back as pending', () => {
+  const base = 1_700_000_000_000;
+  const job = {
+    id: desktopComputeJobId('book_translation', 'book-10', 'zh-CN'),
+    kind: 'book_translation',
+    bookId: 'book-10',
+    bookTitle: 'Book 10',
+    targetLanguage: 'zh-CN',
+    status: 'done',
+    createdAt: base,
+    updatedAt: base + 10,
+  };
+  const removed = {
+    updatedAt: base + 50,
+    jobs: [],
+    removedJobs: { [job.id]: base + 50 },
+  };
+  const again = upsertDesktopComputeJob(
+    removed,
+    { ...job, status: 'pending', createdAt: base + 70, updatedAt: base + 70 },
+    base + 70,
+  );
+  assert.equal(again.jobs.length, 1);
+  assert.equal(again.jobs[0].status, 'pending');
+  assert.equal(again.removedJobs?.[job.id], undefined);
+});
