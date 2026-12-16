@@ -249,8 +249,8 @@ export function DesktopTasksAndOfflineSection({
       ) : (
         <div className="space-y-2.5">
           {jobs.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="divide-y divide-[var(--plip-border)]/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
                     {translate('桌面任务')}

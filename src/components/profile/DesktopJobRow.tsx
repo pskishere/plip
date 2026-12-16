@@ -143,7 +143,7 @@ export function DesktopJobRow({
     Boolean(canDownloadPack && job.audiobookPackId && onDownloadPack);
 
   return (
-    <div className="space-y-1.5 py-2.5 text-xs">
+    <div className="space-y-1 py-1.5 text-xs">
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-[var(--plip-ink-muted)]">
           {kindBadgeLabel(job.kind)}
@@ -167,7 +167,7 @@ export function DesktopJobRow({
       )}
 
       {hasRowActions && (
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+        <div className="-mt-0.5 flex flex-wrap items-center justify-end gap-1.5">
           {onRemove && isFinished && (
             <button
               type="button"
