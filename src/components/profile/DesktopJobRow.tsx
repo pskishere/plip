@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { translate } from '../../lib/i18n';
 import {
   cancelDesktopComputeJob,
@@ -229,6 +229,45 @@ interface DesktopTasksTrayProps {
 }
 
 const TRAY_FINISHED_WINDOW_MS = 6 * 60 * 60 * 1000;
+const TRAY_POS_STORAGE_KEY = 'plip:desktop-tasks-tray-pos';
+const TRAY_EDGE_GAP = 8;
+
+interface TrayPosition {
+  left: number;
+  top: number;
+}
+
+function clampTrayPosition(left: number, top: number, width: number, height: number): TrayPosition {
+  const maxLeft = Math.max(TRAY_EDGE_GAP, window.innerWidth - width - TRAY_EDGE_GAP);
+  const maxTop = Math.max(TRAY_EDGE_GAP, window.innerHeight - height - TRAY_EDGE_GAP);
+  return {
+    left: Math.round(Math.max(TRAY_EDGE_GAP, Math.min(maxLeft, left))),
+    top: Math.round(Math.max(TRAY_EDGE_GAP, Math.min(maxTop, top))),
+  };
+}
+
+function readTrayPosition(): TrayPosition | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(TRAY_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Partial<TrayPosition>;
+    if (typeof data.left !== 'number' || typeof data.top !== 'number') return null;
+    if (!Number.isFinite(data.left) || !Number.isFinite(data.top)) return null;
+    return { left: data.left, top: data.top };
+  } catch {
+    return null;
+  }
+}
+
+function writeTrayPosition(pos: TrayPosition): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(TRAY_POS_STORAGE_KEY, JSON.stringify(pos));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 /**
  * The one line the tray shows when it is closed.
@@ -263,6 +302,9 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
   const [open, setOpen] = useState(false);
   const [dismissedAt, setDismissedAt] = useState(0);
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
+  const [position, setPosition] = useState<TrayPosition | null>(() => readTrayPosition());
+  const trayRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickRef = useRef(false);
   const deviceBus = useDeviceBusState();
   useTrayJobs(setJobs);
 
@@ -275,23 +317,92 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
           Date.now() - job.updatedAt < TRAY_FINISHED_WINDOW_MS),
     )
     .slice(0, 8);
-  if (!cloudConnected || visibleJobs.length === 0 || Date.now() < dismissedAt) return null;
+  const shown = cloudConnected && visibleJobs.length > 0 && Date.now() >= dismissedAt;
+
+  // Keep a dragged tray inside the viewport when mounting, expanding, collapsing, or resizing.
+  useLayoutEffect(() => {
+    if (!shown || !position) return;
+    const clampToViewport = () => {
+      const el = trayRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      setPosition((current) => {
+        if (!current) return current;
+        const next = clampTrayPosition(current.left, current.top, rect.width, rect.height);
+        return next.left === current.left && next.top === current.top ? current : next;
+      });
+    };
+    clampToViewport();
+    window.addEventListener('resize', clampToViewport);
+    return () => window.removeEventListener('resize', clampToViewport);
+  }, [shown, position !== null, open]);
+
+  const onDragStart = (event: React.PointerEvent) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const target = event.target as HTMLElement;
+    if (target.closest('[data-tray-no-drag]')) return;
+    const el = trayRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startLeft = rect.left;
+    const startTop = rect.top;
+    let moved = false;
+    let latest: TrayPosition | null = null;
+
+    const onMove = (move: PointerEvent) => {
+      const dx = move.clientX - startX;
+      const dy = move.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      moved = true;
+      latest = clampTrayPosition(startLeft + dx, startTop + dy, rect.width, rect.height);
+      setPosition(latest);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+        if (latest) writeTrayPosition(latest);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  if (!shown) return null;
 
   const activeCount = visibleJobs.filter((job) => job.status === 'pending' || job.status === 'running').length;
   const headline = trayHeadline(visibleJobs, deviceBus.jobProgress);
 
+  const defaultPositionClass = offsetForNotice
+    ? 'bottom-[calc(88px+env(safe-area-inset-bottom,0px))] right-[calc(12px+env(safe-area-inset-right,0px))] sm:bottom-[124px] sm:right-4'
+    : 'bottom-[calc(88px+env(safe-area-inset-bottom,0px))] right-[calc(12px+env(safe-area-inset-right,0px))] sm:bottom-4 sm:right-4';
+
   return (
     <div
+      ref={trayRef}
       dir="auto"
-      className={`fixed bottom-[calc(12px+env(safe-area-inset-bottom,0px))] right-[calc(12px+env(safe-area-inset-right,0px))] z-[60] pointer-fine:bottom-4${offsetForNotice ? ' pointer-fine:bottom-[124px]' : ''}`}
+      style={position ? { left: position.left, top: position.top } : undefined}
+      className={`fixed z-[60] ${position ? '' : defaultPositionClass}`}
     >
       {open ? (
         <div className="w-[min(320px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)]">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-3 py-2">
+          <div
+            onPointerDown={onDragStart}
+            className="flex cursor-grab select-none touch-none items-center justify-between gap-2 border-b border-[var(--plip-border)] px-3 py-2 active:cursor-grabbing"
+          >
             <p className="text-[12px] font-medium text-[var(--plip-ink)]">
               {translate('桌面任务')}
             </p>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1" data-tray-no-drag>
               {onOpenProfile && (
                 <button
                   type="button"
@@ -333,8 +444,12 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
       ) : (
         <button
           type="button"
-          onClick={() => setOpen(true)}
-          className="flex w-[min(300px,calc(100vw-32px))] cursor-pointer flex-col gap-1.5 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] px-3 py-2 text-left shadow-[var(--plip-shadow-lg)]"
+          onPointerDown={onDragStart}
+          onClick={() => {
+            if (suppressClickRef.current) return;
+            setOpen(true);
+          }}
+          className="flex w-[min(300px,calc(100vw-32px))] cursor-grab select-none touch-none flex-col gap-1.5 rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] px-3 py-2 text-left shadow-[var(--plip-shadow-lg)] active:cursor-grabbing"
         >
           <div className="flex items-center gap-2">
             <span
