@@ -47,12 +47,23 @@ const BOILERPLATE_PATTERNS = [
   /^click here to\b/i,
 ];
 
-async function fetchArticleHtml(url: string, signal?: AbortSignal, force = false): Promise<string> {
-  if (!force) {
-    const cached = articleHtmlCache.get(url);
-    if (cached) return cached;
-  }
+function canUseDesktopWebViewScraper(): boolean {
+  if (!isTauriApp() || typeof navigator === 'undefined') return false;
+  return !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+}
 
+async function scrapeHtmlViaWebView(url: string): Promise<string> {
+  if (!canUseDesktopWebViewScraper()) return '';
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const result = await invoke<{ url: string; title: string; html: string }>('scrape_webpage_webview', { url });
+    return result?.html || '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchStaticHtml(url: string, signal?: AbortSignal): Promise<string> {
   let html = '';
   if (isTauriApp()) {
     try {
@@ -71,6 +82,42 @@ async function fetchArticleHtml(url: string, signal?: AbortSignal, force = false
       throw new Error(`HTTP ${response.status}`);
     }
     html = await response.text();
+  }
+  return html;
+}
+
+async function fetchArticleHtml(
+  url: string,
+  signal?: AbortSignal,
+  force = false,
+  preferWebView = false,
+): Promise<string> {
+  if (!force) {
+    const cached = articleHtmlCache.get(url);
+    if (cached) return cached;
+  }
+
+  let html = '';
+  if (preferWebView && canUseDesktopWebViewScraper()) {
+    html = await scrapeHtmlViaWebView(url);
+  }
+
+  if (!html) {
+    try {
+      html = await fetchStaticHtml(url, signal);
+    } catch (err) {
+      if (canUseDesktopWebViewScraper()) {
+        html = await scrapeHtmlViaWebView(url);
+      }
+      if (!html) throw err;
+    }
+  }
+
+  if (html && isBlockedOrInterstitialHtml(html) && canUseDesktopWebViewScraper() && !preferWebView) {
+    const rendered = await scrapeHtmlViaWebView(url);
+    if (rendered) {
+      html = rendered;
+    }
   }
 
   if (html) {
@@ -384,9 +431,25 @@ export async function fetchFullNewsArticleBlocks(
   let bodyBlocks: BookBlock[] = [];
   if (article.url) {
     try {
-      const html = await fetchArticleHtml(article.url, signal);
+      let html = await fetchArticleHtml(article.url, signal);
       if (!isBlockedOrInterstitialHtml(html)) {
         bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage, article.title).blocks;
+      }
+      // Firecrawl-style waterfall: if static HTML was an SPA shell with little text, render in hidden native WebView.
+      if (countBlockChars(bodyBlocks) < 280 && canUseDesktopWebViewScraper()) {
+        const renderedHtml = await scrapeHtmlViaWebView(article.url);
+        if (renderedHtml && !isBlockedOrInterstitialHtml(renderedHtml)) {
+          articleHtmlCache.set(article.url, renderedHtml);
+          const renderedBlocks = extractBlocksFromHtml(
+            renderedHtml,
+            article.url,
+            article.urlToImage,
+            article.title,
+          ).blocks;
+          if (countBlockChars(renderedBlocks) > countBlockChars(bodyBlocks)) {
+            bodyBlocks = renderedBlocks;
+          }
+        }
       }
     } catch {
       // Fall back to NewsAPI summary/snippet if upstream blocks scraping or times out.
@@ -427,8 +490,19 @@ export async function fetchWebPageAsReaderBook(
   force = false,
 ): Promise<{ book: BookMeta; chapter: ChapterData }> {
   const normalizedUrl = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
-  const html = await fetchArticleHtml(normalizedUrl, signal, force);
-  const extracted = extractBlocksFromHtml(html, normalizedUrl);
+  let html = await fetchArticleHtml(normalizedUrl, signal, force, force);
+  let extracted = extractBlocksFromHtml(html, normalizedUrl);
+  if (countBlockChars(extracted.blocks) < 280 && canUseDesktopWebViewScraper() && !force) {
+    const renderedHtml = await scrapeHtmlViaWebView(normalizedUrl);
+    if (renderedHtml && !isBlockedOrInterstitialHtml(renderedHtml)) {
+      articleHtmlCache.set(normalizedUrl, renderedHtml);
+      const renderedExtracted = extractBlocksFromHtml(renderedHtml, normalizedUrl);
+      if (countBlockChars(renderedExtracted.blocks) > countBlockChars(extracted.blocks)) {
+        html = renderedHtml;
+        extracted = renderedExtracted;
+      }
+    }
+  }
   let hostname = normalizedUrl;
   try {
     hostname = new URL(normalizedUrl).hostname.replace(/^www\./i, '');

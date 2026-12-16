@@ -207,6 +207,7 @@ pub fn run() {
             cloud_library::cloud_library_sync,
             news::fetch_news_feed,
             news::fetch_news_article,
+            news::scrape_webpage_webview,
             chatgpt::chatgpt_account,
             chatgpt::chatgpt_models,
             chatgpt::chatgpt_response,

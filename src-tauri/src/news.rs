@@ -92,3 +92,168 @@ pub async fn fetch_news_article(url: String) -> Result<String, String> {
 
     Ok(String::from_utf8_lossy(slice).into_owned())
 }
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct ScrapedWebPage {
+    pub url: String,
+    pub title: String,
+    pub html: String,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const WEBVIEW_CAPTURE_SCRIPT: &str = r#"
+(() => {
+  if (window !== window.top) return;
+  let sent = false;
+  const CHUNK_SIZE = 48000;
+  const MAX_HTML = 1500000;
+
+  function hydrateLazyImages() {
+    try {
+      document.querySelectorAll('img').forEach((img) => {
+        const lazy = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original');
+        if (lazy && (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:'))) {
+          img.setAttribute('src', lazy);
+        }
+      });
+    } catch (_) {}
+  }
+
+  function emitSnapshot() {
+    if (sent) return;
+    sent = true;
+    try {
+      hydrateLazyImages();
+      const rawHtml = (document.documentElement ? document.documentElement.outerHTML : '').slice(0, MAX_HTML);
+      const payload = JSON.stringify({
+        url: location.href,
+        title: document.title || '',
+        html: rawHtml,
+      });
+      const total = Math.max(1, Math.ceil(payload.length / CHUNK_SIZE));
+      let idx = 0;
+      const sendNext = () => {
+        if (idx >= total) return;
+        const slice = payload.slice(idx * CHUNK_SIZE, (idx + 1) * CHUNK_SIZE);
+        document.title = '__PLIP_CAP__:' + idx + '/' + total + ':' + slice;
+        idx += 1;
+        if (idx < total) setTimeout(sendNext, 12);
+      };
+      sendNext();
+    } catch (err) {
+      document.title = '__PLIP_CAP_ERR__:' + String(err && err.message ? err.message : err);
+    }
+  }
+
+  function scheduleAfterLoad() {
+    setTimeout(emitSnapshot, 900);
+  }
+
+  if (document.readyState === 'complete') {
+    scheduleAfterLoad();
+  } else {
+    window.addEventListener('load', scheduleAfterLoad, { once: true });
+    setTimeout(emitSnapshot, 7500);
+  }
+})();
+"#;
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[tauri::command]
+pub async fn scrape_webpage_webview(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<ScrapedWebPage, String> {
+    use std::sync::{Arc, Mutex};
+    use tauri::Manager;
+
+    let trimmed = url.trim();
+    if !is_allowed_article_url(trimmed) {
+        return Err("Unsupported article URL".to_owned());
+    }
+    let parsed_url = tauri::Url::parse(trimmed)
+        .map_err(|err| format!("Invalid article URL: {err}"))?;
+
+    let label = format!("plip-scrape-{}", uuid::Uuid::new_v4().simple());
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<ScrapedWebPage, String>>();
+    let tx_slot = Arc::new(Mutex::new(Some(tx)));
+    let chunks_buf: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let tx_cb = Arc::clone(&tx_slot);
+    let chunks_cb = Arc::clone(&chunks_buf);
+
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        &label,
+        tauri::WebviewUrl::External(parsed_url),
+    )
+    .title("Plip Web Scraper")
+    .visible(false)
+    .focused(false)
+    .skip_taskbar(true)
+    .inner_size(1280.0, 900.0)
+    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+    .initialization_script(WEBVIEW_CAPTURE_SCRIPT)
+    .on_document_title_changed(move |_win, title| {
+        if let Some(err_msg) = title.strip_prefix("__PLIP_CAP_ERR__:") {
+            if let Some(sender) = tx_cb.lock().ok().and_then(|mut g| g.take()) {
+                let _ = sender.send(Err(err_msg.to_owned()));
+            }
+            return;
+        }
+        let Some(rest) = title.strip_prefix("__PLIP_CAP__:") else {
+            return;
+        };
+        let Some((header, chunk)) = rest.split_once(':') else {
+            return;
+        };
+        let Some((idx_str, total_str)) = header.split_once('/') else {
+            return;
+        };
+        let (Ok(idx), Ok(total)) = (idx_str.parse::<usize>(), total_str.parse::<usize>()) else {
+            return;
+        };
+        if total == 0 || total > 128 || idx >= total {
+            return;
+        }
+        let Ok(mut buf) = chunks_cb.lock() else {
+            return;
+        };
+        if buf.len() != total {
+            *buf = vec![None; total];
+        }
+        buf[idx] = Some(chunk.to_owned());
+        if buf.iter().all(|slot| slot.is_some()) {
+            let joined: String = buf.iter().filter_map(|s| s.as_deref()).collect();
+            let parsed = serde_json::from_str::<ScrapedWebPage>(&joined)
+                .map_err(|err| format!("Failed to decode scraped page: {err}"));
+            if let Some(sender) = tx_cb.lock().ok().and_then(|mut g| g.take()) {
+                let _ = sender.send(parsed);
+            }
+        }
+    })
+    .build()
+    .map_err(|err| format!("Failed to create scraper webview: {err}"))?;
+
+    let result = match tokio::time::timeout(Duration::from_secs(16), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err("WebView scraper channel closed".to_owned()),
+        Err(_) => Err("WebView scraper timed out".to_owned()),
+    };
+
+    let _ = window.destroy();
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.destroy();
+    }
+
+    result
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[tauri::command]
+pub async fn scrape_webpage_webview(
+    _app: tauri::AppHandle,
+    _url: String,
+) -> Result<ScrapedWebPage, String> {
+    Err("WebView scraper is only supported on desktop".to_owned())
+}
