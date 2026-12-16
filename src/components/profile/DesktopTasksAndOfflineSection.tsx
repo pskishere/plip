@@ -346,7 +346,7 @@ export function DesktopTasksAndOfflineSection({
                   <button
                     type="button"
                     onClick={() => void handleDeletePack(pack.packId)}
-                    className="inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-surface)] px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                    className="inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-md bg-[var(--plip-surface)] px-2 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
                   >
                     {translate('清理')}
                   </button>
