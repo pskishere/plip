@@ -261,6 +261,9 @@ pub async fn scrape_webpage_webview(
 const READER_EMBEDDED_WEBVIEW_LABEL: &str = "plip-reader-browser";
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+static READER_WEBVIEW_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[tauri::command]
 pub async fn show_reader_webview(
     app: tauri::AppHandle,
@@ -273,6 +276,8 @@ pub async fn show_reader_webview(
     reload: bool,
 ) -> Result<(), String> {
     use tauri::{LogicalPosition, LogicalSize, Manager};
+
+    let _guard = READER_WEBVIEW_LOCK.lock().await;
 
     let trimmed = url.trim();
     if !is_allowed_article_url(trimmed) {
@@ -337,9 +342,10 @@ pub async fn update_reader_webview_bounds(
 #[tauri::command]
 pub async fn hide_reader_webview(app: tauri::AppHandle, destroy: bool) -> Result<(), String> {
     use tauri::Manager;
+    let _guard = READER_WEBVIEW_LOCK.lock().await;
     if let Some(existing) = app.get_webview(READER_EMBEDDED_WEBVIEW_LABEL) {
         if destroy {
-            let _ = existing.close();
+            let _ = existing.hide();
         } else {
             let _ = existing.hide();
         }
