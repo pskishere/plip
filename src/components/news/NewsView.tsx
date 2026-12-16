@@ -364,7 +364,7 @@ export const NewsView = memo(function NewsView({ onToast, onOpenSettings }: News
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="inline-flex h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-accent)] px-3.5 text-xs font-medium text-white transition hover:opacity-90"
+                  className="inline-flex h-7 min-h-0 cursor-pointer items-center rounded-md bg-[var(--plip-accent)] px-3 text-xs font-medium text-white transition hover:opacity-90"
                 >
                   {translate('前往设置')}
                 </button>

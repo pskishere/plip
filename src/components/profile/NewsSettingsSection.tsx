@@ -59,7 +59,7 @@ export function NewsSettingsSection() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="submit"
-            className="h-8 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-3.5 text-xs font-medium text-white transition hover:opacity-90"
+            className="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-md bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white transition hover:opacity-90"
           >
             {translate('保存')}
           </button>
@@ -67,7 +67,7 @@ export function NewsSettingsSection() {
             <button
               type="button"
               onClick={handleClear}
-              className="h-8 cursor-pointer rounded-lg bg-[var(--plip-surface-muted)] px-3 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
+              className="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-md bg-[var(--plip-surface-muted)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
             >
               {translate('清除')}
             </button>
