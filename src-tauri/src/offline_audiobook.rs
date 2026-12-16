@@ -380,10 +380,12 @@ fn translate_voice_instruct(voice: &str) -> String {
     match v {
         "gentle-female" => "female, gentle, medium pitch".to_owned(),
         "british-male" => "male, british accent".to_owned(),
-        "zh_female" | "female" => "女性, 语气柔和".to_owned(),
-        "zh_male" | "male" => "男性, 语气稳重".to_owned(),
-        _ if v.starts_with("custom") => "自然, 流畅的普通话".to_owned(),
-        _ => "自然, 流畅的普通话".to_owned(),
+        // OmniVoice's voice-design vocabulary is strict: English items
+        // joined with ", ", Chinese items with "，" — and the two must not
+        // be mixed in one instruct.
+        "zh_female" | "female" => "female, moderate pitch".to_owned(),
+        "zh_male" | "male" => "male, low pitch".to_owned(),
+        _ => "female, moderate pitch".to_owned(),
     }
 }
 
