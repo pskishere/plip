@@ -385,11 +385,21 @@ const DEFAULT_VIDEO_RATIO = 16 / 9;
  * letterbox bars. Dragging therefore rescales the video rather than
  * stretching the box around it.
  */
-function clampFloatSize(width: number, ratio: number): { width: number; height: number } {
+function clampFloatSize(
+  width: number,
+  ratio: number,
+  limits?: { minWidth?: number; maxWidth?: number; maxHeight?: number },
+): { width: number; height: number } {
   const safeRatio = ratio > 0 && Number.isFinite(ratio) ? ratio : DEFAULT_VIDEO_RATIO;
   const minWidth = Math.max(FLOAT_MIN_WIDTH, FLOAT_MIN_HEIGHT * safeRatio);
-  const maxWidth = Math.min(FLOAT_MAX_WIDTH, FLOAT_MAX_HEIGHT * safeRatio);
-  const clamped = Math.round(Math.min(maxWidth, Math.max(minWidth, width)));
+  const baseMax = Math.min(FLOAT_MAX_WIDTH, FLOAT_MAX_HEIGHT * safeRatio);
+  const maxHeight = limits?.maxHeight ?? FLOAT_MAX_HEIGHT;
+  const maxWidth = Math.max(
+    80,
+    Math.min(baseMax, limits?.maxWidth ?? FLOAT_MAX_WIDTH, maxHeight * safeRatio),
+  );
+  const floorWidth = Math.min(limits?.minWidth ?? minWidth, maxWidth);
+  const clamped = Math.round(Math.min(maxWidth, Math.max(floorWidth, width)));
   return { width: clamped, height: Math.round(clamped / safeRatio) };
 }
 
@@ -584,6 +594,9 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   // the AI window. Declared up here because the HUD (inside the player
   // surface) offers the zoom buttons.
   const [floatBounds, setFloatBounds] = useState(() => readFloatBounds(DEFAULT_VIDEO_RATIO));
+  // Size the reader last chose. When the window shrinks the player scales down
+  // to fit, and returns to this size once there is room again.
+  const preferredFloatWidthRef = useRef(floatBounds.width);
   // Download flow for embed-blocked videos: login (cookies) -> progress -> local playback.
   const [downloadPhase, setDownloadPhase] = useState<'idle' | 'login' | 'running' | 'done' | 'error' | 'unsupported'>('idle');
   const [downloadPercent, setDownloadPercent] = useState(0);
@@ -1106,7 +1119,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         onMinimize={() => { miniModeRef.current = !miniModeRef.current; forceRender((n) => n + 1); }}
         onZoomIn={() => zoomBy(1.25)}
         onZoomOut={() => zoomBy(0.8)}
-        canZoomIn={floatBounds.width < Math.round(Math.max(FLOAT_MIN_WIDTH, Math.min(FLOAT_MAX_WIDTH, FLOAT_MAX_HEIGHT * videoRatio, typeof window === 'undefined' ? FLOAT_MAX_WIDTH : window.innerWidth - 16, typeof window === 'undefined' ? FLOAT_MAX_HEIGHT * videoRatio : (window.innerHeight - 16) * videoRatio)))}
+        canZoomIn={floatBounds.width < Math.round(Math.max(140, Math.min(FLOAT_MAX_WIDTH, FLOAT_MAX_HEIGHT * videoRatio, typeof window === 'undefined' ? FLOAT_MAX_WIDTH : window.innerWidth - 16, typeof window === 'undefined' ? FLOAT_MAX_HEIGHT * videoRatio : (window.innerHeight - 16) * videoRatio)))}
         canZoomOut={floatBounds.width > Math.round(Math.max(FLOAT_MIN_WIDTH, FLOAT_MIN_HEIGHT * videoRatio))}
         onDownloadLocal={
           controller.youtubeVideoId && !isAndroidRuntime() && !isIosRuntime()
@@ -1133,33 +1146,55 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     });
   }, [videoRatio]);
 
-  // Keep the PiP inside the viewport on resize / narrow screens. Saved bounds
-  // come from a wider window, so without this the video gets clipped off-edge.
+  // Fit the floating player whenever the app window changes size: scale it
+  // down with the video's own shape so it never spills past the window edge,
+  // and move it back inside the visible area.
   useEffect(() => {
     const reflow = () => {
       setFloatBounds((b) => {
-        const narrow = window.innerWidth < 640;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const narrow = vw < 640;
         // On narrow windows keep the video compact so it doesn't bury the
         // subtitle text beneath it.
         const maxWidth = narrow
-          ? Math.max(180, Math.min(300, Math.round(window.innerWidth * 0.5)))
-          : FLOAT_MAX_WIDTH;
+          ? Math.max(150, Math.min(300, Math.round(vw * 0.5)))
+          : Math.min(FLOAT_MAX_WIDTH, Math.round(vw * 0.6));
         const maxHeight = narrow
-          ? Math.max(110, Math.min(220, Math.round(window.innerHeight * 0.32)))
-          : FLOAT_MAX_HEIGHT;
-        // Both limits must be respected without breaking the video's shape.
-        const maxW = Math.min(maxWidth, maxHeight * videoRatio);
-        const { width, height } = clampFloatSize(Math.min(b.width, maxW), videoRatio);
-        const left = Math.round(Math.max(8, Math.min(Math.max(8, window.innerWidth - width - 8), b.left)));
-        const top = Math.round(Math.max(8, Math.min(Math.max(8, window.innerHeight - height - 8), b.top)));
-        const next = { left, top, width, height };
+          ? Math.max(90, Math.min(220, Math.round(vh * 0.32)))
+          : Math.min(FLOAT_MAX_HEIGHT, Math.round(vh * 0.55));
+        const { width, height } = clampFloatSize(
+          preferredFloatWidthRef.current,
+          videoRatio,
+          { maxWidth: Math.max(80, vw - 16), maxHeight: Math.max(60, vh - 16), minWidth: narrow ? 140 : undefined },
+        );
+        // Prefer the compact width limits, but never grow past the viewport.
+        const fitted = width > maxWidth || height > maxHeight
+          ? clampFloatSize(
+              Math.min(width, maxWidth, maxHeight * videoRatio),
+              videoRatio,
+              { maxWidth: Math.max(80, vw - 16), maxHeight: Math.max(60, vh - 16), minWidth: narrow ? 140 : undefined },
+            )
+          : { width, height };
+        const left = Math.round(Math.max(8, Math.min(Math.max(8, vw - fitted.width - 8), b.left)));
+        const top = Math.round(Math.max(8, Math.min(Math.max(8, vh - fitted.height - 8), b.top)));
+        const next = { left, top, width: fitted.width, height: fitted.height };
         return next.left === b.left && next.top === b.top
           && next.width === b.width && next.height === b.height ? b : next;
       });
     };
     reflow();
     window.addEventListener('resize', reflow);
-    return () => window.removeEventListener('resize', reflow);
+    window.visualViewport?.addEventListener('resize', reflow);
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(reflow)
+      : null;
+    observer?.observe(document.documentElement);
+    return () => {
+      window.removeEventListener('resize', reflow);
+      window.visualViewport?.removeEventListener('resize', reflow);
+      observer?.disconnect();
+    };
   }, [videoRatio]);
   const dragRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean; fromGrip: boolean } | null>(null);
   const lastVideoTapRef = useRef(0);
@@ -1237,8 +1272,12 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     const widthFromX = growRight ? r.width + dx : r.width - dx;
     const heightFromY = growBottom ? r.height + dy : r.height - dy;
     const desiredWidth = Math.abs(dx) >= Math.abs(dy) ? widthFromX : heightFromY * videoRatio;
-    const maxViewportWidth = Math.max(FLOAT_MIN_WIDTH, Math.min(FLOAT_MAX_WIDTH, window.innerWidth - 16, (window.innerHeight - 16) * videoRatio));
-    const { width, height } = clampFloatSize(Math.min(desiredWidth, maxViewportWidth), videoRatio);
+    const { width, height } = clampFloatSize(desiredWidth, videoRatio, {
+      maxWidth: Math.max(80, window.innerWidth - 16),
+      maxHeight: Math.max(60, window.innerHeight - 16),
+      minWidth: 140,
+    });
+    preferredFloatWidthRef.current = width;
     // The corner opposite the grip stays anchored.
     const anchorRight = r.left + r.width;
     const anchorBottom = r.top + r.height;
@@ -1284,8 +1323,12 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   // the window inside the viewport.
   const zoomBy = (factor: number) => {
     setFloatBounds((b) => {
-      const maxViewportWidth = Math.max(FLOAT_MIN_WIDTH, Math.min(FLOAT_MAX_WIDTH, window.innerWidth - 16, (window.innerHeight - 16) * videoRatio));
-      const { width, height } = clampFloatSize(Math.min(b.width * factor, maxViewportWidth), videoRatio);
+      const { width, height } = clampFloatSize(b.width * factor, videoRatio, {
+        maxWidth: Math.max(80, window.innerWidth - 16),
+        maxHeight: Math.max(60, window.innerHeight - 16),
+        minWidth: 140,
+      });
+      preferredFloatWidthRef.current = width;
       const centreX = b.left + b.width / 2;
       const centreY = b.top + b.height / 2;
       let left = Math.round(centreX - width / 2);
