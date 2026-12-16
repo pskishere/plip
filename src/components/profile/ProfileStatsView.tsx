@@ -657,10 +657,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
             <div className="plip-profile-settings">
               {settingsPage === null ? (
                 <>
-                <div className="flex flex-col gap-4">
-                  <CloudSyncSettings cloudSync={cloudSync} />
-                  <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
-                </div>
                 <section aria-labelledby="profile-language-label">
                   <div className="plip-settings-card">
                     <div className="plip-settings-row">
@@ -678,8 +674,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </div>
                   </div>
                 </section>
-                <MacSoftwareUpdate update={macUpdate} />
-                <AndroidSoftwareUpdate update={androidUpdate} />
+                <div className="flex flex-col gap-4">
+                  <CloudSyncSettings cloudSync={cloudSync} />
+                  <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
+                </div>
                 <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
                   {visibleSettingsPages.map((page) => {
                     const PageIcon = page.icon;
@@ -700,6 +698,8 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     );
                   })}
                 </nav>
+                <MacSoftwareUpdate update={macUpdate} />
+                <AndroidSoftwareUpdate update={androidUpdate} />
                 </>
               ) : (
                 <>
