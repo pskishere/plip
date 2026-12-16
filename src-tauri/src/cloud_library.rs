@@ -819,6 +819,11 @@ pub async fn cloud_library_sync(
     let stats = local::stats_key(&db).map_err(|error| error.to_owned())?;
     let entry = credential_entry(&app, provider)?;
     let guard = || -> Result<(), String> { Ok(()) };
+    // Phones keep the translations they generate as a temporary reading
+    // aid only: they still receive every translation the cloud carries,
+    // but they never upload their own. The desktop remains the device
+    // that produces the authoritative whole-book translations.
+    let publish_translations = !(cfg!(target_os = "ios") || cfg!(target_os = "android"));
     // The books' comic archives live beside the database; the sync hands
     // downloaded archives back to this folder and reads the local ones from
     // here when uploading.
@@ -834,7 +839,7 @@ pub async fn cloud_library_sync(
                     app.clone(),
                 ),
             };
-            library_sync::sync_with(
+            library_sync::sync_with_role(
                 &transport,
                 &db,
                 &stats,
@@ -842,6 +847,7 @@ pub async fn cloud_library_sync(
                 provider.name(),
                 &guard,
                 Some(archives.as_path()),
+                publish_translations,
             )
             .await?
         }
@@ -855,7 +861,7 @@ pub async fn cloud_library_sync(
                     app.clone(),
                 ),
             };
-            library_sync::sync_with(
+            library_sync::sync_with_role(
                 &transport,
                 &db,
                 &stats,
@@ -863,6 +869,7 @@ pub async fn cloud_library_sync(
                 provider.name(),
                 &guard,
                 Some(archives.as_path()),
+                publish_translations,
             )
             .await?
         }
@@ -1586,18 +1593,12 @@ mod tests {
 
     #[test]
     fn the_snapshot_file_name_follows_the_library() {
-        let target = SyncTarget {
-            account: "account",
-            stats: "daily_stats:google:abc",
-        };
+        let target = SyncTarget::new("account", "daily_stats:google:abc");
         let name = file_name(&target);
         assert!(name.starts_with("plip-library-v1-"));
         assert!(name.ends_with(".json.gz"));
         assert_eq!(name, file_name(&target));
-        let other = SyncTarget {
-            account: "account",
-            stats: "daily_stats:dropbox:abc",
-        };
+        let other = SyncTarget::new("account", "daily_stats:dropbox:abc");
         assert_ne!(name, file_name(&other));
     }
 
@@ -2383,10 +2384,7 @@ mod live_tests {
 
     /// Take the snapshot of one library out of the Dropbox folder.
     async fn delete_snapshot(token: &str, stats: &str) -> u16 {
-        let name = file_name(&SyncTarget {
-            account: "",
-            stats,
-        });
+        let name = file_name(&SyncTarget::new("", stats));
         let http = oauth_common::http_client(30, FAILED).unwrap();
         http.post("https://api.dropboxapi.com/2/files/delete_v2")
             .bearer_auth(token)

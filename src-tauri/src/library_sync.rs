@@ -69,6 +69,24 @@ pub(crate) struct SyncTarget<'a> {
     pub account: &'a str,
     /// The reading-stats key that names this library.
     pub stats: &'a str,
+    /// Whether this device may publish translations to the cloud.
+    ///
+    /// Phones treat their own translations as temporary reading aid only;
+    /// the desktop is the device that produces the authoritative whole-book
+    /// translations. A phone still receives translations from the cloud and
+    /// keeps its own locally, it just never uploads them.
+    pub publish_translations: bool,
+}
+
+impl<'a> SyncTarget<'a> {
+    /// A target that publishes everything, the historical default.
+    pub fn new(account: &'a str, stats: &'a str) -> Self {
+        Self {
+            account,
+            stats,
+            publish_translations: true,
+        }
+    }
 }
 
 /// What a cloud has to offer to keep the library in it.
@@ -667,6 +685,10 @@ fn fingerprint(entry: &Entry) -> Result<String> {
 fn merge_book_scoped(
     remote: &BookScopedEntries,
     local_map: &BookScopedEntries,
+    // False when the device withholds this category from the cloud: with an
+    // empty local map its baseline entries must not read as deletions,
+    // otherwise the device would tombstone what other devices produced.
+    local_owns: bool,
     base_fingerprints: &BTreeMap<String, String>,
     base_private: &BTreeSet<String>,
     local: &Local,
@@ -706,7 +728,7 @@ fn merge_book_scoped(
         {
             continue;
         }
-        let removed = base_fingerprints.contains_key(key) && !local_map.contains_key(key);
+        let removed = local_owns && base_fingerprints.contains_key(key) && !local_map.contains_key(key);
         if removed || local.private.contains(&entry.book) {
             entry.value = None;
             entry.revision = revision;
@@ -895,7 +917,7 @@ fn merge_settings(
     Ok(merged)
 }
 
-fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str) -> Result<Snapshot> {
+fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str, publish_translations: bool) -> Result<Snapshot> {
     let newest = remote
         .entries
         .values()
@@ -959,9 +981,19 @@ fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str) -> Res
             entry.revision = revision;
         }
     }
+    // A device that withholds its translations from the cloud hands the
+    // merge an empty local map: nothing of its own goes up, and its local
+    // translations can never tombstone what the desktop produced.
+    let no_local_translations = BookScopedEntries::new();
+    let local_translations = if publish_translations {
+        &local.translations
+    } else {
+        &no_local_translations
+    };
     let translations = merge_book_scoped(
         &remote.translations,
-        &local.translations,
+        local_translations,
+        publish_translations,
         &base.translation_fingerprints,
         &base.private_books,
         local,
@@ -971,6 +1003,7 @@ fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str) -> Res
     let ai_chats = merge_book_scoped(
         &remote.ai_chats,
         &local.ai_chats,
+        true,
         &base.ai_chat_fingerprints,
         &base.private_books,
         local,
@@ -1768,7 +1801,23 @@ pub(crate) async fn sync_with<T: Transport>(
     guard: &(dyn Fn() -> std::result::Result<(), String> + Sync),
     archives_dir: Option<&Path>,
 ) -> std::result::Result<bool, String> {
-    let target = SyncTarget { account, stats };
+    sync_with_role(transport, db, stats, account, namespace, guard, archives_dir, true).await
+}
+
+/// [`sync_with`] for a device that may withhold its own translations from
+/// the cloud. Everything else about the run is identical: the device still
+/// receives every translation the cloud carries.
+pub(crate) async fn sync_with_role<T: Transport>(
+    transport: &T,
+    db: &crate::db::DbState,
+    stats: &str,
+    account: &str,
+    namespace: &str,
+    guard: &(dyn Fn() -> std::result::Result<(), String> + Sync),
+    archives_dir: Option<&Path>,
+    publish_translations: bool,
+) -> std::result::Result<bool, String> {
+    let target = SyncTarget { account, stats, publish_translations };
     let key = baseline_key(namespace, stats, account);
     let dir = tempfile::tempdir().map_err(|_| "cloudFailed")?;
     let incoming = dir.path().join("incoming.gz");
@@ -1899,7 +1948,7 @@ pub(crate) async fn sync_with<T: Transport>(
             let base_clone = base.clone();
             let device_clone = device.clone();
             tauri::async_runtime::spawn_blocking(move || -> std::result::Result<Snapshot, String> {
-                Ok(merge(&remote_for_merge, &local_clone, &base_clone, &device_clone)?)
+                Ok(merge(&remote_for_merge, &local_clone, &base_clone, &device_clone, publish_translations)?)
             })
             .await
             .map_err(|_| "cloudFailed")??
@@ -2299,8 +2348,18 @@ mod tests {
     }
 
     fn exchange(db: &mut Connection, remote: &mut Snapshot, baseline: &mut Baseline, device: &str) {
+        exchange_as(db, remote, baseline, device, true);
+    }
+
+    fn exchange_as(
+        db: &mut Connection,
+        remote: &mut Snapshot,
+        baseline: &mut Baseline,
+        device: &str,
+        publish_translations: bool,
+    ) {
         let local = load_local(db, STATS).unwrap();
-        let merged = merge(remote, &local, baseline, device).unwrap();
+        let merged = merge(remote, &local, baseline, device, publish_translations).unwrap();
         validate(&merged).unwrap();
         let tx = db.transaction().unwrap();
         apply(&tx, &merged, &local, baseline, device, STATS).unwrap();
@@ -2387,7 +2446,7 @@ mod tests {
         // `plip-comic-v1-*` shard, so the pinned record stays valid even
         // though the chapter bodies are gone.
         let local = load_local(&db, STATS).unwrap();
-        let mut archive_in_cloud = merge(&cloud, &local, &baseline, "device").unwrap();
+        let mut archive_in_cloud = merge(&cloud, &local, &baseline, "device", true).unwrap();
         let Some(Payload::Book {
             chapters,
             chapters_asset,
@@ -2434,7 +2493,7 @@ mod tests {
         .unwrap();
         let local = load_local(&db, STATS).unwrap();
         assert!(local.archive_books.contains("comic"));
-        let merged = merge(&cloud, &local, &baseline, "device").unwrap();
+        let merged = merge(&cloud, &local, &baseline, "device", true).unwrap();
         assert!(merged.entries.contains_key("b:comic"));
         assert!(merged.entries.contains_key("b:public"));
         assert_eq!(merged.reading[DAY]["device"], 60);
@@ -2607,6 +2666,49 @@ mod tests {
         assert_eq!(a["status"], "done");
         assert_eq!(a["cueCount"], 42);
         assert_eq!(b["status"], "pending");
+    }
+
+    #[test]
+    fn phone_role_keeps_its_translations_local_but_still_receives_the_desktop() {
+        let desktop_dir = tempfile::tempdir().unwrap();
+        let phone_dir = tempfile::tempdir().unwrap();
+        let mut desktop = crate::db::init_db(desktop_dir.path().into()).unwrap();
+        let mut phone = crate::db::init_db(phone_dir.path().into()).unwrap();
+        let mut cloud = Snapshot::default();
+        let mut desktop_base = Baseline::default();
+        let mut phone_base = Baseline::default();
+
+        add_book(&desktop, "public", 10, false);
+        add_book(&phone, "public", 10, false);
+
+        let desktop_key = "book_translation_v1:6:public:zh:0";
+        let desktop_val = json!({ "chapterIndex": 0, "language": "zh", "blocks": [], "updatedAt": 100 });
+        write_kv(&desktop, desktop_key, &desktop_val).unwrap();
+
+        // The desktop publishes its translation to the cloud.
+        exchange(&mut desktop, &mut cloud, &mut desktop_base, "desktop");
+        assert!(cloud.translations.contains_key(desktop_key));
+
+        // The phone produces its own translation but never uploads it…
+        let phone_key = "book_translation_v1:6:public:en:0";
+        let phone_val = json!({ "chapterIndex": 0, "language": "en", "blocks": [], "updatedAt": 200 });
+        write_kv(&phone, phone_key, &phone_val).unwrap();
+        exchange_as(&mut phone, &mut cloud, &mut phone_base, "phone", false);
+        assert!(
+            !cloud.translations.contains_key(phone_key),
+            "the phone's temporary translation must stay off the cloud"
+        );
+        // …and never tombstones what the desktop produced either.
+        assert!(cloud.translations.contains_key(desktop_key));
+
+        // The phone still receives the desktop's translation.
+        assert!(read_kv::<Value>(&phone, desktop_key).unwrap().is_some());
+        assert!(read_kv::<Value>(&phone, phone_key).unwrap().is_some());
+
+        // A later desktop sync does not clobber the phone's local entry.
+        exchange_as(&mut phone, &mut cloud, &mut phone_base, "phone", false);
+        assert!(read_kv::<Value>(&phone, desktop_key).unwrap().is_some());
+        assert!(read_kv::<Value>(&phone, phone_key).unwrap().is_some());
     }
 
     #[test]

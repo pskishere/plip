@@ -1,5 +1,11 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from '../lib/i18n';
+import { isIosRuntime, isAndroidRuntime } from '../lib/native/tauriBridge';
+import {
+  useDeviceBusState,
+  DEVICE_BUS_EVENT,
+  getDeviceBusSnapshot,
+} from '../lib/media/deviceEventBus';
 import {
   chapterSource, createChapterTranslator, extractBookGlossaryWithLlm, LLM_TRANSLATION_PROMPT_VERSION,
   loadBookGlossary, normalizeTranslationEngine, saveBookGlossary, translationLanguages,
@@ -11,6 +17,10 @@ import {
   matchesCachedTranslationEngine, wholeBookJobKey, wholeBookTranslationManager,
   type TranslationProblem,
 } from '../lib/ai/wholeBookTranslationManager';
+import {
+  enqueueDesktopBookTranslationJob,
+  getDesktopComputeJobForBook,
+} from '../lib/media/desktopComputeJobs';
 import { translationModelDownload } from './useOfflineModelDownload';
 import {
   getBookTranslationPreferences, getChapterTranslation, getDefaultTranslationPreferences,
@@ -81,6 +91,14 @@ export function useBookTranslation(
   defaultAutoTranslate = false,
 ) {
   const locale = useLocale();
+  // Phones yield per-chapter live translation to an online desktop: the
+  // desktop keeps producing the authoritative translations, and the phone
+  // spends its own compute only while no desktop is around to do it.
+  const deviceBus = useDeviceBusState();
+  const phoneRuntime = isIosRuntime() || isAndroidRuntime();
+  const desktopYield = useRef(false);
+  desktopYield.current = phoneRuntime && deviceBus.hasOnlineDesktop;
+  const yieldDeferred = phoneRuntime ? deviceBus.hasOnlineDesktop : false;
   const [preferences, setPreferences] = useState<BookTranslationPreferences>({ language: locale, visible: false });
   const [engine, setEngine] = useState<TranslationEngine>('llm');
   const [ready, setReady] = useState(false);
@@ -199,6 +217,49 @@ export function useBookTranslation(
     return () => window.removeEventListener('plip:memory-pressure', onMemoryPressure);
   }, []);
 
+  // While a desktop is online the phone stops spending its own compute on
+  // per-chapter translation and lets the desktop keep the book translated;
+  // when the desktop goes away the phone picks local translation back up.
+  useEffect(() => {
+    if (!phoneRuntime) return;
+    if (!deviceBus.hasOnlineDesktop) {
+      setResumeRevision(revision => revision + 1);
+      return;
+    }
+    setProblem(null);
+    setRunning(false);
+    sessionRef.current?.controller.abort();
+    sessionRef.current?.translator?.dispose();
+    sessionRef.current = null;
+    // Keep this book translated on the desktop without waiting for a tap:
+    // an unfinished desktop job (or none yet) is refreshed so the desktop
+    // claims it on its next sync.
+    const dispatch = async () => {
+      try {
+        const existing = await getDesktopComputeJobForBook(bookId, 'book_translation', language);
+        if (existing && (existing.status === 'pending' || existing.status === 'running')) return;
+        await enqueueDesktopBookTranslationJob({
+          bookId,
+          bookTitle: bookContextRef.current?.bookTitle ?? '',
+          targetLanguage: language,
+          translationEngine: engine,
+          totalChapters: chaptersRef.current.length,
+        });
+      } catch {
+        // The phone keeps its cached translations either way.
+      }
+    };
+    void dispatch();
+    const onBus = () => {
+      if (!getDeviceBusSnapshot().hasOnlineDesktop) {
+        // The desktop went offline mid-read: resume phone-side translation.
+        setResumeRevision(revision => revision + 1);
+      }
+    };
+    window.addEventListener(DEVICE_BUS_EVENT, onBus);
+    return () => window.removeEventListener(DEVICE_BUS_EVENT, onBus);
+  }, [phoneRuntime, bookId, language, deviceBus.hasOnlineDesktop, engine]);
+
   function remember(key: string, value: ChapterTranslation) {
     if (isMobilePerfProfile()) {
       const next = upsertWithLruLimit(
@@ -277,7 +338,7 @@ export function useBookTranslation(
   useEffect(() => {
     setProblem(null);
     setRunning(false);
-    if (!ready || !autoTranslate || !canTranslate || !canRunEngine || wholeBookRunning || leavingReader) return;
+    if (!ready || !autoTranslate || !canTranslate || !canRunEngine || wholeBookRunning || leavingReader || desktopYield.current) return;
     const session: TranslationSession = {
       controller: new AbortController(), running: false, failed: false, suspension: 0,
     };
@@ -288,7 +349,7 @@ export function useBookTranslation(
       session.translator?.dispose();
       session.translator = undefined;
     };
-  }, [bookId, language, engine, autoTranslate, ready, canTranslate, canRunEngine, localMtReady, retry, aiConfigSignature, wholeBookRunning, leavingReader]);
+  }, [bookId, language, engine, autoTranslate, ready, canTranslate, canRunEngine, localMtReady, retry, aiConfigSignature, wholeBookRunning, leavingReader, yieldDeferred]);
 
   const processViewport = useEffectEvent(async (session: TranslationSession, target: TranslationLanguage, activeEngine: TranslationEngine) => {
     const { signal } = session.controller;
@@ -436,10 +497,11 @@ export function useBookTranslation(
     session.latest = request;
     if (request?.indices.length && !session.running && !session.failed && !session.controller.signal.aborted &&
       !wholeBookRunning && canTranslateViewport(engine)) {
+      if (desktopYield.current) return;
       session.running = true;
       queueTranslation(() => processViewport(session, language, engine));
     }
-  }, [request, language, engine, ready, autoTranslate, canTranslate, canRunEngine, localMtReady, retry, aiConfigSignature, resumeRevision, wholeBookRunning, leavingReader]);
+  }, [request, language, engine, ready, autoTranslate, canTranslate, canRunEngine, localMtReady, retry, aiConfigSignature, resumeRevision, wholeBookRunning, leavingReader, yieldDeferred]);
 
   const pauseWholeBook = () => {
     wholeBookTranslationManager.pause(bookId, engine, language);
@@ -475,6 +537,20 @@ export function useBookTranslation(
   const translateBook = () => {
     const total = chaptersRef.current.length;
     if (!ready || !wholeBookAvailable || !canRunEngine || leavingReader || !total || wholeBookRunning) return;
+    // A phone with an online desktop hands the whole-book run to the desktop
+    // instead of burning its own battery on it.
+    if (desktopYield.current) {
+      sessionRef.current?.controller.abort();
+      sessionRef.current = null;
+      enqueueDesktopBookTranslationJob({
+        bookId,
+        bookTitle: bookContextRef.current?.bookTitle ?? '',
+        targetLanguage: language,
+        translationEngine: engine,
+        totalChapters: total,
+      }).catch(() => {});
+      return;
+    }
     sessionRef.current?.controller.abort();
     if (showSavedTranslations === undefined) updatePreferences({ ...preferences, showSavedTranslations: true });
     wholeBookTranslationManager.start({
