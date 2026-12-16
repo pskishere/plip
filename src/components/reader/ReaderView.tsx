@@ -4377,11 +4377,11 @@ export const ReaderView = React.memo(function ReaderView({
               key={btn.id}
               onClick={btn.onClick}
               aria-label={btn.label}
-              className={`plip-dock-btn group relative flex items-center justify-center rounded-full shadow-[var(--plip-shadow)] transition hover:scale-105 cursor-pointer ${
+              className={`plip-dock-btn group relative flex items-center justify-center rounded-full transition hover:scale-105 cursor-pointer ${
                 btn.active
                   ? 'bg-[var(--plip-accent)] text-white'
                   : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)]'
-              }`}
+              } ${showHud || activePanel !== 'none' ? 'shadow-[var(--plip-shadow)]' : ''}`}
             >
               <Icon className="size-[18px]" />
               {btn.badge !== undefined && !btn.active && (
