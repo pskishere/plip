@@ -1692,6 +1692,7 @@ export const english = {
   "桌面任务未完成": "The desktop task didn't finish",
   "对话模型、外部 AI": "Chat model, external AI",
   "听书暂未开放": "Read-aloud is not available yet",
+  "还没有连接 AI 服务。请先在设置里连接，或换成本地离线翻译。": "No AI service is connected yet. Connect one in Settings, or switch to local offline translation.",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

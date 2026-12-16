@@ -74,13 +74,16 @@ export function ReaderTranslationPanel({
   useLocale();
   const {
     ready, language, engine, autoTranslate, showSavedTranslations, running, problem, wholeBookProblem,
-    localMtStatus, localMtProgress, localMtError, glossary, extractingGlossary,
+    localMtStatus, localMtProgress, localMtError, glossary, extractingGlossary, aiConfigured,
   } = translation;
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [newTermSource, setNewTermSource] = useState('');
   const [newTermTarget, setNewTermTarget] = useState('');
   const [glossaryError, setGlossaryError] = useState('');
   const hunyuanUnavailable = engine === 'hy_mt' && localMtStatus?.supported === false;
+  const aiMissing = engine === 'llm' && !aiConfigured;
+  const hyMtNotReady = engine === 'hy_mt' && localMtStatus?.ready !== true;
+  const engineBlocked = aiMissing || hunyuanUnavailable || hyMtNotReady;
   const desktopApp = isTauriApp() && !isIosDevice() && !/Android/i.test(navigator.userAgent);
   const canDelegateToDesktop = Boolean(bookId && !canRunDesktopComputeJobs());
   const deviceBus = useDeviceBusState();
@@ -241,7 +244,7 @@ export function ReaderTranslationPanel({
                 </button>
               )}
               {!wholeBookRunning && wholeBook?.phase !== 'completed' && (
-                <button type="button" disabled={!ready || hunyuanUnavailable} onClick={onTranslateBook} className={primaryAction}>
+                <button type="button" disabled={!ready || engineBlocked} onClick={onTranslateBook} className={primaryAction}>
                   {translate(wholeBook?.phase === 'paused' ? '继续翻译' : wholeBook?.phase === 'error' ? '重试' : '翻译整本书')}
                 </button>
               )}
@@ -290,9 +293,13 @@ export function ReaderTranslationPanel({
               </>
             ) : (
               <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-                {translate(engine === 'llm'
-                  ? '待翻译的原文会发送到你当前使用的 AI 服务，译文会保存在本机。'
-                  : '逐章翻译，已翻译的段落会保存在本机。')}
+                {aiMissing
+                  ? translate('还没有连接 AI 服务。请先在设置里连接，或换成本地离线翻译。')
+                  : hyMtNotReady
+                    ? translate(problems.hy_mt_not_ready)
+                    : translate(engine === 'llm'
+                      ? '待翻译的原文会发送到你当前使用的 AI 服务，译文会保存在本机。'
+                      : '逐章翻译，已翻译的段落会保存在本机。')}
               </p>
             )}
             {showSavedTranslations !== undefined && !autoTranslate && (

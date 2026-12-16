@@ -21,6 +21,7 @@ import {
   enqueueDesktopBookTranslationJob,
   getDesktopComputeJobForBook,
 } from '../lib/media/desktopComputeJobs';
+import { missingChatField } from '../lib/ai/modelSettings';
 import { translationModelDownload } from './useOfflineModelDownload';
 import {
   getBookTranslationPreferences, getChapterTranslation, getDefaultTranslationPreferences,
@@ -135,6 +136,7 @@ export function useBookTranslation(
   const { status: localMtStatus, progress: localMtProgress, error: localMtError } = translationModelDownload.useDownloadStatus();
   const canRunEngine = engine !== 'hy_mt' || localMtStatus?.supported === true;
   const localMtReady = engine === 'hy_mt' && localMtStatus?.ready === true;
+  const aiConfigured = Boolean(aiSettings) && missingChatField(aiSettings!) === null;
   const { language, visible: autoTranslate, showSavedTranslations } = preferences;
   const visible = autoTranslate || showSavedTranslations === true;
   const enabled = ready && (panelOpen || (visible && canTranslate));
@@ -164,7 +166,9 @@ export function useBookTranslation(
         getDefaultTranslationPreferences(),
       ]).then(([saved, defaults]) => {
         if (!active) return;
-        setEngine(normalizeTranslationEngine(defaults?.engine));
+        setEngine(defaults?.engine
+          ? normalizeTranslationEngine(defaults.engine)
+          : (aiSettingsRef.current && missingChatField(aiSettingsRef.current) === null ? 'llm' : 'local'));
         if (saved && Object.hasOwn(translationLanguages, saved.language)) {
           setPreferences(saved);
           return;
@@ -634,7 +638,7 @@ export function useBookTranslation(
 
   return {
     ready, language, engine, visible, autoTranslate, showSavedTranslations, running, problem,
-    wholeBook, wholeBookProblem: wholeBook?.problem ?? null, translateBook, pauseWholeBook,
+    wholeBook, wholeBookProblem: wholeBook?.problem ?? null, translateBook, pauseWholeBook, aiConfigured,
     localMtStatus, localMtProgress, localMtError,
     installLocalMtModel: () => translationModelDownload.install().catch(() => {}),
     paragraphs: visible ? paragraphs : undefined,

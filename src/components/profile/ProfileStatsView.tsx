@@ -75,6 +75,7 @@ import { SelectMenu } from '../common/SelectMenu';
 import type { BookConversionSupport } from '../../lib/native/bookConversion';
 import { normalizeTranslationEngine, translationLanguages, type DefaultTranslationPreferences, type TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { getDefaultTranslationPreferences, saveDefaultTranslationPreferences } from '../../lib/storage/db';
+import { missingChatField } from '../../lib/ai/modelSettings';
 
 interface ProfileStatsViewProps {
   macUpdate: MacUpdate;
@@ -177,7 +178,9 @@ export const ProfileStatsView = memo(function ProfileStatsView({
         setTranslationPrefs({
           language: saved.language === 'auto' || Object.hasOwn(translationLanguages, saved.language) ? saved.language : 'auto',
           autoShow: Boolean(saved.autoShow),
-          engine: normalizeTranslationEngine(saved.engine),
+          engine: saved.engine
+            ? normalizeTranslationEngine(saved.engine)
+            : (missingChatField(aiSettings) === null ? 'llm' : 'local'),
         });
       })
       .catch(() => {})
