@@ -3982,12 +3982,12 @@ export const ReaderView = React.memo(function ReaderView({
             {chapterIndex < allChapters.length - 1 && (
               <span ref={nextChapterBoundaryRef} aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-px" />
             )}
-            {chapterIndex === allChapters.length - 1 && !book.finished && (
+            {chapterIndex === allChapters.length - 1 && !book.finished && !book.sourceUrl && (
               <button
                 onClick={markBookFinished}
-                className="mx-auto mt-8 flex items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 py-2 font-sans text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-600 cursor-pointer sm:px-5 sm:py-2.5 sm:text-sm"
+                className="mx-auto mt-6 flex items-center gap-1 rounded-full bg-emerald-500 px-3 py-1.5 font-sans text-xs font-medium text-white shadow-xs transition hover:bg-emerald-600 cursor-pointer"
               >
-                <Award className="h-4 w-4" />
+                <Award className="h-3.5 w-3.5" />
                 <span>{translate("读完全书")}</span>
               </button>
             )}
