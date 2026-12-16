@@ -304,18 +304,36 @@ async function fetchNewsApiText(url: string, apiKey: string, signal?: AbortSigna
   return text;
 }
 
+export interface NewsPageResult {
+  articles: NewsArticle[];
+  hasMore: boolean;
+}
+
+const NEWS_PAGE_SIZE = 20;
+const NEWS_MAX_PAGES = 5;
+
 async function fetchFromNewsApi(
   url: string,
   apiKey: string,
   category: NewsCategory,
   signal?: AbortSignal,
-): Promise<NewsArticle[]> {
+): Promise<{ articles: NewsArticle[]; rawCount: number; totalResults: number }> {
   const text = await fetchNewsApiText(url, apiKey, signal);
-  const payload = JSON.parse(text) as { status?: string; message?: string; articles?: NewsApiArticlePayload[] };
+  const payload = JSON.parse(text) as {
+    status?: string;
+    message?: string;
+    totalResults?: number;
+    articles?: NewsApiArticlePayload[];
+  };
   if (payload.status !== 'ok') {
     throw new Error(payload.message || 'NewsAPI error');
   }
-  return normalizeNewsApiArticles(payload.articles ?? [], category);
+  const rawList = payload.articles ?? [];
+  return {
+    articles: normalizeNewsApiArticles(rawList, category),
+    rawCount: rawList.length,
+    totalResults: typeof payload.totalResults === 'number' ? payload.totalResults : rawList.length,
+  };
 }
 
 interface CachedFeed {
@@ -348,47 +366,70 @@ export function isCachedCategoryFresh(category: NewsCategory): boolean {
   }
 }
 
-function writeCachedCategoryNews(category: NewsCategory, articles: NewsArticle[]): void {
+export function writeCachedCategoryNews(category: NewsCategory, articles: NewsArticle[]): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const payload: CachedFeed = { fetchedAt: Date.now(), articles: articles.slice(0, 80) };
+    const payload: CachedFeed = { fetchedAt: Date.now(), articles: articles.slice(0, 100) };
     window.localStorage.setItem(`${FEED_CACHE_PREFIX}${category}`, JSON.stringify(payload));
   } catch {
     // ignore quota errors
   }
 }
 
+export function mergeNewsArticles(existing: NewsArticle[], incoming: NewsArticle[]): NewsArticle[] {
+  return dedupeAndSort([...existing, ...incoming]);
+}
+
 export async function fetchCategoryNews(
   category: NewsCategory,
   apiKey: string,
   signal?: AbortSignal,
-): Promise<NewsArticle[]> {
+  page = 1,
+): Promise<NewsPageResult> {
   const key = apiKey.trim();
   if (!key) throw new Error('MISSING_NEWS_API_KEY');
 
-  const topUrl = `https://newsapi.org/v2/top-headlines?country=us&category=${encodeURIComponent(category)}&pageSize=30`;
-  const top = await fetchFromNewsApi(topUrl, key, category, signal);
-  if (top.length >= 5) {
-    writeCachedCategoryNews(category, top);
-    return top;
+  if (page === 1) {
+    const topUrl = `https://newsapi.org/v2/top-headlines?country=us&category=${encodeURIComponent(category)}&pageSize=${NEWS_PAGE_SIZE}&page=1`;
+    const top = await fetchFromNewsApi(topUrl, key, category, signal);
+    if (top.articles.length >= 5) {
+      writeCachedCategoryNews(category, top.articles);
+      return { articles: top.articles, hasMore: true };
+    }
+
+    const everythingUrl = `https://newsapi.org/v2/everything?q=${encodeURIComponent(EVERYTHING_QUERIES[category])}&language=en&sortBy=publishedAt&pageSize=${NEWS_PAGE_SIZE}&page=1`;
+    const extra = await fetchFromNewsApi(everythingUrl, key, category, signal);
+    const merged = dedupeAndSort([...top.articles, ...extra.articles]);
+    writeCachedCategoryNews(category, merged);
+    return {
+      articles: merged,
+      hasMore: extra.rawCount >= NEWS_PAGE_SIZE && page < NEWS_MAX_PAGES,
+    };
   }
 
-  const everythingUrl = `https://newsapi.org/v2/everything?q=${encodeURIComponent(EVERYTHING_QUERIES[category])}&language=en&sortBy=publishedAt&pageSize=30`;
-  const extra = await fetchFromNewsApi(everythingUrl, key, category, signal);
-  const merged = dedupeAndSort([...top, ...extra]);
-  writeCachedCategoryNews(category, merged);
-  return merged;
+  const everythingPage = Math.max(1, page - 1);
+  const everythingUrl = `https://newsapi.org/v2/everything?q=${encodeURIComponent(EVERYTHING_QUERIES[category])}&language=en&sortBy=publishedAt&pageSize=${NEWS_PAGE_SIZE}&page=${everythingPage}`;
+  const res = await fetchFromNewsApi(everythingUrl, key, category, signal);
+  return {
+    articles: res.articles,
+    hasMore: res.rawCount >= NEWS_PAGE_SIZE && page < NEWS_MAX_PAGES,
+  };
 }
 
 export async function searchNewsArticles(
   query: string,
   apiKey: string,
   signal?: AbortSignal,
-): Promise<NewsArticle[]> {
+  page = 1,
+): Promise<NewsPageResult> {
   const key = apiKey.trim();
   if (!key) throw new Error('MISSING_NEWS_API_KEY');
   const clean = query.trim();
-  if (!clean) return [];
-  const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(clean)}&sortBy=publishedAt&pageSize=30`;
-  return await fetchFromNewsApi(url, key, 'general', signal);
+  if (!clean) return { articles: [], hasMore: false };
+  const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(clean)}&sortBy=publishedAt&pageSize=${NEWS_PAGE_SIZE}&page=${page}`;
+  const res = await fetchFromNewsApi(url, key, 'general', signal);
+  return {
+    articles: res.articles,
+    hasMore: res.rawCount >= NEWS_PAGE_SIZE && page < NEWS_MAX_PAGES,
+  };
 }

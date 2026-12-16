@@ -4,9 +4,11 @@ import {
   fetchCategoryNews,
   getSavedNewsApiKey,
   isCachedCategoryFresh,
+  mergeNewsArticles,
   NEWS_CATEGORIES,
   readCachedCategoryNews,
   searchNewsArticles,
+  writeCachedCategoryNews,
   type NewsArticle,
   type NewsCategory,
 } from '../../lib/news/newsClient';
@@ -56,11 +58,15 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
   const [articles, setArticles] = useState<NewsArticle[]>(() => readCachedCategoryNews('general') ?? []);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, true>>({});
   const abortRef = useRef<AbortController | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const loadFeed = useCallback(async (opts: {
     cat: NewsCategory;
@@ -69,9 +75,13 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
     force?: boolean;
   }) => {
     abortRef.current?.abort();
+    setPage(1);
+    setHasMore(true);
+    setLoadingMore(false);
     if (!opts.key.trim()) {
       setArticles([]);
       setLoading(false);
+      setHasMore(false);
       setError('');
       return;
     }
@@ -95,10 +105,12 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
 
     try {
       const next = opts.query
-        ? await searchNewsArticles(opts.query, opts.key, controller.signal)
-        : await fetchCategoryNews(opts.cat, opts.key, controller.signal);
+        ? await searchNewsArticles(opts.query, opts.key, controller.signal, 1)
+        : await fetchCategoryNews(opts.cat, opts.key, controller.signal, 1);
       if (controller.signal.aborted) return;
-      setArticles(next);
+      setArticles(next.articles);
+      setHasMore(next.hasMore);
+      setPage(1);
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : '';
@@ -109,6 +121,43 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
       }
     }
   }, []);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!apiKey.trim() || loading || loadingMore || !hasMore) return;
+    const nextPage = page + 1;
+    setLoadingMore(true);
+    try {
+      const res = activeQuery
+        ? await searchNewsArticles(activeQuery, apiKey, undefined, nextPage)
+        : await fetchCategoryNews(category, apiKey, undefined, nextPage);
+      setArticles((prev) => {
+        const merged = mergeNewsArticles(prev, res.articles);
+        if (!activeQuery) writeCachedCategoryNews(category, merged);
+        return merged;
+      });
+      setPage(nextPage);
+      setHasMore(res.hasMore && res.articles.length > 0);
+    } catch {
+      setHasMore(false);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [activeQuery, apiKey, category, hasMore, loading, loadingMore, page]);
+
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || !hasMore || loading || loadingMore || articles.length === 0) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void handleLoadMore();
+        }
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [articles.length, handleLoadMore, hasMore, loading, loadingMore]);
 
   useEffect(() => {
     const syncKey = () => setApiKey(getSavedNewsApiKey());
@@ -294,6 +343,7 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
                   {translate('暂时没有相关新闻')}
                 </div>
               ) : (
+                <>
                 <div className="-mx-3 divide-y divide-[var(--plip-border)]/50">
                   {articles.map((article) => {
                     const showThumb = Boolean(article.urlToImage && !brokenImages[article.id]);
@@ -341,6 +391,27 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
                     );
                   })}
                 </div>
+                <div ref={loadMoreRef} className="flex items-center justify-center py-5">
+                  {loadingMore ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--plip-ink-muted)]">
+                      <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                      <span>{translate('正在加载更多…')}</span>
+                    </span>
+                  ) : hasMore ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleLoadMore()}
+                      className="cursor-pointer rounded-full bg-[var(--plip-surface-muted)] px-4 py-1.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+                    >
+                      {translate('加载更多')}
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-[var(--plip-ink-muted)]">
+                      {translate('已显示全部新闻')}
+                    </span>
+                  )}
+                </div>
+                </>
               )}
             </>
           )}
