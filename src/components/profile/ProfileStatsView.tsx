@@ -489,10 +489,26 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]">
       <div className={`plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5 ${section === 'settings' ? 'plip-settings-stage' : ''}`}>
-        <div className="flex min-h-7 items-center gap-3">
-          <h1 className="text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
-            {translate(READING_STATS_ENABLED ? "我的" : "设置")}
-          </h1>
+        <div className="flex min-h-7 items-center gap-2">
+          {section === 'settings' && settingsPage !== null ? (
+            <>
+              <button
+                type="button"
+                onClick={() => openSettingsPage(null)}
+                aria-label={translate('返回设置')}
+                className="-ml-1 inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
+              >
+                <ArrowLeft className="size-4" aria-hidden="true" />
+              </button>
+              <h1 className="text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
+                {translate(SETTINGS_PAGES.find((page) => page.id === settingsPage)!.label)}
+              </h1>
+            </>
+          ) : (
+            <h1 className="text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
+              {translate(READING_STATS_ENABLED ? "我的" : "设置")}
+            </h1>
+          )}
           {READING_STATS_ENABLED && (
           <div role="group" aria-label={translate("我的")} className="ms-auto flex items-center rounded-full bg-[var(--plip-surface-muted)] p-0.5 text-xs">
             <button
@@ -710,20 +726,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                 </>
               ) : (
                 <>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openSettingsPage(null)}
-                      aria-label={translate('返回设置')}
-                      className="-ml-1 inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
-                    >
-                      <ArrowLeft className="size-4" aria-hidden="true" />
-                    </button>
-                    <h2 className="text-[15px] font-semibold text-[var(--plip-ink)]">
-                      {translate(SETTINGS_PAGES.find((page) => page.id === settingsPage)!.label)}
-                    </h2>
-                  </div>
-
                   {settingsPage === 'tasks' && (
                     <DesktopTasksAndOfflineSection cloudConnected={cloudSync.connected !== null} />
                   )}

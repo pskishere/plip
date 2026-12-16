@@ -1126,8 +1126,8 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 
 @container page (min-width: 720px) {
   .plip-profile-settings {
-    gap: 1.375rem;
-    padding-block-start: 1.375rem;
+    gap: 1rem;
+    padding-block-start: 0.5rem;
   }
 
   .plip-settings-account-grid {

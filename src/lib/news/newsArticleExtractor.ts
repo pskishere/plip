@@ -1,3 +1,4 @@
+import { Readability } from '@mozilla/readability';
 import { isTauriApp } from '../native/tauriBridge';
 import type { BookBlock, BookMeta, ChapterData } from '../../types/book';
 import type { NewsArticle } from './newsClient';
@@ -99,6 +100,15 @@ function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
+function stripTagsToPlainText(raw: string): string {
+  if (!raw) return '';
+  if (typeof DOMParser !== 'undefined' && /<[a-z!/]|&[a-z#0-9]+;/i.test(raw)) {
+    const doc = new DOMParser().parseFromString(`<div>${raw}</div>`, 'text/html');
+    return normalizeWhitespace(doc.body.textContent || '');
+  }
+  return normalizeWhitespace(raw.replace(/<[^>]+>/g, ' '));
+}
+
 function isBoilerplateLine(text: string): boolean {
   return BOILERPLATE_PATTERNS.some((re) => re.test(text));
 }
@@ -116,7 +126,106 @@ function resolveImageUrl(rawSrc: string | null | undefined, baseUrl: string): st
   }
 }
 
-function extractJsonLdArticleBody(doc: Document): string[] {
+function domElementToBlocks(
+  root: Element,
+  baseUrl: string,
+  options: { skipTitle?: string; seenImages?: Set<string> } = {},
+): BookBlock[] {
+  const blocks: BookBlock[] = [];
+  const seenText = new Set<string>();
+  const seenImages = options.seenImages ?? new Set<string>();
+  const skipTitleKey = options.skipTitle ? normalizeWhitespace(options.skipTitle).toLowerCase() : '';
+
+  const pushText = (text: string, factory: (clean: string) => BookBlock) => {
+    const clean = normalizeWhitespace(text);
+    if (!clean || clean.length < 2) return;
+    if (isBoilerplateLine(clean)) return;
+    const key = clean.toLowerCase();
+    if (skipTitleKey && key === skipTitleKey) return;
+    if (seenText.has(key)) return;
+    seenText.add(key);
+    blocks.push(factory(clean));
+  };
+
+  const nodes = root.querySelectorAll('h1, h2, h3, h4, p, blockquote, pre, li, img');
+  for (const node of nodes) {
+    const tag = node.tagName.toLowerCase();
+
+    if (tag === 'img') {
+      const widthAttr = Number(node.getAttribute('width') || '0');
+      const heightAttr = Number(node.getAttribute('height') || '0');
+      if ((widthAttr > 0 && widthAttr < 160) || (heightAttr > 0 && heightAttr < 100)) continue;
+      const src = resolveImageUrl(
+        node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src'),
+        baseUrl,
+      );
+      if (!src || seenImages.has(src)) continue;
+      seenImages.add(src);
+      const figure = node.closest('figure');
+      const caption = figure
+        ? normalizeWhitespace(figure.querySelector('figcaption')?.textContent || '')
+        : '';
+      const alt = normalizeWhitespace(node.getAttribute('alt') || '');
+      blocks.push({
+        type: 'image',
+        src,
+        alt: alt || undefined,
+        caption: caption || undefined,
+      });
+      continue;
+    }
+
+    if (tag === 'p' && node.closest('blockquote, li, figcaption, pre')) continue;
+    if (tag === 'li' && node.closest('blockquote')) continue;
+
+    if (tag === 'pre') {
+      const code = (node.textContent || '').trim();
+      if (code.length >= 4) {
+        blocks.push({ type: 'code', text: code });
+      }
+      continue;
+    }
+
+    const text = normalizeWhitespace(node.textContent || '');
+    if (!text) continue;
+
+    if (tag === 'h1' || tag === 'h2') {
+      if (text.length <= 160) pushText(text, (clean) => ({ type: 'heading', level: 2, text: clean }));
+    } else if (tag === 'h3' || tag === 'h4') {
+      if (text.length <= 160) pushText(text, (clean) => ({ type: 'heading', level: 3, text: clean }));
+    } else if (tag === 'blockquote') {
+      if (text.length >= 16) pushText(text, (clean) => ({ type: 'quote', text: clean }));
+    } else if (tag === 'li') {
+      const ordered = node.parentElement?.tagName.toLowerCase() === 'ol';
+      if (text.length >= 4) pushText(text, (clean) => ({ type: 'list-item', text: clean, ordered }));
+    } else if (tag === 'p') {
+      if (text.length >= 16) pushText(text, (clean) => ({ type: 'paragraph', text: clean }));
+    }
+  }
+
+  return blocks;
+}
+
+function htmlFragmentToBlocks(raw: string, baseUrl: string): BookBlock[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+
+  if (typeof DOMParser !== 'undefined' && /<[a-z!/][^>]*>/i.test(trimmed)) {
+    const doc = new DOMParser().parseFromString(`<div>${trimmed}</div>`, 'text/html');
+    const structured = domElementToBlocks(doc.body, baseUrl);
+    if (structured.length > 0) return structured;
+    const plain = normalizeWhitespace(doc.body.textContent || '');
+    return plain ? [{ type: 'paragraph', text: plain }] : [];
+  }
+
+  return trimmed
+    .split(/\n{2,}|\r\n\r\n|\n/)
+    .map((part) => stripTagsToPlainText(part))
+    .filter((part) => part.length > 0 && !isBoilerplateLine(part))
+    .map((text): BookBlock => ({ type: 'paragraph', text }));
+}
+
+function extractJsonLdArticleBody(doc: Document, baseUrl: string): BookBlock[] {
   const scripts = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'));
   for (const script of scripts) {
     const raw = script.textContent?.trim();
@@ -132,11 +241,8 @@ function extractJsonLdArticleBody(doc: Document): string[] {
           queue.push(...record['@graph']);
         }
         if (typeof record.articleBody === 'string' && record.articleBody.trim().length > 160) {
-          const split = record.articleBody
-            .split(/\n{2,}|\r\n\r\n|\n/)
-            .map((part) => normalizeWhitespace(part))
-            .filter((part) => part.length > 20 && !isBoilerplateLine(part));
-          if (split.length > 0) return split;
+          const blocks = htmlFragmentToBlocks(record.articleBody, baseUrl);
+          if (blocks.length > 0) return blocks;
         }
       }
     } catch {
@@ -146,177 +252,99 @@ function extractJsonLdArticleBody(doc: Document): string[] {
   return [];
 }
 
-function scoreContainer(el: Element): number {
-  const paragraphs = Array.from(el.querySelectorAll('p'));
-  let score = 0;
-  for (const p of paragraphs) {
-    const text = normalizeWhitespace(p.textContent || '');
-    if (text.length >= 40) {
-      score += text.length;
-    }
-  }
-  return score;
-}
-
-function findMainContentElement(doc: Document): Element | null {
-  const preferredSelectors = [
-    '[itemprop="articleBody"]',
-    '.RichTextArticleBody',
-    '[class*="ArticleBody"]',
-    '[class*="article-body"]',
-    'article',
-    'main',
-    '[role="main"]',
-    '.article-content',
-    '.post-content',
-    '.entry-content',
-    '.story-body',
-  ];
-
-  let best: Element | null = null;
-  let bestScore = 0;
-
-  for (const selector of preferredSelectors) {
-    const matches = Array.from(doc.querySelectorAll(selector));
-    for (const candidate of matches) {
-      const score = scoreContainer(candidate);
-      if (score > bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
-  }
-
-  if (best && bestScore >= 240) return best;
-
-  const containers = Array.from(doc.querySelectorAll('div, section'));
-  for (const candidate of containers) {
-    const score = scoreContainer(candidate);
-    if (score > bestScore) {
-      best = candidate;
-      bestScore = score;
-    }
-  }
-
-  return bestScore >= 120 ? best : doc.body;
+function countBlockChars(blocks: BookBlock[]): number {
+  return blocks.reduce((sum, block) => sum + ('text' in block ? block.text.length : 0), 0);
 }
 
 function extractBlocksFromHtml(
   html: string,
   baseUrl: string,
   heroImageUrl?: string,
+  knownTitle?: string,
 ): { title: string; description: string; heroImage?: string; blocks: BookBlock[] } {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
 
-  const metaTitle =
+  const baseEl = doc.createElement('base');
+  baseEl.href = baseUrl;
+  doc.head.prepend(baseEl);
+
+  const metaTitle = stripTagsToPlainText(
     doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
-    doc.querySelector('h1')?.textContent ||
-    doc.title ||
-    '';
-  const metaDescription =
+      doc.querySelector('h1')?.textContent ||
+      doc.title ||
+      '',
+  );
+  const metaDescription = stripTagsToPlainText(
     doc.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
-    doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
-    '';
+      doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
+      '',
+  );
   const metaImage = resolveImageUrl(
     doc.querySelector('meta[property="og:image"]')?.getAttribute('content'),
     baseUrl,
   );
   const resolvedHero = heroImageUrl || metaImage || undefined;
 
-  const jsonLdParagraphs = extractJsonLdArticleBody(doc);
+  const jsonLdBlocks = extractJsonLdArticleBody(doc, baseUrl);
 
-  doc.querySelectorAll(NOISE_SELECTORS).forEach((node) => node.remove());
-
-  const root = findMainContentElement(doc);
-  const extracted: BookBlock[] = [];
-  const seenText = new Set<string>();
-  const seenImages = new Set<string>();
-
-  if (resolvedHero) {
-    seenImages.add(resolvedHero);
+  let readabilityBlocks: BookBlock[] = [];
+  let readabilityTitle = '';
+  let readabilityExcerpt = '';
+  try {
+    const clonedDoc = doc.cloneNode(true) as Document;
+    const parsed = new Readability(clonedDoc, { charThreshold: 120 }).parse();
+    if (parsed?.content) {
+      readabilityTitle = stripTagsToPlainText(parsed.title || '');
+      readabilityExcerpt = stripTagsToPlainText(parsed.excerpt || '');
+      const contentDoc = parser.parseFromString(parsed.content, 'text/html');
+      const seenImages = new Set<string>();
+      if (resolvedHero) seenImages.add(resolvedHero);
+      readabilityBlocks = domElementToBlocks(contentDoc.body, baseUrl, {
+        skipTitle: knownTitle || readabilityTitle || metaTitle,
+        seenImages,
+      });
+    }
+  } catch {
+    // Fall back to manual DOM extraction below.
   }
 
-  const pushText = (text: string, factory: (clean: string) => BookBlock) => {
-    const clean = normalizeWhitespace(text);
-    if (!clean || clean.length < 2) return;
-    if (isBoilerplateLine(clean)) return;
-    const key = clean.toLowerCase();
-    if (seenText.has(key)) return;
-    seenText.add(key);
-    extracted.push(factory(clean));
-  };
-
-  if (root) {
-    const nodes = root.querySelectorAll('h2, h3, h4, p, blockquote, li, img');
-    for (const node of nodes) {
-      const tag = node.tagName.toLowerCase();
-      if (tag === 'img') {
-        const widthAttr = Number(node.getAttribute('width') || '0');
-        const heightAttr = Number(node.getAttribute('height') || '0');
-        if ((widthAttr > 0 && widthAttr < 160) || (heightAttr > 0 && heightAttr < 100)) continue;
-        const src = resolveImageUrl(
-          node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src'),
-          baseUrl,
-        );
-        if (!src || seenImages.has(src)) continue;
-        seenImages.add(src);
-        const alt = normalizeWhitespace(node.getAttribute('alt') || '');
-        extracted.push({ type: 'image', src, alt: alt || undefined });
-        continue;
-      }
-
-      if (tag === 'p' && node.closest('blockquote, li')) continue;
-
-      const text = normalizeWhitespace(node.textContent || '');
-      if (!text) continue;
-
-      if (tag === 'h2') {
-        if (text.length <= 140) pushText(text, (clean) => ({ type: 'heading', level: 2, text: clean }));
-      } else if (tag === 'h3' || tag === 'h4') {
-        if (text.length <= 140) pushText(text, (clean) => ({ type: 'heading', level: 3, text: clean }));
-      } else if (tag === 'blockquote') {
-        if (text.length >= 20) pushText(text, (clean) => ({ type: 'quote', text: clean }));
-      } else if (tag === 'li') {
-        if (text.length >= 16) pushText(text, (clean) => ({ type: 'list-item', text: clean }));
-      } else if (tag === 'p') {
-        if (text.length >= 24) pushText(text, (clean) => ({ type: 'paragraph', text: clean }));
-      }
+  let domBlocks: BookBlock[] = [];
+  if (countBlockChars(readabilityBlocks) < 200) {
+    doc.querySelectorAll(NOISE_SELECTORS).forEach((node) => node.remove());
+    const root =
+      doc.querySelector('[itemprop="articleBody"], .RichTextArticleBody, article, main, [role="main"]') ||
+      doc.body;
+    if (root) {
+      const seenImages = new Set<string>();
+      if (resolvedHero) seenImages.add(resolvedHero);
+      domBlocks = domElementToBlocks(root, baseUrl, {
+        skipTitle: knownTitle || metaTitle,
+        seenImages,
+      });
     }
   }
 
-  const domTextChars = extracted.reduce(
-    (sum, block) => sum + ('text' in block ? block.text.length : 0),
-    0,
-  );
-  const jsonLdChars = jsonLdParagraphs.reduce((sum, p) => sum + p.length, 0);
-
-  const blocks =
-    jsonLdChars > domTextChars && jsonLdParagraphs.length >= 2
-      ? jsonLdParagraphs.map((text): BookBlock => ({ type: 'paragraph', text }))
-      : extracted;
+  const candidates = [readabilityBlocks, jsonLdBlocks, domBlocks];
+  candidates.sort((a, b) => countBlockChars(b) - countBlockChars(a));
+  const bestBlocks = candidates[0] ?? [];
 
   return {
-    title: normalizeWhitespace(metaTitle),
-    description: normalizeWhitespace(metaDescription),
+    title: readabilityTitle || metaTitle,
+    description: metaDescription || readabilityExcerpt,
     heroImage: resolvedHero,
-    blocks,
+    blocks: bestBlocks,
   };
 }
 
 function buildFallbackBlocks(article: NewsArticle): BookBlock[] {
   const blocks: BookBlock[] = [];
-  if (article.description) {
-    blocks.push({ type: 'quote', text: article.description });
+  const cleanDesc = stripTagsToPlainText(article.description || '');
+  if (cleanDesc) {
+    blocks.push({ type: 'quote', text: cleanDesc });
   }
-  if (article.content && article.content !== article.description) {
-    const parts = article.content
-      .split(/\n{2,}|\r\n\r\n/)
-      .map((part) => normalizeWhitespace(part))
-      .filter(Boolean);
-    for (const part of parts) {
-      blocks.push({ type: 'paragraph', text: part });
-    }
+  if (article.content && stripTagsToPlainText(article.content) !== cleanDesc) {
+    blocks.push(...htmlFragmentToBlocks(article.content, article.url));
   }
   return blocks;
 }
@@ -333,17 +361,13 @@ export async function fetchFullNewsArticleBlocks(
   if (article.url) {
     try {
       const html = await fetchArticleHtml(article.url, signal);
-      bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage).blocks;
+      bodyBlocks = extractBlocksFromHtml(html, article.url, article.urlToImage, article.title).blocks;
     } catch {
       // Fall back to NewsAPI summary/snippet if upstream blocks scraping or times out.
     }
   }
 
-  const meaningfulTextChars = bodyBlocks.reduce(
-    (sum, block) => sum + ('text' in block ? block.text.length : 0),
-    0,
-  );
-  if (meaningfulTextChars < 180) {
+  if (countBlockChars(bodyBlocks) < 180) {
     bodyBlocks = buildFallbackBlocks(article);
   }
 
@@ -352,13 +376,15 @@ export async function fetchFullNewsArticleBlocks(
     finalBlocks.push({ type: 'image', src: article.urlToImage, alt: article.title });
   }
 
+  const cleanDesc = stripTagsToPlainText(article.description || '');
   const firstParagraphText = bodyBlocks.find((b) => b.type === 'paragraph')?.text?.toLowerCase() ?? '';
   if (
-    article.description &&
-    !bodyBlocks.some((b) => b.type === 'quote' && b.text === article.description) &&
-    !firstParagraphText.includes(article.description.slice(0, 40).toLowerCase())
+    cleanDesc &&
+    cleanDesc.toLowerCase() !== article.title.trim().toLowerCase() &&
+    !bodyBlocks.some((b) => b.type === 'quote' && b.text === cleanDesc) &&
+    !firstParagraphText.includes(cleanDesc.slice(0, 40).toLowerCase())
   ) {
-    finalBlocks.push({ type: 'quote', text: article.description });
+    finalBlocks.push({ type: 'quote', text: cleanDesc });
   }
 
   finalBlocks.push(...bodyBlocks);
@@ -391,6 +417,7 @@ export async function fetchWebPageAsReaderBook(
   const firstParagraphText = extracted.blocks.find((b) => b.type === 'paragraph')?.text?.toLowerCase() ?? '';
   if (
     extracted.description &&
+    extracted.description.toLowerCase() !== extracted.title.toLowerCase() &&
     !firstParagraphText.includes(extracted.description.slice(0, 40).toLowerCase())
   ) {
     blocks.push({ type: 'quote', text: extracted.description });
@@ -420,10 +447,7 @@ export function buildNewsReaderBook(
   blocks: BookBlock[],
 ): { book: BookMeta; chapter: ChapterData } {
   const bookId = `news:${article.id}`;
-  const totalChars = blocks.reduce(
-    (sum, block) => sum + ('text' in block ? block.text.length : 0),
-    0,
-  );
+  const totalChars = countBlockChars(blocks);
   const sampleText = `${article.title} ${article.description}`.trim();
   const language = /[\u4e00-\u9fff]/.test(sampleText) ? 'zh' : 'en';
   const now = Date.now();

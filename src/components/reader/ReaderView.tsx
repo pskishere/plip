@@ -4033,7 +4033,7 @@ export const ReaderView = React.memo(function ReaderView({
           data-comic-mode={comic?.mode}
           className={`relative flex min-h-0 flex-1 flex-col overflow-hidden [touch-action:pinch-zoom] ${
             imagePages || comic ? 'plip-image-spread-viewport' : ''
-          } ${book.sourceUrl ? 'pt-12' : ''}`}
+          } ${book.sourceUrl ? 'pt-[calc(env(safe-area-inset-top,0px)+96px)]' : ''}`}
           onMouseDown={handlePagedMouseDown}
           onPointerDown={handlePagedPointerDown}
           onTouchStart={handleTouchStart}
