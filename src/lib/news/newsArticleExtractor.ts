@@ -188,6 +188,20 @@ function isBoilerplateLine(text: string): boolean {
   return BOILERPLATE_PATTERNS.some((re) => re.test(text));
 }
 
+function imageIdentityKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const file = parsed.pathname.split('/').pop() || parsed.pathname;
+    const stem = file
+      .toLowerCase()
+      .replace(/\.[a-z0-9]{2,5}$/, '')
+      .replace(/[-_](\d{2,4}x\d{2,4}|w\d{2,4}|h\d{2,4}|hires|large|medium|small|thumb|scaled)$/i, '');
+    return stem.length >= 6 ? stem : `${parsed.hostname}${parsed.pathname}`.toLowerCase();
+  } catch {
+    return url.toLowerCase();
+  }
+}
+
 function resolveImageUrl(rawSrc: string | null | undefined, baseUrl: string): string | null {
   const trimmed = (rawSrc || '').trim();
   if (!trimmed || trimmed.startsWith('data:')) return null;
@@ -234,8 +248,11 @@ function domElementToBlocks(
         node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-lazy-src'),
         baseUrl,
       );
-      if (!src || seenImages.has(src)) continue;
+      if (!src) continue;
+      const imgKey = imageIdentityKey(src);
+      if (seenImages.has(src) || seenImages.has(imgKey)) continue;
       seenImages.add(src);
+      seenImages.add(imgKey);
       const figure = node.closest('figure');
       const caption = figure
         ? normalizeWhitespace(figure.querySelector('figcaption')?.textContent || '')
@@ -374,7 +391,6 @@ function extractBlocksFromHtml(
       readabilityExcerpt = stripTagsToPlainText(parsed.excerpt || '');
       const contentDoc = parser.parseFromString(parsed.content, 'text/html');
       const seenImages = new Set<string>();
-      if (resolvedHero) seenImages.add(resolvedHero);
       readabilityBlocks = domElementToBlocks(contentDoc.body, baseUrl, {
         skipTitle: knownTitle || readabilityTitle || metaTitle,
         seenImages,
@@ -392,7 +408,6 @@ function extractBlocksFromHtml(
       doc.body;
     if (root) {
       const seenImages = new Set<string>();
-      if (resolvedHero) seenImages.add(resolvedHero);
       domBlocks = domElementToBlocks(root, baseUrl, {
         skipTitle: knownTitle || metaTitle,
         seenImages,
@@ -465,15 +480,21 @@ export async function fetchFullNewsArticleBlocks(
   }
 
   const finalBlocks: BookBlock[] = [];
-  if (article.urlToImage) {
-    finalBlocks.push({ type: 'image', src: article.urlToImage, alt: article.title });
+  const cleanTitle = stripTagsToPlainText(article.title || '');
+  if (cleanTitle) {
+    finalBlocks.push({ type: 'heading', level: 1, text: cleanTitle });
+  }
+
+  const hasLeadingArticleImage = bodyBlocks.slice(0, 2).some((b) => b.type === 'image');
+  if (article.urlToImage && !hasLeadingArticleImage) {
+    finalBlocks.push({ type: 'image', src: article.urlToImage, alt: cleanTitle || article.title });
   }
 
   const cleanDesc = stripTagsToPlainText(article.description || '');
   const firstParagraphText = bodyBlocks.find((b) => b.type === 'paragraph')?.text?.toLowerCase() ?? '';
   if (
     cleanDesc &&
-    cleanDesc.toLowerCase() !== article.title.trim().toLowerCase() &&
+    cleanDesc.toLowerCase() !== cleanTitle.toLowerCase() &&
     !bodyBlocks.some((b) => b.type === 'quote' && b.text === cleanDesc) &&
     !firstParagraphText.includes(cleanDesc.slice(0, 40).toLowerCase())
   ) {
@@ -514,13 +535,18 @@ export async function fetchWebPageAsReaderBook(
   }
 
   const blocks: BookBlock[] = [];
-  if (extracted.heroImage) {
-    blocks.push({ type: 'image', src: extracted.heroImage, alt: extracted.title || hostname });
+  const resolvedTitle = extracted.title || hostname;
+  if (resolvedTitle) {
+    blocks.push({ type: 'heading', level: 1, text: resolvedTitle });
+  }
+  const hasLeadingArticleImage = extracted.blocks.slice(0, 2).some((b) => b.type === 'image');
+  if (extracted.heroImage && !hasLeadingArticleImage) {
+    blocks.push({ type: 'image', src: extracted.heroImage, alt: resolvedTitle });
   }
   const firstParagraphText = extracted.blocks.find((b) => b.type === 'paragraph')?.text?.toLowerCase() ?? '';
   if (
     extracted.description &&
-    extracted.description.toLowerCase() !== extracted.title.toLowerCase() &&
+    extracted.description.toLowerCase() !== resolvedTitle.toLowerCase() &&
     !firstParagraphText.includes(extracted.description.slice(0, 40).toLowerCase())
   ) {
     blocks.push({ type: 'quote', text: extracted.description });

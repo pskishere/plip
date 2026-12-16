@@ -3890,6 +3890,7 @@ export const ReaderView = React.memo(function ReaderView({
             ref={readerContentRef}
             data-scroll-chapter={chapterIndex}
             data-page-width={settings.pageWidth}
+            data-web-article={book.sourceUrl ? '' : undefined}
             onMouseUp={handleReaderMouseUp}
             onTouchEnd={handleReaderMouseUp}
             onClick={handleScrollSurfaceClick}
@@ -4058,6 +4059,7 @@ export const ReaderView = React.memo(function ReaderView({
             >
               <div
                 data-page-width={settings.pageWidth}
+                data-web-article={book.sourceUrl ? '' : undefined}
                 className={`plip-reading-width relative mx-auto flex h-full w-full flex-col ${pagedPadding}`}
               >
                 {turnsAsSpread && (

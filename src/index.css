@@ -1408,6 +1408,27 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   box-sizing: border-box;
 }
 
+[data-web-article] img {
+  max-height: clamp(200px, 42vh, 420px);
+  width: auto;
+  max-width: 100%;
+  margin-inline: auto;
+  object-fit: contain;
+  border-radius: 0.75rem;
+}
+
+[data-web-article] figure {
+  margin-block: 1rem;
+}
+
+[data-web-article] figcaption {
+  max-width: 62ch;
+  margin-inline: auto;
+  margin-top: 0.5rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
 .plip-font-sans {
   font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei",
     -apple-system, BlinkMacSystemFont, sans-serif;
