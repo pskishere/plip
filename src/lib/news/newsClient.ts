@@ -104,13 +104,20 @@ const BAD_TITLE_PATTERNS = [
 
 const NEWS_API_TRUNCATION_PATTERN = /\s*(?:\u2026|\.\.\.)?\s*\[\+\d+\s+chars?\]\s*$/i;
 
+const DEFAULT_NEWS_API_KEY = (
+  (import.meta.env?.VITE_NEWS_API_KEY as string | undefined) || ''
+).trim();
+
 export function getSavedNewsApiKey(): string {
-  if (typeof window === 'undefined' || !window.localStorage) return '';
-  try {
-    return (window.localStorage.getItem(NEWS_API_KEY_STORAGE) || '').trim();
-  } catch {
-    return '';
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const saved = (window.localStorage.getItem(NEWS_API_KEY_STORAGE) || '').trim();
+      if (saved) return saved;
+    } catch {
+      // ignore storage errors
+    }
   }
+  return DEFAULT_NEWS_API_KEY;
 }
 
 export function saveNewsApiKey(key: string): void {
