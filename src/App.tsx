@@ -408,7 +408,7 @@ export function App() {
         try {
           const { enqueueDesktopYoutubeTranscriptJob } = await import('./lib/media/desktopComputeJobs');
           await enqueueDesktopYoutubeTranscriptJob({ bookId: book.id, bookTitle: book.title, videoId });
-          showToast(translate('该视频暂无字幕，已交给电脑队列，生成后自动更新'));
+          showToast(translate('该视频暂无字幕，已交给桌面端，生成后自动更新'));
         } catch {
           showToast(translate('该视频暂无字幕，可在阅读页生成'));
         }
@@ -856,7 +856,7 @@ export function App() {
         updatePendingImport(importId, {
           working: false,
           progress: null,
-          status: translate('已交给电脑队列，电脑端同步后将自动生成字幕'),
+          status: translate('已交给桌面端，同步后将自动生成字幕'),
         });
       } catch {
         updatePendingImport(importId, {

@@ -244,7 +244,7 @@ export function OfflineAudiobookPackSection({
               className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
               aria-hidden="true"
             />
-            {deviceBus.hasOnlineDesktop ? translate('电脑在线') : translate('电脑不在线')}
+            {deviceBus.hasOnlineDesktop ? translate('桌面端在线') : translate('桌面端离线')}
           </span>
         )}
       </div>
@@ -256,8 +256,8 @@ export function OfflineAudiobookPackSection({
               {liveProgress?.message ||
                 (matchingJob?.status === 'pending'
                   ? deviceBus.hasOnlineDesktop || isDesktop
-                    ? translate('已交给电脑，等它开始制作语音…')
-                    : translate('已交给电脑，电脑上线后会自动制作语音…')
+                    ? translate('已交给桌面端，等待开始制作…')
+                    : translate('已交给桌面端，上线后会自动制作语音…')
                   : translate('正在制作语音…'))}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -359,11 +359,11 @@ export function OfflineAudiobookPackSection({
         <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
           <div className="min-w-0">
             <p className="truncate font-medium text-[var(--plip-ink)]">
-              {translate('电脑做好的语音')}
+              {translate('桌面端已生成的语音')}
             </p>
             <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
               {matchingCloudPack
-                ? translate('{count} 章 · {size} · 无需电脑在线', {
+                ? translate('{count} 章 · {size} · 无需桌面端在线', {
                     count: matchingCloudPack.totalChapters,
                     size: formatPackBytes(matchingCloudPack.totalBytes),
                   })
@@ -423,15 +423,15 @@ export function OfflineAudiobookPackSection({
               : isDesktop
                 ? translate('制作语音并保存到云盘')
                 : deviceBus.hasOnlineDesktop
-                  ? translate('交给电脑制作语音')
-                  : translate('交给电脑制作语音')}
+                  ? translate('交给桌面端制作语音')
+                  : translate('交给桌面端制作语音')}
           </button>
           <p className="text-[10.5px] leading-relaxed text-[var(--plip-ink-muted)]">
             {matchingJob?.status === 'failed' && matchingJob.error
               ? matchingJob.error
               : isDesktop
-                ? translate('在这台电脑上把整本书做成语音，存到云盘后，手机下载就能断网听。')
-                : translate('电脑把整本书做成语音，做好后存到云盘，下载后断网也能听。')}
+                ? translate('在这台设备上制作整本书的语音并保存到云盘，手机下载后离线也能听。')
+                : translate('由桌面端制作整本书的语音并保存到云盘，下载后离线也能听。')}
           </p>
           {!isDesktop && isNative && (
             <button
@@ -453,7 +453,7 @@ export function OfflineAudiobookPackSection({
               {checkingCloud
                 ? translate('正在检查云盘…')
                 : cloudPacks.length > 0
-                  ? translate('电脑做好的语音（{count} 个）', { count: cloudPacks.length })
+                  ? translate('桌面端已生成的语音（{count} 个）', { count: cloudPacks.length })
                   : translate('检查云盘')}
             </button>
           )}

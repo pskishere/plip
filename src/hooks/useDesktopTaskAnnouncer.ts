@@ -31,22 +31,22 @@ function jobOutcomeLabel(job: DesktopComputeJob): string {
   const title = job.bookTitle || job.bookId;
   switch (job.kind) {
     case 'youtube_transcript':
-      return translate('电脑已完成「{title}」的字幕（{count} 句）', {
+      return translate('桌面端已完成「{title}」的字幕（{count} 句）', {
         title,
         count: job.cueCount ?? 0,
       });
     case 'book_translation':
-      return translate('电脑已翻译好「{title}」，打开就能离线看', { title });
+      return translate('桌面端已翻译好「{title}」，打开即可离线阅读', { title });
     case 'book_audiobook':
-      return translate('电脑做好了「{title}」的语音，可以在听书里下载了', { title });
+      return translate('桌面端已做好「{title}」的语音，可在听书菜单下载', { title });
   }
 }
 
 function jobFailureLabel(job: DesktopComputeJob): string {
   const title = job.bookTitle || job.bookId;
   return job.error
-    ? translate('电脑没能处理「{title}」：{error}', { title, error: job.error })
-    : translate('电脑没能处理「{title}」', { title });
+    ? translate('桌面端未能处理「{title}」：{error}', { title, error: job.error })
+    : translate('桌面端未能处理「{title}」', { title });
 }
 
 export function useDesktopTaskAnnouncer({ cloudConnected, onToast }: DesktopTaskAnnouncerOptions) {

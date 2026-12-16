@@ -865,22 +865,22 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     <div className="space-y-2 border-t border-[var(--plip-border)] pt-2.5 text-[11px]">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] font-medium text-[var(--plip-ink)]">
-          {translate('让电脑识别字幕')}
+          {translate('由桌面端生成字幕')}
         </span>
         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] text-[var(--plip-ink-soft)]">
           <span
             className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
             aria-hidden="true"
           />
-          {deviceBus.hasOnlineDesktop ? translate('电脑在线') : translate('电脑不在线')}
+          {deviceBus.hasOnlineDesktop ? translate('桌面端在线') : translate('桌面端离线')}
         </span>
       </div>
       {desktopJob?.status === 'pending' ? (
         <>
           <p className="leading-relaxed text-[var(--plip-ink-soft)]">
             {deviceBus.hasOnlineDesktop
-              ? translate('已交给电脑，等它开始处理…')
-              : translate('已交给电脑，电脑打开后会自动识别并传回字幕。')}
+              ? translate('已交给桌面端，等待开始…')
+              : translate('已交给桌面端。打开桌面端 Plip 后会自动识别并传回字幕。')}
           </p>
           <button
             type="button"
@@ -893,7 +893,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
       ) : desktopJob?.status === 'running' || liveProgress ? (
         <>
           <p className="leading-relaxed text-[var(--plip-ink-soft)]">
-            {liveProgress?.message || translate('电脑正在识别语音、生成字幕…')}
+            {liveProgress?.message || translate('桌面端正在识别语音并生成字幕…')}
           </p>
           {liveProgress && (
             <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
@@ -914,7 +914,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
       ) : desktopJob?.status === 'done' ? (
         <>
           <p className="leading-relaxed text-[var(--plip-ink-soft)]">
-            {translate('电脑已完成字幕，点「刷新」就能看到。')}
+            {translate('桌面端已完成字幕，刷新即可查看。')}
           </p>
           <button
             type="button"
@@ -929,7 +929,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           <p className="leading-relaxed text-[var(--plip-ink-muted)]">
             {desktopJob?.status === 'failed' && desktopJob.error
               ? desktopJob.error
-              : translate('让电脑识别语音，做好字幕后会传回来。')}
+              : translate('由桌面端识别语音，完成后自动传回字幕。')}
           </p>
           <button
             type="button"
@@ -941,7 +941,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
               ? translate('正在提交…')
               : desktopJob?.status === 'failed'
                 ? translate('再试一次')
-                : translate('让电脑识别字幕')}
+                : translate('由桌面端生成字幕')}
           </button>
         </>
       )}

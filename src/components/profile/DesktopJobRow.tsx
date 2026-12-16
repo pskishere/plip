@@ -50,19 +50,19 @@ export function jobStatusLabel(
   if (live?.message) return live.message;
   switch (job.status) {
     case 'pending':
-      return translate('等待电脑开始处理…');
+      return translate('等待桌面端开始处理…');
     case 'running':
       return job.totalChapters
-        ? translate('电脑正在处理（{completed}/{total} 章）…', {
+        ? translate('桌面端正在处理（{completed}/{total} 章）…', {
             completed: job.completedChapters ?? 0,
             total: job.totalChapters,
           })
-        : translate('电脑正在处理…');
+        : translate('桌面端正在处理…');
     case 'done':
       if (job.kind === 'book_audiobook') {
         return localPack?.complete
           ? translate('已离线下载 · {size}', { size: formatPackBytes(localPack.localBytes) })
-          : translate('电脑做好了（{size}），可以下载到这台设备', { size: formatPackBytes(job.totalBytes) });
+          : translate('桌面端已生成（{size}），可下载到本机', { size: formatPackBytes(job.totalBytes) });
       }
       if (job.kind === 'youtube_transcript') {
         return translate('已完成（{count} 句字幕）', { count: job.cueCount ?? 0 });
@@ -249,7 +249,7 @@ export function trayHeadline(
   const title = job.bookTitle || job.bookId;
   const label =
     active.length > 1
-      ? translate('电脑正在处理 {count} 件事', { count: active.length })
+      ? translate('桌面端正在处理 {count} 项任务', { count: active.length })
       : translate('{kind}：{title}', { kind, title });
   const detail = progress?.message
     ? progress.message
@@ -289,7 +289,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
         <div className="w-[min(320px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-[var(--plip-border)] bg-[var(--plip-surface)] shadow-[var(--plip-shadow-lg)]">
           <div className="flex items-center justify-between gap-2 border-b border-[var(--plip-border)] px-3 py-2">
             <p className="text-[12px] font-medium text-[var(--plip-ink)]">
-              {translate('电脑上的任务')}
+              {translate('桌面任务')}
             </p>
             <div className="flex items-center gap-1">
               {onOpenProfile && (
@@ -342,7 +342,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
               aria-hidden="true"
             />
             <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--plip-ink)]">
-              {headline?.label ?? translate('电脑上的任务有更新')}
+              {headline?.label ?? translate('桌面任务有更新')}
             </span>
           </div>
           {headline && (

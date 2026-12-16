@@ -307,20 +307,20 @@ export function ReaderTranslationPanel({
               <div className="space-y-2.5 border-t border-[var(--plip-border)]/70 pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[13px] font-medium leading-5 text-[var(--plip-ink)]">
-                    {translate('用电脑翻译整本书')}
+                    {translate('桌面端翻译整本书')}
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] text-[var(--plip-ink-soft)]">
                     <span
                       className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
                       aria-hidden="true"
                     />
-                    {deviceBus.hasOnlineDesktop ? translate('电脑在线') : translate('电脑不在线')}
+                    {deviceBus.hasOnlineDesktop ? translate('桌面端在线') : translate('桌面端离线')}
                   </span>
                 </div>
                 {(liveDesktopProgress || desktopJob?.status === 'running') && (
                   <div className="space-y-1.5">
                     <p className="text-[11px] text-[var(--plip-accent)]">
-                      {liveDesktopProgress?.message || translate('电脑正在翻译整本书…')}
+                      {liveDesktopProgress?.message || translate('桌面端正在翻译整本书…')}
                     </p>
                     <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
                       <div
@@ -344,13 +344,13 @@ export function ReaderTranslationPanel({
                 {desktopJob?.status === 'pending' && !liveDesktopProgress && (
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
                     {deviceBus.hasOnlineDesktop
-                      ? translate('已交给电脑，翻译完成后会自动存到这台设备，断网也能看。')
-                      : translate('已交给电脑。等电脑打开 Plip 并连好云盘后，会自动翻译并存到这台设备。')}
+                      ? translate('已交给桌面端，翻译完成后会自动保存到本机，离线也能阅读。')
+                      : translate('已交给桌面端。打开桌面端 Plip 并连接云盘后，会自动翻译并保存到本机。')}
                   </p>
                 )}
                 {desktopJob?.status === 'done' && !liveDesktopProgress && (
                   <p className="text-[11px] leading-relaxed text-emerald-600 dark:text-emerald-400">
-                    {translate('电脑已翻译完成，已存到这台设备，断网也能看。')}
+                    {translate('桌面端已完成翻译，已保存到本机，离线也能阅读。')}
                   </p>
                 )}
                 {desktopJob?.status === 'failed' && desktopJob.error && (
@@ -360,7 +360,7 @@ export function ReaderTranslationPanel({
                 )}
                 {!desktopJob && (
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-                    {translate('让电脑把整本书翻译好，完成后自动存到这台设备，断网也能看。')}
+                    {translate('由桌面端完成整本书翻译，完成后自动保存到本机，离线也能阅读。')}
                   </p>
                 )}
                 {(desktopJob?.status === 'pending' || desktopJob?.status === 'running' || liveDesktopProgress) ? (
@@ -392,10 +392,10 @@ export function ReaderTranslationPanel({
                     {desktopBusy
                       ? translate('正在提交…')
                       : desktopJob?.status === 'failed'
-                        ? translate('再让电脑翻译一次')
+                        ? translate('重新翻译整本书')
                         : desktopJob?.status === 'done'
-                          ? translate('重新交给电脑翻译')
-                          : translate('交给电脑翻译')}
+                          ? translate('重新交给桌面端翻译')
+                          : translate('交给桌面端翻译')}
                   </button>
                 )}
               </div>

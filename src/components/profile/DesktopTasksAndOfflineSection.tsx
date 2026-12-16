@@ -194,7 +194,7 @@ export function DesktopTasksAndOfflineSection({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 id="profile-desktop-tasks-title" className="text-[13px] font-medium text-[var(--plip-ink)]">
-            {translate('电脑处理与离线内容')}
+            {translate('桌面任务与离线内容')}
           </h2>
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] text-[var(--plip-ink-soft)]">
             <span
@@ -206,10 +206,10 @@ export function DesktopTasksAndOfflineSection({
               aria-hidden="true"
             />
             {isDesktop
-              ? translate('这台电脑在线')
+              ? translate('当前设备在线')
               : deviceBus.hasOnlineDesktop
-                ? translate('电脑在线')
-                : translate('电脑不在线')}
+                ? translate('桌面端在线')
+                : translate('桌面端离线')}
           </span>
           {onlineDevices.length > 0 && (
             <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--plip-ink-soft)]">
@@ -243,8 +243,8 @@ export function DesktopTasksAndOfflineSection({
       {jobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {isDesktop
-            ? translate('让这台电脑保持在线并连好云盘，手机发来的字幕、整书翻译和语音任务会自动做好并传回手机。')
-            : translate('在视频、翻译或听书里，可以把需要电脑帮忙的事交给在线的电脑，做好后会存到这台设备。')}
+            ? translate('让桌面端保持在线并连接云盘，手机发来的字幕、整书翻译和语音任务会自动完成并同步回手机。')
+            : translate('在视频、翻译或听书中，可将任务交给在线的桌面端处理，完成后自动保存到本机。')}
         </p>
       ) : (
         <div className="space-y-2.5">
@@ -253,11 +253,11 @@ export function DesktopTasksAndOfflineSection({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] font-medium text-[var(--plip-ink-muted)]">
-                    {translate('电脑上的任务')}
+                    {translate('桌面任务')}
                   </span>
                   <div
                     role="group"
-                    aria-label={translate('电脑上的任务')}
+                    aria-label={translate('桌面任务')}
                     className="inline-flex items-center rounded-full bg-[var(--plip-surface-muted)] p-0.5 text-[11px]"
                   >
                     {([
@@ -361,7 +361,7 @@ export function DesktopTasksAndOfflineSection({
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 text-[11px] font-medium text-[var(--plip-ink-muted)]">
-              {translate('电脑做好的语音，等你下载')}
+              {translate('桌面端已生成的语音，等待下载')}
             </div>
             <button
               type="button"
@@ -381,7 +381,7 @@ export function DesktopTasksAndOfflineSection({
                 <p className="truncate font-medium text-[var(--plip-ink)]">{pack.bookTitle || pack.bookId}</p>
                 <p className="truncate text-[11px] text-[var(--plip-ink-soft)]">
                   {pack.voiceLabel} ·{' '}
-                  {translate('{count} 章 · {size} · 无需电脑在线', {
+                  {translate('{count} 章 · {size} · 无需桌面端在线', {
                     count: pack.totalChapters,
                     size: formatPackBytes(pack.totalBytes),
                   })}

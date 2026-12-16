@@ -597,7 +597,7 @@ export function useDesktopComputeWorker({
               onToast: (message) => callbacksRef.current.onToast(message),
             });
           } catch (error) {
-            const message = localizeNativeError(error) || translate('电脑任务没有成功');
+            const message = localizeNativeError(error) || translate('桌面任务未完成');
             console.warn('Desktop compute job failed:', next.id, error);
             await updateDesktopComputeJobStatus(next.id, {
               status: 'failed',
