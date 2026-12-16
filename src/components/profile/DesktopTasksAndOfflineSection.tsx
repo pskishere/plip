@@ -191,8 +191,8 @@ export function DesktopTasksAndOfflineSection({
 
   return (
     <section aria-labelledby="profile-desktop-tasks-title" className="plip-settings-card space-y-3 py-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h2 id="profile-desktop-tasks-title" className="text-[13px] font-medium text-[var(--plip-ink)]">
             {translate('电脑处理与离线内容')}
           </h2>
@@ -211,23 +211,23 @@ export function DesktopTasksAndOfflineSection({
                 ? translate('桌面在线')
                 : translate('桌面离线')}
           </span>
+          {onlineDevices.length > 0 && (
+            <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--plip-ink-soft)]">
+              <span>{translate('在线设备')}</span>
+              {onlineDevices.map((peer) => (
+                <span
+                  key={peer.device}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5"
+                >
+                  <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  {peerDisplayName(peer)}
+                </span>
+              ))}
+            </span>
+          )}
         </div>
-        {onlineDevices.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--plip-ink-soft)]">
-            <span>{translate('在线设备')}</span>
-            {onlineDevices.map((peer) => (
-              <span
-                key={peer.device}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5"
-              >
-                <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                {peerDisplayName(peer)}
-              </span>
-            ))}
-          </div>
-        )}
         {packs.length > 0 && (
-          <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-[var(--plip-ink-soft)]">
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-2 text-[11px] text-[var(--plip-ink-soft)]">
             <span className="whitespace-nowrap">{translate('离线语音占 {size}', { size: formatPackBytes(totalLocalBytes) })}</span>
             <button
               type="button"
