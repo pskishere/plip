@@ -84,7 +84,8 @@ export function ReaderTranslationPanel({
   const aiMissing = engine === 'llm' && !aiConfigured;
   const hyMtNotReady = engine === 'hy_mt' && localMtStatus?.ready !== true;
   const engineBlocked = aiMissing || hunyuanUnavailable || hyMtNotReady;
-  const desktopApp = isTauriApp() && !isIosDevice() && !/Android/i.test(navigator.userAgent);
+  const isMobileDevice = isIosDevice() || /Android/i.test(navigator.userAgent);
+  const desktopApp = isTauriApp() && !isMobileDevice;
   const canDelegateToDesktop = Boolean(bookId && !canRunDesktopComputeJobs());
   const deviceBus = useDeviceBusState();
   const [desktopJob, setDesktopJob] = useState<DesktopComputeJob | null>(null);
@@ -150,7 +151,7 @@ export function ReaderTranslationPanel({
               <button type="button" disabled={translationSettingsDisabled} onClick={() => translation.changeEngine('llm')} aria-pressed={engine === 'llm'}>
                 {translate("在线 AI 翻译")}
               </button>
-              {localMtStatus?.supported && (
+              {localMtStatus?.supported && (!isMobileDevice || localMtStatus.ready) && (
                 <button type="button" disabled={translationSettingsDisabled} onClick={() => translation.changeEngine('hy_mt')} aria-pressed={engine === 'hy_mt'}>
                   {translate("离线高精度")}
                 </button>
@@ -524,7 +525,7 @@ export function ReaderTranslationPanel({
                   : translate("在本机离线翻译当前段落，译文会自动保存。")
                 : translate("阅读时在这台设备上翻译看到的段落。第一次使用某种语言时，需要先下载离线翻译。")}
           </p>
-          {engine === 'hy_mt' && localMtStatus?.supported && !localMtStatus.ready && (
+          {!isMobileDevice && engine === 'hy_mt' && localMtStatus?.supported && !localMtStatus.ready && (
             <div className="space-y-2 rounded-xl bg-[var(--plip-surface-muted)]/60 p-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0 space-y-0.5">
