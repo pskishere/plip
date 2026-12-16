@@ -368,7 +368,7 @@ fn media_duration(ffmpeg: &Path, media: &Path) -> Option<f64> {
 fn load_runtime_library(path: &Path) -> Result<libloading::Library, String> {
     let dir = path
         .parent()
-        .ok_or_else(|| "未安装本地语音运行时，请先下载离线语音包".to_owned())?;
+        .ok_or_else(|| "还没下载离线语音，请先下载".to_owned())?;
     crate::sherpa_runtime::load(dir)
 }
 

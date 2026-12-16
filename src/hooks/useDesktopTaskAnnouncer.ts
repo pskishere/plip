@@ -36,17 +36,17 @@ function jobOutcomeLabel(job: DesktopComputeJob): string {
         count: job.cueCount ?? 0,
       });
     case 'book_translation':
-      return translate('电脑已完成「{title}」整书翻译，云同步后即可离线阅读', { title });
+      return translate('电脑已翻译好「{title}」，打开就能离线看', { title });
     case 'book_audiobook':
-      return translate('电脑已做好「{title}」的语音，可在听书菜单下载', { title });
+      return translate('电脑做好了「{title}」的语音，可以在听书里下载了', { title });
   }
 }
 
 function jobFailureLabel(job: DesktopComputeJob): string {
   const title = job.bookTitle || job.bookId;
   return job.error
-    ? translate('电脑处理「{title}」任务失败：{error}', { title, error: job.error })
-    : translate('电脑处理「{title}」任务失败', { title });
+    ? translate('电脑没能处理「{title}」：{error}', { title, error: job.error })
+    : translate('电脑没能处理「{title}」', { title });
 }
 
 export function useDesktopTaskAnnouncer({ cloudConnected, onToast }: DesktopTaskAnnouncerOptions) {

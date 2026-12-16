@@ -163,7 +163,7 @@ pub fn status(app: &AppHandle, state: &LocalMtState) -> LocalMtStatus {
     let installing = state.installing.load(Ordering::Acquire);
     let ready = runtime_ready && model_ready;
     let message = match &path {
-        _ if !runtime_ready => "当前 Android 安装包不含混元本地翻译引擎",
+        _ if !runtime_ready => "当前版本不含离线高精度翻译",
         Err(error) => error,
         _ if installing => "正在下载混元 Hy-MT3-1.8B 本地翻译模型…",
         _ if ready => "混元 Hy-MT3-1.8B 本地翻译已就绪",
@@ -270,7 +270,7 @@ pub async fn install(
     app: AppHandle,
     state: tauri::State<'_, LocalMtState>,
 ) -> Result<LocalMtStatus, String> {
-    Backend::get().ok_or_else(|| "当前 Android 安装包不含混元本地翻译引擎".to_string())?;
+    Backend::get().ok_or_else(|| "当前版本不含离线高精度翻译".to_string())?;
     let operation = Arc::clone(&state.model_access)
         .try_write_owned()
         .map_err(|_| MODEL_BUSY.to_string())?;
@@ -341,7 +341,7 @@ pub async fn translate(
         return Ok(Vec::new());
     }
     let backend =
-        Backend::get().ok_or_else(|| "当前 Android 安装包不含混元本地翻译引擎".to_string())?;
+        Backend::get().ok_or_else(|| "当前版本不含离线高精度翻译".to_string())?;
     let operation = Arc::clone(&state.model_access)
         .try_read_owned()
         .map_err(|_| MODEL_BUSY.to_string())?;

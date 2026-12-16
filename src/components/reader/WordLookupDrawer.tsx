@@ -62,11 +62,11 @@ function translationError(error: unknown) {
     return translate("尚未配置对话大模型。请先在「设置 → 对话模型」中连接账号或填写 API，或切换为本地离线翻译。");
   }
   if (error instanceof TranslationLocalMtNotReadyError) {
-    return translate("离线高精度翻译包尚未下载，请先下载（约 1.35 GB）或切换其他翻译方式。");
+    return translate("离线高精度翻译还没下载，请先下载（约 1.35 GB）或换一种翻译方式。");
   }
   if (error instanceof Error && 'code' in error) {
     if (error.code === 'unsupported') return translate("本机翻译暂不支持这个语言组合。");
-    if (error.code === 'download') return translate("语言包下载失败。请检查网络后重试。");
+    if (error.code === 'download') return translate("离线翻译下载失败。请检查网络后重试。");
   }
   return translate("翻译失败，请重试。");
 }

@@ -107,7 +107,7 @@ export function formatPackBytes(bytes?: number): string {
 export async function buildAndUploadOfflineAudiobookChapter(
   request: BuildOfflineAudiobookChapterRequest,
 ): Promise<OfflineAudiobookChapterInfo> {
-  if (!isTauriApp()) throw new Error('离线语音包生成仅支持桌面应用');
+  if (!isTauriApp()) throw new Error('离线语音只能在电脑版制作');
   const info = await invoke<OfflineAudiobookChapterInfo>(
     'offline_audiobook_build_and_upload_chapter',
     { request },
@@ -120,7 +120,7 @@ export async function saveOfflineAudiobookManifest(
   manifest: OfflineAudiobookManifest,
   uploadToCloud = true,
 ): Promise<LocalAudiobookPackSummary> {
-  if (!isTauriApp()) throw new Error('离线语音包保存仅支持原生应用');
+  if (!isTauriApp()) throw new Error('离线语音只能在应用里保存');
   const summary = await invoke<LocalAudiobookPackSummary>('offline_audiobook_save_manifest', {
     manifest,
     uploadToCloud,
@@ -133,7 +133,7 @@ export async function downloadOfflineAudiobookPack(
   packId: string,
   chapterIndices?: number[],
 ): Promise<LocalAudiobookPackSummary> {
-  if (!isTauriApp()) throw new Error('离线语音包下载仅支持原生应用');
+  if (!isTauriApp()) throw new Error('离线语音只能在应用里下载');
   const summary = await invoke<LocalAudiobookPackSummary>('offline_audiobook_download_pack', {
     packId,
     chapterIndices: chapterIndices?.length ? chapterIndices : undefined,

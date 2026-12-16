@@ -244,23 +244,23 @@ export function OfflineAudiobookPackSection({
               className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
               aria-hidden="true"
             />
-            {deviceBus.hasOnlineDesktop ? translate('桌面在线') : translate('桌面离线')}
+            {deviceBus.hasOnlineDesktop ? translate('电脑在线') : translate('电脑不在线')}
           </span>
         )}
       </div>
 
       {isGenerating ? (
-        <div className="space-y-1.5 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate text-[var(--plip-accent)]">
+        <div className="space-y-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 basis-40 text-[var(--plip-accent)]">
               {liveProgress?.message ||
                 (matchingJob?.status === 'pending'
                   ? deviceBus.hasOnlineDesktop || isDesktop
-                    ? translate('已发送给电脑，等待开始合成…')
-                    : translate('已入队，电脑上线后将自动合成…')
+                    ? translate('已交给电脑，等它开始制作语音…')
+                    : translate('已交给电脑，电脑上线后会自动制作语音…')
                   : translate('正在制作语音…'))}
             </span>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               {matchingJob && (
                 <button
                   type="button"
@@ -270,7 +270,7 @@ export function OfflineAudiobookPackSection({
                     }
                     void cancelDesktopComputeJob(matchingJob.id);
                   }}
-                  className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                  className="inline-flex min-h-7 cursor-pointer items-center rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
                 >
                   {translate('取消')}
                 </button>
@@ -279,7 +279,7 @@ export function OfflineAudiobookPackSection({
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
-                  className="shrink-0 cursor-pointer text-[10.5px] font-medium text-[var(--plip-accent)]"
+                  className="inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-accent)]"
                 >
                   {translate('刷新')}
                 </button>
@@ -350,7 +350,7 @@ export function OfflineAudiobookPackSection({
           <button
             type="button"
             onClick={() => void handleDeleteLocal(matchingLocalPack.packId)}
-            className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+            className="inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-surface)] px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
           >
             {translate('清理')}
           </button>
@@ -359,7 +359,7 @@ export function OfflineAudiobookPackSection({
         <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--plip-surface-muted)]/70 px-2.5 py-2 text-[11px]">
           <div className="min-w-0">
             <p className="truncate font-medium text-[var(--plip-ink)]">
-              {matchingCloudPack ? translate('电脑做好的语音') : translate('电脑做好的语音')}
+              {translate('电脑做好的语音')}
             </p>
             <p className="truncate text-[10.5px] text-[var(--plip-ink-soft)]">
               {matchingCloudPack
@@ -373,7 +373,7 @@ export function OfflineAudiobookPackSection({
           <button
             type="button"
             onClick={() => void handleDownload(downloadablePackId)}
-            className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90"
+            className="inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-accent)] px-3 text-[11px] font-medium text-white hover:opacity-90"
           >
             {translate('离线下载')}
           </button>
@@ -404,7 +404,7 @@ export function OfflineAudiobookPackSection({
             <button
               type="button"
               onClick={() => void handleDeleteLocal(matchingLocalPack.packId)}
-              className="shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+              className="inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-surface)] px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
             >
               {translate('清理')}
             </button>
@@ -416,7 +416,7 @@ export function OfflineAudiobookPackSection({
             type="button"
             disabled={submitting}
             onClick={() => void handleGenerate()}
-            className="flex h-8 w-full cursor-pointer items-center justify-center rounded-xl bg-[var(--plip-accent-soft)] px-3 text-xs font-medium text-[var(--plip-accent)] hover:opacity-90 disabled:opacity-50"
+            className="flex h-9 w-full cursor-pointer items-center justify-center rounded-xl bg-[var(--plip-accent-soft)] px-3 text-xs font-medium text-[var(--plip-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {submitting
               ? translate('正在提交…')
@@ -430,8 +430,8 @@ export function OfflineAudiobookPackSection({
             {matchingJob?.status === 'failed' && matchingJob.error
               ? matchingJob.error
               : isDesktop
-                ? translate('在本机批量合成并压成紧凑 MP3 上传云盘，手机可完全离线下载听书。')
-                : translate('由电脑合成并压成紧凑 MP3 上传云盘，下载后断网零耗电听书。')}
+                ? translate('在这台电脑上把整本书做成语音，存到云盘后，手机下载就能断网听。')
+                : translate('电脑把整本书做成语音，做好后存到云盘，下载后断网也能听。')}
           </p>
           {!isDesktop && isNative && (
             <button

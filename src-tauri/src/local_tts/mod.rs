@@ -647,7 +647,7 @@ mod native_impl {
 
     fn resolve_espeak_data_dir(espeak_dir: &Path) -> Result<PathBuf, String> {
         if !espeak_dir.join("phontab").is_file() {
-            return Err("离线语音音素数据缺失（espeak-ng-data），请重新下载语音包".to_string());
+            return Err("离线语音缺少必要文件，请重新下载".to_string());
         }
         let raw = espeak_dir.to_string_lossy();
         if raw.len() <= ESPEAK_DATA_DIR_MAX_BYTES {
@@ -711,7 +711,7 @@ mod native_impl {
     ) -> Result<LoadedZipVoice, String> {
         let dir = model_dir(base);
         if !is_model_ready(base) {
-            return Err("未安装离线语音包，请先下载".to_string());
+            return Err("还没下载离线语音，请先下载".to_string());
         }
         // The engine holds the weights in memory, so a phone that cannot hold them
         // is refused here rather than killed by the system halfway through.
@@ -1033,7 +1033,7 @@ mod native_impl {
                     "model",
                     0.02 + 0.88 * downloaded as f32 / total as f32,
                     &format!(
-                        "正在下载离线语音包（{:.1} / {:.1} MB）…",
+                        "正在下载离线语音（{:.1} / {:.1} MB）…",
                         downloaded as f32 / 1_048_576.0,
                         total as f32 / 1_048_576.0
                     ),
@@ -1052,9 +1052,9 @@ mod native_impl {
             Ok(true) => Ok(()),
             Ok(false) => {
                 let _ = std::fs::remove_file(&path);
-                Err("离线语音包校验失败，请重新下载".to_string())
+                Err("离线语音下载不完整，请重新下载".to_string())
             }
-            Err(error) => Err(format!("读取离线语音包失败: {error}")),
+            Err(error) => Err(format!("读取离线语音失败: {error}")),
         }
     }
 
@@ -1101,7 +1101,7 @@ mod native_impl {
                     ZIPVOICE_VOCODER.size
                 },
             ]));
-            emit_progress(app, "model", 0.02, "正在准备下载离线语音包…");
+            emit_progress(app, "model", 0.02, "正在准备下载离线语音…");
 
             let total_bytes = model_asset.size + ZIPVOICE_VOCODER.size;
             // Schedule both system transfers before waiting for either of them.
@@ -1127,7 +1127,7 @@ mod native_impl {
             model_result?;
             vocoder_result?;
             let _activity = crate::ios_model_downloads::InstallationActivity::begin();
-            emit_progress(app, "verify", 0.93, "正在校验离线语音包…");
+            emit_progress(app, "verify", 0.93, "正在校验离线语音…");
 
             let staging = staging.clone();
             let reporter = app.clone();
@@ -1138,7 +1138,7 @@ mod native_impl {
                 if needs_vocoder {
                     verify_ios_asset(&staging, &ZIPVOICE_VOCODER)?;
                 }
-                emit_progress(&reporter, "model", 0.95, "正在安装离线语音包…");
+                emit_progress(&reporter, "model", 0.95, "正在安装离线语音…");
                 let finalize = (|| -> std::io::Result<()> {
                     if needs_model {
                         let unpacked = staging.join("unpacked");
@@ -1167,7 +1167,7 @@ mod native_impl {
                     }
                     Ok(())
                 })();
-                finalize.map_err(|error| format!("安装离线语音包失败: {error}"))
+                finalize.map_err(|error| format!("安装离线语音失败: {error}"))
             })
             .await
             .map_err(|e| e.to_string())?
@@ -1220,11 +1220,11 @@ mod native_impl {
         let runtime_mb = if runtime_ready || cfg!(any(plip_ios_sherpa_static, target_os = "android")) { 0 } else { 12 };
         let needed_mb = spec.approx_mb + vocoder_mb + runtime_mb;
         let message = if installing {
-            "正在下载离线语音包…".to_string()
+            "正在下载离线语音…".to_string()
         } else if ready {
             "本机 ZipVoice 离线语音已就绪".to_string()
         } else if !supported {
-            "此安装包缺少可用的 ZipVoice 运行库".to_string()
+            "这个版本缺少离线语音需要的文件".to_string()
         } else {
             format!("需下载离线语音模型（约 {needed_mb} MB）")
         };
@@ -1250,7 +1250,7 @@ mod native_impl {
             state
                 .installing
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .map_err(|_| "离线语音包正在下载中，请稍候".to_string())?;
+                .map_err(|_| "离线语音正在下载中，请稍候".to_string())?;
             Ok(Self(Arc::clone(&state.installing)))
         }
     }
@@ -1314,7 +1314,7 @@ mod native_impl {
 
         drop(guard);
         match &result {
-            Ok(()) => emit_progress(app, "done", 1.0, "离线语音包安装完成"),
+            Ok(()) => emit_progress(app, "done", 1.0, "离线语音安装完成"),
             Err(error) => emit_progress(app, "error", 0.0, error),
         }
         result
@@ -1585,7 +1585,7 @@ mod native_impl {
                 )
                 .await?;
             }
-            emit_progress(app, "model", 0.95, "正在安装离线语音包…");
+            emit_progress(app, "model", 0.95, "正在安装离线语音…");
             let staging = staging.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let finalize = || -> std::io::Result<()> {
@@ -1616,7 +1616,7 @@ mod native_impl {
                     remove_dir_if_present(&model)?;
                     std::fs::rename(complete_model, model)
                 };
-                finalize().map_err(|error| format!("安装离线语音包失败: {error}"))
+                finalize().map_err(|error| format!("安装离线语音失败: {error}"))
             })
             .await
             .map_err(|error| error.to_string())??;
@@ -1679,11 +1679,11 @@ mod native_impl {
         let spec = model_spec_by_id(variant.trim())
             .ok_or_else(|| "不支持的离线语音模型规格".to_string())?;
         if state.installing.load(Ordering::SeqCst) {
-            return Err("离线语音包正在下载中，请稍候".to_string());
+            return Err("离线语音正在下载中，请稍候".to_string());
         }
         let _files = Arc::clone(&state.files).write_owned().await;
         if state.installing.load(Ordering::SeqCst) {
-            return Err("离线语音包正在下载中，请稍候".to_string());
+            return Err("离线语音正在下载中，请稍候".to_string());
         }
         let base = base_dir(&app)?;
         std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
@@ -1697,11 +1697,11 @@ mod native_impl {
         state: tauri::State<'_, LocalTtsState>,
     ) -> Result<LocalTtsStatus, String> {
         if state.installing.load(Ordering::SeqCst) {
-            return Err("离线语音包正在下载中，请稍候".to_string());
+            return Err("离线语音正在下载中，请稍候".to_string());
         }
         let files = Arc::clone(&state.files).write_owned().await;
         if state.installing.load(Ordering::SeqCst) {
-            return Err("离线语音包正在下载中，请稍候".to_string());
+            return Err("离线语音正在下载中，请稍候".to_string());
         }
         let base = base_dir(&app)?;
         let cache_dir = audio_cache_dir(&app)?;
@@ -1709,7 +1709,7 @@ mod native_impl {
         let _files = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
             *engine.lock().map_err(|error| error.to_string())? = None;
             remove_model_files(&base, &cache_dir)
-                .map_err(|error| format!("删除离线语音包失败: {error}"))?;
+                .map_err(|error| format!("删除离线语音失败: {error}"))?;
             Ok(files)
         })
         .await
@@ -2103,7 +2103,7 @@ mod native_impl {
             return Err(INTERRUPTED.into());
         }
         if !is_runtime_ready(&base) || !is_model_ready(&base) {
-            return Err("请先下载离线语音包".to_string());
+            return Err("请先下载离线语音".to_string());
         }
         let mdir = model_dir(&base);
         let raw_voice_id = if voice.trim().is_empty() {

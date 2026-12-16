@@ -789,7 +789,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                             onClick={() => void translationModelDownload.install().catch(() => {})}
                             className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
                           >
-                            {localMtStatus.installing ? translate("正在下载…") : translate("下载离线翻译包")}
+                            {localMtStatus.installing ? translate("正在下载…") : translate("下载离线翻译")}
                           </button>
                         </div>
                         {localMtProgress && (
@@ -812,7 +812,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                           ? hunyuanUnavailable
                             ? translate("当前设备暂不支持高精度离线翻译，可切换到「本地离线」。")
                             : translate("在本机离线翻译当前段落，译文会自动保存。")
-                          : translate("阅读时在本机翻译可见段落，单本书可在阅读页单独调整。首次使用语言组合时需下载语言包。")}
+                          : translate("阅读时在这台设备上翻译看到的段落，每本书也可以在阅读页单独设置。第一次使用某种语言时，需要先下载离线翻译。")}
                     </p>
                   </div>
                 </SettingsModule>

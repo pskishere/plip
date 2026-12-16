@@ -862,87 +862,88 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   };
 
   const desktopJobSlot = canDelegateToDesktop ? (
-    <div className="space-y-2 border-t border-[var(--plip-border)] pt-2 text-[11px]">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--plip-ink-soft)]">
+    <div className="space-y-2 border-t border-[var(--plip-border)] pt-2.5 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[12px] font-medium text-[var(--plip-ink)]">
+          {translate('让电脑识别字幕')}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] text-[var(--plip-ink-soft)]">
           <span
             className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
             aria-hidden="true"
           />
-          {deviceBus.hasOnlineDesktop ? translate('桌面在线') : translate('桌面离线')}
+          {deviceBus.hasOnlineDesktop ? translate('电脑在线') : translate('电脑不在线')}
         </span>
-        {desktopJob?.status === 'pending' ? (
-          <>
-            <span className="text-[var(--plip-ink-soft)]">
-              {deviceBus.hasOnlineDesktop
-                ? translate('已发送给电脑，等待开始处理…')
-                : translate('已交给电脑处理，在电脑上打开 Plip 并连好云盘后会自动识别并传回字幕。')}
-            </span>
-            <button
-              type="button"
-              onClick={triggerCloudSync}
-              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
-            >
-              {translate('立即同步')}
-            </button>
-          </>
-        ) : desktopJob?.status === 'running' || liveProgress ? (
-          <>
-            <span className="text-[var(--plip-ink-soft)]">
-              {liveProgress?.message || translate('电脑端正在识别生成字幕…')}
-            </span>
-            <button
-              type="button"
-              onClick={triggerCloudSync}
-              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
-            >
-              {translate('刷新同步')}
-            </button>
-          </>
-        ) : desktopJob?.status === 'done' ? (
-          <>
-            <span className="text-[var(--plip-ink-soft)]">
-              {translate('电脑已完成字幕，点击同步即可获取最新字幕。')}
-            </span>
-            <button
-              type="button"
-              onClick={triggerCloudSync}
-              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
-            >
-              {translate('拉取字幕')}
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              disabled={desktopJobBusy}
-              onClick={() => void queueDesktopTranscript()}
-              className="inline-flex min-h-7 items-center rounded-lg bg-[var(--plip-accent)] px-3 font-medium text-white disabled:opacity-50 cursor-pointer hover:opacity-90"
-            >
-              {desktopJobBusy
-                ? translate('正在提交…')
-                : desktopJob?.status === 'failed'
-                  ? translate('重试交给电脑生成字幕')
-                  : deviceBus.hasOnlineDesktop
-                    ? translate('交给电脑生成字幕')
-                    : translate('交给电脑生成字幕')}
-            </button>
-            <span className="text-[var(--plip-ink-muted)]">
-              {desktopJob?.status === 'failed' && desktopJob.error
-                ? desktopJob.error
-                : translate('通过云盘通知电脑自动识别语音并传回字幕')}
-            </span>
-          </>
-        )}
       </div>
-      {liveProgress && (
-        <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
-          <div
-            className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
-            style={{ width: `${Math.max(5, Math.round(liveProgress.progress * 100))}%` }}
-          />
-        </div>
+      {desktopJob?.status === 'pending' ? (
+        <>
+          <p className="leading-relaxed text-[var(--plip-ink-soft)]">
+            {deviceBus.hasOnlineDesktop
+              ? translate('已交给电脑，等它开始处理…')
+              : translate('已交给电脑，电脑打开后会自动识别并传回字幕。')}
+          </p>
+          <button
+            type="button"
+            onClick={triggerCloudSync}
+            className="inline-flex min-h-8 w-full cursor-pointer items-center justify-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] hover:opacity-85"
+          >
+            {translate('刷新')}
+          </button>
+        </>
+      ) : desktopJob?.status === 'running' || liveProgress ? (
+        <>
+          <p className="leading-relaxed text-[var(--plip-ink-soft)]">
+            {liveProgress?.message || translate('电脑正在识别语音、生成字幕…')}
+          </p>
+          {liveProgress && (
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--plip-surface-muted)]">
+              <div
+                className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
+                style={{ width: `${Math.max(5, Math.round(liveProgress.progress * 100))}%` }}
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={triggerCloudSync}
+            className="inline-flex min-h-8 w-full cursor-pointer items-center justify-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] hover:opacity-85"
+          >
+            {translate('刷新')}
+          </button>
+        </>
+      ) : desktopJob?.status === 'done' ? (
+        <>
+          <p className="leading-relaxed text-[var(--plip-ink-soft)]">
+            {translate('电脑已完成字幕，点「刷新」就能看到。')}
+          </p>
+          <button
+            type="button"
+            onClick={triggerCloudSync}
+            className="inline-flex min-h-8 w-full cursor-pointer items-center justify-center rounded-lg bg-[var(--plip-accent-soft)] px-2.5 font-medium text-[var(--plip-accent)] hover:opacity-85"
+          >
+            {translate('刷新')}
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="leading-relaxed text-[var(--plip-ink-muted)]">
+            {desktopJob?.status === 'failed' && desktopJob.error
+              ? desktopJob.error
+              : translate('让电脑识别语音，做好字幕后会传回来。')}
+          </p>
+          <button
+            type="button"
+            disabled={desktopJobBusy}
+            onClick={() => void queueDesktopTranscript()}
+            className="inline-flex min-h-8 w-full cursor-pointer items-center justify-center rounded-lg bg-[var(--plip-accent)] px-3 font-medium text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {desktopJobBusy
+              ? translate('正在提交…')
+              : desktopJob?.status === 'failed'
+                ? translate('再试一次')
+                : translate('让电脑识别字幕')}
+          </button>
+        </>
       )}
     </div>
   ) : null;

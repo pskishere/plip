@@ -206,10 +206,10 @@ export function DesktopTasksAndOfflineSection({
               aria-hidden="true"
             />
             {isDesktop
-              ? translate('本机在线')
+              ? translate('这台电脑在线')
               : deviceBus.hasOnlineDesktop
-                ? translate('桌面在线')
-                : translate('桌面离线')}
+                ? translate('电脑在线')
+                : translate('电脑不在线')}
           </span>
           {onlineDevices.length > 0 && (
             <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--plip-ink-soft)]">
@@ -243,8 +243,8 @@ export function DesktopTasksAndOfflineSection({
       {jobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0 ? (
         <p className="text-xs leading-relaxed text-[var(--plip-ink-soft)]">
           {isDesktop
-            ? translate('让这台电脑保持在线并连好云盘，手机发来的视频字幕、整本书翻译和离线语音会自动在这台电脑上处理并传回手机。')
-            : translate('可在视频阅读页、翻译面板或听书音色菜单中将耗时任务交给在线电脑处理，完成后离线保存到本机。')}
+            ? translate('让这台电脑保持在线并连好云盘，手机发来的字幕、整书翻译和语音任务会自动做好并传回手机。')
+            : translate('在视频、翻译或听书里，可以把需要电脑帮忙的事交给在线的电脑，做好后会存到这台设备。')}
         </p>
       ) : (
         <div className="space-y-2.5">
@@ -346,7 +346,7 @@ export function DesktopTasksAndOfflineSection({
                   <button
                     type="button"
                     onClick={() => void handleDeletePack(pack.packId)}
-                    className="shrink-0 cursor-pointer rounded-md bg-[var(--plip-surface)] px-2 py-1 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                    className="inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-surface)] px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
                   >
                     {translate('清理')}
                   </button>
@@ -391,7 +391,7 @@ export function DesktopTasksAndOfflineSection({
                 type="button"
                 disabled={downloadingPackId === pack.packId}
                 onClick={() => void handleDownload(pack.packId)}
-                className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg bg-[var(--plip-accent)] px-3 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 {downloadingPackId === pack.packId
                   ? translate('下载中…')

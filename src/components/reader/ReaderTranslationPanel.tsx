@@ -32,9 +32,9 @@ const problems = {
   same: '原文已是所选语言，请选择其他目标语言。',
   unknown: '无法识别原文语言。',
   unsupported: '本机翻译暂不支持这个语言组合。',
-  download: '语言包下载失败。请检查网络后重试。',
+  download: '离线翻译下载失败。请检查网络后重试。',
   ai_unconfigured: '尚未连接在线服务。请先在设置中连接账号，或切换为本地离线翻译。',
-  hy_mt_not_ready: '离线高精度翻译包尚未下载，请先下载（约 1.35 GB）或切换其他翻译方式。',
+  hy_mt_not_ready: '离线高精度翻译还没下载，请先下载（约 1.35 GB）或换一种翻译方式。',
   engine: '翻译中断。已翻译的段落会保留，可以重试。',
 } as const;
 
@@ -304,58 +304,21 @@ export function ReaderTranslationPanel({
               </label>
             )}
             {canDelegateToDesktop && (
-              <div className="space-y-2 border-t border-[var(--plip-border)]/70 pt-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--plip-ink)]">
+              <div className="space-y-2.5 border-t border-[var(--plip-border)]/70 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium leading-5 text-[var(--plip-ink)]">
+                    {translate('用电脑翻译整本书')}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2 py-0.5 text-[10.5px] text-[var(--plip-ink-soft)]">
                     <span
                       className={`size-1.5 rounded-full ${deviceBus.hasOnlineDesktop ? 'bg-emerald-500' : 'bg-[var(--plip-ink-muted)]/50'}`}
                       aria-hidden="true"
                     />
-                    <span>{translate('桌面端离线生成译文')}</span>
-                    <span className="rounded-full bg-[var(--plip-surface-muted)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--plip-ink-soft)]">
-                      {deviceBus.hasOnlineDesktop ? translate('桌面在线') : translate('桌面离线')}
-                    </span>
-                  </div>
-                  {(desktopJob?.status === 'pending' || desktopJob?.status === 'running' || liveDesktopProgress) ? (
-                    <div className="flex items-center gap-1.5">
-                      {desktopJob && (
-                        <button
-                          type="button"
-                          onClick={() => void cancelDesktopComputeJob(desktopJob.id)}
-                          className={`${actionButton} bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]`}
-                        >
-                          {translate('取消')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
-                        className={primaryAction}
-                      >
-                        {translate('刷新同步')}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={desktopBusy || !ready}
-                      onClick={() => void dispatchDesktopTranslation()}
-                      className={primaryAction}
-                    >
-                      {desktopBusy
-                        ? translate('正在提交…')
-                        : desktopJob?.status === 'failed'
-                          ? translate('重试电脑翻译')
-                          : desktopJob?.status === 'done'
-                            ? translate('重新由电脑翻译')
-                            : deviceBus.hasOnlineDesktop
-                              ? translate('交给电脑翻译')
-                              : translate('交给电脑翻译整书')}
-                    </button>
-                  )}
+                    {deviceBus.hasOnlineDesktop ? translate('电脑在线') : translate('电脑不在线')}
+                  </span>
                 </div>
                 {(liveDesktopProgress || desktopJob?.status === 'running') && (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <p className="text-[11px] text-[var(--plip-accent)]">
                       {liveDesktopProgress?.message || translate('电脑正在翻译整本书…')}
                     </p>
@@ -381,13 +344,13 @@ export function ReaderTranslationPanel({
                 {desktopJob?.status === 'pending' && !liveDesktopProgress && (
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
                     {deviceBus.hasOnlineDesktop
-                      ? translate('已发送给电脑，译文生成后会自动同步到本机离线阅读。')
-                      : translate('已交给电脑处理，电脑上线并连好云盘后会自动翻译并传回本机。')}
+                      ? translate('已交给电脑，翻译完成后会自动存到这台设备，断网也能看。')
+                      : translate('已交给电脑。等电脑打开 Plip 并连好云盘后，会自动翻译并存到这台设备。')}
                   </p>
                 )}
                 {desktopJob?.status === 'done' && !liveDesktopProgress && (
                   <p className="text-[11px] leading-relaxed text-emerald-600 dark:text-emerald-400">
-                    {translate('桌面端已翻译完成并同步至本机，断网也可离线阅读。')}
+                    {translate('电脑已翻译完成，已存到这台设备，断网也能看。')}
                   </p>
                 )}
                 {desktopJob?.status === 'failed' && desktopJob.error && (
@@ -397,8 +360,43 @@ export function ReaderTranslationPanel({
                 )}
                 {!desktopJob && (
                   <p className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-                    {translate('由电脑端模型批量翻译整书，完成后自动同步到手机本地，100% 离线可读。')}
+                    {translate('让电脑把整本书翻译好，完成后自动存到这台设备，断网也能看。')}
                   </p>
+                )}
+                {(desktopJob?.status === 'pending' || desktopJob?.status === 'running' || liveDesktopProgress) ? (
+                  <div className="flex items-center gap-2">
+                    {desktopJob && (
+                      <button
+                        type="button"
+                        onClick={() => void cancelDesktopComputeJob(desktopJob.id)}
+                        className={`${actionButton} min-h-9 flex-1 bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]`}
+                      >
+                        {translate('取消')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => window.dispatchEvent(new Event('plip:request-cloud-sync'))}
+                      className={`${primaryAction} min-h-9 flex-1`}
+                    >
+                      {translate('刷新')}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={desktopBusy || !ready}
+                    onClick={() => void dispatchDesktopTranslation()}
+                    className={`${primaryAction} min-h-9 w-full`}
+                  >
+                    {desktopBusy
+                      ? translate('正在提交…')
+                      : desktopJob?.status === 'failed'
+                        ? translate('再让电脑翻译一次')
+                        : desktopJob?.status === 'done'
+                          ? translate('重新交给电脑翻译')
+                          : translate('交给电脑翻译')}
+                  </button>
                 )}
               </div>
             )}
@@ -517,7 +515,7 @@ export function ReaderTranslationPanel({
                 ? hunyuanUnavailable
                   ? translate("当前设备暂不支持高精度离线翻译，可切换到「本地离线」。")
                   : translate("在本机离线翻译当前段落，译文会自动保存。")
-                : translate("阅读时在本机翻译可见段落。首次使用语言组合时需下载语言包。")}
+                : translate("阅读时在这台设备上翻译看到的段落。第一次使用某种语言时，需要先下载离线翻译。")}
           </p>
           {engine === 'hy_mt' && localMtStatus?.supported && !localMtStatus.ready && (
             <div className="space-y-2 rounded-xl bg-[var(--plip-surface-muted)]/60 p-2.5 text-xs">
@@ -534,7 +532,7 @@ export function ReaderTranslationPanel({
                   onClick={() => void translation.installLocalMtModel()}
                   className="h-7 shrink-0 rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white disabled:opacity-55 cursor-pointer"
                 >
-                  {localMtStatus.installing ? translate("正在下载…") : translate("下载离线翻译包")}
+                  {localMtStatus.installing ? translate("正在下载…") : translate("下载离线翻译")}
                 </button>
               </div>
               {localMtProgress && (

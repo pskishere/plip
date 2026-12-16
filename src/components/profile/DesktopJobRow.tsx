@@ -62,16 +62,16 @@ export function jobStatusLabel(
       if (job.kind === 'book_audiobook') {
         return localPack?.complete
           ? translate('已离线下载 · {size}', { size: formatPackBytes(localPack.localBytes) })
-          : translate('电脑已生成（{size}），可以下载到本机', { size: formatPackBytes(job.totalBytes) });
+          : translate('电脑做好了（{size}），可以下载到这台设备', { size: formatPackBytes(job.totalBytes) });
       }
       if (job.kind === 'youtube_transcript') {
         return translate('已完成（{count} 句字幕）', { count: job.cueCount ?? 0 });
       }
-      return translate('已完成并同步至本机，可离线阅读');
+      return translate('已完成，已存到这台设备，断网也能看');
     case 'cancelled':
       return translate('已取消');
     default:
-      return job.error || translate('执行失败');
+      return job.error || translate('没有成功');
   }
 }
 
@@ -134,8 +134,8 @@ export function DesktopJobRow({
     !localPack?.complete;
   const isThisDownloading = Boolean(job.audiobookPackId && downloadingPackId === job.audiobookPackId);
   const isFinished = job.status === 'done' || job.status === 'failed' || job.status === 'cancelled';
-  // On narrow phone screens the badges + buttons must not squeeze the book
-  // title: stack the action buttons under the title when they can't fit.
+  // Actions sit on their own row under the title so phone screens never
+  // squeeze the book name or the buttons.
   const hasRowActions =
     isActive ||
     (!hideRetry && (job.status === 'failed' || job.status === 'cancelled')) ||
@@ -143,65 +143,17 @@ export function DesktopJobRow({
     Boolean(canDownloadPack && job.audiobookPackId && onDownloadPack);
 
   return (
-    <div className="space-y-1.5 py-2 text-xs">
-      <div className={hasRowActions ? 'flex flex-wrap items-center gap-x-2 gap-y-1' : 'flex items-center justify-between gap-2'}>
-        <div className="min-w-0 flex-1 basis-0 flex items-center gap-1.5">
-          <span className="shrink-0 text-[10px] font-medium tracking-wide text-[var(--plip-ink-muted)]">
-            {kindBadgeLabel(job.kind)}
-          </span>
-          <span className="truncate font-medium text-[var(--plip-ink)]">
-            {job.bookTitle || job.bookId}
-          </span>
-        </div>
-        {hasRowActions && (
-          <div className="flex shrink-0 items-center gap-1.5">
-          {isActive && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isDesktop && job.kind === 'book_audiobook' && job.audiobookPackId) {
-                  void cancelOfflineAudiobookBuild(job.audiobookPackId);
-                }
-                void cancelDesktopComputeJob(job.id);
-              }}
-              className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
-            >
-              {translate('取消')}
-            </button>
-          )}
-          {!hideRetry && (job.status === 'failed' || job.status === 'cancelled') && (
-            <button
-              type="button"
-              onClick={() => void retryDesktopComputeJob(job.id)}
-              className="cursor-pointer rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-accent)]"
-            >
-              {translate('重试')}
-            </button>
-          )}
-          {canDownloadPack && job.audiobookPackId && onDownloadPack && (
-            <button
-              type="button"
-              disabled={Boolean(downloadingPackId)}
-              onClick={() => onDownloadPack(job.audiobookPackId!)}
-              className="cursor-pointer rounded-md bg-[var(--plip-accent)] px-2 py-0.5 text-[11px] font-medium text-white disabled:opacity-50"
-            >
-              {isThisDownloading ? translate('下载中…') : translate('离线下载')}
-            </button>
-          )}
-          {onRemove && isFinished && (
-            <button
-              type="button"
-              onClick={() => onRemove(job.id)}
-              className="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
-            >
-              {translate('移除记录')}
-            </button>
-          )}
-          </div>
-        )}
+    <div className="space-y-1.5 py-2.5 text-xs">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="shrink-0 text-[10px] font-medium tracking-wide text-[var(--plip-ink-muted)]">
+          {kindBadgeLabel(job.kind)}
+        </span>
+        <span className="truncate font-medium text-[var(--plip-ink)]">
+          {job.bookTitle || job.bookId}
+        </span>
       </div>
 
-      <div className="text-[11px] text-[var(--plip-ink-soft)]">
+      <div className="text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
         {jobStatusLabel(job, { live, localPack, isDownloading: isThisDownloading, downloadProgress })}
       </div>
 
@@ -211,6 +163,53 @@ export function DesktopJobRow({
             className="h-full rounded-full bg-[var(--plip-accent)] transition-all duration-300"
             style={{ width: `${jobProgressRatio(job, live)}%` }}
           />
+        </div>
+      )}
+
+      {hasRowActions && (
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+          {onRemove && isFinished && (
+            <button
+              type="button"
+              onClick={() => onRemove(job.id)}
+              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg px-2.5 text-[11px] font-medium text-[var(--plip-ink-muted)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+            >
+              {translate('移除记录')}
+            </button>
+          )}
+          {isActive && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isDesktop && job.kind === 'book_audiobook' && job.audiobookPackId) {
+                  void cancelOfflineAudiobookBuild(job.audiobookPackId);
+                }
+                void cancelDesktopComputeJob(job.id);
+              }}
+              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-surface-muted)] px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+            >
+              {translate('取消')}
+            </button>
+          )}
+          {!hideRetry && (job.status === 'failed' || job.status === 'cancelled') && (
+            <button
+              type="button"
+              onClick={() => void retryDesktopComputeJob(job.id)}
+              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-accent-soft)] px-3 text-[11px] font-medium text-[var(--plip-accent)]"
+            >
+              {translate('重试')}
+            </button>
+          )}
+          {canDownloadPack && job.audiobookPackId && onDownloadPack && (
+            <button
+              type="button"
+              disabled={Boolean(downloadingPackId)}
+              onClick={() => onDownloadPack(job.audiobookPackId!)}
+              className="inline-flex min-h-8 cursor-pointer items-center rounded-lg bg-[var(--plip-accent)] px-3 text-[11px] font-medium text-white disabled:opacity-50"
+            >
+              {isThisDownloading ? translate('下载中…') : translate('离线下载')}
+            </button>
+          )}
         </div>
       )}
     </div>

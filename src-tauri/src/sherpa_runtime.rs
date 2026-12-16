@@ -35,7 +35,7 @@ pub fn load(dir: &Path) -> Result<libloading::Library, String> {
     {
         let path = dir.join(SHERPA_LIBRARY);
         if !path.is_file() {
-            return Err("未安装本地语音运行时，请先下载离线语音包".to_owned());
+            return Err("还没下载离线语音，请先下载".to_owned());
         }
         load_windows(&path)
     }
@@ -43,7 +43,7 @@ pub fn load(dir: &Path) -> Result<libloading::Library, String> {
     {
         let path = dir.join(SHERPA_LIBRARY);
         if !path.is_file() {
-            return Err("未安装本地语音运行时，请先下载离线语音包".to_owned());
+            return Err("还没下载离线语音，请先下载".to_owned());
         }
         load_unix(&path)
     }

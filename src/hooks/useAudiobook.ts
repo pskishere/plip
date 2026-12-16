@@ -774,7 +774,7 @@ export function useAudiobook({
       if (runTokenRef.current !== token) return interrupted;
 
       if (!offlineHit && useLocalZipVoice && !localTtsReadyRef.current) {
-        const error = translate("请先在「我的 → 设置 → 语音朗读」下载离线语音包");
+        const error = translate("请先在「我的 → 设置 → 语音朗读」下载离线语音");
         pauseWithError(error);
         return { error };
       }
@@ -1232,7 +1232,7 @@ export function useAudiobook({
   const setEngine = useCallback(
     (engine: TtsEngine) => {
       if (engine === 'local_zipvoice' && !localTtsReadyRef.current) {
-        onToast(translate("请先在「我的 → 设置 → 语音朗读」下载离线语音包"));
+        onToast(translate("请先在「我的 → 设置 → 语音朗读」下载离线语音"));
         return;
       }
       onUpdateTtsSettings({ engine });
@@ -1286,9 +1286,9 @@ export function useAudiobook({
   const installLocalVoicePack = useCallback(async () => {
     try {
       const status = await speechModelDownload.install();
-      if (status.ready) onToast(translate("离线语音包已安装完成"));
+      if (status.ready) onToast(translate("离线语音已下载好"));
     } catch (err) {
-      onToast(translate("离线语音包下载失败：{message}", { message: localizeNativeError(err) }));
+      onToast(translate("离线语音下载失败：{message}", { message: localizeNativeError(err) }));
     }
   }, [onToast]);
 

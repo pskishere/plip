@@ -212,7 +212,7 @@ fn validate_pack_id(pack_id: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        return Err("无效的离线语音包标识".to_owned());
+        return Err("无效的离线语音标识".to_owned());
     }
     Ok(())
 }
@@ -251,7 +251,7 @@ fn packs_root(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|e| format!("无法访问应用数据目录: {e}"))?
         .join("audiobook_packs");
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音包目录: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音目录: {e}"))?;
     Ok(dir)
 }
 
@@ -266,11 +266,11 @@ fn local_chapter_path(pack_dir: &Path, chapter_index: usize) -> PathBuf {
 
 fn encode_chapter_pack(header: &ChapterPackHeader, audio_blob: &[u8]) -> Result<Vec<u8>, String> {
     let header_bytes =
-        serde_json::to_vec(header).map_err(|e| format!("语音包索引序列化失败: {e}"))?;
+        serde_json::to_vec(header).map_err(|e| format!("离线语音索引序列化失败: {e}"))?;
     let header_len: u32 = header_bytes
         .len()
         .try_into()
-        .map_err(|_| "语音包索引过大".to_owned())?;
+        .map_err(|_| "离线语音索引过大".to_owned())?;
     let mut out = Vec::with_capacity(8 + 4 + header_bytes.len() + audio_blob.len());
     out.extend_from_slice(PACK_MAGIC);
     out.extend_from_slice(&header_len.to_be_bytes());
@@ -280,22 +280,22 @@ fn encode_chapter_pack(header: &ChapterPackHeader, audio_blob: &[u8]) -> Result<
 }
 
 fn read_chapter_pack_header(path: &Path) -> Result<(ChapterPackHeader, u64), String> {
-    let mut file = File::open(path).map_err(|e| format!("无法打开离线语音包: {e}"))?;
+    let mut file = File::open(path).map_err(|e| format!("无法打开离线语音: {e}"))?;
     let mut prefix = [0u8; 12];
     file.read_exact(&mut prefix)
-        .map_err(|_| "离线语音包文件头损坏".to_owned())?;
+        .map_err(|_| "离线语音文件头损坏".to_owned())?;
     if &prefix[..8] != PACK_MAGIC {
-        return Err("不支持的离线语音包格式".to_owned());
+        return Err("不支持的离线语音格式".to_owned());
     }
     let header_len = u32::from_be_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]) as usize;
     if header_len == 0 || header_len > MAX_HEADER_BYTES {
-        return Err("离线语音包索引长度异常".to_owned());
+        return Err("离线语音索引长度异常".to_owned());
     }
     let mut header_bytes = vec![0u8; header_len];
     file.read_exact(&mut header_bytes)
-        .map_err(|_| "离线语音包索引读取失败".to_owned())?;
+        .map_err(|_| "离线语音索引读取失败".to_owned())?;
     let header: ChapterPackHeader =
-        serde_json::from_slice(&header_bytes).map_err(|_| "离线语音包索引解析失败".to_owned())?;
+        serde_json::from_slice(&header_bytes).map_err(|_| "离线语音索引解析失败".to_owned())?;
     Ok((header, (12 + header_len) as u64))
 }
 
@@ -562,7 +562,7 @@ pub async fn offline_audiobook_build_and_upload_chapter(
 ) -> Result<OfflineAudiobookChapterInfo, String> {
     validate_pack_id(&request.pack_id)?;
     let dir = pack_dir(&app, &request.pack_id)?;
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建语音包目录: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音目录: {e}"))?;
 
     let mut entries = Vec::with_capacity(request.sentences.len());
     let mut blob = Vec::new();
@@ -583,7 +583,7 @@ pub async fn offline_audiobook_build_and_upload_chapter(
 
     for sentence in &request.sentences {
         if current_build_generation(&request.pack_id) != build_gen {
-            return Err("离线语音包生成已取消".to_owned());
+            return Err("离线语音生成已取消".to_owned());
         }
         let trimmed = sentence.text.trim();
         if trimmed.is_empty() {
@@ -603,7 +603,7 @@ pub async fn offline_audiobook_build_and_upload_chapter(
             .await
             .map_err(|err| {
                 if current_build_generation(&request.pack_id) != build_gen {
-                    "离线语音包生成已取消".to_owned()
+                    "离线语音生成已取消".to_owned()
                 } else {
                     err
                 }
@@ -653,7 +653,7 @@ pub async fn offline_audiobook_build_and_upload_chapter(
     }
 
     if current_build_generation(&request.pack_id) != build_gen {
-        return Err("离线语音包生成已取消".to_owned());
+        return Err("离线语音生成已取消".to_owned());
     }
 
     let mime = if has_wav_fallback {
@@ -673,8 +673,8 @@ pub async fn offline_audiobook_build_and_upload_chapter(
     let bytes = packed.len() as u64;
     let local_path = local_chapter_path(&dir, request.chapter_index);
     let tmp_path = dir.join(format!("ch_{}.plipaud.tmp", request.chapter_index));
-    fs::write(&tmp_path, &packed).map_err(|e| format!("写入本地语音包失败: {e}"))?;
-    fs::rename(&tmp_path, &local_path).map_err(|e| format!("保存本地语音包失败: {e}"))?;
+    fs::write(&tmp_path, &packed).map_err(|e| format!("写入本地离线语音失败: {e}"))?;
+    fs::rename(&tmp_path, &local_path).map_err(|e| format!("保存本地离线语音失败: {e}"))?;
     if let Ok(mut cache) = index_cache().lock() {
         cache.invalidate_prefix(&dir);
     }
@@ -703,14 +703,14 @@ pub async fn offline_audiobook_save_manifest(
 ) -> Result<LocalAudiobookPackSummary, String> {
     validate_pack_id(&manifest.pack_id)?;
     let dir = pack_dir(&app, &manifest.pack_id)?;
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建语音包目录: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音目录: {e}"))?;
     let json = serde_json::to_vec_pretty(&manifest).map_err(|e| format!("清单序列化失败: {e}"))?;
-    fs::write(dir.join("manifest.json"), &json).map_err(|e| format!("写入语音包清单失败: {e}"))?;
+    fs::write(dir.join("manifest.json"), &json).map_err(|e| format!("写入离线语音清单失败: {e}"))?;
     if upload_to_cloud.unwrap_or(true) {
         let name = manifest_asset_name(&manifest.pack_id);
         crate::cloud_library::upload_named_asset(&app, &name, json).await?;
     }
-    summarize_pack_dir(&dir).ok_or_else(|| "无法读取离线语音包状态".to_owned())
+    summarize_pack_dir(&dir).ok_or_else(|| "无法读取离线语音状态".to_owned())
 }
 
 /// Download a desktop-generated audiobook pack (manifest + chapters) from the
@@ -723,16 +723,16 @@ pub async fn offline_audiobook_download_pack(
 ) -> Result<LocalAudiobookPackSummary, String> {
     validate_pack_id(&pack_id)?;
     let dir = pack_dir(&app, &pack_id)?;
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音包目录: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音目录: {e}"))?;
 
     let remote_manifest_name = manifest_asset_name(&pack_id);
     let manifest_bytes = crate::cloud_library::download_named_asset(&app, &remote_manifest_name)
         .await?
-        .ok_or_else(|| "云端尚未找到该离线语音包，请先在电脑端完成生成".to_owned())?;
+        .ok_or_else(|| "云端尚未找到该离线语音，请先在电脑端完成生成".to_owned())?;
     let manifest: OfflineAudiobookManifest =
-        serde_json::from_slice(&manifest_bytes).map_err(|_| "云端离线语音包清单损坏".to_owned())?;
+        serde_json::from_slice(&manifest_bytes).map_err(|_| "云端离线语音清单损坏".to_owned())?;
     fs::write(dir.join("manifest.json"), &manifest_bytes)
-        .map_err(|e| format!("保存本地语音包清单失败: {e}"))?;
+        .map_err(|e| format!("保存本地离线语音清单失败: {e}"))?;
 
     let selected: Vec<&OfflineAudiobookChapterInfo> = match chapter_indices {
         Some(ref list) if !list.is_empty() => manifest
@@ -766,7 +766,7 @@ pub async fn offline_audiobook_download_pack(
         if !already_present {
             let bytes = crate::cloud_library::download_named_asset(&app, &ch.asset_name)
                 .await?
-                .ok_or_else(|| format!("缺少第 {} 章语音包文件", ch.chapter_index + 1))?;
+                .ok_or_else(|| format!("缺少第 {} 章离线语音文件", ch.chapter_index + 1))?;
             let tmp = dir.join(format!("ch_{}.plipaud.tmp", ch.chapter_index));
             fs::write(&tmp, &bytes).map_err(|e| format!("写入本地章节语音失败: {e}"))?;
             fs::rename(&tmp, &target).map_err(|e| format!("保存本地章节语音失败: {e}"))?;
@@ -788,7 +788,7 @@ pub async fn offline_audiobook_download_pack(
     if let Ok(mut cache) = index_cache().lock() {
         cache.invalidate_prefix(&dir);
     }
-    summarize_pack_dir(&dir).ok_or_else(|| "离线语音包下载后校验失败".to_owned())
+    summarize_pack_dir(&dir).ok_or_else(|| "离线语音下载后校验失败".to_owned())
 }
 
 /// List all locally downloaded offline audiobook packs (optionally filtered by book_id).
@@ -901,7 +901,7 @@ pub async fn offline_audiobook_list_cloud(
             Err(_) => HashMap::new(),
         })
         .await
-        .map_err(|e| format!("读取本地语音包失败: {e}"))?
+        .map_err(|e| format!("读取本地离线语音失败: {e}"))?
     };
 
     let mut out = Vec::new();
@@ -980,7 +980,7 @@ pub async fn offline_audiobook_delete_pack(
     let dir = pack_dir(&app, &pack_id)?;
     let manifest = read_manifest(&dir);
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| format!("删除本地离线语音包失败: {e}"))?;
+        fs::remove_dir_all(&dir).map_err(|e| format!("删除本地离线语音失败: {e}"))?;
     }
     if let Ok(mut cache) = index_cache().lock() {
         cache.invalidate_prefix(&dir);

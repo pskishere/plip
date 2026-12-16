@@ -76,7 +76,7 @@ export function OfflineModelsSettings({ speech, speechProgress, translation, tra
     models.push({
       id: `${from}-${to}`,
       name: `${languages.of(from.replace('_', '-'))} → ${languages.of(to.replace('_', '-'))}`,
-      kind: translate('离线翻译语言包'),
+      kind: translate('离线翻译内容'),
       remove: async () => {
         const { removeLocalTranslationPack } = await import('../../lib/translation/localTranslator');
         await removeLocalTranslationPack(from, to);
