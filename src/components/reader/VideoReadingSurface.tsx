@@ -460,6 +460,9 @@ const Hud = memo(function Hud({
   onDownloadLocal?: () => void;
 }) {
   const [rateMenuOpen, setRateMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!visible && rateMenuOpen) setRateMenuOpen(false);
+  }, [visible, rateMenuOpen]);
   return (
     <div
       className={`plip-video-hud absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2.5 pb-1.5 pt-7 transition-opacity duration-200 ${
@@ -809,22 +812,27 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     await runDownload();
   };
 
-  // Auto-hide while playing; always show when paused.
+  const scheduleHudHide = () => {
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setHudVisible(false), 2200);
+  };
+
+  // Auto-hide the HUD after brief inactivity (both while playing and paused)
+  // so its bottom gradient never stays parked over the video's own subtitles.
   useEffect(() => {
-    if (!controller.playing) {
-      setHudVisible(true);
-      return;
-    }
-    hideTimer.current = window.setTimeout(() => setHudVisible(false), 2600);
+    setHudVisible(true);
+    scheduleHudHide();
     return () => window.clearTimeout(hideTimer.current);
-  }, [controller.playing, controller.currentTime]);
+  }, [controller.playing]);
 
   const revealHud = () => {
     setHudVisible(true);
+    scheduleHudHide();
+  };
+
+  const hideHud = () => {
     window.clearTimeout(hideTimer.current);
-    if (controller.playing) {
-      hideTimer.current = window.setTimeout(() => setHudVisible(false), 2600);
-    }
+    setHudVisible(false);
   };
 
 
@@ -1114,7 +1122,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
       )}
       <Hud
         controller={controller}
-        visible={hudVisible || !controller.playing}
+        visible={hudVisible}
         miniMode={miniModeRef.current}
         onMinimize={() => { miniModeRef.current = !miniModeRef.current; forceRender((n) => n + 1); }}
         onZoomIn={() => zoomBy(1.25)}
@@ -1429,6 +1437,9 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
       {!floatCollapsed && (
         <div
           ref={floatRef}
+          onMouseMove={revealHud}
+          onMouseLeave={hideHud}
+          onPointerDownCapture={revealHud}
           className={`fixed z-40 overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
             miniModeRef.current ? 'pointer-events-none opacity-0' : ''
           }`}
