@@ -162,7 +162,6 @@ const TAB_LOADING_DELAY_MS = 150;
 
 type ActiveReader = ReaderDestination & {
   bookId: string;
-  ephemeralBook?: BookMeta;
   View: Awaited<ReturnType<typeof loadReaderView>>['ReaderView'];
   initialData: ReaderInitialData;
 };
@@ -263,6 +262,7 @@ export function App() {
   const dailyStats = readingStats && readingStats.key === readingStatsKey ? readingStats.days : EMPTY_DAILY_STATS;
 
   const [activeReader, setActiveReader] = useState<ActiveReader | null>(null);
+  const [ephemeralBook, setEphemeralBook] = useState<BookMeta | null>(null);
   const [openingBook, setOpeningBook] = useState(false);
   const [openingStatus, setOpeningStatus] = useState<string | null>(null);
   const readerOpenAttempt = useRef<{ bookId: string } | null>(null);
@@ -609,9 +609,9 @@ export function App() {
       ]);
       if (readerOpenAttempt.current !== attempt) return;
       const { book, chapter } = buildNewsReaderBook(article, blocks);
+      setEphemeralBook(book);
       setActiveReader({
         bookId: book.id,
-        ephemeralBook: book,
         View,
         initialData: {
           chapters: [chapter],
@@ -638,9 +638,9 @@ export function App() {
         loadReaderView(),
         fetchWebPageAsReaderBook(rawUrl, undefined, force),
       ]);
+      setEphemeralBook(book);
       setActiveReader({
         bookId: book.id,
-        ephemeralBook: book,
         View,
         initialData: {
           chapters: [chapter],
@@ -1037,27 +1037,26 @@ export function App() {
 
   const handleUpdateBook = useCallback((bookId: string, update: BookMetaUpdate) => {
     if (bookId.startsWith('news:')) {
-      setActiveReader((prev) => {
-        if (!prev || prev.bookId !== bookId || !prev.ephemeralBook) return prev;
-        const nextBook: BookMeta = {
-          ...prev.ephemeralBook,
+      setEphemeralBook((prev) => {
+        if (!prev || prev.id !== bookId) return prev;
+        return {
+          ...prev,
           ...update,
           progress: update.progress
             ? {
-                ...prev.ephemeralBook.progress,
+                ...prev.progress,
                 ...update.progress,
                 pageIndex:
                   update.progress.pageIndex === null
                     ? undefined
-                    : (update.progress.pageIndex ?? prev.ephemeralBook.progress.pageIndex),
+                    : (update.progress.pageIndex ?? prev.progress.pageIndex),
               }
-            : prev.ephemeralBook.progress,
+            : prev.progress,
           coverDataUrl:
             update.coverDataUrl === null
               ? undefined
-              : (update.coverDataUrl ?? prev.ephemeralBook.coverDataUrl),
+              : (update.coverDataUrl ?? prev.coverDataUrl),
         };
-        return { ...prev, ephemeralBook: nextBook };
       });
       return;
     }
@@ -1916,7 +1915,8 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   const isDark = settings.appAppearance === 'dark';
 
   const activeBookForReader = activeReader
-    ? accessibleBooks.find((b) => b.id === activeReader.bookId) ?? activeReader.ephemeralBook ?? null
+    ? accessibleBooks.find((b) => b.id === activeReader.bookId) ??
+      (ephemeralBook?.id === activeReader.bookId ? ephemeralBook : null)
     : null;
   const ReaderView = activeReader?.View;
   const workspaceBehindReader = Boolean(activeBookForReader);

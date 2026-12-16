@@ -3683,16 +3683,36 @@ export const ReaderView = React.memo(function ReaderView({
               <span className="hidden sm:inline">{translate(book.group === 'news' ? "新闻" : "书架")}</span>
             </button>
             <div className="hidden h-4 w-px shrink-0 bg-[var(--plip-border)] sm:block" />
-            <div className="flex min-w-0 flex-col justify-center gap-0.5">
-              <span className="truncate text-[13px] font-semibold leading-[1.15] tracking-tight text-[var(--plip-ink)] sm:text-[13.5px]">
-                {book.title}
-              </span>
-              {currentChapter?.title && currentChapter.title.trim() !== book.title.trim() && (
-                <span className="truncate text-[11px] leading-[1.15] text-[var(--plip-ink-muted)]">
-                  {currentChapter.title}
+            {book.sourceUrl ? (
+              <ReaderWebUrlBar
+                sourceUrl={book.sourceUrl}
+                mode={webMode}
+                onModeChange={(nextMode) => {
+                  setWebMode(nextMode);
+                  if (nextMode === 'source') {
+                    setActivePanel('none');
+                    setShowHud(true);
+                  }
+                }}
+                onNavigateUrl={async (url, force) => {
+                  setWebReloadRevision((r) => r + 1);
+                  if (onOpenSourceUrl) {
+                    await onOpenSourceUrl(url, force);
+                  }
+                }}
+              />
+            ) : (
+              <div className="flex min-w-0 flex-col justify-center gap-0.5">
+                <span className="truncate text-[13px] font-semibold leading-[1.15] tracking-tight text-[var(--plip-ink)] sm:text-[13.5px]">
+                  {book.title}
                 </span>
-              )}
-            </div>
+                {currentChapter?.title && currentChapter.title.trim() !== book.title.trim() && (
+                  <span className="truncate text-[11px] leading-[1.15] text-[var(--plip-ink-muted)]">
+                    {currentChapter.title}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1 text-xs text-[var(--plip-ink-muted)] sm:gap-1.5">
@@ -3752,27 +3772,6 @@ export const ReaderView = React.memo(function ReaderView({
           </div>
         </div>
       </header>
-
-      {book.sourceUrl && (
-        <ReaderWebUrlBar
-          sourceUrl={book.sourceUrl}
-          mode={webMode}
-          visible={showHud}
-          onModeChange={(nextMode) => {
-            setWebMode(nextMode);
-            if (nextMode === 'source') {
-              setActivePanel('none');
-              setShowHud(true);
-            }
-          }}
-          onNavigateUrl={async (url, force) => {
-            setWebReloadRevision((r) => r + 1);
-            if (onOpenSourceUrl) {
-              await onOpenSourceUrl(url, force);
-            }
-          }}
-        />
-      )}
 
       {sourceWebOpen && book.sourceUrl && (
         <ReaderOriginalWebSurface sourceUrl={book.sourceUrl} revision={webReloadRevision} />

@@ -8,7 +8,6 @@ export type WebReaderMode = 'reader' | 'source';
 interface ReaderWebUrlBarProps {
   sourceUrl: string;
   mode: WebReaderMode;
-  visible: boolean;
   loading?: boolean;
   onModeChange: (mode: WebReaderMode) => void;
   onNavigateUrl: (url: string, force?: boolean) => Promise<void>;
@@ -17,7 +16,6 @@ interface ReaderWebUrlBarProps {
 export function ReaderWebUrlBar({
   sourceUrl,
   mode,
-  visible,
   loading = false,
   onModeChange,
   onNavigateUrl,
@@ -54,86 +52,76 @@ export function ReaderWebUrlBar({
     }
   };
 
-  const shown = visible || mode === 'source';
-
   return (
-    <div
-      inert={!shown}
-      aria-hidden={shown ? undefined : true}
-      className={`pointer-events-none absolute inset-x-0 top-[calc(env(safe-area-inset-top,0px)+52px)] z-30 flex justify-center px-3 transition duration-200 sm:px-6 ${
-        shown ? 'translate-y-0 opacity-100' : '-translate-y-2 opacity-0'
-      }`}
+    <form
+      onSubmit={(event) => void handleSubmit(event)}
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      className="flex h-8 min-w-0 max-w-xl flex-1 items-center gap-1 rounded-full border border-[var(--plip-border)]/80 bg-[var(--plip-surface-muted)]/75 px-1 pl-2.5"
     >
-      <form
-        onSubmit={(event) => void handleSubmit(event)}
-        onClick={(event) => event.stopPropagation()}
-        onPointerDown={(event) => event.stopPropagation()}
-        className="pointer-events-auto flex w-full max-w-2xl items-center gap-1.5 rounded-full border border-[var(--plip-border)]/80 bg-[var(--plip-paper)]/92 p-1 pl-3 shadow-[var(--plip-shadow-md)] backdrop-blur-xl backdrop-saturate-150"
-      >
-        <input
-          type="text"
-          value={urlInput}
-          onChange={(event) => setUrlInput(event.target.value)}
-          placeholder={translate('输入网址并回车解析…')}
-          aria-label={translate('源网页地址')}
-          spellCheck={false}
-          className="h-7 min-w-0 flex-1 bg-transparent text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none"
-        />
+      <input
+        type="text"
+        value={urlInput}
+        onChange={(event) => setUrlInput(event.target.value)}
+        placeholder={translate('输入网址并回车解析…')}
+        aria-label={translate('源网页地址')}
+        spellCheck={false}
+        className="h-6 min-w-0 flex-1 bg-transparent text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none"
+      />
 
+      <button
+        type="button"
+        onClick={() => void handleReload()}
+        disabled={busy}
+        title={translate('重新解析网页')}
+        aria-label={translate('重新解析网页')}
+        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+      >
+        <RefreshCw className={`size-3 ${busy ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+      </button>
+
+      <div
+        role="group"
+        aria-label={translate('网页阅读模式')}
+        className="flex shrink-0 items-center rounded-full bg-[var(--plip-surface)]/80 p-0.5 text-[11px] font-medium"
+      >
         <button
           type="button"
-          onClick={() => void handleReload()}
-          disabled={busy}
-          title={translate('重新解析网页')}
-          aria-label={translate('重新解析网页')}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+          aria-pressed={mode === 'reader'}
+          onClick={() => onModeChange('reader')}
+          className={`cursor-pointer rounded-full px-2 py-0.5 leading-none transition ${
+            mode === 'reader'
+              ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+              : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+          }`}
         >
-          <RefreshCw className={`size-3.5 ${busy ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+          {translate('阅读')}
         </button>
-
-        <div
-          role="group"
-          aria-label={translate('网页阅读模式')}
-          className="flex shrink-0 items-center rounded-full bg-[var(--plip-surface-muted)] p-0.5 text-[11px] font-medium"
+        <button
+          type="button"
+          aria-pressed={mode === 'source'}
+          onClick={() => onModeChange('source')}
+          className={`cursor-pointer rounded-full px-2 py-0.5 leading-none transition ${
+            mode === 'source'
+              ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+              : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+          }`}
         >
-          <button
-            type="button"
-            aria-pressed={mode === 'reader'}
-            onClick={() => onModeChange('reader')}
-            className={`cursor-pointer rounded-full px-2.5 py-1 leading-none transition ${
-              mode === 'reader'
-                ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
-                : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-            }`}
-          >
-            {translate('阅读')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'source'}
-            onClick={() => onModeChange('source')}
-            className={`cursor-pointer rounded-full px-2.5 py-1 leading-none transition ${
-              mode === 'source'
-                ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
-                : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-            }`}
-          >
-            {translate('原网页')}
-          </button>
-        </div>
+          {translate('原网页')}
+        </button>
+      </div>
 
-        <a
-          href={sourceUrl}
-          target="_blank"
-          rel="noreferrer"
-          title={translate('在浏览器中打开')}
-          aria-label={translate('在浏览器中打开')}
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
-        >
-          <ExternalLink className="size-3.5" aria-hidden="true" />
-        </a>
-      </form>
-    </div>
+      <a
+        href={sourceUrl}
+        target="_blank"
+        rel="noreferrer"
+        title={translate('在浏览器中打开')}
+        aria-label={translate('在浏览器中打开')}
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+      >
+        <ExternalLink className="size-3" aria-hidden="true" />
+      </a>
+    </form>
   );
 }
 
@@ -167,7 +155,7 @@ export function ReaderOriginalWebSurface({ sourceUrl, revision }: ReaderOriginal
   }, [sourceUrl, revision]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-white pt-[calc(env(safe-area-inset-top,0px)+96px)]">
+    <div className="relative flex min-h-0 flex-1 flex-col bg-white pt-[calc(env(safe-area-inset-top,0px)+44px)]">
       {loading ? (
         <div className="flex flex-1 items-center justify-center gap-2 bg-[var(--plip-paper)] text-xs text-[var(--plip-ink-muted)]">
           <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
