@@ -14,7 +14,10 @@ export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: 
   const [error, setErrorBanner] = useState('');
   const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
   const [rebuilding, setRebuilding] = useState<'all' | { bookId: string } | null>(null);
-  const [showDetails, setShowDetails] = useState(false);
+  // The list of the books is open by default: it is the part that says what
+  // the knowledge base holds, and a list that hides it makes the page look
+  // empty.
+  const [showDetails, setShowDetails] = useState(true);
   const indexedRows = ragStats?.books.filter(book => visibleBookIds.has(book.bookId)) ?? [];
   const indexedCount = indexedRows.filter(book => book.indexed).length;
   const totalChunks = indexedRows.reduce((sum, book) => sum + book.chunkCount, 0);
