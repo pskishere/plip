@@ -98,6 +98,11 @@ html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] texta
   font-size: 13.5px;
 }
 
+html[data-ios] .plip-content,
+html[data-ios] .plip-pdf-text-layer {
+  -webkit-touch-callout: none;
+}
+
 .plip-mini-player {
   -webkit-touch-callout: none;
   -webkit-user-select: none;

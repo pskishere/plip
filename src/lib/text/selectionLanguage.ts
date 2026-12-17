@@ -28,7 +28,7 @@ const languageAliases: Record<string, StudyLanguage> = {
 };
 
 export function suggestStudyLanguage(sample: string, hint?: string): StudyLanguage {
-  const tag = hint?.trim().replaceAll('_', '-').toLowerCase() ?? '';
+  const tag = typeof hint === 'string' ? hint.trim().replaceAll('_', '-').toLowerCase() : '';
   const primary = tag.split('-')[0];
   const suggested = /^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag) ? 'zh-TW'
     : isStudyLanguage(primary) ? primary

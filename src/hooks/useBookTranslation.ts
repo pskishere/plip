@@ -226,6 +226,9 @@ export function useBookTranslation(
   // when the desktop goes away the phone picks local translation back up.
   useEffect(() => {
     if (!phoneRuntime) return;
+    // Image books (comics) have no translatable text: never hand them to the
+    // desktop translator, it would fail on the empty sample.
+    if (!wholeBookAvailable) return;
     if (!deviceBus.hasOnlineDesktop) {
       setResumeRevision(revision => revision + 1);
       return;
@@ -262,7 +265,7 @@ export function useBookTranslation(
     };
     window.addEventListener(DEVICE_BUS_EVENT, onBus);
     return () => window.removeEventListener(DEVICE_BUS_EVENT, onBus);
-  }, [phoneRuntime, bookId, language, deviceBus.hasOnlineDesktop, engine]);
+  }, [phoneRuntime, bookId, language, deviceBus.hasOnlineDesktop, engine, wholeBookAvailable]);
 
   function remember(key: string, value: ChapterTranslation) {
     if (isMobilePerfProfile()) {

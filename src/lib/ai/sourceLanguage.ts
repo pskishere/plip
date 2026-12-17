@@ -35,7 +35,9 @@ function chineseScript(sample: string, preferred?: 'zh' | 'zh_hant'): 'zh' | 'zh
 }
 
 function languageTag(hint: string | undefined, sample: string) {
-  const tag = hint?.trim().toLowerCase().replaceAll('_', '-') ?? '';
+  // Book metadata can carry a non-string language (imported comics often
+  // store an object or a number), so never call `.trim()` blindly.
+  const tag = typeof hint === 'string' ? hint.trim().toLowerCase().replaceAll('_', '-') : '';
   const primary = tag.split('-')[0];
   const language = detectedLanguageTags[primary] ?? (/^[a-z]{2}$/.test(primary) ? primary : undefined);
   if (language === 'zh') {

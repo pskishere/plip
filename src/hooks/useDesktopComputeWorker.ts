@@ -152,10 +152,9 @@ async function runBookTranslationJob(
   if (!sample) {
     return { ok: false as const, error: translate('本书暂无可翻译正文') };
   }
-
   const controller = new AbortController();
   const translator = await createChapterTranslator(
-    book.language,
+    typeof book.language === 'string' ? book.language : undefined,
     sample,
     language,
     controller.signal,

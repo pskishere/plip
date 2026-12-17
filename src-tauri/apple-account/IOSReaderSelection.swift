@@ -8,6 +8,8 @@ private final class ReaderEditMenu: NSObject, WKUIDelegate {
     private weak var webView: WKWebView?
     private nonisolated(unsafe) weak var original: (any WKUIDelegate)?
     private var active = false
+    private var isDismissing = false
+    private var pendingDismissScheduled = false
 
     init(webView: WKWebView) {
         self.webView = webView
@@ -45,12 +47,34 @@ private final class ReaderEditMenu: NSObject, WKUIDelegate {
         }
     }
 
+    func webView(
+        _ webView: WKWebView,
+        contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+        completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void
+    ) {
+        if active {
+            completionHandler(nil)
+            return
+        }
+        if let original, original.responds(to: #selector(WKUIDelegate.webView(_:contextMenuConfigurationForElement:completionHandler:))) {
+            original.webView?(webView, contextMenuConfigurationForElement: elementInfo, completionHandler: completionHandler)
+            return
+        }
+        completionHandler(nil)
+    }
+
+    func webView(_ webView: WKWebView, contextMenuWillPresentForElement elementInfo: WKContextMenuElementInfo) {
+        original?.webView?(webView, contextMenuWillPresentForElement: elementInfo)
+        guard active else { return }
+        dismissOnNextTurn()
+    }
+
     @available(iOS 16.4, *)
     func webView(_ webView: WKWebView, willPresentEditMenuWithAnimator animator: any UIEditMenuInteractionAnimating) {
         original?.webView?(webView, willPresentEditMenuWithAnimator: animator)
         guard active else { return }
         dismissOnNextTurn()
-        animator.addCompletion { [weak self] in self?.dismissMenu() }
+        animator.addCompletion { [weak self] in self?.dismissOnNextTurn() }
     }
 
     @objc private func legacyMenuWillShow() {
@@ -58,16 +82,28 @@ private final class ReaderEditMenu: NSObject, WKUIDelegate {
     }
 
     private func dismissOnNextTurn() {
-        DispatchQueue.main.async { [weak self] in self?.dismissMenu() }
+        guard !pendingDismissScheduled else { return }
+        pendingDismissScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingDismissScheduled = false
+            self.dismissMenu()
+        }
     }
 
     private func dismissMenu() {
-        guard active, let webView, webView.window != nil else { return }
+        guard active, !isDismissing, let webView, webView.window != nil else { return }
+        isDismissing = true
+        defer { isDismissing = false }
         if #available(iOS 16, *) {
             var views: [UIView] = [webView]
             while let view = views.popLast() {
                 for interaction in view.interactions {
-                    if let edit = interaction as? UIEditMenuInteraction { edit.dismissMenu() }
+                    if let edit = interaction as? UIEditMenuInteraction {
+                        edit.dismissMenu()
+                    } else if let context = interaction as? UIContextMenuInteraction {
+                        context.dismissMenu()
+                    }
                 }
                 views.append(contentsOf: view.subviews)
             }
