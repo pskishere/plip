@@ -2456,7 +2456,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   privateAuthPending={privateAuthPending}
                   onTogglePrivateShelf={togglePrivateShelf}
                   onOpenOnlineSearch={ZLIBRARY_ENABLED ? handleOpenOnlineSearch : undefined}
-                  onOpenNews={() => setActiveTab('news')}
                   books={books}
                   libraryRevision={libraryRevision}
                   libraryStatus={libraryStatus}
@@ -2534,6 +2533,8 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   macUpdate={macUpdate}
                   androidUpdate={androidUpdate}
                   cloudSync={cloudSync}
+                  onOpenNews={() => setActiveTab('news')}
+                  onOpenOnlineSearch={ZLIBRARY_ENABLED ? () => handleOpenOnlineSearch('') : undefined}
                   section={profileSection}
                   requestedAiPanel={aiSettingsPanel}
                   onSectionChange={handleProfileSectionChange}

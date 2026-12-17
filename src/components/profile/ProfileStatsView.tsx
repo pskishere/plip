@@ -33,6 +33,7 @@ import {
   Mic2,
   Plus,
   ScrollText,
+  Search,
   Sliders,
   Trash2,
   Type,
@@ -82,6 +83,9 @@ import { getDefaultTranslationPreferences, saveDefaultTranslationPreferences } f
 import { missingChatField } from '../../lib/ai/modelSettings';
 
 interface ProfileStatsViewProps {
+  /** Phone tab bar has no news / zlib tabs: they are reached from here. */
+  onOpenNews?: () => void;
+  onOpenOnlineSearch?: () => void;
   macUpdate: MacUpdate;
   androidUpdate: AndroidUpdate;
   cloudSync: ReturnType<typeof useCloudLibrarySync>;
@@ -142,6 +146,8 @@ function readSettingsPageFromHash(): SettingsPage | null {
 }
 
 export const ProfileStatsView = memo(function ProfileStatsView({
+  onOpenNews,
+  onOpenOnlineSearch,
   macUpdate,
   androidUpdate,
   cloudSync,
@@ -693,6 +699,28 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   </div>
                 </section>
                 <CloudSyncSettings cloudSync={cloudSync} />
+                {(onOpenNews || onOpenOnlineSearch) && (
+                  <nav aria-label={translate("新闻")} className="flex flex-col gap-3.5 page-desktop:hidden">
+                    {[
+                      onOpenOnlineSearch && { id: 'zlib', label: translate("z-library 搜书"), icon: Search, onClick: onOpenOnlineSearch },
+                      onOpenNews && { id: 'news', label: translate("新闻"), icon: ScrollText, onClick: onOpenNews },
+                    ].filter((item): item is { id: string; label: string; icon: typeof Search; onClick: () => void } => Boolean(item)).map((item) => {
+                      const ItemIcon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={item.onClick}
+                          className="flex w-full cursor-pointer items-center gap-3 rounded-2xl bg-[var(--plip-surface)] px-4 py-3.5 text-left"
+                        >
+                          <ItemIcon className="plip-settings-row-icon shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 plip-settings-row-label">{item.label}</span>
+                          <ChevronRight className="size-4 shrink-0 text-[var(--plip-ink-muted)]" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                  </nav>
+                )}
                 <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
                   {visibleSettingsPages.map((page) => {
                     const PageIcon = page.icon;
