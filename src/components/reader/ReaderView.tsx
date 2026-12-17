@@ -3596,7 +3596,7 @@ export const ReaderView = React.memo(function ReaderView({
         data-tauri-drag-region
         inert={!(showHud || sourceWebOpen)}
         aria-hidden={showHud || sourceWebOpen ? undefined : true}
-        className={`plip-reader-chrome absolute top-0 left-0 z-30 border-b border-[var(--plip-border)]/75 bg-[var(--plip-paper)]/88 backdrop-blur-xl backdrop-saturate-150 ${
+        className={`plip-reader-chrome absolute top-0 left-0 z-30 bg-[var(--plip-paper)] ${
           foldable.isDuoRightRail
             ? 'right-[env(safe-area-inset-right,84px)] pt-1.5 pl-[max(10px,env(safe-area-inset-left,0px))] sm:pl-[max(20px,env(safe-area-inset-left,0px))]'
             : 'right-0 pt-[env(safe-area-inset-top,0px)] plip-safe-x'
@@ -4465,7 +4465,7 @@ export const ReaderView = React.memo(function ReaderView({
               foldable.isDuoRightRail && !(navCount > 1 || (isPageNavigation && navCount === 1))
                 ? 'hidden'
                 : ''
-            } plip-reader-toolbar relative z-30 w-full max-w-[430px] md:max-w-[520px] rounded-2xl backdrop-blur-xl backdrop-saturate-150`}
+            } plip-reader-toolbar relative z-30 w-full max-w-[430px] md:max-w-[520px]`}
           >
             {(navCount > 1 || (isPageNavigation && navCount === 1)) && (
               <div className={`relative grid grid-cols-[minmax(3.25rem,1fr)_minmax(0,3.6fr)_minmax(3.25rem,1fr)] items-center gap-x-3 px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] ${
