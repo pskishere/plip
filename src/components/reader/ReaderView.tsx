@@ -3697,6 +3697,14 @@ export const ReaderView = React.memo(function ReaderView({
           mode={webMode}
           visible={showHud}
           onModeChange={(nextMode) => {
+            const wasSource = webMode === 'source';
+            if (wasSource && nextMode === 'reader' && book.sourceUrl && book.totalChars < 600 && onOpenSourceUrl) {
+              // Capture the live DOM from the embedded browser before hiding it so Reader mode gets the full article.
+              void onOpenSourceUrl(book.sourceUrl, true).finally(() => {
+                setWebMode('reader');
+              });
+              return;
+            }
             setWebMode(nextMode);
             if (nextMode === 'source') {
               setActivePanel('none');

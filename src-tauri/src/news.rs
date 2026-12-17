@@ -264,6 +264,65 @@ const READER_EMBEDDED_WEBVIEW_LABEL: &str = "plip-reader-browser";
 static READER_WEBVIEW_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+struct LiveCaptureState {
+    tx: Option<tokio::sync::oneshot::Sender<Result<ScrapedWebPage, String>>>,
+    chunks: Vec<Option<String>>,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+static LIVE_CAPTURE_STATE: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<LiveCaptureState>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn live_capture_state() -> &'static std::sync::Arc<std::sync::Mutex<LiveCaptureState>> {
+    LIVE_CAPTURE_STATE.get_or_init(|| {
+        std::sync::Arc::new(std::sync::Mutex::new(LiveCaptureState {
+            tx: None,
+            chunks: Vec::new(),
+        }))
+    })
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const LIVE_CAPTURE_EVAL_SCRIPT: &str = r#"
+(() => {
+  const CHUNK_SIZE = 48000;
+  const MAX_HTML = 1500000;
+  const origTitle = document.title || '';
+  try {
+    document.querySelectorAll('img').forEach((img) => {
+      const lazy = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original');
+      if (lazy && (!img.getAttribute('src') || img.getAttribute('src').startsWith('data:'))) {
+        img.setAttribute('src', lazy);
+      }
+    });
+    const rawHtml = (document.documentElement ? document.documentElement.outerHTML : '').slice(0, MAX_HTML);
+    const payload = JSON.stringify({
+      url: location.href,
+      title: origTitle,
+      html: rawHtml,
+    });
+    const total = Math.max(1, Math.ceil(payload.length / CHUNK_SIZE));
+    let idx = 0;
+    const sendNext = () => {
+      if (idx >= total) {
+        setTimeout(() => { document.title = origTitle; }, 20);
+        return;
+      }
+      const slice = payload.slice(idx * CHUNK_SIZE, (idx + 1) * CHUNK_SIZE);
+      document.title = '__PLIP_LIVE_CAP__:' + idx + '/' + total + ':' + slice;
+      idx += 1;
+      setTimeout(sendNext, 10);
+    };
+    sendNext();
+  } catch (err) {
+    document.title = '__PLIP_LIVE_ERR__:' + String(err && err.message ? err.message : err);
+    setTimeout(() => { document.title = origTitle; }, 20);
+  }
+})();
+"#;
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[tauri::command]
 pub async fn show_reader_webview(
     app: tauri::AppHandle,
@@ -304,11 +363,57 @@ pub async fn show_reader_webview(
         return Ok(());
     }
 
+    let capture_cb = std::sync::Arc::clone(live_capture_state());
     let builder = tauri::webview::WebviewBuilder::new(
         READER_EMBEDDED_WEBVIEW_LABEL,
         tauri::WebviewUrl::External(parsed_url),
     )
-    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15");
+    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+    .on_document_title_changed(move |_webview, title| {
+        if let Some(err_msg) = title.strip_prefix("__PLIP_LIVE_ERR__:") {
+            if let Ok(mut state) = capture_cb.lock() {
+                if let Some(tx) = state.tx.take() {
+                    let _ = tx.send(Err(err_msg.to_owned()));
+                }
+                state.chunks.clear();
+            }
+            return;
+        }
+        let Some(rest) = title.strip_prefix("__PLIP_LIVE_CAP__:") else {
+            return;
+        };
+        let Some((header, chunk)) = rest.split_once(':') else {
+            return;
+        };
+        let Some((idx_str, total_str)) = header.split_once('/') else {
+            return;
+        };
+        let (Ok(idx), Ok(total)) = (idx_str.parse::<usize>(), total_str.parse::<usize>()) else {
+            return;
+        };
+        if total == 0 || total > 128 || idx >= total {
+            return;
+        }
+        let Ok(mut state) = capture_cb.lock() else {
+            return;
+        };
+        if state.tx.is_none() {
+            return;
+        }
+        if state.chunks.len() != total {
+            state.chunks = vec![None; total];
+        }
+        state.chunks[idx] = Some(chunk.to_owned());
+        if state.chunks.iter().all(|slot| slot.is_some()) {
+            let joined: String = state.chunks.iter().filter_map(|s| s.as_deref()).collect();
+            state.chunks.clear();
+            let parsed = serde_json::from_str::<ScrapedWebPage>(&joined)
+                .map_err(|err| format!("Failed to decode live webview page: {err}"));
+            if let Some(tx) = state.tx.take() {
+                let _ = tx.send(parsed);
+            }
+        }
+    });
 
     window
         .add_child(
@@ -319,6 +424,47 @@ pub async fn show_reader_webview(
         .map_err(|err| format!("Failed to embed browser webview: {err}"))?;
 
     Ok(())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[tauri::command]
+pub async fn capture_reader_webview_html(app: tauri::AppHandle) -> Result<ScrapedWebPage, String> {
+    use tauri::Manager;
+
+    let Some(existing) = app.get_webview(READER_EMBEDDED_WEBVIEW_LABEL) else {
+        return Err("Embedded browser is not open".to_owned());
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<ScrapedWebPage, String>>();
+    {
+        let mut state = live_capture_state()
+            .lock()
+            .map_err(|_| "Capture lock poisoned".to_owned())?;
+        state.tx = Some(tx);
+        state.chunks.clear();
+    }
+
+    existing
+        .eval(LIVE_CAPTURE_EVAL_SCRIPT)
+        .map_err(|err| format!("Failed to capture embedded browser DOM: {err}"))?;
+
+    match tokio::time::timeout(Duration::from_secs(5), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err("Embedded browser capture channel closed".to_owned()),
+        Err(_) => {
+            if let Ok(mut state) = live_capture_state().lock() {
+                state.tx = None;
+                state.chunks.clear();
+            }
+            Err("Embedded browser capture timed out".to_owned())
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[tauri::command]
+pub async fn capture_reader_webview_html(_app: tauri::AppHandle) -> Result<ScrapedWebPage, String> {
+    Err("Live embedded browser capture is only supported on desktop".to_owned())
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

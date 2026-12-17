@@ -63,6 +63,27 @@ async function scrapeHtmlViaWebView(url: string): Promise<string> {
   }
 }
 
+async function captureLiveReaderWebView(expectedUrl?: string): Promise<{ url: string; title: string; html: string } | null> {
+  if (!canUseDesktopWebViewScraper()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const captured = await invoke<{ url: string; title: string; html: string }>('capture_reader_webview_html');
+    if (!captured?.html) return null;
+    if (expectedUrl) {
+      try {
+        const expectedHost = new URL(expectedUrl).hostname.replace(/^www\./i, '').toLowerCase();
+        const actualHost = new URL(captured.url).hostname.replace(/^www\./i, '').toLowerCase();
+        if (expectedHost !== actualHost) return null;
+      } catch {
+        // ignore URL parse error
+      }
+    }
+    return captured;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchStaticHtml(url: string, signal?: AbortSignal): Promise<string> {
   let html = '';
   if (isTauriApp()) {
@@ -515,13 +536,34 @@ export async function fetchWebPageAsReaderBook(
   force = false,
 ): Promise<{ book: BookMeta; chapter: ChapterData }> {
   const normalizedUrl = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
-  const { html: initialHtml, usedWebView } = await fetchArticleHtml(normalizedUrl, signal, force, force);
-  let extracted = extractBlocksFromHtml(initialHtml, normalizedUrl);
+
+  // If the user is already viewing this page in the live embedded native browser, capture its live DOM directly!
+  let initialHtml = '';
+  let usedWebView = false;
+  let resolvedUrl = normalizedUrl;
+  if (force && canUseDesktopWebViewScraper()) {
+    const live = await captureLiveReaderWebView(normalizedUrl);
+    if (live?.html && !isBlockedOrInterstitialHtml(live.html)) {
+      initialHtml = live.html;
+      resolvedUrl = live.url || normalizedUrl;
+      usedWebView = true;
+      articleHtmlCache.set(resolvedUrl, initialHtml);
+      articleHtmlCache.set(normalizedUrl, initialHtml);
+    }
+  }
+
+  if (!initialHtml) {
+    const fetched = await fetchArticleHtml(normalizedUrl, signal, force, force);
+    initialHtml = fetched.html;
+    usedWebView = fetched.usedWebView;
+  }
+
+  let extracted = extractBlocksFromHtml(initialHtml, resolvedUrl);
   if (!usedWebView && countBlockChars(extracted.blocks) < 280 && canUseDesktopWebViewScraper()) {
-    const renderedHtml = await scrapeHtmlViaWebView(normalizedUrl);
+    const renderedHtml = await scrapeHtmlViaWebView(resolvedUrl);
     if (renderedHtml && !isBlockedOrInterstitialHtml(renderedHtml)) {
-      articleHtmlCache.set(normalizedUrl, renderedHtml);
-      const renderedExtracted = extractBlocksFromHtml(renderedHtml, normalizedUrl);
+      articleHtmlCache.set(resolvedUrl, renderedHtml);
+      const renderedExtracted = extractBlocksFromHtml(renderedHtml, resolvedUrl);
       if (countBlockChars(renderedExtracted.blocks) > countBlockChars(extracted.blocks)) {
         extracted = renderedExtracted;
       }

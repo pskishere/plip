@@ -211,6 +211,7 @@ pub fn run() {
             news::show_reader_webview,
             news::update_reader_webview_bounds,
             news::hide_reader_webview,
+            news::capture_reader_webview_html,
             chatgpt::chatgpt_account,
             chatgpt::chatgpt_models,
             chatgpt::chatgpt_response,
