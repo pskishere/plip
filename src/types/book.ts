@@ -94,7 +94,8 @@ export interface BookMeta {
   author: string;
   description?: string;
   publisher?: string;
-  language?: string;
+  /** Language tag. Imported books may store a list of tags (e.g. ["zh"]). */
+  language?: string | string[];
   format: BookFormat;
   fileName: string;
   fileSize: number;

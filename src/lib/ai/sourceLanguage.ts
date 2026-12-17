@@ -34,10 +34,11 @@ function chineseScript(sample: string, preferred?: 'zh' | 'zh_hant'): 'zh' | 'zh
   return preferred ?? 'zh';
 }
 
-function languageTag(hint: string | undefined, sample: string) {
-  // Book metadata can carry a non-string language (imported comics often
-  // store an object or a number), so never call `.trim()` blindly.
-  const tag = typeof hint === 'string' ? hint.trim().toLowerCase().replaceAll('_', '-') : '';
+function languageTag(hint: unknown, sample: string) {
+  // Book metadata can carry a non-string language (imported comics store an
+  // array like ["zh"]), so never call `.trim()` blindly.
+  const raw = Array.isArray(hint) ? hint[0] : hint;
+  const tag = typeof raw === 'string' ? raw.trim().toLowerCase().replaceAll('_', '-') : '';
   const primary = tag.split('-')[0];
   const language = detectedLanguageTags[primary] ?? (/^[a-z]{2}$/.test(primary) ? primary : undefined);
   if (language === 'zh') {
@@ -52,7 +53,7 @@ function languageTag(hint: string | undefined, sample: string) {
 }
 
 export async function detectSourceLanguage(
-  bookLanguage: string | undefined,
+  bookLanguage: unknown,
   sample: string,
 ): Promise<string | undefined> {
   const hint = languageTag(bookLanguage, sample);

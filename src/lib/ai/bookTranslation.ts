@@ -546,7 +546,7 @@ function splitParagraph(text: string) {
 }
 
 export async function createChapterTranslator(
-  bookLanguage: string | undefined,
+  bookLanguage: string | string[] | undefined,
   sample: string,
   language: TranslationLanguage,
   signal: AbortSignal,

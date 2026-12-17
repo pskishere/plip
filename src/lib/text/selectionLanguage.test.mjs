@@ -14,3 +14,9 @@ test('uses a compatible language hint for ambiguous selections', () => {
   assert.equal(suggestStudyLanguage('這是一段文字', 'zh-Hant-TW'), 'zh-TW');
   assert.equal(suggestStudyLanguage('図書館', 'ja'), 'ja');
 });
+
+test('survives non-string language metadata (comics store an array)', () => {
+  assert.equal(suggestStudyLanguage('上下文工程', ['zh']), 'zh-CN');
+  assert.equal(suggestStudyLanguage('上下文工程', undefined), 'zh-CN');
+  assert.equal(suggestStudyLanguage('上下文工程', null), 'zh-CN');
+});

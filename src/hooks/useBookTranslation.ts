@@ -78,7 +78,7 @@ export function useBookTranslation(
   bookId: string,
   chapters: ChapterData[],
   current: ChapterData | undefined,
-  bookLanguage: string | undefined,
+  bookLanguage: string | string[] | undefined,
   viewportIndices: readonly number[] | undefined,
   canTranslate: boolean,
   aiSettings?: AiSettings,

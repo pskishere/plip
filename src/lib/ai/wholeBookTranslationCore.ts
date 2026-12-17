@@ -40,7 +40,7 @@ export interface StartWholeBookTranslationOptions {
   totalChapters: number;
   startChapterIndex: number;
   knownChapters?: readonly (ChapterData | undefined)[];
-  bookLanguage?: string;
+  bookLanguage?: string | string[];
   language: TranslationLanguage;
   engine: TranslationEngine;
   aiSettings?: AiSettings;
@@ -65,7 +65,7 @@ interface WholeBookTranslationDeps {
   getChapterTranslation: (bookId: string, chapterIndex: number, language: TranslationLanguage) => Promise<ChapterTranslation | undefined>;
   saveChapterTranslation: (bookId: string, chapterIndex: number, language: TranslationLanguage, translation: ChapterTranslation) => Promise<unknown>;
   createChapterTranslator: (
-    bookLanguage: string | undefined,
+    bookLanguage: string | string[] | undefined,
     sample: string,
     language: TranslationLanguage,
     signal: AbortSignal,

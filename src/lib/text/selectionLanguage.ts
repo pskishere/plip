@@ -27,8 +27,9 @@ const languageAliases: Record<string, StudyLanguage> = {
   zho: 'zh-CN', chi: 'zh-CN', zh: 'zh-CN',
 };
 
-export function suggestStudyLanguage(sample: string, hint?: string): StudyLanguage {
-  const tag = typeof hint === 'string' ? hint.trim().replaceAll('_', '-').toLowerCase() : '';
+export function suggestStudyLanguage(sample: string, hint?: unknown): StudyLanguage {
+  const raw = Array.isArray(hint) ? hint[0] : hint;
+  const tag = typeof raw === 'string' ? raw.trim().replaceAll('_', '-').toLowerCase() : '';
   const primary = tag.split('-')[0];
   const suggested = /^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(tag) ? 'zh-TW'
     : isStudyLanguage(primary) ? primary
