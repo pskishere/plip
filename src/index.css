@@ -2229,7 +2229,7 @@ html.plip-paper-dragging * {
   contain: layout style;
   /* Composite the ink, image and lighting together at the curved edge. */
   mask-image: linear-gradient(white, white);
-  background: transparent;
+  background: var(--plip-paper);
 }
 .plip-paper-band::after {
   content: '';
@@ -2239,7 +2239,7 @@ html.plip-paper-dragging * {
 }
 .plip-paper-face {
   overflow: hidden;
-  background: transparent;
+  background: var(--plip-paper);
 }
 .plip-paper-back {
   transform: scaleX(-1);
