@@ -554,13 +554,13 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 }
 
 .plip-mobile-navigation {
-  background: transparent;
-  box-shadow: none;
+  background: color-mix(in srgb, var(--plip-surface) 86%, transparent);
+  box-shadow: 0 14px 38px rgba(15, 23, 42, 0.13), 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 .plip-reader-toolbar {
-  background: color-mix(in srgb, var(--plip-surface) 86%, transparent);
-  box-shadow: 0 14px 38px rgba(15, 23, 42, 0.13), 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  background: var(--plip-paper);
+  box-shadow: none;
 }
 
 .plip-compact-action {
