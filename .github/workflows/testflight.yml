@@ -91,7 +91,10 @@ jobs:
           # export is told about the key. The key has to be allowed to
           # use the cloud managed distribution certificates of the
           # team, which means it needs more than the developer role.
-          PLIP_APPLE_USE_AUTH_KEY: '1'
+          # When the key may not do that, the export falls back to
+          # signing with the account of the machine, so the run is not
+          # lost over a permission that is not ours to give.
+          PLIP_APPLE_USE_AUTH_KEY: ${{ vars.PLIP_APPLE_USE_AUTH_KEY || '1' }}
         run: |
           mkdir -p "$RUNNER_TEMP/asc"
           printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$APPLE_API_KEY_PATH"

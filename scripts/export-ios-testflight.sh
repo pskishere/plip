@@ -109,6 +109,16 @@ if [[ "${PLIP_APPLE_USE_AUTH_KEY:-0}" == "1" \
   )
 fi
 
+# The cloud only signs the package when the key may make certificates
+# and profiles. When it may not, the export fails with "Cloud signing
+# permission error" and "No profiles for ... were found", and the whole
+# run is lost. A machine that has an Xcode account of its own can sign
+# without the cloud, so the cloud is only tried first when it is asked
+# for, and the local account is the way out otherwise.
+if [[ "${PLIP_APPLE_USE_AUTH_KEY:-0}" != "1" ]]; then
+  auth_args=()
+fi
+
 xcodebuild -exportArchive \
 	-archivePath "$archive" \
 	-exportOptionsPlist "$export_dir/ExportOptions.plist" \
