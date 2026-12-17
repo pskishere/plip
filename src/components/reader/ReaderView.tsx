@@ -3461,7 +3461,16 @@ export const ReaderView = React.memo(function ReaderView({
   const pageLabel = translate("第 {page} / {total} 页", { page: navPreview + 1, total: navCount });
   const setNavIndex = (next: number, recordUndo = false) => {
     if (pdfOriginalOpen) setPdfPageRequest(() => () => next + 1);
-    else if (comic) {
+    else if (media && mediaEnabled) {
+      // Video chapters are transcript sections: moving the scrubber must seek
+      // the player, otherwise the playback clock snaps the chapter back.
+      const cue = media.chapters[next]?.cues.find((entry) => !entry.isPlaceholder) ?? media.chapters[next]?.cues[0];
+      if (recordUndo && next !== chapterIndex && currentChapter) {
+        setUndoJumpTarget({ chapterIndex, chapterTitle: currentChapter.title });
+      }
+      if (cue) media.seek(cue.cueStart + 0.01);
+      else goToChapter(next, { recordUndo });
+    } else if (comic) {
       const previous = recordUndo ? comic.getPosition() : undefined;
       comic.jumpToPage(next);
       rememberComicJump(previous);
@@ -4320,6 +4329,9 @@ export const ReaderView = React.memo(function ReaderView({
                 if ('comicPage' in undoJumpTarget) {
                   setPageTurn(null);
                   comic?.jumpToPage(undoJumpTarget.comicPage.index, undoJumpTarget.comicPage.offset);
+                } else if (media && mediaEnabled) {
+                  const cue = media.chapters[undoJumpTarget.chapterIndex]?.cues[0];
+                  if (cue) media.seek(cue.cueStart + 0.01);
                 } else jumpToReaderPosition(undoJumpTarget.chapterIndex);
                 setUndoJumpTarget(null);
               }}
