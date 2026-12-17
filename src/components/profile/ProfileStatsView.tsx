@@ -1156,7 +1156,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                   value={clonePromptText}
                                   onChange={(event) => setClonePromptText(event.target.value)}
                                   placeholder={translate("输入与参考音频完全一致的文字内容…")}
-                                  className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
+                                  className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none"
                                 />
 
                                 {cloneError && (
@@ -1206,7 +1206,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                   value={ttsSettings.localPromptText}
                                   onChange={(event) => onUpdateTtsSettings({ localPromptText: event.target.value })}
                                   placeholder={translate("输入与参考音频完全一致的文字内容…")}
-                                  className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
+                                  className="w-full resize-none rounded-lg bg-[var(--plip-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none"
                                 />
                               </div>
                             )}

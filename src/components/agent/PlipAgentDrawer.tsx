@@ -1156,7 +1156,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
           onChange={(e) => setHistoryQuery(e.target.value)}
           placeholder={translate("搜索对话标题…")}
           aria-label={translate("搜索历史对话")}
-          className="h-8.5 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8.5 pr-3 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
+          className="h-8.5 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8.5 pr-3 text-xs outline-none"
         />
       </div>
 

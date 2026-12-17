@@ -147,7 +147,7 @@ export function TocDrawer({
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                   placeholder={translate("筛选章节目录...")}
-                  className="h-8 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8 pr-3 text-xs outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)]"
+                  className="h-8 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8 pr-3 text-xs outline-none"
                 />
               </div>
             </div>

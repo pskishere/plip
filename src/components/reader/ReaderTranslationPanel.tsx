@@ -492,14 +492,14 @@ export function ReaderTranslationPanel({
                     value={newTermSource}
                     onChange={(e) => setNewTermSource(e.target.value)}
                     placeholder={translate("原文词条")}
-                    className="min-w-0 flex-1 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-xs text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)] focus:ring-1 focus:ring-[var(--plip-accent)]"
+                    className="min-w-0 flex-1 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-xs text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)]"
                   />
                   <input
                     type="text"
                     value={newTermTarget}
                     onChange={(e) => setNewTermTarget(e.target.value)}
                     placeholder={translate("固定译法")}
-                    className="min-w-0 flex-1 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-xs text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)] focus:ring-1 focus:ring-[var(--plip-accent)]"
+                    className="min-w-0 flex-1 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 py-1.5 text-xs text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)]"
                   />
                   <button
                     type="submit"

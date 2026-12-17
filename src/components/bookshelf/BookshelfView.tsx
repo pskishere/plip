@@ -1435,7 +1435,7 @@ export const BookshelfView = memo(function BookshelfView({
                 <input
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/85 px-3 py-2 text-sm outline-none focus:border-[var(--plip-accent)]/60 focus:bg-[var(--plip-surface)] transition"
+                  className="w-full rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/85 px-3 py-2 text-sm outline-none focus:bg-[var(--plip-surface)] transition"
                 />
               </div>
               <div>
@@ -1443,7 +1443,7 @@ export const BookshelfView = memo(function BookshelfView({
                 <input
                   value={editAuthor}
                   onChange={(e) => setEditAuthor(e.target.value)}
-                  className="w-full rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/85 px-3 py-2 text-sm outline-none focus:border-[var(--plip-accent)]/60 focus:bg-[var(--plip-surface)] transition"
+                  className="w-full rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/85 px-3 py-2 text-sm outline-none focus:bg-[var(--plip-surface)] transition"
                 />
               </div>
               <div>
@@ -1452,7 +1452,7 @@ export const BookshelfView = memo(function BookshelfView({
                   value={editGroup}
                   onChange={(e) => setEditGroup(e.target.value)}
                   placeholder={translate("例如：默认书架、文学小说、历史传记")}
-                  className="w-full rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/85 px-3 py-2 text-sm outline-none focus:border-[var(--plip-accent)]/60 focus:bg-[var(--plip-surface)] transition"
+                  className="w-full rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/85 px-3 py-2 text-sm outline-none focus:bg-[var(--plip-surface)] transition"
                 />
               </div>
               <div>

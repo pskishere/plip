@@ -300,7 +300,7 @@ export const NotesCenterView = memo(function NotesCenterView({
                 value={query}
                 onChange={(event) => patchFilters({ query: event.target.value })}
                 placeholder={translate("搜索划线、想法或书名…")}
-                className="h-8.5 w-full rounded-full @[640px]/page:rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/90 pl-8.5 pr-8 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] transition focus:border-[var(--plip-accent)]/45 focus:bg-[var(--plip-surface)] outline-none"
+                className="h-8.5 w-full rounded-full @[640px]/page:rounded-xl border border-transparent bg-[var(--plip-surface-muted)]/90 pl-8.5 pr-8 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] transition focus:bg-[var(--plip-surface)] outline-none"
               />
               {query && (
                 <button

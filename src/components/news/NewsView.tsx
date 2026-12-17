@@ -223,7 +223,7 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
                   onChange={(event) => setSearchInput(event.target.value)}
                   placeholder={translate('搜索新闻…')}
                   aria-label={translate('搜索新闻…')}
-                  className="h-8 w-36 rounded-full bg-[var(--plip-surface-muted)] pl-8 pr-7 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)] sm:w-52"
+                  className="h-8 w-36 rounded-full bg-[var(--plip-surface-muted)] pl-8 pr-7 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none sm:w-52"
                 />
                 {(searchInput || activeQuery) && (
                   <button

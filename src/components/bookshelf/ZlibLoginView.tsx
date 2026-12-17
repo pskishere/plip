@@ -24,7 +24,7 @@ function readRememberedEmail(rememberedEmailKey: string) {
   }
 }
 
-const fieldClassName = 'mt-1 block h-9 w-full rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-sm text-[var(--plip-ink)] transition focus:bg-[var(--plip-surface)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] pointer-fine:h-8';
+const fieldClassName = 'mt-1 block h-9 w-full rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-sm text-[var(--plip-ink)] transition focus:bg-[var(--plip-surface)] pointer-fine:h-8';
 
 export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Props) {
   const closing = useMotionClosing();

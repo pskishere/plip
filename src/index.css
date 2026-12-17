@@ -1059,11 +1059,10 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 
 .plip-settings-field:focus,
 .plip-settings-field:focus-visible {
-  border-color: var(--plip-accent);
-  outline: 2px solid var(--plip-accent);
-  outline-offset: -1px;
+  outline: none;
 }
 
+/* A field that is wrong says so, but the focus itself says nothing. */
 .plip-settings-field[aria-invalid="true"] {
   outline: 2px solid var(--plip-danger);
   outline-offset: -1px;
