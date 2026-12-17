@@ -2723,11 +2723,6 @@ html.plip-paper-dragging * {
 @layer components {
   .plip-chat-input {
     border: 1px solid var(--plip-border-strong);
-    transition: border-color 150ms, box-shadow 150ms;
-  }
-  .plip-chat-input:focus-within {
-    border-color: var(--plip-accent);
-    box-shadow: 0 0 0 2px var(--plip-accent-soft);
   }
 
   .plip-stats {

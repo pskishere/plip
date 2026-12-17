@@ -278,7 +278,7 @@ export function ThoughtDrawer({
       {/* Unified Modern Inline Composer (Zero Duplicate Footer Buttons) */}
       <div className="px-4 sm:px-5 pb-4 pt-2">
         {error && <p role="alert" className="mb-2 text-xs text-[var(--plip-danger)]">{translate(error)}</p>}
-        <div className="rounded-2xl bg-[var(--plip-surface-muted)]/55 focus-within:outline-2 focus-within:outline-[var(--plip-accent)] focus-within:bg-[var(--plip-surface)] transition">
+        <div className="rounded-2xl bg-[var(--plip-surface-muted)]/55 focus-within:bg-[var(--plip-surface)] transition">
           <textarea
             value={draft}
             aria-label={translate("写想法")}

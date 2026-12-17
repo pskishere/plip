@@ -15,7 +15,7 @@ export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, ac
   const localRef = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? localRef;
   return (
-    <div className={`flex min-w-0 flex-1 items-center rounded-full border border-transparent bg-[var(--plip-surface-muted)]/90 px-1 py-0.5 transition focus-within:border-[var(--plip-accent)]/45 focus-within:bg-[var(--plip-surface)] page-desktop:rounded-lg page-desktop:p-0.5 ${fluid ? "" : "page-desktop:flex-none"}`}>
+    <div className={`flex min-w-0 flex-1 items-center rounded-full border border-transparent bg-[var(--plip-surface-muted)]/90 px-1 py-0.5 transition focus-within:bg-[var(--plip-surface)] page-desktop:rounded-lg page-desktop:p-0.5 ${fluid ? "" : "page-desktop:flex-none"}`}>
       <div className={`relative flex min-w-0 flex-1 items-center ${
         fluid ? '' : wide ? 'page-desktop:w-72 @[920px]/page:pointer-fine:w-80' : 'page-desktop:w-44 @[920px]/page:pointer-fine:w-52'
       }`}>
