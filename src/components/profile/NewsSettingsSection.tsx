@@ -57,7 +57,7 @@ export function NewsSettingsSection() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="submit"
-            className="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-md bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white transition hover:opacity-90"
+            className="plip-settings-action inline-flex h-7 min-h-7 cursor-pointer items-center rounded-lg bg-[var(--plip-accent)] px-2.5 text-xs font-medium text-white transition hover:opacity-90"
           >
             {translate('保存')}
           </button>
@@ -65,7 +65,7 @@ export function NewsSettingsSection() {
             <button
               type="button"
               onClick={handleClear}
-              className="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-md bg-[var(--plip-surface-muted)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
+              className="plip-settings-action inline-flex h-7 min-h-7 cursor-pointer items-center rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
             >
               {translate('清除')}
             </button>
@@ -74,7 +74,7 @@ export function NewsSettingsSection() {
             href="https://newsapi.org/register"
             target="_blank"
             rel="noreferrer"
-            className="ms-auto inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--plip-accent)] hover:underline"
+            className="ms-auto inline-flex items-center gap-1 text-xs font-medium text-[var(--plip-accent)] hover:underline"
           >
             <span>{translate('获取免费 API Key')}</span>
             <ExternalLink className="size-3" aria-hidden="true" />
