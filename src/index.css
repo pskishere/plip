@@ -1135,11 +1135,18 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   opacity: 0.55;
 }
 
-.plip-chat-config :is(.plip-chat-select, .plip-settings-field, .plip-settings-action, .plip-provider-sign-in) {
+.plip-chat-config :is(.plip-chat-select, .plip-settings-action, .plip-provider-sign-in) {
   height: var(--plip-chat-control-height);
   min-height: var(--plip-chat-control-height);
   border-radius: 0.5rem;
   font-size: 0.75rem;
+}
+
+/* The fields of the settings keep their own height, so they look the
+   same as the fields of the other settings pages. */
+.plip-chat-config .plip-settings-field {
+  height: 2rem;
+  min-height: 2rem;
 }
 
 .plip-chat-config .plip-chat-select {
