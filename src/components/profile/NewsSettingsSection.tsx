@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { translate } from '../../lib/i18n';
 import { getSavedNewsApiKey, saveNewsApiKey } from '../../lib/news/newsClient';
 import { ExternalLink, ScrollText } from '../icons/IconfontIcons';
+import { SecretInput } from './SecretInput';
 import { SettingsModule } from './SettingsModule';
 
 export function NewsSettingsSection() {
@@ -43,17 +44,14 @@ export function NewsSettingsSection() {
           </span>
         </div>
 
-        <input
+        <SecretInput
           id="plip-news-api-key"
-          type="password"
           value={draft}
-          onChange={(event) => {
-            setDraft(event.target.value);
+          onChange={(value) => {
+            setDraft(value);
             if (statusMessage) setStatusMessage('');
           }}
           placeholder={translate('输入你的 NewsAPI API Key')}
-          autoComplete="off"
-          className="h-9 w-full rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface-muted)] px-3 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:border-[var(--plip-accent)] focus:outline-none"
         />
 
         <div className="flex flex-wrap items-center gap-2">

@@ -5,6 +5,7 @@ import { translate } from '../../lib/i18n';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { ExternalLink, RefreshCw, Sliders } from '../icons/IconfontIcons';
 import { SelectMenu, type SelectMenuOption } from '../common/SelectMenu';
+import { SecretInput } from './SecretInput';
 import { ProviderLogo, ProviderSignInButton, type ProviderBrand } from '../icons/ProviderLogo';
 import { listChatModels } from '../../lib/ai/chatModels';
 import { apiChatProvider, chatEndpoint, chatProviderPresets } from '../../lib/ai/chatProviders';
@@ -40,6 +41,25 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
   const id = useId();
   const anchorRef = useRef<HTMLDivElement>(null);
   const invalidAddress = Boolean(address && value.trim() && !serviceOrigin(value));
+  if (secret) {
+    return (
+      <div className="grid min-w-0 content-start gap-1 text-xs text-[var(--plip-ink-soft)]">
+        <label htmlFor={id}>{label}</label>
+        <SecretInput
+          id={id}
+          value={value}
+          autoFocus={focus}
+          aria-invalid={invalidAddress ? true : undefined}
+          onChange={onChange}
+        />
+        {invalidAddress && (
+          <span id={`${id}-error`} className="text-[11px] text-[var(--plip-danger)]">
+            {translate("请输入完整的网址（以 http:// 或 https:// 开头）。")}
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="grid min-w-0 content-start gap-1 text-xs text-[var(--plip-ink-soft)]">
       <label htmlFor={id}>{label}</label>
@@ -60,7 +80,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
           data-bwignore="true"
           data-form-type="other"
           onChange={(event) => onChange(event.currentTarget.value)}
-          className={`plip-profile-input h-7 w-full min-w-0 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-invalid:outline-2 aria-invalid:outline-red-500 ${secret ? 'plip-secret-input' : ''} ${models?.length ? 'pr-11' : ''}`}
+          className={`plip-settings-field ${models?.length ? 'pr-11' : ''}`}
         />
         {models && models.length > 0 && (
           <SelectMenu
@@ -439,7 +459,7 @@ function ProviderSettings({ provider, settings, onChange }: Pick<AgentSettingsFi
         <label className="grid min-w-0 gap-1 text-xs text-[var(--plip-ink-soft)]">
           {translate('设备授权码')}
           <input readOnly value={account.enrollmentCode} onFocus={event => event.currentTarget.select()}
-            className="plip-profile-input h-9 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)]" />
+            className="plip-settings-field" />
         </label>
       )}
     </div>

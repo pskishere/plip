@@ -876,6 +876,7 @@ export const english = {
   "下一章": "Next Chapter",
   "下载中…": "Downloading…",
   "显示": "Show",
+  "隐藏": "Hide",
   "显示 / 隐藏沉浸阅读上下菜单栏": "Show or hide reading controls",
   "相关度": "Relevance",
   "详情": "Details",

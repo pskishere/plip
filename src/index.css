@@ -1035,8 +1035,63 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   height: 0.75rem;
 }
 
-.plip-secret-input {
-  -webkit-text-security: disc;
+/* Every text field of the settings looks the same, so the drawer does
+   not read as a pile of fields from different programs. */
+.plip-settings-field {
+  height: 2rem;
+  min-height: 2rem;
+  width: 100%;
+  min-width: 0;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  background: var(--plip-surface-muted);
+  padding-inline: 0.625rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--plip-ink-soft);
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.plip-settings-field::placeholder {
+  color: var(--plip-ink-muted);
+}
+
+.plip-settings-field:focus,
+.plip-settings-field:focus-visible {
+  border-color: var(--plip-accent);
+  outline: 2px solid var(--plip-accent);
+  outline-offset: -1px;
+}
+
+.plip-settings-field[aria-invalid="true"] {
+  outline: 2px solid var(--plip-danger);
+  outline-offset: -1px;
+}
+
+.plip-settings-secret {
+  position: relative;
+}
+
+.plip-settings-secret > input {
+  padding-inline-end: 2.25rem;
+}
+
+.plip-settings-secret > button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: flex;
+  width: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--plip-ink-muted);
+  transition: color 120ms ease;
+}
+
+.plip-settings-secret > button:hover {
+  color: var(--plip-ink-soft);
 }
 
 .plip-chat-config {
@@ -1080,7 +1135,7 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   opacity: 0.55;
 }
 
-.plip-chat-config :is(.plip-chat-select, .plip-profile-input, .plip-settings-action, .plip-provider-sign-in) {
+.plip-chat-config :is(.plip-chat-select, .plip-settings-field, .plip-settings-action, .plip-provider-sign-in) {
   height: var(--plip-chat-control-height);
   min-height: var(--plip-chat-control-height);
   border-radius: 0.5rem;

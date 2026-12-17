@@ -1110,7 +1110,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                   value={cloneName}
                                   onChange={(event) => setCloneName(event.target.value)}
                                   placeholder={translate("音色名称（如：我的声音）")}
-                                  className="h-8 w-full rounded-lg bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none focus:ring-1 focus:ring-[var(--plip-accent)]"
+                                  className="plip-settings-field"
                                 />
 
                                 <div className="flex flex-wrap items-center gap-2">
