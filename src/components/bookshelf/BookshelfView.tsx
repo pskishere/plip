@@ -21,6 +21,7 @@ import {
   Lock,
   Pin,
   RefreshCw,
+  ScrollText,
   Search,
   Trash2,
   Unlock,
@@ -62,6 +63,8 @@ interface BookshelfViewProps {
   importing: boolean;
   pendingImports: readonly PendingBookImport[];
   onOpenOnlineSearch?: (initialQuery: string) => void;
+  /** Phone tab bar has no news tab; the shelf header links to it. */
+  onOpenNews?: () => void;
   onTriggerImport: () => void;
   onImportYoutube: (url: string, track: YoutubeCaptionTrack | null, onStage: (status: string) => void) => Promise<void>;
   onOpenBook: (book: BookMeta, destination?: ReaderDestination) => void;
@@ -130,6 +133,7 @@ export const BookshelfView = memo(function BookshelfView({
   importing,
   pendingImports,
   onOpenOnlineSearch,
+  onOpenNews,
   onTriggerImport,
   onImportYoutube,
   onOpenBook,
@@ -682,6 +686,28 @@ export const BookshelfView = memo(function BookshelfView({
                 >
                   <YoutubeIcon className="size-5 w-5" />
                 </button>
+                {onOpenOnlineSearch && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenOnlineSearch('')}
+                    aria-label={translate("z-library 搜书")}
+                    title={translate("z-library 搜书")}
+                    className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                  >
+                    <Search className="size-5" aria-hidden="true" />
+                  </button>
+                )}
+                {onOpenNews && (
+                  <button
+                    type="button"
+                    onClick={onOpenNews}
+                    aria-label={translate('新闻')}
+                    title={translate('新闻')}
+                    className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                  >
+                    <ScrollText className="size-5" aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setManageMode(true)}

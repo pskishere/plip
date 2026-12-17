@@ -1966,9 +1966,13 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     { id: 'notes', label: translate("笔记"), icon: Highlighter, badge: accessibleAnnotations.length || undefined },
     { id: 'profile', label: translate("我的"), icon: User },
   ];
+  // The phone tab bar holds at most four tabs: zlib search and news are reached
+  // from the shelf header, and light up 书架 while open.
+  const mobileNavItems = navItems.filter((item) => item.id !== 'search' && item.id !== 'news');
+  const mobileActiveTab: AppTab = activeTab === 'search' || activeTab === 'news' ? 'shelf' : activeTab;
   const mobileTabStyle = {
-    '--plip-tab-count': navItems.length,
-    '--plip-tab-index': Math.max(0, navItems.findIndex((item) => item.id === activeTab)),
+    '--plip-tab-count': mobileNavItems.length,
+    '--plip-tab-index': Math.max(0, mobileNavItems.findIndex((item) => item.id === mobileActiveTab)),
   } as CSSProperties;
 
   const activePageContext = useMemo<ActivePageContext>(() => {
@@ -2452,6 +2456,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   privateAuthPending={privateAuthPending}
                   onTogglePrivateShelf={togglePrivateShelf}
                   onOpenOnlineSearch={ZLIBRARY_ENABLED ? handleOpenOnlineSearch : undefined}
+                  onOpenNews={() => setActiveTab('news')}
                   books={books}
                   libraryRevision={libraryRevision}
                   libraryStatus={libraryStatus}
@@ -2602,14 +2607,14 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
-                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-full max-w-[390px] sm:max-w-[540px] md:max-w-[600px] ${ZLIBRARY_ENABLED ? 'grid-cols-6' : 'grid-cols-5'} items-center gap-0.5 sm:gap-1 rounded-[26px] sm:rounded-[30px] p-1 sm:p-1.5 backdrop-blur-2xl backdrop-saturate-150`}
+                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-full max-w-[390px] sm:max-w-[540px] md:max-w-[600px] grid-cols-4 items-center gap-0.5 sm:gap-1 rounded-[26px] sm:rounded-[30px] p-1 sm:p-1.5 backdrop-blur-2xl backdrop-saturate-150`}
                   >
                     <span aria-hidden="true" className="pointer-events-none absolute inset-1 sm:inset-1.5">
                       <span className="plip-tab-highlight" />
                     </span>
-                    {navItems.map((item) => {
+                    {mobileNavItems.map((item) => {
                       const Icon = item.icon;
-                      const active = activeTab === item.id;
+                      const active = mobileActiveTab === item.id;
                       return (
                         <button
                           key={item.id}
@@ -2645,9 +2650,9 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   <span aria-hidden="true" className="pointer-events-none absolute inset-1">
                     <span className="plip-tab-highlight-vertical" />
                   </span>
-                  {navItems.map((item) => {
+                  {mobileNavItems.map((item) => {
                     const Icon = item.icon;
-                    const active = activeTab === item.id;
+                    const active = mobileActiveTab === item.id;
                     return (
                       <button
                         key={item.id}
