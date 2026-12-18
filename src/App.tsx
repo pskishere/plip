@@ -2655,7 +2655,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       // The keys stack straight up from the trigger: the first
                       // one sits right on top of it, each next one one step
                       // further up.
-                      const shift = -index * 74;
+                      const shift = -index * 52;
                       return (
                         <button
                           key={item.id}
@@ -2663,7 +2663,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex w-16 cursor-pointer flex-col items-center gap-1 transition-all duration-200 ${
+                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex size-10 cursor-pointer items-center justify-center transition-all duration-200 ${
                             mobileDialOpen ? 'pointer-events-auto scale-100 opacity-100' : 'pointer-events-none scale-40 opacity-0'
                           }`}
                           style={{ transform: `translateX(-50%) translateY(${shift}px)` }}
@@ -2674,9 +2674,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                               : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
                           }`}>
                             <Icon className="size-[18px]" aria-hidden="true" />
-                          </span>
-                          <span className="max-w-full truncate text-[10px] font-medium text-[var(--plip-ink-muted)]">
-                            {item.label}
                           </span>
                         </button>
                       );
