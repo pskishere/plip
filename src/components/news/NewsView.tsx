@@ -391,11 +391,6 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                                 <LoaderCircle className="mt-0.5 size-3.5 shrink-0 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
                               )}
                             </div>
-                            {article.description && (
-                              <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-                                {article.description}
-                              </p>
-                            )}
                             {translated[article.id] && (
                               <>
                                 <p
@@ -413,6 +408,11 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                                   </p>
                                 )}
                               </>
+                            )}
+                            {article.description && (
+                              <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
+                                {article.description}
+                              </p>
                             )}
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--plip-ink-muted)]">
                               {article.source && <span className="font-medium">{article.source}</span>}
