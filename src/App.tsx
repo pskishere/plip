@@ -2655,7 +2655,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       // The keys stack straight up from the trigger: the first
                       // one sits right on top of it, each next one one step
                       // further up.
-                      const shift = -index * 42;
+                      const shift = -index * 50;
                       return (
                         <button
                           key={item.id}
@@ -2663,7 +2663,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex size-10 items-center justify-center rounded-full shadow-[0_6px_16px_rgba(15,23,42,0.18)] transition-all duration-200 ${
+                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex size-10 cursor-pointer items-center justify-center rounded-full shadow-[0_6px_16px_rgba(15,23,42,0.18)] transition-all duration-200 ${
                             active
                               ? 'bg-[var(--plip-accent)] text-white'
                               : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
@@ -2679,7 +2679,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       aria-label={translate("主导航")}
                       aria-expanded={mobileDialOpen}
                       onClick={() => setMobileDialOpen((open) => !open)}
-                      className="plip-mobile-navigation pointer-events-auto relative z-[101] flex size-11 shrink-0 items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                      className="plip-mobile-navigation pointer-events-auto relative z-[101] flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)]"
                     >
                       <List className="size-5" />
                     </button>
