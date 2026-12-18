@@ -2652,9 +2652,10 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                     {drawerNavItems.map((item, index) => {
                       const Icon = item.icon;
                       const active = activeTab === item.id;
-                      // The keys stack straight up from the trigger, the way
-                      // a dialer column runs above its button — close to it.
-                      const shift = -(index + 1) * 44;
+                      // The keys stack straight up from the trigger: the first
+                      // one sits right on top of it, each next one one step
+                      // further up.
+                      const shift = -index * 42;
                       return (
                         <button
                           key={item.id}
@@ -2662,7 +2663,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute bottom-[calc(100%+10px)] left-1/2 z-[60] flex size-10 items-center justify-center rounded-full border transition-all duration-200 ${
+                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex size-10 items-center justify-center rounded-full border transition-all duration-200 ${
                             active
                               ? 'border-[var(--plip-accent)] bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                               : 'border-[var(--plip-border)] bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
