@@ -1,5 +1,8 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDate, translate, useLocale, type Message } from '../../lib/i18n';
+import { useNewsTranslation } from '../../hooks/useNewsTranslation';
+import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
+import type { AiSettings } from '../../types/book';
 import {
   fetchCategoryNews,
   getSavedNewsApiKey,
@@ -48,10 +51,12 @@ function formatNewsTime(iso?: string | null): string {
 interface NewsViewProps {
   onOpenArticle: (article: NewsArticle) => Promise<void> | void;
   onOpenSettings?: () => void;
+  /** Chat model used to translate headlines into the interface language. */
+  aiSettings?: AiSettings;
 }
 
-export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }: NewsViewProps) {
-  useLocale();
+export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, aiSettings }: NewsViewProps) {
+  const locale = useLocale();
 
   const [apiKey, setApiKey] = useState<string>(() => getSavedNewsApiKey());
   const [category, setCategory] = useState<NewsCategory>('general');
@@ -198,6 +203,20 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
       setOpeningId((current) => (current === article.id ? null : current));
     }
   };
+
+  // Headlines arrive in the publisher's language; translate them into the
+  // interface language so the feed is readable.
+  const translationTarget = (locale === 'zh-CN' || locale === 'zh-TW' || locale === 'en' || locale === 'ja'
+    ? locale
+    : 'zh-CN') as TranslationLanguage;
+  // Only the first batch is translated: the list grows on demand, and a long
+  // feed of LLM calls would be slow and expensive for headlines nobody
+  // scrolls down to.
+  const translationInputs = useMemo(
+    () => articles.slice(0, 12).map((article) => ({ id: article.id, title: article.title, description: article.description })),
+    [articles],
+  );
+  const translated = useNewsTranslation(translationInputs, aiSettings, translationTarget, true);
 
   const markImageBroken = (id: string) => {
     setBrokenImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
@@ -357,11 +376,11 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings }
                         >
                           <div className="min-w-0 flex-1 space-y-1.5">
                             <h2 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] transition-colors duration-150 group-hover:text-[var(--plip-accent)]">
-                              {article.title}
+                              {translated[article.id]?.title || article.title}
                             </h2>
-                            {article.description && (
+                            {(translated[article.id]?.description || article.description) && (
                               <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-                                {article.description}
+                                {translated[article.id]?.description || article.description}
                               </p>
                             )}
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--plip-ink-muted)]">
