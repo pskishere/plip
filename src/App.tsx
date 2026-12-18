@@ -2612,19 +2612,19 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
 
                 {!foldable.isDuoRightRail && (
                 <>
-                {mobileNavDrawerOpen && (
+                {mobileNavDrawerOpen && createPortal(
                   <>
                     <button
                       type="button"
                       aria-label={translate("关闭")}
                       onClick={() => setMobileNavDrawerOpen(false)}
-                      className="fixed inset-0 z-40 bg-black/35"
+                      className="fixed inset-0 z-[90] bg-black/35"
                     />
                     <aside
                       role="dialog"
                       aria-modal="true"
                       aria-label={translate("主导航")}
-                      className="fixed inset-y-0 left-0 z-50 flex w-[78%] max-w-[300px] flex-col bg-[var(--plip-surface)] shadow-[0_0_60px_rgba(15,23,42,0.28)]"
+                      className="fixed inset-y-0 left-0 z-[100] flex w-[78%] max-w-[300px] flex-col bg-[var(--plip-surface)] shadow-[0_0_60px_rgba(15,23,42,0.28)]"
                     >
                       <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-[max(14px,env(safe-area-inset-top,0px))]">
                         <span className="text-[15px] font-bold tracking-tight text-[var(--plip-ink)]">Plip</span>
@@ -2663,7 +2663,8 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                         })}
                       </nav>
                     </aside>
-                  </>
+                  </>,
+                  document.body,
                 )}
                 <div className={`relative z-30 flex items-center justify-center gap-2 ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
                   <button
