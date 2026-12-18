@@ -2653,8 +2653,8 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       const Icon = item.icon;
                       const active = activeTab === item.id;
                       // The keys stack straight up from the trigger, the way
-                      // a dialer column runs above its button.
-                      const shift = -(index + 1) * 50;
+                      // a dialer column runs above its button — close to it.
+                      const shift = -(index + 1) * 44;
                       return (
                         <button
                           key={item.id}
@@ -2662,14 +2662,14 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute bottom-[54px] left-1/2 z-[60] flex size-11 items-center justify-center rounded-full border transition-all duration-200 ${
+                          className={`absolute bottom-[calc(100%+10px)] left-1/2 z-[60] flex size-10 items-center justify-center rounded-full border transition-all duration-200 ${
                             active
                               ? 'border-[var(--plip-accent)] bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                               : 'border-[var(--plip-border)] bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
                           } ${mobileDialOpen ? 'pointer-events-auto scale-100 opacity-100' : 'pointer-events-none scale-40 opacity-0'}`}
                           style={{ transform: `translateX(-50%) translateY(${shift}px)` }}
                         >
-                          <Icon className="size-5" aria-hidden="true" />
+                          <Icon className="size-[18px]" aria-hidden="true" />
                         </button>
                       );
                     })}
