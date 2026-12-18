@@ -17,15 +17,14 @@ import {
   BookOpen,
   Bot,
   Highlighter,
-  List,
   LoaderCircle,
   Moon,
+  Plus,
   ScrollText,
   Search,
   Sun,
   Upload,
   User,
-  X,
 } from './components/icons/IconfontIcons';
 import {
   DEFAULT_AI_SETTINGS,
@@ -212,8 +211,8 @@ export function App() {
     syncNativeLanguage(locale);
   }, [locale]);
   const [activeTab, setActiveTabState] = useState<AppTab>(readAppTab);
-  /** Phone side drawer: every section lives here, the tab bar stays at four. */
-  const [mobileNavDrawerOpen, setMobileNavDrawerOpen] = useState(false);
+  /** Phone speed-dial: the extra sections fan out from one round button. */
+  const [mobileDialOpen, setMobileDialOpen] = useState(false);
   const [profileSection, setProfileSection] = useState(readProfileSection);
   const [aiSettingsPanel, setAiSettingsPanel] = useState(readAiSettingsPanel);
   const [zlibLoginOpen, setZlibLoginOpen] = useState(() => ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
@@ -2618,72 +2617,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
 
                 {!foldable.isDuoRightRail && (
                 <>
-                {mobileNavDrawerOpen && createPortal(
-                  <>
-                    <button
-                      type="button"
-                      aria-label={translate("关闭")}
-                      onClick={() => setMobileNavDrawerOpen(false)}
-                      className="fixed inset-0 z-[90] bg-black/35"
-                    />
-                    <aside
-                      role="dialog"
-                      aria-modal="true"
-                      aria-label={translate("主导航")}
-                      className="fixed inset-y-0 right-0 z-[100] flex w-[62%] max-w-[240px] flex-col bg-[var(--plip-surface)] shadow-[-14px_0_44px_rgba(15,23,42,0.18)]"
-                    >
-                      {/* A sheet that is flush with the screen edge: no gap,
-                          no rounded frame — just its own left edge. */}
-                      <div className="flex justify-center pt-[max(10px,env(safe-area-inset-top,0px))]">
-                        <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[var(--plip-ink-muted)]/30" />
-                      </div>
-                      <div className="flex items-center justify-between gap-2 px-4 pb-3 pt-2.5">
-                        <span className="text-[15px] font-bold tracking-tight text-[var(--plip-ink)]">{translate("发现")}</span>
-                        <button
-                          type="button"
-                          aria-label={translate("关闭")}
-                          onClick={() => setMobileNavDrawerOpen(false)}
-                          className="flex size-9 items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] cursor-pointer"
-                        >
-                          <X className="size-5" />
-                        </button>
-                      </div>
-                      <nav aria-label={translate("主导航")} className="grid flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto px-4 pb-[max(16px,var(--plip-safe-bottom))]">
-                        {drawerNavItems.map((item) => {
-                          const Icon = item.icon;
-                          const active = activeTab === item.id;
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => { setActiveTab(item.id); setMobileNavDrawerOpen(false); }}
-                              aria-current={active ? 'page' : undefined}
-                              className={`flex cursor-pointer flex-col items-center gap-2 rounded-2xl px-2 py-4 transition ${
-                                active
-                                  ? 'bg-[var(--plip-accent-soft)]'
-                                  : 'bg-[var(--plip-surface-muted)]/60 hover:bg-[var(--plip-surface-muted)] active:bg-[var(--plip-surface-hover)]'
-                              }`}
-                            >
-                              <span className={`flex size-12 items-center justify-center rounded-2xl transition ${
-                                active
-                                  ? 'bg-[var(--plip-accent)] text-white'
-                                  : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'
-                              }`}>
-                                <Icon className="size-6" aria-hidden="true" />
-                              </span>
-                              <span className={`w-full truncate text-center text-[13px] transition ${
-                                active ? 'font-semibold text-[var(--plip-accent)]' : 'font-medium text-[var(--plip-ink-soft)]'
-                              }`}>
-                                {item.label}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </nav>
-                    </aside>
-                  </>,
-                  document.body,
-                )}
                 <div className={`relative z-30 flex items-center justify-center gap-2 ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
                   <nav
                     aria-label={translate("主导航")}
@@ -2713,15 +2646,55 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       );
                     })}
                   </nav>
-                  <button
-                    type="button"
-                    aria-label={translate("主导航")}
-                    aria-expanded={mobileNavDrawerOpen}
-                    onClick={() => setMobileNavDrawerOpen((open) => !open)}
-                    className="plip-mobile-navigation pointer-events-auto flex size-11 shrink-0 items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
-                  >
-                    <List className="size-5" />
-                  </button>
+                  {/* Speed dial: the two extra sections fan out of one round
+                      button, the way a phone dialer spreads its keys. */}
+                  <div className="relative shrink-0">
+                    {mobileDialOpen && createPortal(
+                      <button
+                        type="button"
+                        aria-label={translate("关闭")}
+                        onClick={() => setMobileDialOpen(false)}
+                        className="fixed inset-0 z-[90] bg-black/25 backdrop-blur-[3px]"
+                      />,
+                      document.body,
+                    )}
+                    {drawerNavItems.map((item, index) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      // Fan the keys out along an arc above the dial button.
+                      const angle = drawerNavItems.length === 1
+                        ? -90
+                        : -90 + (index - (drawerNavItems.length - 1) / 2) * 62;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-label={item.label}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
+                          className={`absolute left-1/2 top-1/2 z-[100] flex size-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full shadow-[0_6px_18px_rgba(15,23,42,0.22)] transition-all duration-200 ${
+                            mobileDialOpen
+                              ? 'pointer-events-auto scale-100 opacity-100'
+                              : 'pointer-events-none scale-50 opacity-0'
+                          } ${active ? 'bg-[var(--plip-accent)] text-white' : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'}`}
+                          style={{
+                            transform: `translate(-50%, -50%) rotate(${angle}deg) translateY(-56px) rotate(${-angle}deg) scale(${mobileDialOpen ? 1 : 0.5})`,
+                          }}
+                        >
+                          <Icon className="size-5" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      aria-label={translate("主导航")}
+                      aria-expanded={mobileDialOpen}
+                      onClick={() => setMobileDialOpen((open) => !open)}
+                      className="plip-mobile-navigation pointer-events-auto relative z-[101] flex size-11 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                    >
+                      <Plus className={`size-5 transition-transform duration-200 ${mobileDialOpen ? 'rotate-45' : ''}`} />
+                    </button>
+                  </div>
                 </div>
                 </>
                 )}
