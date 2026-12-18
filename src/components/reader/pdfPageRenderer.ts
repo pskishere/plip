@@ -61,6 +61,7 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
       let textTask: TextLayer | undefined;
       const element = document.createElement('div');
       element.className = 'plip-pdf-page-shell';
+      element.dataset.pdfPage = String(page);
       const canvas = document.createElement('canvas');
       canvas.setAttribute('aria-hidden', 'true');
       canvas.className = 'block';

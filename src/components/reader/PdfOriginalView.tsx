@@ -34,6 +34,8 @@ interface PdfOriginalViewProps {
   onClearPage: () => void;
   onSelectQuote: (selection: PdfOriginalSelection | null) => void;
   onClickAnnotation: (annotation: Annotation, rect: DOMRect) => void;
+  /** Show two facing pages at once, like a printed book spread. */
+  spread?: boolean;
 }
 
 function PdfRunningClock() {
@@ -143,7 +145,7 @@ function findQuoteLocationInChapters(
 export default function PdfOriginalView({
   book, allChapters, annotations, chapterTitle, showHud,
   initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
-  onSelectQuote, onClickAnnotation,
+  onSelectQuote, onClickAnnotation, spread = false,
 }: PdfOriginalViewProps) {
   const initialPage = useRef(getInitialPage);
   const sourceAtOpen = useRef(initialSource);
@@ -160,6 +162,7 @@ export default function PdfOriginalView({
   const input = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
+  const facingSlot = useRef<HTMLDivElement>(null);
   const touchStart = useRef<{ x: number; y: number; pointerId: number; time: number } | null>(null);
   const swiped = useRef(false);
   const suppressNextClickRef = useRef(false);
@@ -171,17 +174,20 @@ export default function PdfOriginalView({
   // The renderer stays alive for the whole document. A viewport change (mobile
   // URL bar, rotation) resizes it in place instead of throwing away every
   // rendered page and re-rasterizing the whole PDF.
+  // In a spread each page only gets half of the width, so the renderer is
+  // sized for a single column's share of the screen.
+  const rendererWidth = spread ? Math.max(1, size.width / 2) : size.width || 1;
   const renderer = useMemo(() => {
     if (!pdf) return null;
     const density = resolvePdfPixelDensity(window.devicePixelRatio || 1, isMobilePerfProfile());
-    return createPdfPageRenderer(pdf, size.width || 1, size.height || 1, density);
-  }, [pdf]);
+    return createPdfPageRenderer(pdf, spread ? Math.max(1, size.width / 2) : size.width || 1, size.height || 1, density);
+  }, [pdf, size.width, spread]);
 
   useEffect(() => {
     if (!renderer || size.width <= 0 || size.height <= 0) return;
     const density = resolvePdfPixelDensity(window.devicePixelRatio || 1, isMobilePerfProfile());
-    void renderer.updateViewport(size.width, size.height, density);
-  }, [renderer, size.width, size.height]);
+    void renderer.updateViewport(rendererWidth, size.height, density);
+  }, [renderer, rendererWidth, size.height]);
 
   useEffect(() => {
     if (sourceAtOpen.current) return;
@@ -292,6 +298,11 @@ export default function PdfOriginalView({
     }
   }, [allChapters, annotations, pdf]);
 
+  // A book spread shows the page and its facing page side by side. Page 1
+  // stands alone on the right, like the opening page of a printed book.
+  const facingPage = spread && pdf ? page + 1 : 0;
+  const hasFacing = spread && pdf ? facingPage <= pdf.numPages : false;
+
   useLayoutEffect(() => {
     const target = surface.current;
     if (!pdf || !renderer || !target) return;
@@ -340,6 +351,26 @@ export default function PdfOriginalView({
       cancelAnimationFrame(warmFrame);
     };
   }, [applyPageAnnotationHighlights, page, pdf, renderer]);
+
+  // The facing page joins the spread once it is rasterized. The canvas node
+  // is owned by the page renderer, so it is mounted into the slot directly.
+  useLayoutEffect(() => {
+    const slot = facingSlot.current;
+    if (!pdf || !renderer || !hasFacing || !slot) return;
+    let active = true;
+    const entry = renderer.get(facingPage);
+    const mount = () => {
+      if (!active) return;
+      applyPageAnnotationHighlights(entry.textLayer, facingPage);
+      if (slot.firstChild !== entry.element) slot.replaceChildren(entry.element);
+    };
+    if (entry.rendered) mount();
+    else void entry.ready.then(mount, () => {});
+    return () => {
+      active = false;
+      slot.replaceChildren();
+    };
+  }, [applyPageAnnotationHighlights, facingPage, hasFacing, pdf, renderer]);
 
   // Re-apply highlights when annotations change without re-rendering the canvas.
   useEffect(() => {
@@ -513,7 +544,15 @@ export default function PdfOriginalView({
           if (displayedPage !== null && !swiped.current) onToggleHud();
         }}
       >
-        <div ref={surface} className="plip-pdf-surface" aria-label={visiblePageLabel} hidden={displayedPage === null} />
+        <div
+          className={`flex w-full items-center justify-center gap-3 ${spread ? 'plip-pdf-spread' : ''}`}
+          style={spread ? { ['--plip-pdf-spread-pages' as string]: '2' } : undefined}
+        >
+          <div ref={surface} className="plip-pdf-surface" aria-label={visiblePageLabel} hidden={displayedPage === null} />
+          {hasFacing && (
+            <div ref={facingSlot} className="plip-pdf-facing-slot" aria-hidden="true" />
+          )}
+        </div>
         {!error && (source === undefined || (source && displayedPage === null)) && (
           <p role="status" className="flex items-center gap-2 text-sm text-[var(--plip-ink-soft)]">
             <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />

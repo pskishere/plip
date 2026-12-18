@@ -808,6 +808,9 @@ export const ReaderView = React.memo(function ReaderView({
     };
   }, [book.id, onUpdateBook, onReadingActivity, isAudioPlayingForThisBook]);
 
+  // The PDF original view follows the reader's two-column choice, but only
+  // where two pages actually fit on screen.
+  const pdfSpread = settings.readingMode === 'dual' && viewportMetrics.width >= 760;
   const isTwoColumnSpread = settings.readingMode === 'dual' && (
     viewportMetrics.width >= 760 || (foldable.isDualHorizontal && viewportMetrics.width >= 560)
   );
@@ -1308,10 +1311,13 @@ export const ReaderView = React.memo(function ReaderView({
     if (!pdfPageInfo) return;
     setPdfPageRequest((previous: ((pageCount: number) => number) | null) => {
       const { count, page } = pdfPageInfo;
-      const next = Math.min(count, Math.max(1, (previous?.(count) ?? page) + step));
+      // A spread shows two pages, so one turn moves past both of them.
+      const stride = pdfSpread ? 2 : 1;
+      const current = previous?.(count) ?? page;
+      const next = Math.min(count, Math.max(1, current + step * stride));
       return () => next;
     });
-  }, [pdfPageInfo]);
+  }, [pdfPageInfo, pdfSpread]);
 
   const jumpToReaderPosition = useCallback<typeof goToChapter>((index, options) => {
     if (!pdfOriginalOpen || options?.jumpTranslationLanguage) {
@@ -3759,6 +3765,7 @@ export const ReaderView = React.memo(function ReaderView({
               }
             }}
             onClickAnnotation={handleClickAnnotation}
+            spread={pdfSpread}
           />
         </Suspense>
       )}

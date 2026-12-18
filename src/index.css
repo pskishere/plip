@@ -1974,6 +1974,28 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   overscroll-behavior: none;
 }
 
+/* PDF book spread: two facing pages, with a gutter shadow between them. */
+.plip-pdf-spread {
+  gap: 0;
+}
+.plip-pdf-spread .plip-pdf-surface,
+.plip-pdf-spread .plip-pdf-facing-slot {
+  position: relative;
+  flex: 0 1 auto;
+}
+.plip-pdf-spread .plip-pdf-facing-slot {
+  margin-left: 2px;
+}
+.plip-pdf-spread .plip-pdf-facing-slot::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -6px;
+  width: 12px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, rgba(15, 23, 42, 0.13), transparent);
+}
+
 .plip-pdf-page-shell {
   position: relative;
   overflow: hidden;
