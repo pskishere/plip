@@ -1971,10 +1971,10 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   ];
   // The phone tab bar holds at most four tabs: zlib search and news are reached
   // from the shelf header, and light up 书架 while open.
-  const mobileNavItems = navItems.filter((item) => item.id !== 'search' && item.id !== 'news' && item.id !== 'profile');
+  const mobileNavItems = navItems.filter((item) => item.id !== 'search' && item.id !== 'news' && item.id !== 'notes');
   // The tab bar already holds the four main sections; the drawer only adds
   // the two that did not fit (zlib search and news).
-  const drawerNavItems = navItems.filter((item) => item.id === 'search' || item.id === 'news' || item.id === 'profile');
+  const drawerNavItems = navItems.filter((item) => item.id === 'search' || item.id === 'news' || item.id === 'notes');
   // zlib / news live in the drawer, so no bottom tab is highlighted there.
   const mobileActiveTab: AppTab = activeTab;
   // -1 means "no bottom tab owns this section" (zlib / news live in the
