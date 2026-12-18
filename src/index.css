@@ -2410,6 +2410,7 @@ html.plip-paper-dragging * {
   border-radius: 1rem;
   background: var(--plip-accent-soft);
   transform: translateX(calc(var(--plip-tab-index) * (100% + 2px)));
+  opacity: var(--plip-tab-highlight-hidden, 0);
 }
 
 .plip-tab-highlight-vertical {
@@ -2420,6 +2421,7 @@ html.plip-paper-dragging * {
   border-radius: 1.125rem;
   background: var(--plip-accent-soft);
   transform: translateY(calc(var(--plip-tab-index) * (100% + 4px)));
+  opacity: var(--plip-tab-highlight-hidden, 0);
   transition: transform 235ms var(--plip-motion-ease);
 }
 

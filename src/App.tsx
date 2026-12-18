@@ -1978,9 +1978,14 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   const drawerNavItems = navItems.filter((item) => item.id === 'search' || item.id === 'news');
   // zlib / news live in the drawer, so no bottom tab is highlighted there.
   const mobileActiveTab: AppTab = activeTab;
+  // -1 means "no bottom tab owns this section" (zlib / news live in the
+  // drawer), so the sliding highlight is hidden instead of falling back to
+  // the first tab.
+  const mobileTabIndex = mobileNavItems.findIndex((item) => item.id === mobileActiveTab);
   const mobileTabStyle = {
     '--plip-tab-count': mobileNavItems.length,
-    '--plip-tab-index': Math.max(0, mobileNavItems.findIndex((item) => item.id === mobileActiveTab)),
+    '--plip-tab-index': mobileTabIndex,
+    '--plip-tab-highlight-hidden': mobileTabIndex < 0 ? '1' : '0',
   } as CSSProperties;
 
   const activePageContext = useMemo<ActivePageContext>(() => {
