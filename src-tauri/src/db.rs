@@ -1,5 +1,6 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -633,6 +634,101 @@ pub async fn db_get_original_pdf(
         Ok(Response::new(pdf.unwrap_or_default()))
     })
     .await
+}
+
+/// The digest of a book's original PDF, read from the database in pieces.
+///
+/// The PDF can be hundreds of megabytes, so the blob is hashed one chunk at a
+/// time instead of being loaded whole. The cloud compares this digest to
+/// decide whether the file still has to travel.
+pub(crate) fn original_pdf_digest(conn: &Connection, book_id: &str) -> Result<Option<String>, String> {
+    if !crate::book_id::valid_book_id(book_id) {
+        return Ok(None);
+    }
+    let size = original_pdf_size(conn, book_id)?;
+    let Some(size) = size else {
+        return Ok(None);
+    };
+    if size == 0 {
+        return Ok(None);
+    }
+    let mut hasher = Sha256::new();
+    let mut offset = 0u64;
+    while offset < size {
+        let chunk = read_original_pdf_chunk(conn, book_id, offset as usize, PDF_CHUNK_BYTES)
+            .map_err(|e| e)?
+            .ok_or_else(|| "cloudDatabase".to_owned())?;
+        if chunk.is_empty() {
+            break;
+        }
+        hasher.update(&chunk);
+        offset += chunk.len() as u64;
+    }
+    Ok(Some(format!("{:x}", hasher.finalize())))
+}
+
+/// How many bytes of an original PDF are read at once.
+const PDF_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// Read a book's original PDF out of the database in pieces.
+///
+/// The cloud uploads the file in parts, so the caller reads one chunk at a
+/// time instead of holding the whole PDF in memory. SQLite's `substr` slices
+/// the blob without copying the rest of it.
+pub(crate) fn read_original_pdf_chunk(
+    conn: &Connection,
+    book_id: &str,
+    offset: usize,
+    length: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    if !crate::book_id::valid_book_id(book_id) {
+        return Ok(None);
+    }
+    if length == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    // SQLite counts from one, so the first byte of the blob is at 1.
+    let chunk: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT substr(data, ?2, ?3) FROM original_pdfs WHERE book_id = ?1",
+            params![book_id, offset as i64 + 1, length as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(chunk)
+}
+
+/// The size in bytes of a book's original PDF, when it has one.
+pub(crate) fn original_pdf_size(conn: &Connection, book_id: &str) -> Result<Option<u64>, String> {
+    let size: Option<i64> = conn
+        .query_row(
+            "SELECT length(data) FROM original_pdfs WHERE book_id = ?1",
+            params![book_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(size.map(|value| value.max(0) as u64))
+}
+
+/// Store a book's original PDF that arrived from the cloud.
+///
+/// The book has to exist on this device with the PDF format, otherwise the
+/// file would sit in the database without a book to belong to.
+pub(crate) fn store_original_pdf_blob(
+    tx: &rusqlite::Transaction<'_>,
+    book_id: &str,
+    pdf: &[u8],
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO original_pdfs (book_id, data)
+         SELECT ?1, ?2 WHERE
+           EXISTS (SELECT 1 FROM books WHERE id = ?1 AND json_extract(data, '$.format') = 'pdf')
+           OR EXISTS (SELECT 1 FROM pending_book_imports WHERE book_id = ?1 AND json_extract(data, '$.format') = 'pdf')",
+        params![book_id, pdf],
+    )?;
+    Ok(())
 }
 
 #[tauri::command]

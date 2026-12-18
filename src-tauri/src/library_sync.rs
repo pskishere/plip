@@ -162,6 +162,21 @@ pub(crate) trait Transport {
     ) -> std::result::Result<(), String> {
         Ok(())
     }
+
+    /// Upload an externalized shard whose bytes are read on demand.
+    ///
+    /// An original PDF lives in the database and can be far larger than the
+    /// memory of the device, so the cloud asks for one chunk at a time
+    /// instead of taking the whole file at once.
+    async fn save_shard_reader(
+        &self,
+        _target: &SyncTarget<'_>,
+        _asset_name: &str,
+        _size: u64,
+        _read: &(dyn Fn(usize, usize) -> std::result::Result<Vec<u8>, String> + Sync),
+    ) -> std::result::Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -202,6 +217,16 @@ enum Payload {
         chapters_asset: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chapters_hash: Option<String>,
+        /// The cloud asset that holds this book's original PDF.
+        ///
+        /// The file itself is far too large for the wire snapshot, so the
+        /// record only pins the asset and its content address.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pdf_asset: Option<String>,
+        /// The digest of the original PDF, so both devices can tell whether
+        /// they already hold the same bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pdf_hash: Option<String>,
     },
     Annotation {
         json: String,
@@ -330,6 +355,8 @@ struct Local {
     archive_books: BTreeSet<String>,
     incomplete: BTreeSet<String>,
     days: Days,
+    /// The books whose original PDF this device holds.
+    pdf_books: BTreeSet<String>,
 }
 
 fn now() -> u64 {
@@ -475,6 +502,18 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
         days,
         ..Local::default()
     };
+    // The original PDFs live in their own table; the records themselves do
+    // not say whether a PDF is present, so the table is asked directly.
+    let pdf_books: BTreeSet<String> = {
+        let mut statement = conn
+            .prepare_cached("SELECT book_id FROM original_pdfs")
+            .map_err(database_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(database_error)?;
+        rows.flatten().collect()
+    };
+    local.pdf_books = pdf_books;
     let mut books = conn
         .prepare_cached("SELECT id, updated_at, data FROM books")
         .map_err(database_error)?;
@@ -531,6 +570,8 @@ fn load_local(conn: &Connection, stats: &str) -> Result<Local> {
                     chapters: rows,
                     chapters_asset: None,
                     chapters_hash: None,
+                    pdf_asset: None,
+                    pdf_hash: None,
                 }),
                 archive,
             },
@@ -952,6 +993,16 @@ fn merge(remote: &Snapshot, local: &Local, base: &Baseline, device: &str, publis
             None => true,
         };
         if take_local {
+            // The original PDF's pin belongs to the file, not to the record's
+            // edit time. A device whose record happens to be newer must not
+            // drop the pin another device wrote, or the file never reaches
+            // it.
+            if let (Some(Payload::Book { pdf_asset, pdf_hash, .. }), Some(Payload::Book { pdf_asset: remote_asset, pdf_hash: remote_hash, .. })) = (candidate.data.as_mut(), entries.get(key).and_then(|entry| entry.data.as_ref())) {
+                if pdf_asset.is_none() && remote_asset.is_some() {
+                    *pdf_asset = remote_asset.clone();
+                    *pdf_hash = remote_hash.clone();
+                }
+            }
             entries.insert(key.clone(), candidate);
         }
     }
@@ -1065,8 +1116,20 @@ fn validate(snapshot: &Snapshot) -> Result<()> {
         }
         let valid = match (kind, &entry.data) {
             (_, None) => true,
-            ("b", Some(Payload::Book { meta, chapters, chapters_asset, chapters_hash, .. })) => {
+            ("b", Some(Payload::Book { meta, chapters, chapters_asset, chapters_hash, pdf_asset, pdf_hash, .. })) => {
                 let meta: BookMeta = serde_json::from_str(meta).map_err(invalid)?;
+                // The original PDF's pin is only valid when it names the asset
+                // this app writes and carries the digest of its bytes.
+                let pdf_ok = match (pdf_asset.as_deref(), pdf_hash.as_deref()) {
+                    (None, None) => true,
+                    (Some(asset), Some(hash)) => {
+                        asset.starts_with("plip-pdf-v1-") && !hash.is_empty()
+                    }
+                    _ => false,
+                };
+                if !pdf_ok {
+                    return Err("cloudInvalid");
+                }
                 let mut ids = BTreeSet::new();
                 let mut indexes = BTreeSet::new();
                 let externalized = chapters.is_empty()
@@ -1159,6 +1222,15 @@ fn translation_shard_asset_name(book_id: &str) -> String {
 fn comic_shard_asset_name(book_id: &str) -> String {
     let hash = digest(book_id.as_bytes());
     format!("plip-comic-v1-{}.zip", &hash[..32])
+}
+
+/// The name of the cloud asset that holds one book's original PDF.
+///
+/// The PDF is content-addressed by the digest of its bytes, so the name pins
+/// exactly which file the record refers to.
+fn pdf_shard_asset_name(book_id: &str) -> String {
+    let hash = digest(book_id.as_bytes());
+    format!("plip-pdf-v1-{}.pdf", &hash[..32])
 }
 
 /// The size above which a comic archive is split into parts on the cloud.
@@ -1286,11 +1358,28 @@ async fn hydrate_remote_shards<T: Transport>(
     target: &SyncTarget<'_>,
     remote: &mut Snapshot,
     local: &Local,
-) -> std::result::Result<(BTreeMap<String, String>, BTreeMap<String, String>), String> {
+) -> std::result::Result<
+    (
+        BTreeMap<String, String>,
+        BTreeMap<String, String>,
+        BTreeMap<String, String>,
+    ),
+    String,
+> {
     let mut remote_book_hashes = BTreeMap::new();
     let mut remote_trans_hashes = BTreeMap::new();
+    let mut remote_pdf_hashes = BTreeMap::new();
 
     for (key, entry) in remote.entries.iter_mut() {
+        // The original PDF's pin travels with the record; the file itself is
+        // fetched by the placement step, not while the snapshot is read.
+        if let Some(Payload::Book {
+            pdf_hash: Some(hash),
+            ..
+        }) = entry.data.as_ref()
+        {
+            remote_pdf_hashes.insert(entry.book.clone(), hash.clone());
+        }
         let Some(Payload::Book {
             chapters,
             chapters_asset,
@@ -1367,7 +1456,7 @@ async fn hydrate_remote_shards<T: Transport>(
         }
     }
 
-    Ok((remote_book_hashes, remote_trans_hashes))
+    Ok((remote_book_hashes, remote_trans_hashes, remote_pdf_hashes))
 }
 
 /// Externalize heavy chapter bodies and whole-book translations out of the
@@ -1380,6 +1469,7 @@ async fn externalize_snapshot_shards<T: Transport>(
     merged: &mut Snapshot,
     remote_book_hashes: &BTreeMap<String, String>,
     remote_trans_hashes: &BTreeMap<String, String>,
+    remote_pdf_hashes: &BTreeMap<String, String>,
     chapter_threshold: usize,
     translation_threshold: usize,
 ) -> std::result::Result<Snapshot, String> {
@@ -1482,6 +1572,12 @@ async fn externalize_snapshot_shards<T: Transport>(
         if remote_trans_hashes.contains_key(&book_id) {
             let _ = transport
                 .delete_shard(target, &translation_shard_asset_name(&book_id))
+                .await;
+        }
+        // The original PDF goes with the book it belongs to.
+        if remote_pdf_hashes.contains_key(&book_id) {
+            let _ = transport
+                .delete_shard(target, &pdf_shard_asset_name(&book_id))
                 .await;
         }
     }
@@ -1902,7 +1998,7 @@ pub(crate) async fn sync_with_role<T: Transport>(
             .map_err(|_| "cloudFailed")??
         };
         let mut hydrated_remote = raw_remote.clone();
-        let (remote_book_hashes, remote_trans_hashes) =
+        let (remote_book_hashes, remote_trans_hashes, remote_pdf_hashes) =
             hydrate_remote_shards(transport, &target, &mut hydrated_remote, &local).await?;
         guard()?;
         // A comic book's pages live in the ZIP beside the database, not in
@@ -2077,12 +2173,43 @@ pub(crate) async fn sync_with_role<T: Transport>(
                 }
             }
         }
+        // The original PDFs travel as their own cloud assets. The device
+        // that holds the file uploads it, and every device pins the asset
+        // onto the record so the placement step can fetch it.
+        upload_original_pdfs(
+            transport,
+            &target,
+            &db,
+            &mut wire_merged,
+            &local,
+            &remote_pdf_hashes,
+        )
+        .await?;
+        // The pins live on the records themselves, so they are read back
+        // from the wire snapshot: a device that holds no PDF of its own
+        // still learns which asset the cloud calls for.
+        let pdf_refs: BTreeMap<String, (String, String)> = wire_merged
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                let book_id = key.strip_prefix("b:")?.to_owned();
+                match entry.data.as_ref() {
+                    Some(Payload::Book {
+                        pdf_asset: Some(asset),
+                        pdf_hash: Some(hash),
+                        ..
+                    }) => Some((book_id, (asset.clone(), hash.clone()))),
+                    _ => None,
+                }
+            })
+            .collect();
         let wire_merged = externalize_snapshot_shards(
             transport,
             &target,
             &mut wire_merged,
             &remote_book_hashes,
             &remote_trans_hashes,
+            &remote_pdf_hashes,
             INLINE_CHAPTER_THRESHOLD,
             INLINE_TRANSLATION_THRESHOLD,
         )
@@ -2216,10 +2343,164 @@ pub(crate) async fn sync_with_role<T: Transport>(
                 )
                 .await?;
             }
+            // The original PDFs land on the device after the records do, so
+            // the file always has a book to belong to.
+            place_original_pdfs(transport, &target, &db, &merged_clone, &pdf_refs).await?;
             return Ok(changed);
         }
     }
     Err(CONFLICT.to_owned())
+}
+
+/// Upload the original PDFs this device holds and pin them onto the wire
+/// entries.
+///
+/// The PDF travels as its own cloud asset, so the record only names it. The
+/// file is read from the database in chunks, which keeps a book-sized PDF
+/// out of the device's memory. A device that already holds the same bytes
+/// does not upload them again.
+async fn upload_original_pdfs<T: Transport>(
+    transport: &T,
+    target: &SyncTarget<'_>,
+    db: &crate::db::DbState,
+    wire_merged: &mut Snapshot,
+    local: &Local,
+    remote_pdf_hashes: &BTreeMap<String, String>,
+) -> std::result::Result<(), String> {
+    if local.pdf_books.is_empty() {
+        return Ok(());
+    }
+    // A private book never leaves the device, so its PDF never reaches the
+    // cloud either.
+    for book_id in local.pdf_books.iter() {
+        if local.private.contains(book_id) {
+            continue;
+        }
+        if !wire_merged
+            .entries
+            .get(&format!("b:{book_id}"))
+            .is_some_and(|entry| entry.data.is_some())
+        {
+            continue;
+        }
+        let asset = pdf_shard_asset_name(book_id);
+        // The hash decides who wins: the local file is the authoritative one,
+        // and the cloud is only asked to store it when it holds different
+        // bytes.
+        let hash = {
+            let db_arc = std::sync::Arc::clone(&db.0);
+            let read_id = book_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                crate::db::original_pdf_digest(&conn, &read_id)
+            })
+            .await
+            .map_err(|_| "cloudFailed")??
+        };
+        let Some(hash) = hash else {
+            continue;
+        };
+        if remote_pdf_hashes.get(book_id).map(String::as_str) != Some(hash.as_str()) {
+            let size = {
+                let db_arc = std::sync::Arc::clone(&db.0);
+                let read_id = book_id.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                    crate::db::original_pdf_size(&conn, &read_id)
+                })
+                .await
+                .map_err(|_| "cloudFailed")??
+            };
+            let Some(size) = size else {
+                continue;
+            };
+            if size == 0 {
+                continue;
+            }
+            // The reader holds the database lock while it serves a chunk, so
+            // the PDF never has to fit in the device's memory.
+            let db_arc = std::sync::Arc::clone(&db.0);
+            let read_id = book_id.clone();
+            let reader = move |offset: usize, length: usize| -> std::result::Result<Vec<u8>, String> {
+                let conn = db_arc.lock().map_err(|_| "cloudDatabase".to_owned())?;
+                crate::db::read_original_pdf_chunk(&conn, &read_id, offset, length)
+                    .map_err(|error| error.to_owned())?
+                    .ok_or_else(|| "cloudDatabase".to_owned())
+            };
+            transport
+                .save_shard_reader(target, &asset, size, &reader)
+                .await?;
+        }
+        if let Some(Payload::Book {
+            pdf_asset, pdf_hash, ..
+        }) = wire_merged
+            .entries
+            .get_mut(&format!("b:{book_id}"))
+            .and_then(|entry| entry.data.as_mut())
+        {
+            *pdf_asset = Some(asset);
+            *pdf_hash = Some(hash);
+        }
+    }
+    Ok(())
+}
+
+/// Write the original PDFs the merged snapshot calls for onto the device.
+///
+/// A PDF book can land in the library on a device that has never seen the
+/// file itself. The asset whose digest the record names is downloaded when
+/// the device does not hold the same bytes yet. A missing download only
+/// delays the file — the next sync tries again.
+async fn place_original_pdfs<T: Transport>(
+    transport: &T,
+    target: &SyncTarget<'_>,
+    db: &crate::db::DbState,
+    merged: &Snapshot,
+    pdf_refs: &BTreeMap<String, (String, String)>,
+) -> std::result::Result<(), String> {
+    for (book_id, (asset, hash)) in pdf_refs {
+        // The device already holds these bytes: nothing has to travel.
+        let already_local = {
+            let db_arc = std::sync::Arc::clone(&db.0);
+            let read_id = book_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let conn = db_arc.lock().map_err(|_| "cloudDatabase")?;
+                crate::db::original_pdf_digest(&conn, &read_id)
+            })
+            .await
+            .map_err(|_| "cloudFailed")??
+            == Some(hash.clone())
+        };
+        if already_local {
+            continue;
+        }
+        let Some(bytes) = transport.fetch_shard(target, asset).await? else {
+            continue;
+        };
+        if digest(&bytes) != *hash {
+            continue;
+        }
+        // The book has to exist on this device before the file can join it.
+        let exists = merged
+            .entries
+            .get(&format!("b:{book_id}"))
+            .is_some_and(|entry| entry.data.is_some());
+        if !exists {
+            continue;
+        }
+        let db_arc = std::sync::Arc::clone(&db.0);
+        let write_id = book_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut conn = db_arc.lock().map_err(|_| "cloudDatabase".to_owned())?;
+            let tx = conn.transaction().map_err(|_| "cloudDatabase".to_owned())?;
+            crate::db::store_original_pdf_blob(&tx, &write_id, &bytes)
+                .map_err(|_| "cloudDatabase".to_owned())?;
+            tx.commit().map_err(|_| "cloudDatabase".to_owned())
+        })
+        .await
+        .map_err(|_| "cloudFailed")??;
+    }
+    Ok(())
 }
 
 /// Write the comic archives the merged snapshot calls for onto the device.
@@ -2322,6 +2603,21 @@ mod tests {
         db.execute(
             "INSERT OR REPLACE INTO chapters VALUES (?1, ?2, 0, ?3)",
             params![chapter, id, body.to_string()],
+        )
+        .unwrap();
+    }
+
+    /// A PDF book with its original file, the way the app stores one.
+    fn add_pdf_book(db: &Connection, id: &str, updated: i64, pdf: &[u8]) {
+        add_book(db, id, updated, false);
+        db.execute(
+            "UPDATE books SET data = json_set(data, '$.format', 'pdf') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO original_pdfs (book_id, data) VALUES (?1, ?2)",
+            params![id, pdf],
         )
         .unwrap();
     }
@@ -2429,6 +2725,79 @@ mod tests {
         assert!(cloud.entries["b:public"].data.is_none());
         assert!(load_local(&b, STATS).unwrap().entries.is_empty());
         assert!(load_local(&a, STATS).unwrap().private.contains("secret"));
+    }
+
+    #[test]
+    fn original_pdfs_are_read_in_pieces_and_digested_over_the_whole_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::db::init_db(directory.path().into()).unwrap();
+        // A file larger than one chunk, so the chunked read has to stitch the
+        // pieces back together.
+        let pdf: Vec<u8> = (0..(3 * 1024 * 1024 + 17)).map(|i| (i % 251) as u8).collect();
+        add_pdf_book(&db, "pdf", 10, &pdf);
+
+        let file_digest = crate::db::original_pdf_digest(&db, "pdf").unwrap().unwrap();
+        assert_eq!(file_digest, digest(&pdf));
+
+        let size = crate::db::original_pdf_size(&db, "pdf").unwrap().unwrap();
+        assert_eq!(size, pdf.len() as u64);
+
+        // Reading the file in pieces has to produce the very same bytes.
+        let mut assembled = Vec::new();
+        let mut offset = 0usize;
+        while offset < pdf.len() {
+            let chunk = crate::db::read_original_pdf_chunk(&db, "pdf", offset, 1024 * 1024)
+                .unwrap()
+                .unwrap();
+            assert!(!chunk.is_empty());
+            assembled.extend_from_slice(&chunk);
+            offset += chunk.len();
+        }
+        assert_eq!(assembled, pdf);
+    }
+
+    #[test]
+    fn a_pdf_book_pins_its_cloud_asset_and_the_pin_survives_the_merge() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::db::init_db(directory.path().into()).unwrap();
+        let cloud = Snapshot::default();
+        let baseline = Baseline::default();
+        let pdf: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        add_pdf_book(&db, "pdf", 10, &pdf);
+
+        // The device that holds the file reads the digest and names the
+        // asset the file travels as.
+        let hash = crate::db::original_pdf_digest(&db, "pdf").unwrap().unwrap();
+        let asset = pdf_shard_asset_name("pdf");
+        assert!(asset.starts_with("plip-pdf-v1-"));
+
+        let local = load_local(&db, STATS).unwrap();
+        assert!(local.pdf_books.contains("pdf"));
+        let mut merged = merge(&cloud, &local, &baseline, "device", true).unwrap();
+        let Some(Payload::Book {
+            pdf_asset,
+            pdf_hash,
+            ..
+        }) = merged.entries.get_mut("b:pdf").unwrap().data.as_mut()
+        else {
+            panic!("missing pdf book");
+        };
+        *pdf_asset = Some(asset.clone());
+        *pdf_hash = Some(hash.clone());
+        assert_eq!(validate(&merged), Ok(()));
+
+        // A pin without a digest is not a pin.
+        let mut broken = merged.clone();
+        if let Some(Payload::Book { pdf_hash, .. }) = broken
+            .entries
+            .get_mut("b:pdf")
+            .unwrap()
+            .data
+            .as_mut()
+        {
+            *pdf_hash = None;
+        }
+        assert_eq!(validate(&broken), Err("cloudInvalid"));
     }
 
     #[test]

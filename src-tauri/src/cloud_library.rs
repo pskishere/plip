@@ -414,6 +414,17 @@ impl Transport for DriveTransport {
         self.check_account(target)?;
         remove_named_asset(&self.session, asset_name).await
     }
+
+    async fn save_shard_reader(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+        size: u64,
+        read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        store_named_asset_reader(&self.session, asset_name, size, read).await
+    }
 }
 
 /// The Dropbox transport.
@@ -603,6 +614,17 @@ impl Transport for DropboxTransport {
     ) -> Result<(), String> {
         self.check_account(target)?;
         remove_named_asset(&self.session, asset_name).await
+    }
+
+    async fn save_shard_reader(
+        &self,
+        target: &SyncTarget<'_>,
+        asset_name: &str,
+        size: u64,
+        read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
+    ) -> Result<(), String> {
+        self.check_account(target)?;
+        store_named_asset_reader(&self.session, asset_name, size, read).await
     }
 }
 
@@ -883,6 +905,7 @@ fn validate_named_asset_name(name: &str) -> Result<(), String> {
     let allowed_prefix = name.starts_with("plip-audiobook-v1-")
         || name.starts_with("plip-book-v1-")
         || name.starts_with("plip-comic-v1-")
+        || name.starts_with("plip-pdf-v1-")
         || name.starts_with("plip-trans-v1-")
         || name.starts_with("plip-part-v1-")
         || name.starts_with("plip-parts-v1-");
@@ -1070,6 +1093,63 @@ fn digest_of_file(path: &Path) -> Result<String, String> {
         hasher.update(&buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Store one asset whose bytes are read on demand, split into parts when it
+/// is too big for a single upload.
+///
+/// The original PDF of a book lives in the database and can be far larger
+/// than the memory of the device, so the caller hands over a reader that
+/// serves one chunk at a time. The parts are the same named assets the
+/// single-shot upload uses.
+async fn store_named_asset_reader(
+    session: &Session,
+    asset_name: &str,
+    size: u64,
+    read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
+) -> Result<(), String> {
+    validate_named_asset_name(asset_name)?;
+    if size == 0 {
+        return Err(FAILED.to_owned());
+    }
+    if size <= ASSET_PART_BYTES as u64 {
+        let bytes = read(0, size as usize)?;
+        return store_named_asset(session, asset_name, bytes).await;
+    }
+    let mut parts = Vec::new();
+    let mut index = 0usize;
+    let mut offset = 0usize;
+    let mut hasher = Sha256::new();
+    while (offset as u64) < size {
+        let want = ASSET_PART_BYTES.min((size - offset as u64) as usize);
+        let chunk = read(offset, want)?;
+        if chunk.is_empty() {
+            break;
+        }
+        hasher.update(&chunk);
+        let name = asset_part_name(asset_name, index);
+        match session.provider {
+            Provider::Drive => drive_upload_named(session, &name, chunk).await?,
+            Provider::Dropbox => dropbox_upload_named(session, &name, chunk).await?,
+        }
+        parts.push(name);
+        index += 1;
+        offset += want;
+    }
+    let manifest = AssetPartsManifest {
+        version: 1,
+        asset: asset_name.to_owned(),
+        digest: format!("{:x}", hasher.finalize()),
+        size,
+        parts,
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).map_err(|_| FAILED.to_owned())?;
+    let manifest_name = asset_manifest_name(asset_name);
+    match session.provider {
+        Provider::Drive => drive_upload_named(session, &manifest_name, manifest_bytes).await?,
+        Provider::Dropbox => dropbox_upload_named(session, &manifest_name, manifest_bytes).await?,
+    }
+    Ok(())
 }
 
 /// Read one asset back, joining the parts when it was split.
@@ -1767,6 +1847,27 @@ mod sync_tests {
             }
             Ok(())
         }
+
+        async fn save_shard_reader(
+            &self,
+            _target: &SyncTarget<'_>,
+            asset_name: &str,
+            size: u64,
+            read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
+        ) -> Result<(), String> {
+            let mut bytes = Vec::with_capacity(size as usize);
+            let mut offset = 0usize;
+            while (offset as u64) < size {
+                let chunk = read(offset, 1024 * 1024)?;
+                if chunk.is_empty() {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk);
+                offset += chunk.len();
+            }
+            std::fs::write(self.root.join(asset_name), bytes)
+                .map_err(|error| error.to_string())
+        }
     }
 
     fn open_library(root: &Path) -> DbState {
@@ -1789,6 +1890,31 @@ mod sync_tests {
             params![chapter, id, body.to_string()],
         )
         .unwrap();
+    }
+
+    /// A PDF book with its original file, the way the app stores one.
+    fn add_pdf_book(conn: &Connection, id: &str, updated: i64, pdf: &[u8]) {
+        add_book(conn, id, updated);
+        conn.execute(
+            "UPDATE books SET data = json_set(data, '$.format', 'pdf') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO original_pdfs (book_id, data) VALUES (?1, ?2)",
+            params![id, pdf],
+        )
+        .unwrap();
+    }
+
+    fn original_pdf(conn: &Connection, id: &str) -> Option<Vec<u8>> {
+        conn.query_row(
+            "SELECT data FROM original_pdfs WHERE book_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
     }
 
     fn book_exists(conn: &Connection, id: &str) -> bool {
@@ -1981,6 +2107,48 @@ mod sync_tests {
             .expect("the second sync failed");
         let conn = second.0.lock().unwrap();
         assert!(book_exists(&conn, "book-a"), "the book did not arrive");
+    }
+
+    #[test]
+    fn an_original_pdf_reaches_the_other_device() {
+        let cloud = tempfile::tempdir().unwrap();
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let stats = "daily_stats:test:library";
+
+        let first = open_library(first_dir.path());
+        let second = open_library(second_dir.path());
+        let transport = FolderTransport::new(cloud.path());
+
+        // A PDF bigger than one upload part, so it has to travel in pieces.
+        let pdf: Vec<u8> = (0..(ASSET_PART_BYTES + 4321))
+            .map(|index| (index % 251) as u8)
+            .collect();
+        {
+            let conn = first.0.lock().unwrap();
+            add_pdf_book(&conn, "pdf-a", 100, &pdf);
+        }
+
+        // The first device puts the book and its original file into the cloud.
+        tauri::async_runtime::block_on(sync(&first, &transport, stats))
+            .expect("the first sync failed");
+
+        // The cloud holds the file as its own asset.
+        let assets: Vec<String> = std::fs::read_dir(cloud.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("plip-pdf-v1-"))
+            .collect();
+        assert_eq!(assets.len(), 1, "the original PDF did not reach the cloud");
+
+        // The second device picks up the book and the file with it.
+        tauri::async_runtime::block_on(sync(&second, &transport, stats))
+            .expect("the second sync failed");
+        let conn = second.0.lock().unwrap();
+        assert!(book_exists(&conn, "pdf-a"), "the book did not arrive");
+        let received = original_pdf(&conn, "pdf-a").expect("the original PDF did not arrive");
+        assert_eq!(received, pdf, "the original PDF arrived changed");
     }
 
     #[test]
