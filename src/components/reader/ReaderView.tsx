@@ -4477,7 +4477,7 @@ export const ReaderView = React.memo(function ReaderView({
               foldable.isDuoRightRail && !(navCount > 1 || (isPageNavigation && navCount === 1))
                 ? 'hidden'
                 : ''
-            } plip-reader-toolbar relative z-30 w-full max-w-[430px] md:max-w-[520px]`}
+            } plip-reader-toolbar relative z-30 w-full max-w-[430px] md:max-w-[520px] rounded-2xl backdrop-blur-xl backdrop-saturate-150`}
           >
             {(navCount > 1 || (isPageNavigation && navCount === 1)) && (
               <div className={`relative grid grid-cols-[minmax(3.25rem,1fr)_minmax(0,3.6fr)_minmax(3.25rem,1fr)] items-center gap-x-3 px-3 text-[11px] font-medium text-[var(--plip-ink-soft)] ${

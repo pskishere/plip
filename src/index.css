@@ -559,8 +559,8 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 }
 
 .plip-reader-toolbar {
-  background: var(--plip-paper);
-  box-shadow: none;
+  background: color-mix(in srgb, var(--plip-surface) 86%, transparent);
+  box-shadow: 0 14px 38px rgba(15, 23, 42, 0.13), 0 2px 8px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 .plip-compact-action {
@@ -2809,7 +2809,8 @@ html.plip-paper-dragging * {
     text-wrap: wrap;
   }
 
-  .plip-mobile-navigation {
+  .plip-mobile-navigation,
+  .plip-reader-toolbar {
     -webkit-backdrop-filter: blur(12px) saturate(1.25) !important;
     backdrop-filter: blur(12px) saturate(1.25) !important;
   }
