@@ -391,27 +391,28 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                                 <LoaderCircle className="mt-0.5 size-3.5 shrink-0 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
                               )}
                             </div>
+                            {/* The translated headline sits directly under the
+                                original one; the summaries follow in the same
+                                original-then-translation order. */}
                             {translated[article.id] && (
-                              <>
-                                <p
-                                  className="line-clamp-2 text-[14px] leading-snug font-semibold"
-                                  style={{ color: translationColor ?? 'var(--plip-accent)' }}
-                                >
-                                  {translated[article.id]!.title}
-                                </p>
-                                {translated[article.id]!.description && (
-                                  <p
-                                    className="line-clamp-2 text-xs leading-relaxed opacity-85"
-                                    style={{ color: translationColor ?? 'var(--plip-accent)' }}
-                                  >
-                                    {translated[article.id]!.description}
-                                  </p>
-                                )}
-                              </>
+                              <p
+                                className="line-clamp-2 text-[14px] leading-snug font-semibold"
+                                style={{ color: translationColor ?? 'var(--plip-accent)' }}
+                              >
+                                {translated[article.id]!.title}
+                              </p>
                             )}
                             {article.description && (
                               <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
                                 {article.description}
+                              </p>
+                            )}
+                            {translated[article.id]?.description && (
+                              <p
+                                className="line-clamp-2 text-xs leading-relaxed opacity-85"
+                                style={{ color: translationColor ?? 'var(--plip-accent)' }}
+                              >
+                                {translated[article.id]!.description}
                               </p>
                             )}
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--plip-ink-muted)]">
