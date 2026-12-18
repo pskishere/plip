@@ -3766,6 +3766,7 @@ export const ReaderView = React.memo(function ReaderView({
             }}
             onClickAnnotation={handleClickAnnotation}
             spread={pdfSpread}
+            pageFlipStyle={settings.pageFlipStyle ?? 'curl'}
           />
         </Suspense>
       )}

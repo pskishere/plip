@@ -35,6 +35,16 @@ interface PageFace {
 // The fold's own clipping limits each band. Let the browser share decoded images
 // across those bands instead of redrawing overlapping pixels into separate canvases.
 function copyContent(node: Node): Node {
+  // A canvas is a live surface: cloneNode() copies its attributes but leaves the
+  // copy blank. pdf.js pages are canvases, so they are handed over as images
+  // instead — the same thing a comic spread does with its <img> pages.
+  if (node instanceof HTMLCanvasElement) {
+    const copy = document.createElement('img');
+    copy.alt = '';
+    copy.setAttribute('aria-hidden', 'true');
+    copy.src = canvasBitmap(node);
+    return copy;
+  }
   if (node instanceof HTMLImageElement) {
     const rect = node.getBoundingClientRect();
     const image = node.cloneNode(false) as HTMLImageElement;
@@ -61,6 +71,47 @@ function copyContent(node: Node): Node {
   }
   for (const child of node.childNodes) copy.appendChild(copyContent(child));
   return copy;
+}
+
+/**
+ * Flatten one pdf.js page shell into a plain image.
+ *
+ * The page is a canvas plus an absolutely positioned text layer, and the paper
+ * tint lives in CSS on a wrapper. Rasterizing the shell with a single filter
+ * bakes all three into one bitmap, so the folded leaf shows exactly the page
+ * the reader is on instead of a blank rectangle.
+ */
+function pdfPageBitmap(source: HTMLElement): string {
+  const bounds = source.getBoundingClientRect();
+  const scale = Math.min(2, window.devicePixelRatio || 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bounds.width * scale));
+  canvas.height = Math.max(1, Math.round(bounds.height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return 'data:,';
+  context.scale(scale, scale);
+  context.filter = getComputedStyle(source).filter;
+  context.fillStyle = getComputedStyle(source).backgroundColor || '#ffffff';
+  context.fillRect(0, 0, bounds.width, bounds.height);
+  context.filter = 'none';
+  for (const child of source.children) {
+    if (child instanceof HTMLCanvasElement && child.width > 0 && child.height > 0) {
+      context.drawImage(child, 0, 0, bounds.width, bounds.height);
+    }
+  }
+  // The text layer only carries the selectable glyphs and the highlight marks.
+  // Copying its text would double the ink, so the printed page alone is enough.
+  return canvas.toDataURL('image/png');
+}
+
+const bitmapCache = new WeakMap<HTMLCanvasElement, string>();
+
+function canvasBitmap(source: HTMLCanvasElement) {
+  const cached = bitmapCache.get(source);
+  if (cached) return cached;
+  const bitmap = pdfPageBitmap(source);
+  bitmapCache.set(source, bitmap);
+  return bitmap;
 }
 
 function sanitizeClonedNode(node: Element) {
@@ -107,6 +158,11 @@ interface ComicImageSnapshot {
   position: string;
 }
 
+interface PageBitmapSnapshot {
+  source: string;
+  bounds: DOMRect;
+}
+
 interface LayoutSnapshot {
   sheetBounds: DOMRect;
   vpBounds: DOMRect;
@@ -115,10 +171,28 @@ interface LayoutSnapshot {
   spread: HTMLElement | null;
   comicImages?: ComicImageSnapshot[];
   comicPreview?: ComicImageSnapshot[];
+  /**
+   * A mounted pdf.js page shell, flattened to a bitmap. The reader cannot be
+   * cloned as markup: the page is a canvas the DOM clone would leave blank.
+   */
+  pdfPages?: PageBitmapSnapshot[];
   chrome: ChromeSnapshot[];
 }
 
 const comicSpreadSelector = '[data-image-active-spread][data-comic-paper-spread]';
+const pdfPageSelector = '.plip-pdf-page-shell';
+
+function capturePdfPages(viewport: HTMLElement): PageBitmapSnapshot[] | undefined {
+  const shells = viewport.querySelectorAll<HTMLElement>(pdfPageSelector);
+  if (shells.length === 0) return undefined;
+  const pages: PageBitmapSnapshot[] = [];
+  for (const shell of shells) {
+    const bounds = shell.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) continue;
+    pages.push({ source: pdfPageBitmap(shell), bounds });
+  }
+  return pages;
+}
 
 function captureComicPreview(spread: HTMLElement, sources: readonly string[]) {
   const bounds = spread.getBoundingClientRect();
@@ -146,7 +220,8 @@ function captureLayoutSnapshot(sheet: HTMLElement, viewport: HTMLElement, previe
     if (!rect.width || !rect.height) continue;
     chrome.push({ source: el, left: rect.left, top: rect.top, width: rect.width, height: rect.height });
   }
-  const spread = viewport.querySelector<HTMLElement>('[data-image-active-spread]');
+  const pdfPages = capturePdfPages(viewport);
+  const spread = pdfPages ? null : viewport.querySelector<HTMLElement>('[data-image-active-spread]');
   const track = spread ? null : viewport.querySelector<HTMLElement>('.plip-dual-track');
   const columnGap = track ? getComputedStyle(track).columnGap : '0px';
   let comicImages: ComicImageSnapshot[] | undefined;
@@ -164,7 +239,7 @@ function captureLayoutSnapshot(sheet: HTMLElement, viewport: HTMLElement, previe
     }
     if (previewSources) comicPreview = captureComicPreview(spread, previewSources);
   }
-  return { sheetBounds, vpBounds, columnGap, track, spread, comicImages, comicPreview, chrome };
+  return { sheetBounds, vpBounds, columnGap, track, spread, pdfPages, comicImages, comicPreview, chrome };
 }
 
 function appendPaperChrome(face: HTMLElement, snap: LayoutSnapshot, faceLeft: number) {
@@ -218,6 +293,24 @@ function pageFaceSlice(
     height: `${vpBounds.height}px`,
     overflow: 'hidden',
   });
+
+  const pdfPages = snap.pdfPages;
+  if (pdfPages) {
+    for (const { source, bounds } of pdfPages) {
+      if (!intersects(bounds)) continue;
+      const image = document.createElement('img');
+      image.alt = '';
+      image.src = source;
+      Object.assign(image.style, {
+        position: 'absolute',
+        left: `${bounds.left - queryLeft}px`, top: `${bounds.top - vpBounds.top}px`,
+        width: `${bounds.width}px`, height: `${bounds.height}px`, maxWidth: 'none', maxHeight: 'none',
+      });
+      contentLayer.append(image);
+    }
+    face.append(contentLayer);
+    return page;
+  }
 
   const comicImages = previewComic ? snap.comicPreview : snap.comicImages;
   if (comicImages) {

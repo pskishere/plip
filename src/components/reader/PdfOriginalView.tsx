@@ -12,6 +12,7 @@ import { LoaderCircle } from '../icons/IconfontIcons';
 import { isIosReaderBackEdge } from '../../hooks/useIosBackGesture';
 import { pdfPositionForPage } from './pdfPageLocations';
 import { createPdfPageRenderer } from './pdfPageRenderer';
+import { beginPaperSlide, beginPaperTurn, cancelPaperSlide, finishPaperTurn } from './paperTurn';
 import { completedReaderSwipe } from './readerSwipe';
 
 export interface PdfOriginalSelection extends SelectionExtraction {
@@ -36,6 +37,8 @@ interface PdfOriginalViewProps {
   onClickAnnotation: (annotation: Annotation, rect: DOMRect) => void;
   /** Show two facing pages at once, like a printed book spread. */
   spread?: boolean;
+  /** The same page-flip effect the ebook reader uses, so the PDF turns like it. */
+  pageFlipStyle?: 'curl' | 'slide';
 }
 
 function PdfRunningClock() {
@@ -145,7 +148,7 @@ function findQuoteLocationInChapters(
 export default function PdfOriginalView({
   book, allChapters, annotations, chapterTitle, showHud,
   initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
-  onSelectQuote, onClickAnnotation, spread = false,
+  onSelectQuote, onClickAnnotation, spread = false, pageFlipStyle = 'curl',
 }: PdfOriginalViewProps) {
   const initialPage = useRef(getInitialPage);
   const sourceAtOpen = useRef(initialSource);
@@ -163,6 +166,11 @@ export default function PdfOriginalView({
   const viewport = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const facingSlot = useRef<HTMLDivElement>(null);
+  // The page-flip animation plays in its own layer above the page. It captures
+  // the page that is leaving as a bitmap, so the real DOM nodes never move and
+  // the reader keeps working exactly as it did before.
+  const paperHost = useRef<HTMLDivElement>(null);
+  const paperSheet = useRef<HTMLDivElement>(null);
   const touchStart = useRef<{ x: number; y: number; pointerId: number; time: number } | null>(null);
   const swiped = useRef(false);
   const suppressNextClickRef = useRef(false);
@@ -315,6 +323,43 @@ export default function PdfOriginalView({
   const facingPage = spread && pdf ? page + 1 : 0;
   const hasFacing = spread && pdf ? facingPage <= pdf.numPages : false;
 
+  // The turn is remembered until the incoming page is really on screen: the
+  // outgoing sheet is captured now, and the turn settles once the new page has
+  // replaced it — exactly like the ebook reader's own turn.
+  const [turn, setTurn] = useState<{ dir: 'next' | 'prev'; seq: number } | null>(null);
+  const turnSequence = useRef(0);
+  const settleTurn = useEffectEvent(() => {
+    const host = paperHost.current;
+    const sheet = paperSheet.current;
+    const box = viewport.current;
+    if (!host || !sheet || !box) return;
+    finishPaperTurn(host, sheet, box);
+  });
+
+  const requestPageTurn = (dir: 'next' | 'prev', clientY?: number) => {
+    const host = paperHost.current;
+    const sheet = paperSheet.current;
+    const box = viewport.current;
+    if (host && sheet && box && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const mobile = document.documentElement.hasAttribute('data-ios') ||
+        window.matchMedia('(pointer: coarse)').matches;
+      if (pageFlipStyle === 'slide') beginPaperSlide(host, sheet, box, dir);
+      else beginPaperTurn(host, sheet, box, dir, spread, clientY, mobile);
+      setTurn({ dir, seq: ++turnSequence.current });
+    }
+    onTurnPage(dir === 'next' ? 1 : -1);
+  };
+
+  useLayoutEffect(() => {
+    const host = paperHost.current;
+    const sheet = paperSheet.current;
+    if (!host || !sheet) return;
+    return () => {
+      cancelPaperSlide(sheet);
+      host.replaceChildren();
+    };
+  }, []);
+
   useLayoutEffect(() => {
     const target = surface.current;
     if (!pdf || !renderer || !target) return;
@@ -328,15 +373,6 @@ export default function PdfOriginalView({
       const previous = displayedPageRef.current;
       if (target.firstChild !== entry.element) target.replaceChildren(entry.element);
       applyPageAnnotationHighlights(entry.textLayer, page);
-      if (previous !== null && previous !== page) {
-        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          entry.element.getAnimations().forEach(animation => animation.cancel());
-          entry.element.animate(
-            [{ transform: `translateX(${page > previous ? 14 : -14}px)`, opacity: 0.88 }, { transform: 'translateX(0)', opacity: 1 }],
-            { duration: 160, easing: 'cubic-bezier(0.22, 0.65, 0.3, 1)' },
-          );
-        }
-      }
       if (previous !== page) onDisplayPage(page, pdf.numPages, previous === null);
       displayedPageRef.current = page;
       setDisplayedPage(page);
@@ -365,6 +401,23 @@ export default function PdfOriginalView({
       cancelAnimationFrame(warmFrame);
     };
   }, [applyPageAnnotationHighlights, page, pdf, renderer, viewportVersion]);
+
+  // Once the new page is on screen the captured outgoing sheet is played and
+  // then swept away, so nothing is left in the host for the next turn.
+  useLayoutEffect(() => {
+    const host = paperHost.current;
+    const sheet = paperSheet.current;
+    const box = viewport.current;
+    if (!host || !sheet || !box) return;
+    if (!turn) {
+      cancelPaperSlide(sheet);
+      host.replaceChildren();
+      return;
+    }
+    // The turn is only complete once the page it was requested for is displayed.
+    if (displayedPage !== page) return;
+    settleTurn();
+  }, [displayedPage, page, turn]);
 
   // The facing page joins the spread once it is rasterized. The canvas node
   // is owned by the page renderer, so it is mounted into the slot directly.
@@ -505,7 +558,7 @@ export default function PdfOriginalView({
     const direction = completedReaderSwipe(dx, dy, performance.now() - start.time);
     if (!hasSelection && direction) {
       setError('');
-      onTurnPage(direction === 'next' ? 1 : -1);
+      requestPageTurn(direction, start.y);
     }
   };
 
@@ -562,15 +615,19 @@ export default function PdfOriginalView({
           if (displayedPage !== null && !swiped.current) onToggleHud();
         }}
       >
-        <div
-          className={`flex w-full items-center justify-center gap-3 ${spread ? 'plip-pdf-spread' : ''}`}
-          style={spread ? { ['--plip-pdf-spread-pages' as string]: '2' } : undefined}
-        >
-          <div ref={surface} className="plip-pdf-surface" aria-label={visiblePageLabel} hidden={displayedPage === null} />
-          {hasFacing && (
-            <div ref={facingSlot} className="plip-pdf-facing-slot" aria-hidden="true" />
-          )}
+        {/* The sheet is what a page turn folds, so it is the element the paper
+            animation captures and the one it slides back in. */}
+        <div ref={paperSheet} data-paper-live="" className="relative flex min-h-0 flex-1 items-center justify-center">
+          <div className={`flex w-full items-center justify-center gap-3 ${spread ? 'plip-pdf-spread' : ''}`}
+            style={spread ? { ['--plip-pdf-spread-pages' as string]: '2' } : undefined}
+          >
+            <div ref={surface} className="plip-pdf-surface" aria-label={visiblePageLabel} hidden={displayedPage === null} />
+            {hasFacing && (
+              <div ref={facingSlot} className="plip-pdf-facing-slot" aria-hidden="true" />
+            )}
+          </div>
         </div>
+        <div ref={paperHost} className="plip-paper-turn-host" aria-hidden="true" inert />
         {!error && (source === undefined || (source && displayedPage === null)) && (
           <p role="status" className="flex items-center gap-2 text-sm text-[var(--plip-ink-soft)]">
             <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
