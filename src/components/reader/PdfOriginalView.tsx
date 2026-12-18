@@ -504,18 +504,22 @@ export default function PdfOriginalView({
 
   return (
     <section
-      className={`plip-safe-x relative flex min-h-0 flex-1 flex-col pb-2.5 sm:pb-3.5 ${
+      className={`plip-safe-x relative flex min-h-0 flex-1 flex-col ${
         hasMacOverlayTitlebar()
           ? 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)] pointer-fine:pt-9'
           : 'pt-[max(env(safe-area-inset-top,0px),16px)] sm:pt-[max(env(safe-area-inset-top,0px),24px)]'
       }`}
       aria-label={translate("PDF 原文件")}
     >
-      {/* Subtle Paper Running Header (matches EPUB & PDF ebook mode) */}
-      <div className="mx-auto mb-1.5 flex w-full max-w-5xl shrink-0 items-center justify-between gap-4 px-3 text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:mb-2 sm:px-6">
-        <span className="min-w-0 flex-1 truncate">{chapterTitle || book.title}</span>
-        <span className="hidden max-w-[44%] truncate opacity-75 sm:inline">{book.title}</span>
-      </div>
+      {/* Floating Paper Running Header — the same chrome the ebook page uses. */}
+      {!showHud && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[26] flex items-center justify-between gap-4 pt-[max(10px,env(safe-area-inset-top,0px))] pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:pl-[max(24px,env(safe-area-inset-left,0px))] sm:pr-[max(24px,env(safe-area-inset-right,0px))]">
+          <span className="min-w-0 flex-1 truncate">{chapterTitle || book.title}</span>
+          {(chapterTitle || book.title).trim() !== book.title.trim() && (
+            <span className="hidden max-w-[44%] truncate opacity-75 sm:inline">{book.title}</span>
+          )}
+        </div>
+      )}
 
       <div
         ref={viewport}
@@ -578,9 +582,9 @@ export default function PdfOriginalView({
         )}
       </div>
 
-      {/* Paper-like Minimal Running Footer (Clock · Page X/Y · Progress %) */}
-      {displayedPage !== null && totalPages > 0 && (
-        <div className="mx-auto mt-1.5 flex w-full max-w-5xl shrink-0 items-center justify-between gap-2 px-3 pb-[max(0px,calc(env(safe-area-inset-bottom,0px)-14px),var(--plip-android-safe-bottom,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:mt-2 sm:px-6">
+      {/* Floating Paper Running Footer — same chrome as the ebook page. */}
+      {!showHud && displayedPage !== null && totalPages > 0 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[26] flex items-center justify-between gap-2 pb-[max(8px,var(--plip-safe-bottom))] pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:pl-[max(24px,env(safe-area-inset-left,0px))] sm:pr-[max(24px,env(safe-area-inset-right,0px))]">
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             <PdfRunningClock />
             <span className="shrink-0 opacity-45">·</span>
@@ -596,7 +600,7 @@ export default function PdfOriginalView({
             }}
             className="hidden shrink-0 cursor-pointer text-[10.5px] opacity-60 hover:text-[var(--plip-accent)] hover:opacity-100 sm:inline"
           >
-            {showHud ? translate("隐藏菜单") : translate("点击页面中央呼出菜单")}
+            {translate("点击页面中央呼出菜单")}
           </button>
           <span className="shrink-0 font-medium tabular-nums">{overallPercent}%</span>
         </div>
