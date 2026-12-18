@@ -2619,7 +2619,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
-                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-full max-w-[390px] sm:max-w-[540px] md:max-w-[600px] grid-cols-4 items-center gap-0.5 sm:gap-1 rounded-[26px] sm:rounded-[30px] p-1 sm:p-1.5 backdrop-blur-2xl backdrop-saturate-150`}
+                    className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-[236px] max-w-full grid-cols-3 items-center gap-0.5 rounded-[26px] p-1 backdrop-blur-2xl backdrop-saturate-150`}
                   >
                     <span aria-hidden="true" className="pointer-events-none absolute inset-1 sm:inset-1.5">
                       <span className="plip-tab-highlight" />
