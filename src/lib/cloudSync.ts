@@ -16,7 +16,7 @@ type Storage = {
   shards: UnifiedShardTransport;
 };
 
-const DEFAULT_DROPBOX_APP_KEY = 'ktozqk5l';
+const DEFAULT_DROPBOX_APP_KEY = 'e8fct9p4h9paruc';
 const appKey = import.meta.env.VITE_PLIP_DROPBOX_APP_KEY as string | undefined
   // The native app ships the same public Dropbox app key, so the web build
   // falls back to it when it was not set at build time.
