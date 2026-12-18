@@ -2624,14 +2624,14 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       role="dialog"
                       aria-modal="true"
                       aria-label={translate("主导航")}
-                      className="fixed inset-y-0 right-0 z-[100] flex w-[86%] max-w-[360px] flex-col bg-[var(--plip-surface)] shadow-[-14px_0_44px_rgba(15,23,42,0.18)]"
+                      className="fixed inset-y-0 right-0 z-[100] flex w-[62%] max-w-[240px] flex-col bg-[var(--plip-surface)] shadow-[-14px_0_44px_rgba(15,23,42,0.18)]"
                     >
                       {/* A sheet that is flush with the screen edge: no gap,
                           no rounded frame — just its own left edge. */}
                       <div className="flex justify-center pt-[max(10px,env(safe-area-inset-top,0px))]">
                         <span aria-hidden="true" className="h-1 w-9 rounded-full bg-[var(--plip-ink-muted)]/30" />
                       </div>
-                      <div className="flex items-center justify-between gap-2 px-5 pb-3 pt-2.5">
+                      <div className="flex items-center justify-between gap-2 px-4 pb-3 pt-2.5">
                         <span className="text-[15px] font-bold tracking-tight text-[var(--plip-ink)]">{translate("发现")}</span>
                         <button
                           type="button"
@@ -2642,7 +2642,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           <X className="size-5" />
                         </button>
                       </div>
-                      <nav aria-label={translate("主导航")} className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-5 pb-[max(16px,var(--plip-safe-bottom))]">
+                      <nav aria-label={translate("主导航")} className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 pb-[max(16px,var(--plip-safe-bottom))]">
                         {drawerNavItems.map((item) => {
                           const Icon = item.icon;
                           const active = activeTab === item.id;
