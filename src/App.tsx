@@ -1973,9 +1973,9 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   // The phone tab bar holds at most four tabs: zlib search and news are reached
   // from the shelf header, and light up 书架 while open.
   const mobileNavItems = navItems.filter((item) => item.id !== 'search' && item.id !== 'news');
-  // The drawer carries every section, so the phone keeps all destinations
-  // reachable while the tab bar stays short.
-  const drawerNavItems = navItems;
+  // The tab bar already holds the four main sections; the drawer only adds
+  // the two that did not fit (zlib search and news).
+  const drawerNavItems = navItems.filter((item) => item.id === 'search' || item.id === 'news');
   const mobileActiveTab: AppTab = activeTab === 'search' || activeTab === 'news' ? 'shelf' : activeTab;
   const mobileTabStyle = {
     '--plip-tab-count': mobileNavItems.length,
@@ -2667,15 +2667,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   document.body,
                 )}
                 <div className={`relative z-30 flex items-center justify-center gap-2 ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
-                  <button
-                    type="button"
-                    aria-label={translate("主导航")}
-                    aria-expanded={mobileNavDrawerOpen}
-                    onClick={() => setMobileNavDrawerOpen((open) => !open)}
-                    className="plip-mobile-navigation pointer-events-auto flex size-11 shrink-0 items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
-                  >
-                    <List className="size-5" />
-                  </button>
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
@@ -2704,6 +2695,15 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       );
                     })}
                   </nav>
+                  <button
+                    type="button"
+                    aria-label={translate("主导航")}
+                    aria-expanded={mobileNavDrawerOpen}
+                    onClick={() => setMobileNavDrawerOpen((open) => !open)}
+                    className="plip-mobile-navigation pointer-events-auto flex size-11 shrink-0 items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                  >
+                    <List className="size-5" />
+                  </button>
                 </div>
                 </>
                 )}
