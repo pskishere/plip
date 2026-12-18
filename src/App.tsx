@@ -16,6 +16,7 @@ import { createPortal, flushSync } from 'react-dom';
 import {
   BookOpen,
   Bot,
+  ChevronRight,
   Highlighter,
   List,
   LoaderCircle,
@@ -2652,17 +2653,26 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                               type="button"
                               onClick={() => { setActiveTab(item.id); setMobileNavDrawerOpen(false); }}
                               aria-current={active ? 'page' : undefined}
-                              className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-left text-[14px] transition ${
-                                active
-                                  ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
-                                  : 'font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
-                              }`}
+                              className="group flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2.5 text-left transition hover:bg-[var(--plip-surface-hover)] active:bg-[var(--plip-surface-hover)]"
                             >
-                              <Icon className="size-[19px] shrink-0" />
-                              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                              {item.badge !== undefined && (
-                                <span className="shrink-0 text-[11px] tabular-nums text-[var(--plip-ink-muted)]">{item.badge}</span>
-                              )}
+                              <span className={`flex size-9 shrink-0 items-center justify-center rounded-[11px] transition ${
+                                active
+                                  ? 'bg-[var(--plip-accent)] text-white'
+                                  : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] group-hover:scale-105'
+                              }`}>
+                                <Icon className="size-[18px]" aria-hidden="true" />
+                              </span>
+                              <span className={`min-w-0 flex-1 truncate text-[14px] transition ${
+                                active ? 'font-semibold text-[var(--plip-accent)]' : 'font-medium text-[var(--plip-ink)]'
+                              }`}>
+                                {item.label}
+                              </span>
+                              <ChevronRight
+                                className={`size-4 shrink-0 transition ${
+                                  active ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]/60'
+                                }`}
+                                aria-hidden="true"
+                              />
                             </button>
                           );
                         })}
