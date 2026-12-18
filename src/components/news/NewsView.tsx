@@ -375,9 +375,14 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                           className="group flex w-full cursor-pointer items-start gap-3.5 rounded-xl px-3 py-3 text-left transition-colors duration-150 hover:bg-[var(--plip-surface-muted)]/75 active:bg-[var(--plip-surface-muted)] sm:gap-4"
                         >
                           <div className="min-w-0 flex-1 space-y-1.5">
-                            <h2 className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] transition-colors duration-150 group-hover:text-[var(--plip-accent)]">
-                              {translated[article.id]?.title || article.title}
-                            </h2>
+                            <div className="flex items-start gap-2">
+                              <h2 className="line-clamp-2 flex-1 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] transition-colors duration-150 group-hover:text-[var(--plip-accent)]">
+                                {translated[article.id]?.title || article.title}
+                              </h2>
+                              {isOpening && (
+                                <LoaderCircle className="mt-0.5 size-3.5 shrink-0 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
+                              )}
+                            </div>
                             {(translated[article.id]?.description || article.description) && (
                               <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
                                 {translated[article.id]?.description || article.description}
@@ -388,9 +393,6 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                               {article.publishedAt && <span>{formatNewsTime(article.publishedAt)}</span>}
                               {article.duplicateCount > 1 && (
                                 <span>{translate('{count} 家报道', { count: article.duplicateCount })}</span>
-                              )}
-                              {isOpening && (
-                                <LoaderCircle className="size-3 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
                               )}
                             </div>
                           </div>
