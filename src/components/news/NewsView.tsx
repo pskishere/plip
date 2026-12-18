@@ -381,7 +381,10 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                         >
                           <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex items-start gap-2">
-                              <h2 className="line-clamp-2 flex-1 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] transition-colors duration-150 group-hover:text-[var(--plip-accent)]">
+                              {/* The original headline sits above its translation
+                                  and keeps the plain ink colour: the accent is
+                                  reserved for the translation itself. */}
+                              <h2 className="line-clamp-2 flex-1 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)]">
                                 {article.title}
                               </h2>
                               {isOpening && (
