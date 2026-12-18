@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDate, translate, useLocale, type Message } from '../../lib/i18n';
 import { useNewsTranslation } from '../../hooks/useNewsTranslation';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
-import type { AiSettings } from '../../types/book';
+import { resolveTranslationTextColor, type AiSettings, type ReaderSettings } from '../../types/book';
 import {
   fetchCategoryNews,
   getSavedNewsApiKey,
@@ -53,9 +53,11 @@ interface NewsViewProps {
   onOpenSettings?: () => void;
   /** Chat model used to translate headlines into the interface language. */
   aiSettings?: AiSettings;
+  /** Reader settings: the translation colour follows the reader's choice. */
+  readerSettings?: ReaderSettings;
 }
 
-export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, aiSettings }: NewsViewProps) {
+export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, aiSettings, readerSettings }: NewsViewProps) {
   const locale = useLocale();
 
   const [apiKey, setApiKey] = useState<string>(() => getSavedNewsApiKey());
@@ -217,6 +219,9 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
     [articles],
   );
   const translated = useNewsTranslation(translationInputs, aiSettings, translationTarget, true);
+  // The translation colour follows the reader setting, so the news feed and
+  // the book pages speak the same visual language.
+  const translationColor = resolveTranslationTextColor(readerSettings?.translationTextColor, readerSettings?.theme ?? 'light');
 
   const markImageBroken = (id: string) => {
     setBrokenImages((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
@@ -385,11 +390,17 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                             </div>
                             {translated[article.id] && (
                               <>
-                                <p className="line-clamp-2 text-[14px] leading-snug font-semibold text-[var(--plip-accent)]">
+                                <p
+                                  className="line-clamp-2 text-[14px] leading-snug font-semibold"
+                                  style={{ color: translationColor ?? 'var(--plip-accent)' }}
+                                >
                                   {translated[article.id]!.title}
                                 </p>
                                 {translated[article.id]!.description && (
-                                  <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-accent)]/85">
+                                  <p
+                                    className="line-clamp-2 text-xs leading-relaxed opacity-85"
+                                    style={{ color: translationColor ?? 'var(--plip-accent)' }}
+                                  >
                                     {translated[article.id]!.description}
                                   </p>
                                 )}

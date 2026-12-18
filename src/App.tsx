@@ -2521,6 +2521,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   onOpenArticle={openNewsArticle}
                   onOpenSettings={() => setActiveTab('profile', 'settings', 'news')}
                   aiSettings={aiSettings}
+                  readerSettings={settings}
                 />
               </DeferredView>}
 
