@@ -16,7 +16,6 @@ import { createPortal, flushSync } from 'react-dom';
 import {
   BookOpen,
   Bot,
-  ChevronRight,
   Highlighter,
   List,
   LoaderCircle,
@@ -1977,7 +1976,8 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   // The tab bar already holds the four main sections; the drawer only adds
   // the two that did not fit (zlib search and news).
   const drawerNavItems = navItems.filter((item) => item.id === 'search' || item.id === 'news');
-  const mobileActiveTab: AppTab = activeTab === 'search' || activeTab === 'news' ? 'shelf' : activeTab;
+  // zlib / news live in the drawer, so no bottom tab is highlighted there.
+  const mobileActiveTab: AppTab = activeTab;
   const mobileTabStyle = {
     '--plip-tab-count': mobileNavItems.length,
     '--plip-tab-index': Math.max(0, mobileNavItems.findIndex((item) => item.id === mobileActiveTab)),
@@ -2643,7 +2643,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           <X className="size-5" />
                         </button>
                       </div>
-                      <nav aria-label={translate("主导航")} className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 pb-[max(16px,var(--plip-safe-bottom))]">
+                      <nav aria-label={translate("主导航")} className="grid flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto px-4 pb-[max(16px,var(--plip-safe-bottom))]">
                         {drawerNavItems.map((item) => {
                           const Icon = item.icon;
                           const active = activeTab === item.id;
@@ -2653,26 +2653,24 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                               type="button"
                               onClick={() => { setActiveTab(item.id); setMobileNavDrawerOpen(false); }}
                               aria-current={active ? 'page' : undefined}
-                              className="group flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2.5 text-left transition hover:bg-[var(--plip-surface-hover)] active:bg-[var(--plip-surface-hover)]"
+                              className={`flex cursor-pointer flex-col items-center gap-2 rounded-2xl px-2 py-4 transition ${
+                                active
+                                  ? 'bg-[var(--plip-accent-soft)]'
+                                  : 'bg-[var(--plip-surface-muted)]/60 hover:bg-[var(--plip-surface-muted)] active:bg-[var(--plip-surface-hover)]'
+                              }`}
                             >
-                              <span className={`flex size-9 shrink-0 items-center justify-center rounded-[11px] transition ${
+                              <span className={`flex size-12 items-center justify-center rounded-2xl transition ${
                                 active
                                   ? 'bg-[var(--plip-accent)] text-white'
-                                  : 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] group-hover:scale-105'
+                                  : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'
                               }`}>
-                                <Icon className="size-[18px]" aria-hidden="true" />
+                                <Icon className="size-6" aria-hidden="true" />
                               </span>
-                              <span className={`min-w-0 flex-1 truncate text-[14px] transition ${
-                                active ? 'font-semibold text-[var(--plip-accent)]' : 'font-medium text-[var(--plip-ink)]'
+                              <span className={`w-full truncate text-center text-[13px] transition ${
+                                active ? 'font-semibold text-[var(--plip-accent)]' : 'font-medium text-[var(--plip-ink-soft)]'
                               }`}>
                                 {item.label}
                               </span>
-                              <ChevronRight
-                                className={`size-4 shrink-0 transition ${
-                                  active ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink-muted)]/60'
-                                }`}
-                                aria-hidden="true"
-                              />
                             </button>
                           );
                         })}
