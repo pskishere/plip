@@ -2655,7 +2655,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       // The keys stack straight up from the trigger: the first
                       // one sits right on top of it, each next one one step
                       // further up.
-                      const shift = -index * 62;
+                      const shift = -index * 74;
                       return (
                         <button
                           key={item.id}
