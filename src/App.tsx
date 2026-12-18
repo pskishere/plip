@@ -18,8 +18,8 @@ import {
   Bot,
   Highlighter,
   LoaderCircle,
+  List,
   Moon,
-  Plus,
   ScrollText,
   Search,
   Sun,
@@ -213,6 +213,9 @@ export function App() {
   const [activeTab, setActiveTabState] = useState<AppTab>(readAppTab);
   /** Phone speed-dial: the extra sections fan out from one round button. */
   const [mobileDialOpen, setMobileDialOpen] = useState(false);
+  /** Bottom offset of the dial keys, measured from the trigger button. */
+  const [dialBottom, setDialBottom] = useState(120);
+  const dialTriggerRef = useRef<HTMLDivElement | null>(null);
   const [profileSection, setProfileSection] = useState(readProfileSection);
   const [aiSettingsPanel, setAiSettingsPanel] = useState(readAiSettingsPanel);
   const [zlibLoginOpen, setZlibLoginOpen] = useState(() => ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
@@ -2646,53 +2649,67 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       );
                     })}
                   </nav>
-                  {/* Speed dial: the two extra sections fan out of one round
+                  {/* Speed dial: the extra sections fan out of one round
                       button, the way a phone dialer spreads its keys. */}
-                  <div className="relative shrink-0">
+                  <div className="relative shrink-0" ref={dialTriggerRef}>
                     {mobileDialOpen && createPortal(
-                      <button
-                        type="button"
-                        aria-label={translate("关闭")}
-                        onClick={() => setMobileDialOpen(false)}
-                        className="fixed inset-0 z-[90] bg-black/25 backdrop-blur-[3px]"
-                      />,
+                      <>
+                        <button
+                          type="button"
+                          aria-label={translate("关闭")}
+                          onClick={() => setMobileDialOpen(false)}
+                          className="fixed inset-0 z-[90] bg-black/25 backdrop-blur-[3px]"
+                        />
+                        <div
+                          className="pointer-events-none fixed z-[100] flex items-end justify-center gap-3"
+                          style={{ left: 0, right: 0, bottom: dialBottom }}
+                        >
+                          {drawerNavItems.map((item, index) => {
+                            const Icon = item.icon;
+                            const active = activeTab === item.id;
+                            const total = drawerNavItems.length;
+                            const offset = index - (total - 1) / 2;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                aria-label={item.label}
+                                aria-current={active ? 'page' : undefined}
+                                onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
+                                className={`pointer-events-auto flex flex-col items-center gap-1.5 transition-all duration-200 ${
+                                  mobileDialOpen ? 'scale-100 opacity-100' : 'scale-50 opacity-0'
+                                }`}
+                                style={{
+                                  transform: `translateY(${mobileDialOpen ? offset * -18 : 0}px)`,
+                                }}
+                              >
+                                <span className={`flex size-14 items-center justify-center rounded-full shadow-[0_8px_22px_rgba(15,23,42,0.24)] ${
+                                  active ? 'bg-[var(--plip-accent)] text-white' : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'
+                                }`}>
+                                  <Icon className="size-6" aria-hidden="true" />
+                                </span>
+                                <span className="rounded-full bg-[var(--plip-popover-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--plip-popover-text)] shadow">
+                                  {item.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>,
                       document.body,
                     )}
-                    {drawerNavItems.map((item, index) => {
-                      const Icon = item.icon;
-                      const active = activeTab === item.id;
-                      // Fan the keys out along an arc above the dial button.
-                      const angle = drawerNavItems.length === 1
-                        ? -90
-                        : -90 + (index - (drawerNavItems.length - 1) / 2) * 62;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          aria-label={item.label}
-                          aria-current={active ? 'page' : undefined}
-                          onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute left-1/2 top-1/2 z-[100] flex size-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full shadow-[0_6px_18px_rgba(15,23,42,0.22)] transition-all duration-200 ${
-                            mobileDialOpen
-                              ? 'pointer-events-auto scale-100 opacity-100'
-                              : 'pointer-events-none scale-50 opacity-0'
-                          } ${active ? 'bg-[var(--plip-accent)] text-white' : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'}`}
-                          style={{
-                            transform: `translate(-50%, -50%) rotate(${angle}deg) translateY(-56px) rotate(${-angle}deg) scale(${mobileDialOpen ? 1 : 0.5})`,
-                          }}
-                        >
-                          <Icon className="size-5" aria-hidden="true" />
-                        </button>
-                      );
-                    })}
                     <button
                       type="button"
                       aria-label={translate("主导航")}
                       aria-expanded={mobileDialOpen}
-                      onClick={() => setMobileDialOpen((open) => !open)}
-                      className="plip-mobile-navigation pointer-events-auto relative z-[101] flex size-11 shrink-0 items-center justify-center rounded-full text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                      onClick={() => {
+                        const rect = dialTriggerRef.current?.getBoundingClientRect();
+                        if (rect) setDialBottom(Math.max(16, Math.round(window.innerHeight - rect.top + 8)));
+                        setMobileDialOpen((open) => !open);
+                      }}
+                      className="plip-mobile-navigation pointer-events-auto relative z-[101] flex size-11 shrink-0 items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
                     >
-                      <Plus className={`size-5 transition-transform duration-200 ${mobileDialOpen ? 'rotate-45' : ''}`} />
+                      <List className="size-5" />
                     </button>
                   </div>
                 </div>
