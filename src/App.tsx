@@ -17,6 +17,7 @@ import {
   BookOpen,
   Bot,
   Highlighter,
+  List,
   LoaderCircle,
   Moon,
   ScrollText,
@@ -24,6 +25,7 @@ import {
   Sun,
   Upload,
   User,
+  X,
 } from './components/icons/IconfontIcons';
 import {
   DEFAULT_AI_SETTINGS,
@@ -210,6 +212,8 @@ export function App() {
     syncNativeLanguage(locale);
   }, [locale]);
   const [activeTab, setActiveTabState] = useState<AppTab>(readAppTab);
+  /** Phone side drawer: every section lives here, the tab bar stays at four. */
+  const [mobileNavDrawerOpen, setMobileNavDrawerOpen] = useState(false);
   const [profileSection, setProfileSection] = useState(readProfileSection);
   const [aiSettingsPanel, setAiSettingsPanel] = useState(readAiSettingsPanel);
   const [zlibLoginOpen, setZlibLoginOpen] = useState(() => ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
@@ -1969,6 +1973,9 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   // The phone tab bar holds at most four tabs: zlib search and news are reached
   // from the shelf header, and light up 书架 while open.
   const mobileNavItems = navItems.filter((item) => item.id !== 'search' && item.id !== 'news');
+  // The drawer carries every section, so the phone keeps all destinations
+  // reachable while the tab bar stays short.
+  const drawerNavItems = navItems;
   const mobileActiveTab: AppTab = activeTab === 'search' || activeTab === 'news' ? 'shelf' : activeTab;
   const mobileTabStyle = {
     '--plip-tab-count': mobileNavItems.length,
@@ -2604,7 +2611,70 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                 </Suspense>
 
                 {!foldable.isDuoRightRail && (
-                <div className={`relative z-30 flex justify-center ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
+                <>
+                {mobileNavDrawerOpen && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={translate("关闭")}
+                      onClick={() => setMobileNavDrawerOpen(false)}
+                      className="fixed inset-0 z-40 bg-black/35"
+                    />
+                    <aside
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label={translate("主导航")}
+                      className="fixed inset-y-0 left-0 z-50 flex w-[78%] max-w-[300px] flex-col bg-[var(--plip-surface)] shadow-[0_0_60px_rgba(15,23,42,0.28)]"
+                    >
+                      <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-[max(14px,env(safe-area-inset-top,0px))]">
+                        <span className="text-[15px] font-bold tracking-tight text-[var(--plip-ink)]">Plip</span>
+                        <button
+                          type="button"
+                          aria-label={translate("关闭")}
+                          onClick={() => setMobileNavDrawerOpen(false)}
+                          className="flex size-9 items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+                        >
+                          <X className="size-5" />
+                        </button>
+                      </div>
+                      <nav aria-label={translate("主导航")} className="flex flex-1 flex-col gap-1 overflow-y-auto px-2.5 pb-[max(16px,var(--plip-safe-bottom))]">
+                        {drawerNavItems.map((item) => {
+                          const Icon = item.icon;
+                          const active = activeTab === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => { setActiveTab(item.id); setMobileNavDrawerOpen(false); }}
+                              aria-current={active ? 'page' : undefined}
+                              className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-left text-[14px] transition ${
+                                active
+                                  ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
+                                  : 'font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
+                              }`}
+                            >
+                              <Icon className="size-[19px] shrink-0" />
+                              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                              {item.badge !== undefined && (
+                                <span className="shrink-0 text-[11px] tabular-nums text-[var(--plip-ink-muted)]">{item.badge}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </nav>
+                    </aside>
+                  </>
+                )}
+                <div className={`relative z-30 flex items-center justify-center gap-2 ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
+                  <button
+                    type="button"
+                    aria-label={translate("主导航")}
+                    aria-expanded={mobileNavDrawerOpen}
+                    onClick={() => setMobileNavDrawerOpen((open) => !open)}
+                    className="plip-mobile-navigation pointer-events-auto flex size-11 shrink-0 items-center justify-center rounded-[26px] text-[var(--plip-ink-soft)] backdrop-blur-2xl backdrop-saturate-150 transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
+                  >
+                    <List className="size-5" />
+                  </button>
                   <nav
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
@@ -2634,6 +2704,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                     })}
                   </nav>
                 </div>
+                </>
                 )}
               </div>
             )}
