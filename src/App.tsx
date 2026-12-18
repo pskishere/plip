@@ -2663,10 +2663,10 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex size-10 items-center justify-center rounded-full border transition-all duration-200 ${
+                          className={`absolute bottom-[calc(100%+8px)] left-1/2 z-[60] flex size-10 items-center justify-center rounded-full shadow-[0_6px_16px_rgba(15,23,42,0.18)] transition-all duration-200 ${
                             active
-                              ? 'border-[var(--plip-accent)] bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
-                              : 'border-[var(--plip-border)] bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
+                              ? 'bg-[var(--plip-accent)] text-white'
+                              : 'bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
                           } ${mobileDialOpen ? 'pointer-events-auto scale-100 opacity-100' : 'pointer-events-none scale-40 opacity-0'}`}
                           style={{ transform: `translateX(-50%) translateY(${shift}px)` }}
                         >
