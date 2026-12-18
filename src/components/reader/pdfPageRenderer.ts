@@ -7,6 +7,8 @@ interface PageCanvas {
   rendered: boolean;
   ready: Promise<void>;
   cancel: () => void;
+  /** The render was cancelled, so its failure carries no meaning. */
+  cancelled: boolean;
 }
 
 /**
@@ -76,6 +78,7 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
         rendered: false,
         cancel: () => {
           active = false;
+          entry.cancelled = true;
           task?.cancel();
           textTask?.cancel();
           // Explicitly release the WebKit/iOS GPU canvas backing store so flipping
@@ -84,6 +87,9 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
           canvas.height = 0;
           textLayer.replaceChildren();
         },
+        // A cancelled render is not a failure: the viewport changed and the
+        // page will be drawn again at the new size.
+        cancelled: false,
         ready: pdf.getPage(page).then(async (source) => {
           if (!active) {
             source.cleanup();
@@ -124,6 +130,10 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
           }
         }).catch((error: unknown) => {
           if (pages.get(page) === entry) pages.delete(page);
+          // A cancelled render is not a failure: the viewport changed and the
+          // page will be drawn again at the new size. Swallowing it keeps the
+          // reader from reporting a page it can still show.
+          if (entry.cancelled) return;
           throw error;
         }),
       };

@@ -177,16 +177,28 @@ export default function PdfOriginalView({
   // In a spread each page only gets half of the width, so the renderer is
   // sized for a single column's share of the screen.
   const rendererWidth = spread ? Math.max(1, size.width / 2) : size.width || 1;
+  // The renderer stays alive for the whole document. Recreating it while a
+  // page is still rendering makes pdf.js fail on that page, so a viewport
+  // change resizes the renderer in place instead. The size at hand is kept in
+  // a ref so the renderer can be born with a sensible one.
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
   const renderer = useMemo(() => {
     if (!pdf) return null;
     const density = resolvePdfPixelDensity(window.devicePixelRatio || 1, isMobilePerfProfile());
-    return createPdfPageRenderer(pdf, spread ? Math.max(1, size.width / 2) : size.width || 1, size.height || 1, density);
-  }, [pdf, size.width, spread]);
+    const width = spread ? Math.max(1, sizeRef.current.width / 2) : sizeRef.current.width || 1;
+    return createPdfPageRenderer(pdf, width, sizeRef.current.height || 1, density);
+  }, [pdf, spread]);
 
+  // A viewport change invalidates the pages that were drawn at the old size,
+  // so the page on screen has to be presented again once the resize is done.
+  const [viewportVersion, setViewportVersion] = useState(0);
   useEffect(() => {
     if (!renderer || size.width <= 0 || size.height <= 0) return;
     const density = resolvePdfPixelDensity(window.devicePixelRatio || 1, isMobilePerfProfile());
-    void renderer.updateViewport(rendererWidth, size.height, density);
+    void renderer.updateViewport(rendererWidth, size.height, density).then((stale) => {
+      if (stale.length > 0) setViewportVersion((version) => version + 1);
+    });
   }, [renderer, rendererWidth, size.height]);
 
   useEffect(() => {
@@ -328,6 +340,8 @@ export default function PdfOriginalView({
       if (previous !== page) onDisplayPage(page, pdf.numPages, previous === null);
       displayedPageRef.current = page;
       setDisplayedPage(page);
+      // The page is on screen, so an earlier failure no longer counts.
+      setError('');
 
       // The visible page takes priority. Warm the nearest pages after it is ready.
       warmFrame = requestAnimationFrame(() => {
@@ -350,7 +364,7 @@ export default function PdfOriginalView({
       active = false;
       cancelAnimationFrame(warmFrame);
     };
-  }, [applyPageAnnotationHighlights, page, pdf, renderer]);
+  }, [applyPageAnnotationHighlights, page, pdf, renderer, viewportVersion]);
 
   // The facing page joins the spread once it is rasterized. The canvas node
   // is owned by the page renderer, so it is mounted into the slot directly.
