@@ -377,15 +377,27 @@ export const NewsView = memo(function NewsView({ onOpenArticle, onOpenSettings, 
                           <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex items-start gap-2">
                               <h2 className="line-clamp-2 flex-1 text-[14.5px] leading-snug font-semibold text-[var(--plip-ink)] transition-colors duration-150 group-hover:text-[var(--plip-accent)]">
-                                {translated[article.id]?.title || article.title}
+                                {article.title}
                               </h2>
                               {isOpening && (
                                 <LoaderCircle className="mt-0.5 size-3.5 shrink-0 text-[var(--plip-accent)] motion-safe:animate-spin" aria-hidden="true" />
                               )}
                             </div>
-                            {(translated[article.id]?.description || article.description) && (
+                            {translated[article.id] && (
+                              <>
+                                <p className="line-clamp-2 text-[14px] leading-snug font-semibold text-[var(--plip-accent)]">
+                                  {translated[article.id]!.title}
+                                </p>
+                                {translated[article.id]!.description && (
+                                  <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-accent)]/85">
+                                    {translated[article.id]!.description}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                            {article.description && (
                               <p className="line-clamp-2 text-xs leading-relaxed text-[var(--plip-ink-soft)]">
-                                {translated[article.id]?.description || article.description}
+                                {article.description}
                               </p>
                             )}
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--plip-ink-muted)]">
