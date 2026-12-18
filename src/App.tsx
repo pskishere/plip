@@ -2652,11 +2652,9 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                     {drawerNavItems.map((item, index) => {
                       const Icon = item.icon;
                       const active = activeTab === item.id;
-                      // Fan the keys out along an arc above the trigger, the
-                      // way a phone dialer spreads its keys.
-                      const angle = drawerNavItems.length === 1
-                        ? -90
-                        : -90 + (index - (drawerNavItems.length - 1) / 2) * 58;
+                      // The keys stack straight up from the trigger, the way
+                      // a dialer column runs above its button.
+                      const shift = -(index + 1) * 50;
                       return (
                         <button
                           key={item.id}
@@ -2664,12 +2662,12 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => { setActiveTab(item.id); setMobileDialOpen(false); }}
-                          className={`absolute left-1/2 top-1/2 z-[60] flex size-12 items-center justify-center rounded-full shadow-[0_8px_22px_rgba(15,23,42,0.24)] transition-all duration-200 ${
-                            mobileDialOpen ? 'scale-100 opacity-100' : 'pointer-events-none scale-40 opacity-0'
-                          } ${active ? 'bg-[var(--plip-accent)] text-white' : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'}`}
-                          style={{
-                            transform: `translate(-50%, -50%) rotate(${angle}deg) translateY(-58px) rotate(${-angle}deg) scale(${mobileDialOpen ? 1 : 0.4})`,
-                          }}
+                          className={`absolute bottom-[54px] left-1/2 z-[60] flex size-11 items-center justify-center rounded-full border transition-all duration-200 ${
+                            active
+                              ? 'border-[var(--plip-accent)] bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
+                              : 'border-[var(--plip-border)] bg-[var(--plip-surface)] text-[var(--plip-ink-soft)]'
+                          } ${mobileDialOpen ? 'pointer-events-auto scale-100 opacity-100' : 'pointer-events-none scale-40 opacity-0'}`}
+                          style={{ transform: `translateX(-50%) translateY(${shift}px)` }}
                         >
                           <Icon className="size-5" aria-hidden="true" />
                         </button>
