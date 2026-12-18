@@ -16,6 +16,7 @@ import { createPortal, flushSync } from 'react-dom';
 import {
   BookOpen,
   Bot,
+  ChevronRight,
   Highlighter,
   List,
   LoaderCircle,
@@ -2624,10 +2625,15 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                       role="dialog"
                       aria-modal="true"
                       aria-label={translate("主导航")}
-                      className="fixed inset-y-0 left-0 z-[100] flex w-[78%] max-w-[300px] flex-col bg-[var(--plip-surface)] shadow-[0_0_60px_rgba(15,23,42,0.28)]"
+                      className="fixed inset-y-0 right-0 z-[100] flex w-[82%] max-w-[340px] flex-col bg-[var(--plip-surface)] pl-3 shadow-[-18px_0_50px_rgba(15,23,42,0.22)]"
                     >
-                      <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-[max(14px,env(safe-area-inset-top,0px))]">
-                        <span className="text-[15px] font-bold tracking-tight text-[var(--plip-ink)]">Plip</span>
+                      {/* The panel bleeds to the right edge, so the grab handle
+                          reads as a sheet, not a floating card. */}
+                      <div className="flex justify-center pt-[max(10px,env(safe-area-inset-top,0px))]">
+                        <span aria-hidden="true" className="h-1 w-10 rounded-full bg-[var(--plip-ink-muted)]/35" />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-2">
+                        <span className="text-[15px] font-bold tracking-tight text-[var(--plip-ink)]">{translate("发现")}</span>
                         <button
                           type="button"
                           aria-label={translate("关闭")}
@@ -2637,27 +2643,41 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                           <X className="size-5" />
                         </button>
                       </div>
-                      <nav aria-label={translate("主导航")} className="flex flex-1 flex-col gap-1 overflow-y-auto px-2.5 pb-[max(16px,var(--plip-safe-bottom))]">
+                      <nav aria-label={translate("主导航")} className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-3 pb-[max(16px,var(--plip-safe-bottom))]">
                         {drawerNavItems.map((item) => {
                           const Icon = item.icon;
                           const active = activeTab === item.id;
+                          const isZlib = item.id === 'search';
                           return (
                             <button
                               key={item.id}
                               type="button"
                               onClick={() => { setActiveTab(item.id); setMobileNavDrawerOpen(false); }}
                               aria-current={active ? 'page' : undefined}
-                              className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-left text-[14px] transition ${
+                              className={`group flex w-full cursor-pointer items-center gap-3.5 rounded-2xl px-3.5 py-3.5 text-left transition ${
                                 active
-                                  ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
-                                  : 'font-medium text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
+                                  ? 'bg-[var(--plip-accent-soft)]'
+                                  : 'bg-[var(--plip-surface-muted)]/70 hover:bg-[var(--plip-surface-muted)]'
                               }`}
                             >
-                              <Icon className="size-[19px] shrink-0" />
-                              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                              {item.badge !== undefined && (
-                                <span className="shrink-0 text-[11px] tabular-nums text-[var(--plip-ink-muted)]">{item.badge}</span>
-                              )}
+                              <span className={`flex size-10 shrink-0 items-center justify-center rounded-xl ${
+                                active
+                                  ? 'bg-[var(--plip-accent)] text-white'
+                                  : 'bg-[var(--plip-surface)] text-[var(--plip-accent)]'
+                              }`}>
+                                <Icon className="size-5" aria-hidden="true" />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className={`block truncate text-[14px] font-semibold ${
+                                  active ? 'text-[var(--plip-accent)]' : 'text-[var(--plip-ink)]'
+                                }`}>
+                                  {item.label}
+                                </span>
+                                <span className="mt-0.5 block truncate text-[11.5px] text-[var(--plip-ink-muted)]">
+                                  {isZlib ? translate("找书、下载并加入书架") : translate("订阅来源，随时阅读")}
+                                </span>
+                              </span>
+                              <ChevronRight className="size-4 shrink-0 text-[var(--plip-ink-muted)]" aria-hidden="true" />
                             </button>
                           );
                         })}
