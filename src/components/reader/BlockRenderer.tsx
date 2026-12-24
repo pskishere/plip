@@ -15,6 +15,7 @@ export type BlockFormatting = Pick<ReaderSettings,
 
 export interface ReaderBlockLabels {
   previewImage: string;
+  imageLoadFailed?: string;
   openFootnote: string;
   footnote: string;
   viewThoughts: (count: number) => string;
@@ -163,10 +164,11 @@ interface ReaderImageProps {
   blockIndex: number;
   isFlashing: boolean;
   previewLabel: string;
+  failedLabel?: string;
   onClickImage: (src: string, caption?: string) => void;
 }
 
-export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, isFlashing, previewLabel, onClickImage }: ReaderImageProps) {
+export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, isFlashing, previewLabel, failedLabel, onClickImage }: ReaderImageProps) {
   const assetRevision = useContext(BookAssetRevisionContext);
   const [failedSrc, setFailedSrc] = useState<string>();
   const imageRef = useRef<HTMLImageElement>(null);
@@ -200,7 +202,7 @@ export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, 
     >
       {failedSrc === src ? (
         <span className="rounded-md bg-[var(--plip-surface-muted)] px-3 py-2 text-center text-xs text-[var(--plip-ink-muted)]">
-          {translate('读取图片失败')}
+          {failedLabel ?? translate('读取图片失败')}
           {block.alt && block.alt !== block.caption && ` · ${block.alt}`}
         </span>
       ) : (
@@ -399,10 +401,22 @@ export const BlockRenderer = React.memo(function BlockRenderer({
   );
 
   const extraStateClasses = isFlashing ? 'plip-flash-block' : '';
-  const spacingStyle = {
+  const spacingStyle = useMemo(() => ({
     marginBottom: `${hasTranslation ? 0.55 : settings.paragraphSpacing}em`,
     letterSpacing: `${settings.letterSpacing ?? 0.02}em`,
-  };
+  }), [hasTranslation, settings.letterSpacing, settings.paragraphSpacing]);
+
+  const tableData = useMemo(() => {
+    if (block.type !== 'table') return null;
+    const headers = block.headers.map((h) => convertZhText(h, settings.zhConvert));
+    const rows = block.rows.map((r) => r.map((cell) => convertZhText(cell, settings.zhConvert)));
+    const caption = block.caption ? convertZhText(block.caption, settings.zhConvert) : undefined;
+    const plainSummary = [
+      ...headers,
+      ...rows.flatMap((row) => row),
+    ].join(' ');
+    return { headers, rows, caption, plainSummary };
+  }, [block, settings.zhConvert]);
 
   if (block.type === 'divider') {
     return (
@@ -414,13 +428,7 @@ export const BlockRenderer = React.memo(function BlockRenderer({
   }
 
   if (block.type === 'table') {
-    const headers = block.headers.map((h) => convertZhText(h, settings.zhConvert));
-    const rows = block.rows.map((r) => r.map((cell) => convertZhText(cell, settings.zhConvert)));
-    const caption = block.caption ? convertZhText(block.caption, settings.zhConvert) : undefined;
-    const plainSummary = [
-      ...headers,
-      ...rows.flatMap((row) => row),
-    ].join(' ');
+    const { headers, rows, caption, plainSummary } = tableData!;
     return (
       <figure
         data-block-idx={blockIndex}

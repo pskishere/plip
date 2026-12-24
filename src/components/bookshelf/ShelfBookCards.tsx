@@ -1,6 +1,8 @@
-import { memo } from 'react';
+import { memo, useRef, useState } from 'react';
 import { translate, type Locale } from '../../lib/i18n';
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
+import { triggerHaptic } from '../../lib/native/haptics';
+import { captureBookHeroOrigin } from '../../lib/native/mobileNative';
 import { formatCharCount, formatDuration, formatFileSize, formatRelativeTime } from '../../lib/utils';
 import type { BookMeta } from '../../types/book';
 import { BookCover } from '../common/BookCover';
@@ -120,11 +122,66 @@ export const ShelfBookCard = memo(function ShelfBookCard({
   const pct = Math.round(book.progress.percent);
   const isFinished = book.finished || pct >= 99;
   const author = formatBookAuthor(book.author);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const chargeTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [charging, setCharging] = useState(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (chargeTimerRef.current !== null) {
+      window.clearTimeout(chargeTimerRef.current);
+      chargeTimerRef.current = null;
+    }
+    setCharging(false);
+  };
+
   return (
     <div
+      ref={cardRef}
       role="button"
       tabIndex={0}
       aria-label={translate("打开《{title}》", { title: book.title })}
+      onTouchStart={(e) => {
+        if (manageMode || e.touches.length !== 1) return;
+        const target = e.target;
+        if (target instanceof Element && target.closest('[data-book-menu-trigger]')) return;
+        const touch = e.touches[0];
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+        longPressTriggeredRef.current = false;
+        clearLongPress();
+        chargeTimerRef.current = window.setTimeout(() => setCharging(true), 110);
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressTimerRef.current = null;
+          setCharging(false);
+          longPressTriggeredRef.current = true;
+          triggerHaptic('medium');
+          const card = cardRef.current;
+          const anchor = card?.querySelector<HTMLElement>('[data-book-menu-trigger]') ?? card;
+          if (anchor) onBookMenu(book.id, anchor, false);
+        }, 360);
+      }}
+      onTouchMove={(e) => {
+        if (!touchStartRef.current || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        if (Math.hypot(touch.clientX - touchStartRef.current.x, touch.clientY - touchStartRef.current.y) > 8) {
+          touchStartRef.current = null;
+          clearLongPress();
+        }
+      }}
+      onTouchEnd={() => {
+        touchStartRef.current = null;
+        clearLongPress();
+      }}
+      onTouchCancel={() => {
+        touchStartRef.current = null;
+        clearLongPress();
+      }}
       onContextMenu={(e) => {
         if (manageMode) return;
         e.preventDefault();
@@ -138,10 +195,19 @@ export const ShelfBookCard = memo(function ShelfBookCard({
           else onOpenBook(book);
         }
       }}
-      className={`plip-press-surface group relative flex flex-col ${deferred ? 'plip-deferred-card' : ''}`}
+      className={`plip-press-surface group relative flex flex-col ${deferred ? 'plip-deferred-card' : ''} ${charging ? 'plip-card-charging' : ''}`}
       onClick={() => {
-        if (manageMode) onToggleSelect(book.id);
-        else onOpenBook(book);
+        if (longPressTriggeredRef.current) {
+          longPressTriggeredRef.current = false;
+          return;
+        }
+        if (manageMode) {
+          triggerHaptic('selection');
+          onToggleSelect(book.id);
+        } else {
+          captureBookHeroOrigin(book.id, cardRef.current, book.coverDataUrl);
+          onOpenBook(book);
+        }
       }}
     >
       <div className="relative cursor-pointer">

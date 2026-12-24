@@ -516,10 +516,75 @@ pub async fn db_abort_book_import(app: tauri::AppHandle, book_id: String) -> Res
     .await
 }
 
+fn externalize_cover_for_ipc(app: &tauri::AppHandle, raw_json: String) -> String {
+    const INLINE_COVER_CACHE_THRESHOLD: usize = 4096;
+    if !raw_json.contains("\"data:image/") || raw_json.len() <= INLINE_COVER_CACHE_THRESHOLD {
+        return raw_json;
+    }
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+        return raw_json;
+    };
+    let Some(book_id) = value.get("id").and_then(|v| v.as_str()).map(str::to_owned) else {
+        return raw_json;
+    };
+    let Some(cover) = value.get("coverDataUrl").and_then(|v| v.as_str()) else {
+        return raw_json;
+    };
+    if !cover.starts_with("data:image/") || cover.len() <= INLINE_COVER_CACHE_THRESHOLD {
+        return raw_json;
+    }
+    let Ok(name) = crate::book_assets::store_data_url(app, &book_id, cover) else {
+        return raw_json;
+    };
+    let url = crate::book_assets::asset_url(&book_id, &name);
+    if let Some(slot) = value.get_mut("coverDataUrl") {
+        *slot = serde_json::Value::String(url);
+    }
+    serde_json::to_string(&value).unwrap_or(raw_json)
+}
+
+fn sanitize_book_patch_for_storage(patch_json: &str) -> String {
+    if !patch_json.contains("plipasset://") {
+        return patch_json.to_owned();
+    }
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(patch_json) else {
+        return patch_json.to_owned();
+    };
+    if let Some(obj) = value.as_object_mut() {
+        if obj
+            .get("coverDataUrl")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.starts_with("plipasset://"))
+        {
+            obj.remove("coverDataUrl");
+            if let Ok(cleaned) = serde_json::to_string(&value) {
+                return cleaned;
+            }
+        }
+    }
+    patch_json.to_owned()
+}
+
 #[tauri::command]
 pub async fn db_get_all_books(app: tauri::AppHandle) -> Result<Response, String> {
-    read_database(&app, |conn| {
-        read_json_rows(conn, "SELECT data FROM books ORDER BY updated_at DESC", [])
+    let asset_app = app.clone();
+    read_database(&app, move |conn| {
+        let mut stmt = conn.prepare("SELECT data FROM books ORDER BY updated_at DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut payload = Vec::new();
+        payload.push(b'[');
+        let mut first = true;
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(0)?;
+            let prepared = externalize_cover_for_ipc(&asset_app, raw);
+            if !first {
+                payload.push(b',');
+            }
+            first = false;
+            payload.extend_from_slice(prepared.as_bytes());
+        }
+        payload.push(b']');
+        Ok(Response::new(payload))
     })
     .await
 }
@@ -582,15 +647,17 @@ pub async fn db_update_book(
     reading_seconds_delta: i64,
     minimum_progress_percent: Option<f64>,
 ) -> Result<Option<String>, String> {
+    let asset_app = app.clone();
+    let clean_patch = sanitize_book_patch_for_storage(&patch_json);
     with_db(&app, move |conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
-        let updated = update_book(&tx, &book_id, &patch_json, reading_seconds_delta, minimum_progress_percent)
+        let updated = update_book(&tx, &book_id, &clean_patch, reading_seconds_delta, minimum_progress_percent)
             .map_err(|error| error.to_string())?;
-        if updated.is_some() && (patch_json != "{}" || minimum_progress_percent.is_some()) {
+        if updated.is_some() && (clean_patch != "{}" || minimum_progress_percent.is_some()) {
             bump_book_epoch(&tx, &book_id).map_err(|error| error.to_string())?;
         }
         tx.commit().map_err(|error| error.to_string())?;
-        Ok(updated)
+        Ok(updated.map(|row| externalize_cover_for_ipc(&asset_app, row)))
     })
     .await
 }

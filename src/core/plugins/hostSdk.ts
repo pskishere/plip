@@ -85,6 +85,7 @@ export {
   Pencil,
   Search,
   Send,
+  Sliders,
   Sparkles,
   Trash2,
   X,
@@ -105,3 +106,4 @@ export { formatNotesAsMarkdown } from '../../lib/storage/db';
 export { downloadTextFile, uid } from '../../lib/utils';
 export { chapterTitle } from '../../lib/utils/chapterTitles';
 export { saveNativeTextFile } from '../../lib/native/tauriBridge';
+export { triggerHaptic } from '../../lib/native/haptics';

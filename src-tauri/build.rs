@@ -25,6 +25,7 @@ fn build_apple_bridges() {
     let mut sources = Vec::new();
     if target_os == "ios" {
         sources.push("apple-account/IOSBackGesture.swift");
+        sources.push("apple-account/IOSMobileNative.swift");
         sources.push("apple-account/IOSBackgroundActivity.swift");
         sources.push("apple-account/IOSReaderSelection.swift");
         sources.push("apple-account/IOSReaderWebView.swift");

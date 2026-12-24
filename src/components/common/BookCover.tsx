@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from 'react';
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
+import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import { comicArchiveCoverSrc } from '../../lib/native/comicArchive';
 import type { BookMeta } from '../../types/book';
 import { getCoverPalette } from '../../lib/parsers/coverGenerator';
@@ -25,7 +26,7 @@ export const BookCover = memo(function BookCover({ book, size = 'md', className 
     return (
       <div className={`plip-book-cover bg-[var(--plip-surface-muted)] ${sizeClasses} ${className}`}>
         <img
-          src={comicArchiveCoverSrc(book.coverDataUrl)}
+          src={resolveBookAssetUrl(comicArchiveCoverSrc(book.coverDataUrl))}
           alt={book.title}
           className="h-full w-full object-cover select-none"
           loading="lazy"

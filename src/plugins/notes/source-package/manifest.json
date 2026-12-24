@@ -2,7 +2,7 @@
   "id": "plip.notes",
   "name": "Notes",
   "kind": "feature",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minAppVersion": "1.0.2",
   "platforms": ["desktop", "android", "ios"],
   "capabilities": ["notes-center", "reader-drawer", "agent-tools"],

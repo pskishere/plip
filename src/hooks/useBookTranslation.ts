@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale, type Locale } from '../lib/i18n';
 import { isEphemeralBookId } from '../lib/books/ephemeralBook';
 import { isIosRuntime, isAndroidRuntime } from '../lib/native/tauriBridge';
@@ -257,7 +257,7 @@ export function useBookTranslation(
     };
   }, [phoneRuntime, bookId, language]);
 
-  function remember(key: string, value: ChapterTranslation) {
+  const remember = useCallback((key: string, value: ChapterTranslation) => {
     if (isMobilePerfProfile()) {
       const next = upsertWithLruLimit(
         cacheRef.current,
@@ -272,17 +272,17 @@ export function useBookTranslation(
     }
     cacheRef.current[key] = value;
     setCache(previous => ({ ...previous, [key]: value }));
-  }
+  }, []);
 
   function queueTranslation(work: () => Promise<void>) {
     translationWork.current = translationWork.current.then(work).catch(() => {});
   }
 
-  function writeChapter(index: number, target: TranslationLanguage, value: ChapterTranslation) {
+  const writeChapter = useCallback((index: number, target: TranslationLanguage, value: ChapterTranslation) => {
     const write = writes.current.then(() => saveChapterTranslation(bookId, index, target, value));
     writes.current = write.catch(() => {});
     return write;
-  }
+  }, [bookId]);
 
   function readChapter(chapterIndex: number, signature: string, target: TranslationLanguage, activeEngine: TranslationEngine) {
     const key = `${activeEngine}:${target}:${chapterIndex}`;
@@ -500,9 +500,9 @@ export function useBookTranslation(
     }
   }, [request, language, engine, ready, autoTranslate, canTranslate, canRunEngine, localMtReady, retry, aiConfigSignature, resumeRevision, wholeBookRunning, leavingReader, desktopJobActive]);
 
-  const pauseWholeBook = () => {
+  const pauseWholeBook = useCallback(() => {
     wholeBookTranslationManager.pause(bookId, engine, language);
-  };
+  }, [bookId, engine, language]);
 
   useEffect(() => {
     const handleAvailability = () => {
@@ -526,12 +526,12 @@ export function useBookTranslation(
     };
   }, [engine]);
 
-  const updatePreferences = (next: BookTranslationPreferences) => {
+  const updatePreferences = useCallback((next: BookTranslationPreferences) => {
     setPreferences(next);
     writes.current = writes.current.then(() => saveBookTranslationPreferences(bookId, next)).catch(() => {});
-  };
+  }, [bookId]);
 
-  const translateBook = () => {
+  const translateBook = useCallback(() => {
     const total = chaptersRef.current.length;
     if (!ready || !wholeBookAvailable || !canRunEngine || leavingReader || !total || wholeBookRunning) return;
     // A phone with an online desktop hands the whole-book run to the desktop
@@ -562,9 +562,12 @@ export function useBookTranslation(
       aiSettings: aiSettingsRef.current,
       bookContext: { ...bookContextRef.current, glossary: glossaryRef.current },
     });
-  };
+  }, [
+    bookId, bookLanguage, canRunEngine, delegateWholeBook, engine, language, leavingReader,
+    preferences, ready, showSavedTranslations, updatePreferences, wholeBookAvailable, wholeBookRunning,
+  ]);
 
-  const updateGlossary = (entries: TranslationGlossaryEntry[]) => {
+  const updateGlossary = useCallback((entries: TranslationGlossaryEntry[]) => {
     const saved = saveBookGlossary(bookId, entries);
     setGlossary(saved);
     // Reset active translator session so subsequent batches pick up the updated glossary.
@@ -572,9 +575,9 @@ export function useBookTranslation(
       sessionRef.current.translator.dispose();
       sessionRef.current.translator = undefined;
     }
-  };
+  }, [bookId]);
 
-  const extractGlossary = async () => {
+  const extractGlossary = useCallback(async () => {
     if (extractingGlossary) return;
     setExtractingGlossary(true);
     try {
@@ -596,9 +599,9 @@ export function useBookTranslation(
     } finally {
       setExtractingGlossary(false);
     }
-  };
+  }, [extractingGlossary, language, updateGlossary]);
 
-  const changeEngine = (nextEngine: TranslationEngine) => {
+  const changeEngine = useCallback((nextEngine: TranslationEngine) => {
     // A phone must not overwrite the shared engine. Desktop still reads it.
     if (isHandheldDevice()) return;
     setPreferredEngine(nextEngine);
@@ -610,9 +613,9 @@ export function useBookTranslation(
         engine: nextEngine,
       });
     }).catch(() => {});
-  };
+  }, []);
 
-  const retranslateChapter = () => {
+  const retranslateChapter = useCallback(() => {
     if (!current || wholeBookRunning) return;
     const key = `${engine}:${language}:${current.index}`;
     const empty = emptyChapterTranslation(describeChapter(current).signature, engine);
@@ -620,9 +623,9 @@ export function useBookTranslation(
     void writeChapter(current.index, language, empty).catch(() => {});
     wholeBookTranslationManager.clearJob(bookId, engine, language);
     setRetry(attempt => attempt + 1);
-  };
+  }, [bookId, current, engine, language, remember, wholeBookRunning, writeChapter]);
 
-  const getChapterParagraphs = (chapterIdx: number): Record<number, string> | undefined => {
+  const getChapterParagraphs = useCallback((chapterIdx: number): Record<number, string> | undefined => {
     if (!visible || chapterIdx < 0 || chapterIdx >= chapters.length) return undefined;
     const ch = chapters[chapterIdx];
     if (!ch?.blocks?.length) return undefined;
@@ -630,25 +633,50 @@ export function useBookTranslation(
     if (!entry || (entry.engine ?? 'local') !== engine) return undefined;
     if (engine === 'llm' && (entry.promptVersion ?? 1) < LLM_TRANSLATION_PROMPT_VERSION) return undefined;
     return entry.paragraphs;
-  };
+  }, [cache, chapters, engine, language, visible]);
 
-  return {
+  const installLocalMtModel = useCallback(
+    () => translationModelDownload.install().catch(() => {}),
+    [],
+  );
+  const changeLanguage = useCallback(
+    (nextLanguage: TranslationLanguage) => updatePreferences({ ...preferences, language: nextLanguage }),
+    [preferences, updatePreferences],
+  );
+  const setVisible = useCallback(
+    (nextVisible: boolean) => updatePreferences({ ...preferences, visible: nextVisible }),
+    [preferences, updatePreferences],
+  );
+  const setShowSavedTranslations = useCallback(
+    (nextShow: boolean) => updatePreferences({ ...preferences, showSavedTranslations: nextShow }),
+    [preferences, updatePreferences],
+  );
+  const triggerRetry = useCallback(() => setRetry(attempt => attempt + 1), []);
+  const hasChapterTranslation = Boolean(paragraphs && Object.keys(paragraphs).length);
+
+  return useMemo(() => ({
     ready, language, engine, desktopEngine: preferredEngine, visible, autoTranslate, showSavedTranslations, running, problem,
     wholeBook, wholeBookProblem: wholeBook?.problem ?? null, translateBook, pauseWholeBook, aiConfigured,
     localMtStatus, localMtProgress, localMtError,
-    installLocalMtModel: () => translationModelDownload.install().catch(() => {}),
+    installLocalMtModel,
     paragraphs: visible ? paragraphs : undefined,
     getChapterParagraphs,
-    hasChapterTranslation: Boolean(paragraphs && Object.keys(paragraphs).length),
-    changeLanguage: (language: TranslationLanguage) => updatePreferences({ ...preferences, language }),
+    hasChapterTranslation,
+    changeLanguage,
     changeEngine,
-    setVisible: (visible: boolean) => updatePreferences({ ...preferences, visible }),
-    setShowSavedTranslations: (showSavedTranslations: boolean) => updatePreferences({ ...preferences, showSavedTranslations }),
-    retry: () => setRetry(attempt => attempt + 1),
+    setVisible,
+    setShowSavedTranslations,
+    retry: triggerRetry,
     retranslateChapter,
     glossary,
     extractingGlossary,
     updateGlossary,
     extractGlossary,
-  };
+  }), [
+    aiConfigured, autoTranslate, changeEngine, changeLanguage, engine, extractGlossary, extractingGlossary,
+    getChapterParagraphs, glossary, hasChapterTranslation, installLocalMtModel, language, localMtError,
+    localMtProgress, localMtStatus, paragraphs, pauseWholeBook, preferredEngine, problem, ready,
+    retranslateChapter, running, setShowSavedTranslations, setVisible, showSavedTranslations,
+    translateBook, triggerRetry, updateGlossary, visible, wholeBook,
+  ]);
 }

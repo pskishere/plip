@@ -78,6 +78,8 @@ import {
 import { isExternalFeaturePluginsMode } from '../../lib/native/featurePluginRuntime';
 import { speechModelDownload, translationModelDownload } from '../../hooks/useOfflineModelDownload';
 import { isIosDevice } from '../../lib/iosKeyboard';
+import { triggerHaptic } from '../../lib/native/haptics';
+import { isAndroidRuntime } from '../../lib/native/tauriBridge';
 import { isHandheldDevice } from '../../lib/mobilePerf';
 import { READING_STATS_ENABLED } from '../../lib/distribution';
 import { formatDuration, getLocalDateKey } from '../../lib/utils';
@@ -425,6 +427,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
 
   const native = isTauriApp();
   const iosDevice = isIosDevice();
+  const mobileBackNative = native && (iosDevice || isAndroidRuntime());
   // Each iOS navigation layer includes the status-bar backdrop in its transition.
   const pageTopInset = native && iosDevice ? 'plip-safe-top' : '';
   const handheld = isHandheldDevice();
@@ -442,7 +445,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
         ? { ...page, description: '笔记、AI 内置功能' as Message }
         : page
     ));
-  const retainStats = READING_STATS_ENABLED && native && iosDevice && section === 'settings';
+  const retainStats = READING_STATS_ENABLED && mobileBackNative && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(() => readSettingsPageFromHash());
   // The settings list stays mounted once a subpage has been opened, so it can
@@ -452,7 +455,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
     (settingsPage === 'tasks' && !cloudSignedIn) || (settingsPage === 'library' && !builtinPlugins.ai)
       ? null
       : settingsPage;
-  const retainSettingsIndex = native && iosDevice && section === 'settings' && shownSettingsPage !== null;
+  const retainSettingsIndex = mobileBackNative && section === 'settings' && shownSettingsPage !== null;
   useEffect(() => {
     if (shownSettingsPage !== null) setSettingsIndexVisited(true);
   }, [shownSettingsPage]);
@@ -797,7 +800,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                                   aria-checked={selected}
                                   aria-label={translate(color.label)}
                                   title={translate(color.label)}
-                                  onClick={() => onAccentChange(color.id)}
+                                  onClick={() => {
+                                    triggerHaptic('selection');
+                                    onAccentChange(color.id);
+                                  }}
                                   className="grid size-5 cursor-pointer place-items-center rounded-full"
                                   style={{ background: fill }}
                                 >
@@ -810,15 +816,18 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       </div>
                     </section>
                     <CloudSyncSettings cloudSync={cloudSync} />
-                    <nav aria-label={translate('设置')} className="flex flex-col gap-3.5">
+                    <nav aria-label={translate('设置')} className="plip-settings-grouped-list flex flex-col">
                       {visibleSettingsPages.map((page) => {
                         const PageIcon = page.icon;
                         return (
                           <button
                             key={page.id}
                             type="button"
-                            onClick={() => openSettingsPage(page.id)}
-                            className="flex w-full cursor-pointer items-center gap-3 rounded-2xl bg-[var(--plip-surface)] px-4 py-3.5 text-left"
+                            onClick={() => {
+                              triggerHaptic('selection');
+                              openSettingsPage(page.id);
+                            }}
+                            className="plip-settings-nav-row flex w-full cursor-pointer items-center gap-3 px-4 py-3.5 text-left transition-colors"
                           >
                             <PageIcon className="plip-settings-row-icon shrink-0" aria-hidden="true" />
                             <span className="min-w-0 flex-1">

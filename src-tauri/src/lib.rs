@@ -44,6 +44,7 @@ mod video_background;
 #[cfg(target_os = "ios")]
 mod ios_model_downloads;
 mod ios_back_gesture;
+mod mobile_native;
 #[cfg(all(target_os = "ios", not(feature = "app-store")))]
 mod ios_youtube_signin;
 mod ios_bars;
@@ -186,6 +187,7 @@ pub fn run() {
             if let Some(main_win) = app.get_webview_window("main") {
                 ios_bars::apply_ios_system_bars(&main_win, 255, 255, 255, false);
                 ios_keyboard::observe(&main_win);
+                mobile_native::install(&main_win);
                 #[cfg(any(target_os = "ios", target_os = "macos"))]
                 ios_private_shelf::observe(&main_win);
             }
@@ -294,6 +296,13 @@ pub fn run() {
             db::db_set_kv,
             db::db_search_all_chapters,
             ios_back_gesture::set_ios_back_gesture,
+            mobile_native::trigger_mobile_haptic,
+            mobile_native::mobile_app_ready,
+            mobile_native::set_mobile_brightness,
+            mobile_native::set_mobile_keep_screen_on,
+            mobile_native::set_mobile_status_bar_hidden,
+            mobile_native::set_mobile_volume_page_turn,
+            mobile_native::mobile_native_share,
             #[cfg(target_os = "ios")]
             ios_reader_selection::set_ios_reader_selection,
             #[cfg(any(target_os = "ios", target_os = "macos"))]

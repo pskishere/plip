@@ -1,5 +1,5 @@
 import { localizeLabel, translate } from '../../lib/i18n';
-import { useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useRef } from 'react';
 import {
   BookOpen,
   Check,
@@ -68,7 +68,7 @@ function computeToolbarPosition(targetRect: DOMRect, toolbarWidth: number, toolb
   return { clampedLeft, top, caretLeft, placeBelow, offscreen };
 }
 
-export function SelectionToolbar({
+export const SelectionToolbar = memo(function SelectionToolbar({
   rect,
   getLiveRect,
   activeStyle,
@@ -334,4 +334,4 @@ export function SelectionToolbar({
       )}
     </div>
   );
-}
+});

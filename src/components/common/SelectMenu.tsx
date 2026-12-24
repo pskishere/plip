@@ -2,7 +2,10 @@ import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type Keyb
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight } from '../icons/IconfontIcons';
 import { readSafeAreaInsets } from '../../lib/foldable';
-import { PopoverPresence } from './MotionPresence';
+import { triggerHaptic } from '../../lib/native/haptics';
+import { isCoarsePointerMobile } from '../../lib/native/mobileNative';
+import { Drawer, DrawerHeader } from './Drawer';
+import { MotionPresence, PopoverPresence } from './MotionPresence';
 
 export interface SelectMenuOption<Value extends string> {
   value: Value;
@@ -35,6 +38,7 @@ export function SelectMenu<Value extends string>({
   const listRef = useRef<HTMLUListElement>(null);
   const search = useRef({ text: '', timestamp: 0 });
   const [open, setOpen] = useState(false);
+  const [mobileSheet, setMobileSheet] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [position, setPosition] = useState<CSSProperties & { '--plip-popover-offset': string }>();
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
@@ -43,7 +47,7 @@ export function SelectMenu<Value extends string>({
   const expanded = open && !isDisabled;
 
   useLayoutEffect(() => {
-    if (!expanded || !triggerRef.current) return;
+    if (!expanded || mobileSheet || !triggerRef.current) return;
     const trigger = triggerRef.current;
     const placeList = () => {
       const rect = (anchorRef?.current ?? trigger).getBoundingClientRect();
@@ -86,7 +90,7 @@ export function SelectMenu<Value extends string>({
       window.removeEventListener('scroll', dismissOnScroll, { capture: true });
       window.removeEventListener('resize', placeList);
     };
-  }, [anchorRef, expanded, options.length, comfortable]);
+  }, [anchorRef, expanded, mobileSheet, options.length, comfortable]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -100,14 +104,19 @@ export function SelectMenu<Value extends string>({
   function openList(index = selectedIndex) {
     search.current.text = '';
     setActiveIndex(index);
+    const useSheet = isCoarsePointerMobile() && window.innerWidth < 640;
+    setMobileSheet(useSheet);
     setOpen(true);
-    triggerRef.current?.focus({ preventScroll: true });
+    if (!useSheet) triggerRef.current?.focus({ preventScroll: true });
   }
 
   function choose(index: number) {
     const option = options[index];
     setOpen(false);
-    if (option && option.value !== value) onChange(option.value);
+    if (option && option.value !== value) {
+      triggerHaptic('selection');
+      onChange(option.value);
+    }
   }
 
   function handleKey(event: KeyboardEvent<HTMLButtonElement>) {
@@ -172,7 +181,7 @@ export function SelectMenu<Value extends string>({
         aria-activedescendant={expanded ? `${listId}-${activeIndex}` : undefined}
         disabled={isDisabled}
         onClick={() => { if (expanded) setOpen(false); else openList(); }}
-        onBlur={() => setOpen(false)}
+        onBlur={() => { if (!mobileSheet) setOpen(false); }}
         onKeyDown={handleKey}
         className={`plip-press-control inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-50 ${iconOnly ? 'justify-center' : 'bg-[var(--plip-surface-muted)]'} enabled:hover:bg-[var(--plip-surface-hover)] aria-expanded:bg-[var(--plip-surface-hover)] ${className}`}
       >
@@ -183,7 +192,38 @@ export function SelectMenu<Value extends string>({
           ? <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
           : <ChevronDown className="size-3.5 shrink-0 motion-safe:transition-transform [[aria-expanded=true]>&]:rotate-180" aria-hidden="true" />}
       </button>
-      {createPortal(
+      {mobileSheet ? (
+        <MotionPresence>
+          {expanded && (
+            <Drawer label={label} onClose={() => setOpen(false)} compact>
+              <DrawerHeader title={label} onClose={() => setOpen(false)} />
+              <ul
+                id={listId}
+                role="listbox"
+                aria-label={label}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2"
+              >
+                {options.map((option, index) => {
+                  const isSelected = index === selectedIndex;
+                  return (
+                    <li key={option.value} id={`${listId}-${index}`} role="option" lang={option.lang} aria-selected={isSelected}>
+                      <button
+                        type="button"
+                        onClick={() => choose(index)}
+                        className={`plip-action-sheet-item ${isSelected ? 'font-semibold text-[var(--plip-accent)]' : ''} ${option.className ?? ''}`}
+                      >
+                        {option.icon}
+                        <span className="min-w-0 flex-1 break-words">{option.label}</span>
+                        {isSelected && <Check className="size-4 shrink-0 text-[var(--plip-accent)]" aria-hidden="true" />}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Drawer>
+          )}
+        </MotionPresence>
+      ) : createPortal(
         <PopoverPresence>{expanded && position && (
         <ul
           ref={listRef}

@@ -1382,7 +1382,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
             onClick={() => (panelView === 'history' ? showChat() : showHistory())}
             aria-label={translate("历史对话")}
             aria-expanded={panelView === 'history'}
-            className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs transition cursor-pointer ${
+            className={`flex h-9 page-desktop:h-7 items-center gap-1.5 rounded-lg px-2.5 page-desktop:px-2 text-xs transition cursor-pointer ${
               panelView === 'history'
                 ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-medium'
                 : 'text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)]'
@@ -1396,7 +1396,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
             type="button"
             onClick={handleNewTab}
             aria-label={translate("新对话")}
-            className="flex h-7 items-center gap-1 rounded-full bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white cursor-pointer"
+            className="flex h-9 page-desktop:h-7 items-center gap-1 rounded-full bg-[var(--plip-accent-soft)] px-3 page-desktop:px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white cursor-pointer"
           >
             <Plus className="size-3.5" />
             <span>{translate("新对话")}</span>
@@ -1946,13 +1946,14 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
                             .catch(() => onToast(translate("读取图片失败")));
                         }}
                         rows={composeExpanded ? 5 : (composerFocused || activeTab.draft.includes('\n')) ? 2 : 1}
+                        enterKeyHint="send"
                         aria-label={translate("向 AI输入任务")}
                         placeholder={
                           activeTab.editingMessageId
                             ? translate("修改原问题后发送，将替换这一轮对话…")
                             : translate("输入你的阅读任务，或用 / 选择快捷指令…")
                         }
-                        className="plip-agent-composer-input w-full resize-none bg-transparent text-[13px] leading-[1.6] text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)]"
+                        className="plip-agent-composer-input w-full resize-none bg-transparent text-[15px] page-desktop:text-[13px] leading-[1.6] text-[var(--plip-ink)] outline-none placeholder:text-[var(--plip-ink-muted)]"
                       />
 
                       {/* Composer Tools & Submit Row */}

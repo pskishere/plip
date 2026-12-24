@@ -23,7 +23,7 @@ export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, ac
         <input
           {...inputProps}
           ref={ref}
-          className="h-7 w-full min-w-0 appearance-none bg-transparent pl-9 pr-6 text-xs outline-none placeholder:text-[var(--plip-ink-muted)] [&::-webkit-search-cancel-button]:appearance-none"
+          className="h-9.5 page-desktop:h-7 w-full min-w-0 appearance-none bg-transparent pl-9 pr-7 text-[15px] page-desktop:text-xs outline-none placeholder:text-[var(--plip-ink-muted)] [&::-webkit-search-cancel-button]:appearance-none"
         />
         {inputProps.value && (
           <button

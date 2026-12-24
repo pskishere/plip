@@ -27,8 +27,12 @@ interface ChapterSegmentsProps {
   viewportRef: RefObject<HTMLElement | null>;
   /** Changes when the reader moves to another chapter. */
   chapterKey: string;
+  /** Changes when typography or inline translation alters block heights. */
+  layoutKey?: string;
   /** Called when a block the reader points at has just been mounted. */
   onNeedsMount?: () => void;
+  /** Called after a new segment window has committed to the DOM. */
+  onWindowMounted?: () => void;
 }
 
 /**
@@ -49,7 +53,9 @@ export const ChapterSegments = forwardRef<ChapterSegmentsHandle, ChapterSegments
   estimateBlockHeight,
   viewportRef,
   chapterKey,
+  layoutKey,
   onNeedsMount,
+  onWindowMounted,
 }, ref) {
   const segments = useChapterSegments({
     blocks: segmented ? blocks ?? null : null,
@@ -61,7 +67,9 @@ export const ChapterSegments = forwardRef<ChapterSegmentsHandle, ChapterSegments
     estimateBlockHeight,
     viewportRef,
     chapterKey,
+    layoutKey,
     onNeedsMount,
+    onWindowMounted,
   });
 
   useImperativeHandle(ref, () => ({ updateWindow: segments.updateWindow }), [segments.updateWindow]);

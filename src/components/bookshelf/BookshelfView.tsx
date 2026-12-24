@@ -21,6 +21,7 @@ import {
   LoaderCircle,
   Lock,
   Pin,
+  Plus,
   RefreshCw,
   Search,
   Trash2,
@@ -50,7 +51,9 @@ import { useListTransition } from '../../hooks/useListTransition';
 import { useExitTransition } from '../../hooks/useExitTransition';
 import { cancelIosBackGesture } from '../../hooks/useIosBackGesture';
 import { isIosDevice } from '../../lib/iosKeyboard';
-import { isTauriApp } from '../../lib/native/tauriBridge';
+import { triggerHaptic } from '../../lib/native/haptics';
+import { isCoarsePointerMobile } from '../../lib/native/mobileNative';
+import { isAndroidRuntime, isTauriApp } from '../../lib/native/tauriBridge';
 
 const DEFAULT_COLLECTION_PROVIDERS: ReadonlyArray<CollectionSourceProvider<typeof YoutubeIcon>> = [
   youtubeCollectionProvider,
@@ -103,6 +106,8 @@ interface BookshelfViewProps {
   /** Installed external `.plipx` source plugins exposed as shelf quick entries. */
   externalPlugins?: ReadonlyArray<ExternalPluginSummary>;
   onOpenExternalPlugin?: (plugin: ExternalPluginSummary, initialQuery?: string) => void;
+  /** Optional pull-to-refresh callback on mobile touch devices. */
+  onRefreshShelf?: () => Promise<void>;
 }
 
 type ShelfTab = 'all' | 'reading' | 'finished';
@@ -184,6 +189,7 @@ export const BookshelfView = memo(function BookshelfView({
   closeCollectionRef,
   externalPlugins,
   onOpenExternalPlugin,
+  onRefreshShelf,
 }: BookshelfViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('shelf');
@@ -234,6 +240,7 @@ export const BookshelfView = memo(function BookshelfView({
     return () => cancelAnimationFrame(frame);
   }, [activeCollectionId]);
   const nativeIosBack = isTauriApp() && isIosDevice();
+  const nativeMobileBack = isTauriApp() && (isIosDevice() || isAndroidRuntime());
   const pageTopInset = nativeIosBack ? 'plip-safe-top' : '';
   useEffect(() => {
     onCollectionOpenChange?.(activeCollectionId);
@@ -253,7 +260,18 @@ export const BookshelfView = memo(function BookshelfView({
   const currentMinute = Math.floor(Date.now() / 60_000);
   const [manageMode, setManageMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bookMenu, setBookMenu] = useState<{ bookId: string; anchor: HTMLElement } | null>(null);
+  const [bookMenu, setBookMenu] = useState<{ bookId: string; anchor: HTMLElement; mobileSheet?: boolean } | null>(null);
+  const [importSheetOpen, setImportSheetOpen] = useState(false);
+  const [shelfScrolled, setShelfScrolled] = useState(false);
+  const [ptrPull, setPtrPull] = useState(0);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
+  const ptrStateRef = useRef<{ active: boolean; startY: number; startX: number; crossed: boolean; distance: number }>({
+    active: false,
+    startY: 0,
+    startX: 0,
+    crossed: false,
+    distance: 0,
+  });
   const bookMenuId = useId();
   const shelfRef = useRef<HTMLDivElement>(null);
   const shelfScrollRef = useRef<HTMLDivElement>(null);
@@ -524,7 +542,7 @@ export const BookshelfView = memo(function BookshelfView({
     const shelf = shelfRef.current;
     const scroller = shelfScrollRef.current;
     const menu = bookMenuRef.current;
-    if (!bookMenu || !shelf || !scroller || !menu) return;
+    if (!bookMenu || bookMenu.mobileSheet || !shelf || !scroller || !menu) return;
 
     const { anchor } = bookMenu;
     const positionMenu = () => {
@@ -593,7 +611,8 @@ export const BookshelfView = memo(function BookshelfView({
   }, [bookMenu, menuBook?.id, viewMode]);
 
   const showBookMenu = useCallback((bookId: string, anchor: HTMLElement, toggle = true) => {
-    setBookMenu((current) => toggle && current?.bookId === bookId ? null : { bookId, anchor });
+    const mobileSheet = isCoarsePointerMobile() && window.innerWidth < 640;
+    setBookMenu((current) => toggle && current?.bookId === bookId ? null : { bookId, anchor, mobileSheet });
   }, []);
 
   const toggleSelect = useCallback((id: string) => {
@@ -702,25 +721,102 @@ export const BookshelfView = memo(function BookshelfView({
     >
       <div
         className={`${pageTopInset} flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--plip-surface)]`}
-        data-ios-back-reveal={nativeIosBack && activeCollection ? '' : undefined}
+        data-ios-back-reveal={nativeMobileBack && activeCollection ? '' : undefined}
         inert={activeCollection ? true : undefined}
       >
       <header
         data-tauri-drag-region
-        className="plip-page-gutter relative z-10 shrink-0 pt-0.5 page-desktop:pt-3 page-desktop:pb-2.5"
+        data-scrolled={shelfScrolled ? 'true' : undefined}
+        className="plip-sticky-header plip-page-gutter relative z-10 shrink-0 pt-0.5 pb-1.5 page-desktop:pt-3 page-desktop:pb-2.5"
       >
         <div className="flex flex-col gap-2 page-desktop:flex-row page-desktop:items-center page-desktop:justify-between page-desktop:gap-2.5">
-          <div className="flex min-h-7 shrink-0 items-center">
+          <div className="flex min-h-9 page-desktop:min-h-7 shrink-0 items-center justify-between gap-2">
             <h1 className="shrink-0 text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
               {showPrivateShelf ? translate("私密书架") : translate("书架")}
             </h1>
+            <div className="flex items-center gap-0.5 page-desktop:hidden">
+              {manageMode ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedIds.size === 0) return;
+                      triggerHaptic('warning');
+                      onDeleteBooks(Array.from(selectedIds));
+                      setSelectedIds(new Set());
+                      setManageMode(false);
+                    }}
+                    disabled={selectedIds.size === 0}
+                    className="inline-flex h-9 min-w-11 items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold transition enabled:cursor-pointer enabled:text-[var(--plip-danger)] enabled:active:bg-[var(--plip-danger-soft)] disabled:text-[var(--plip-ink-muted)]"
+                  >
+                    <Trash2 className="size-4" />
+                    <span>{selectedIds.size > 0 ? translate("删除 ({count})", { count: selectedIds.size }) : translate("删除")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setManageMode(false);
+                      setSelectedIds(new Set());
+                    }}
+                    className="inline-flex h-9 min-w-11 cursor-pointer items-center justify-center rounded-lg px-2 text-xs font-semibold text-[var(--plip-accent)] transition active:bg-[var(--plip-accent-soft)]"
+                  >
+                    <span>{translate("完成")}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      onTogglePrivateShelf();
+                    }}
+                    disabled={privateAuthPending}
+                    aria-busy={privateAuthPending || undefined}
+                    aria-label={showPrivateShelf ? translate("返回公开书架") : translate("私密书架")}
+                    aria-pressed={showPrivateShelf}
+                    className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition-colors aria-pressed:text-[var(--plip-accent)]"
+                  >
+                    {showPrivateShelf
+                      ? <Unlock viewBox="160 112 704 800" className="size-4" aria-hidden="true" />
+                      : <Lock viewBox="160 112 704 800" className="size-4" aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setManageMode(true);
+                    }}
+                    disabled={!canManageBooks || showingTextResults}
+                    aria-label={translate("批量")}
+                    className="flex size-10 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] enabled:cursor-pointer disabled:opacity-40"
+                  >
+                    <CheckCircle2 viewBox="64 64 896 896" className="size-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setImportSheetOpen(true);
+                    }}
+                    disabled={importing}
+                    aria-label={translate("导入书籍")}
+                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-[var(--plip-accent-soft)] px-3 text-[13px] font-semibold text-[var(--plip-accent)] active:opacity-80 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Plus className="size-4 shrink-0" aria-hidden="true" />
+                    <span>{importing ? translate("解析中…") : translate("导入")}</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
           <div className="flex w-full min-w-0 items-center gap-2 page-desktop:gap-3">
             <LibrarySearchBar
               fluid
               inputProps={{
                 type: 'text',
-                enterKeyHint: 'done',
+                enterKeyHint: 'search',
                 value: searchQuery,
                 onChange: (event) => setSearchQuery(event.target.value),
                 onKeyDown: (event) => {
@@ -739,16 +835,22 @@ export const BookshelfView = memo(function BookshelfView({
                   <button
                     type="button"
                     aria-pressed={searchScope === 'shelf'}
-                    onClick={() => setSearchScope('shelf')}
-                    className={`rounded-md px-2 py-0.5 font-medium transition cursor-pointer ${searchScope === 'shelf' ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-2xs' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setSearchScope('shelf');
+                    }}
+                    className={`rounded-md px-2.5 py-1 page-desktop:px-2 page-desktop:py-0.5 font-medium transition cursor-pointer ${searchScope === 'shelf' ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-2xs' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
                   >
                     {translate("书名")}
                   </button>
                   <button
                     type="button"
                     aria-pressed={searchScope === 'fulltext'}
-                    onClick={() => setSearchScope('fulltext')}
-                    className={`rounded-md px-2 py-0.5 font-medium transition cursor-pointer ${searchScope === 'fulltext' ? 'bg-[var(--plip-accent)] text-white shadow-2xs' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setSearchScope('fulltext');
+                    }}
+                    className={`rounded-md px-2.5 py-1 page-desktop:px-2 page-desktop:py-0.5 font-medium transition cursor-pointer ${searchScope === 'fulltext' ? 'bg-[var(--plip-accent)] text-white shadow-2xs' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
                   >
                     {translate("全文")}
                   </button>
@@ -815,125 +917,103 @@ export const BookshelfView = memo(function BookshelfView({
                 })}
               </div>
           </div>
-          <div className="flex items-center gap-0.5 leading-4 page-desktop:hidden">
-            {manageMode ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (selectedIds.size === 0) return;
-                    onDeleteBooks(Array.from(selectedIds));
-                    setSelectedIds(new Set());
-                    setManageMode(false);
-                  }}
-                  disabled={selectedIds.size === 0}
-                  className="inline-flex h-9 min-w-11 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium transition enabled:cursor-pointer enabled:text-[var(--plip-danger)] enabled:hover:bg-[var(--plip-danger-soft)] enabled:active:bg-[var(--plip-danger-soft)] disabled:text-[var(--plip-ink-muted)]"
-                >
-                  <Trash2 className="size-4" />
-                  <span>{selectedIds.size > 0 ? translate("删除 ({count})", { count: selectedIds.size }) : translate("删除")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setManageMode(false);
-                    setSelectedIds(new Set());
-                  }}
-                  className="ml-auto inline-flex h-9 min-w-11 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent-soft)] active:bg-[var(--plip-accent-soft)]"
-                >
-                  <span>{translate("完成")}</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTriggerImport();
-                  }}
-                  disabled={importing}
-                  aria-label={translate("导入本地书籍")}
-                  className="inline-flex h-11 min-w-11 items-center gap-1.5 rounded-lg pr-1.5 text-[13px] leading-4 font-semibold text-[var(--plip-accent)] active:bg-[var(--plip-accent-soft)] disabled:opacity-60 cursor-pointer"
-                >
-                  <BookOpen className="size-4 shrink-0" aria-hidden="true" />
-                  <span>{translate("导入书籍")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWebImportOpen(true)}
-                  aria-label={translate('导入网页链接')}
-                  title={translate('导入网页链接')}
-                  className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
-                >
-                  <svg viewBox="0 0 24 24" className="size-4.5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9.25" />
-                    <path d="M2.9 12h18.2" />
-                    <path d="M12 2.75a14.5 14.5 0 0 1 0 18.5 14.5 14.5 0 0 1 0-18.5Z" />
-                  </svg>
-                </button>
-                {/* External `.plipx` source plugin quick entries */}
-                {sourceEntries.externalYoutubePlugin && onOpenExternalPlugin && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenExternalPlugin(sourceEntries.externalYoutubePlugin!)}
-                    aria-label={resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}
-                    title={resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}
-                    className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
-                  >
-                    <YoutubeIcon className="size-5 w-5" />
-                  </button>
-                )}
-                {onOpenExternalPlugin && sourceEntries.extraShelfPlugins.map((plugin) => {
-                  const label = resolvePluginDisplayName(plugin, locale);
-                  return (
-                    <button
-                      key={plugin.id}
-                      type="button"
-                      onClick={() => onOpenExternalPlugin(plugin)}
-                      title={label}
-                      aria-label={label}
-                      className="inline-flex h-8 max-w-24 shrink-0 items-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-2 text-[12px] font-medium text-[var(--plip-ink-soft)] active:bg-[var(--plip-surface-hover)] cursor-pointer"
-                    >
-                      {plugin.hasBookSearch
-                        ? <Search className="size-3.5 shrink-0" aria-hidden="true" />
-                        : <Layers className="size-3.5 shrink-0" aria-hidden="true" />}
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => setManageMode(true)}
-                  disabled={!canManageBooks || showingTextResults}
-                  className="inline-flex h-11 min-w-11 items-center gap-1.5 rounded-lg px-1.5 text-[13px] leading-4 font-medium text-[var(--plip-ink-soft)] enabled:hover:bg-[var(--plip-surface-hover)] enabled:cursor-pointer disabled:opacity-40"
-                >
-                  <CheckCircle2 viewBox="64 64 896 896" className="size-4 shrink-0" aria-hidden="true" />
-                  <span>{translate("批量")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onTogglePrivateShelf}
-                  disabled={privateAuthPending}
-                  aria-busy={privateAuthPending || undefined}
-                  aria-label={showPrivateShelf ? translate("返回公开书架") : translate("私密书架")}
-                  aria-pressed={showPrivateShelf}
-                  className="ml-auto flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition-colors hover:text-[var(--plip-accent)] aria-pressed:text-[var(--plip-accent)]"
-                >
-                  {showPrivateShelf
-                    ? <Unlock viewBox="160 112 704 800" className="size-3.5" aria-hidden="true" />
-                    : <Lock viewBox="160 112 704 800" className="size-3.5" aria-hidden="true" />}
-                </button>
-              </>
-            )}
-          </div>
         </div>
       </header>
 
       {/* Scrollable Reading Room Body */}
       <div
         ref={shelfScrollRef}
-        onScroll={(event) => { shelfScrollTop.current = event.currentTarget.scrollTop; }}
+        onScroll={(event) => {
+          const top = event.currentTarget.scrollTop;
+          shelfScrollTop.current = top;
+          const next = top > 4;
+          setShelfScrolled((prev) => (prev === next ? prev : next));
+        }}
+        onTouchStart={(event) => {
+          if (!onRefreshShelf || ptrRefreshing || event.touches.length !== 1) return;
+          if ((shelfScrollRef.current?.scrollTop ?? 0) > 1) return;
+          const touch = event.touches[0];
+          ptrStateRef.current = { active: true, startY: touch.clientY, startX: touch.clientX, crossed: false, distance: 0 };
+        }}
+        onTouchMove={(event) => {
+          const state = ptrStateRef.current;
+          if (!state.active || event.touches.length !== 1) return;
+          if ((shelfScrollRef.current?.scrollTop ?? 0) > 1) {
+            state.active = false;
+            setPtrPull(0);
+            return;
+          }
+          const touch = event.touches[0];
+          const dy = touch.clientY - state.startY;
+          const dx = touch.clientX - state.startX;
+          if (dy <= 6 || (state.distance === 0 && Math.abs(dx) > Math.abs(dy))) {
+            if (state.distance === 0 && Math.abs(dx) > 10) state.active = false;
+            return;
+          }
+          const damped = Math.min(72, Math.round(dy * 0.45));
+          state.distance = damped;
+          setPtrPull(damped);
+          const crossed = damped >= 50;
+          if (crossed && !state.crossed) {
+            state.crossed = true;
+            triggerHaptic('light');
+          } else if (!crossed && state.crossed) {
+            state.crossed = false;
+          }
+        }}
+        onTouchEnd={() => {
+          const state = ptrStateRef.current;
+          if (!state.active) return;
+          const shouldRefresh = state.distance >= 50 && Boolean(onRefreshShelf);
+          state.active = false;
+          state.distance = 0;
+          state.crossed = false;
+          if (shouldRefresh && onRefreshShelf) {
+            setPtrPull(44);
+            setPtrRefreshing(true);
+            void onRefreshShelf()
+              .then(() => triggerHaptic('success'))
+              .catch(() => {})
+              .finally(() => {
+                setPtrRefreshing(false);
+                setPtrPull(0);
+              });
+          } else {
+            setPtrPull(0);
+          }
+        }}
+        onTouchCancel={() => {
+          ptrStateRef.current.active = false;
+          ptrStateRef.current.distance = 0;
+          setPtrPull(0);
+        }}
         className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-y-contain pt-1"
       >
+        {(ptrPull > 0 || ptrRefreshing) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="plip-ptr-indicator"
+            style={{
+              height: `${ptrRefreshing ? 40 : ptrPull}px`,
+              opacity: ptrRefreshing ? 1 : Math.min(1, ptrPull / 44),
+              transition: ptrStateRef.current.active ? 'none' : 'height 220ms var(--plip-motion-ease), opacity 180ms ease',
+            }}
+          >
+            <RefreshCw
+              className={`size-3.5 ${ptrRefreshing ? 'animate-spin text-[var(--plip-accent)]' : ''}`}
+              style={!ptrRefreshing ? { transform: `rotate(${Math.min(180, ptrPull * 3.4)}deg)` } : undefined}
+              aria-hidden="true"
+            />
+            <span>
+              {ptrRefreshing
+                ? translate("正在同步…")
+                : ptrPull >= 50
+                  ? translate("松开立即同步")
+                  : translate("下拉刷新书架")}
+            </span>
+          </div>
+        )}
         <div>
           {importCards.length > 0 && (libraryStatus !== 'ready' || showingTextResults) && (
             <div className={viewMode === 'grid' ? 'plip-shelf-grid mb-3' : 'mb-3'}>
@@ -1243,7 +1323,7 @@ export const BookshelfView = memo(function BookshelfView({
 
       {activeCollection && (
         <div
-          data-ios-back-screen={nativeIosBack ? '' : undefined}
+          data-ios-back-screen={nativeMobileBack ? '' : undefined}
           className={`${pageTopInset} plip-collection-page ${collectionEntered && !collectionClosing ? 'plip-collection-page-in' : ''} ${collectionClosing ? 'plip-collection-page-closing' : ''}`}
           inert={collectionClosing || undefined}
         >
@@ -1392,7 +1472,226 @@ export const BookshelfView = memo(function BookshelfView({
         </div>
       )}
 
-      <PopoverPresence>{menuBook && (
+      <MotionPresence>{importSheetOpen && (
+        <Drawer label={translate("导入书籍")} onClose={() => setImportSheetOpen(false)} compact>
+          <DrawerHeader title={translate("导入到书架")} onClose={() => setImportSheetOpen(false)} />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
+            <button
+              type="button"
+              onClick={() => {
+                setImportSheetOpen(false);
+                onTriggerImport();
+              }}
+              className="plip-action-sheet-item"
+            >
+              <BookOpen className="size-4.5 shrink-0 text-[var(--plip-accent)]" aria-hidden="true" />
+              <span>{translate("导入本地书籍")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImportSheetOpen(false);
+                setWebImportOpen(true);
+              }}
+              className="plip-action-sheet-item"
+            >
+              <svg viewBox="0 0 24 24" className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9.25" />
+                <path d="M2.9 12h18.2" />
+                <path d="M12 2.75a14.5 14.5 0 0 1 0 18.5 14.5 14.5 0 0 1 0-18.5Z" />
+              </svg>
+              <span>{translate("导入网页链接")}</span>
+            </button>
+            {sourceEntries.externalYoutubePlugin && onOpenExternalPlugin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setImportSheetOpen(false);
+                  onOpenExternalPlugin(sourceEntries.externalYoutubePlugin!);
+                }}
+                className="plip-action-sheet-item"
+              >
+                <YoutubeIcon className="size-4.5 shrink-0" />
+                <span>{resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}</span>
+              </button>
+            )}
+            {onOpenExternalPlugin && sourceEntries.extraShelfPlugins.map((plugin) => {
+              const label = resolvePluginDisplayName(plugin, locale);
+              return (
+                <button
+                  key={plugin.id}
+                  type="button"
+                  onClick={() => {
+                    setImportSheetOpen(false);
+                    onOpenExternalPlugin(plugin);
+                  }}
+                  className="plip-action-sheet-item"
+                >
+                  {plugin.hasBookSearch
+                    ? <Search className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" aria-hidden="true" />
+                    : <Layers className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" aria-hidden="true" />}
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Drawer>
+      )}</MotionPresence>
+
+      <MotionPresence>{menuBook && bookMenu?.mobileSheet && (
+        <Drawer label={translate("书籍操作")} onClose={() => setBookMenu(null)} compact>
+          <div className="flex shrink-0 items-center gap-3 border-b border-[var(--plip-border)] px-4 py-3">
+            <BookCover book={menuBook} size="sm" className="!h-12 !w-9 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-[15px] font-bold text-[var(--plip-ink)]">{menuBook.title}</h2>
+              <p className="truncate text-xs text-[var(--plip-ink-muted)]">{formatBookAuthor(menuBook.author)}</p>
+            </div>
+            <DrawerCloseButton onClose={() => setBookMenu(null)} />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDetailBook(menuBook);
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item"
+            >
+              <Info className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" />
+              <span>{translate("书籍详情与目录")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenMindMap(menuBook);
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item"
+            >
+              <GitBranch className="size-4.5 shrink-0 text-[var(--plip-accent)]" />
+              <span>{translate("全书大纲 / 思维导图")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onListenBook(menuBook);
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item text-[var(--plip-accent)]"
+            >
+              <Headphones className="size-4.5 shrink-0" />
+              <span>{translate("开始 AI 听书")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                onUpdateBook(menuBook.id, { pinned: !menuBook.pinned });
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item"
+            >
+              <Pin className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" />
+              <span>{menuBook.pinned ? translate("取消置顶") : translate("置顶此书")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                onUpdateBook(menuBook.id, { finished: !menuBook.finished });
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item"
+            >
+              <CheckCircle2 className="size-4.5 shrink-0 text-emerald-500" />
+              <span>{menuBook.finished ? translate("标为在读") : translate("标记已读完")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                onUpdateBook(menuBook.id, { isPrivate: !menuBook.isPrivate });
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item"
+            >
+              {menuBook.isPrivate ? (
+                <Eye className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" />
+              ) : (
+                <EyeOff className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" />
+              )}
+              <span>{menuBook.isPrivate ? translate("移出私密书架") : translate("移入私密书架")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openEditDrawer(menuBook)}
+              className="plip-action-sheet-item"
+            >
+              <FolderPlus className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" />
+              <span>{translate("分组与编辑信息")}</span>
+            </button>
+            {collections.length > 0 && (
+              <div className="border-t border-[var(--plip-border)] px-4 py-3">
+                <div className="mb-2 text-xs font-medium text-[var(--plip-ink-muted)]">
+                  {translate("加入合集")}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {collections.map((collection) => {
+                    const member = (menuBook.collectionIds ?? []).includes(collection.id);
+                    return (
+                      <button
+                        key={collection.id}
+                        type="button"
+                        aria-pressed={member}
+                        onClick={() => {
+                          triggerHaptic('selection');
+                          onToggleBookInCollection(menuBook.id, collection.id, !member);
+                          setBookMenu(null);
+                        }}
+                        className={`min-h-8 rounded-lg px-3 py-1 text-xs transition cursor-pointer ${
+                          member
+                            ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
+                            : 'bg-[var(--plip-surface-muted)] text-[var(--plip-ink-soft)]'
+                        }`}
+                      >
+                        {collection.title}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {onExportBookNotes && (
+              <button
+                type="button"
+                onClick={() => {
+                  onExportBookNotes(menuBook);
+                  setBookMenu(null);
+                }}
+                className="plip-action-sheet-item"
+              >
+                <FileText className="size-4.5 shrink-0 text-[var(--plip-ink-soft)]" />
+                <span>{translate("导出本书笔记")}</span>
+              </button>
+            )}
+            <div className="h-2 bg-[var(--plip-surface-muted)]/70" />
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('warning');
+                onDeleteBooks([menuBook.id]);
+                setBookMenu(null);
+              }}
+              className="plip-action-sheet-item !text-[var(--plip-danger)]"
+            >
+              <Trash2 className="size-4.5 shrink-0" />
+              <span>{translate("移出书架")}</span>
+            </button>
+          </div>
+        </Drawer>
+      )}</MotionPresence>
+
+      <PopoverPresence>{menuBook && !bookMenu?.mobileSheet && (
         <div
           ref={bookMenuRef}
           id={bookMenuId}
@@ -1753,7 +2052,9 @@ export const BookshelfView = memo(function BookshelfView({
                       ? editingBook.group || '默认书架'
                       : editGroup.trim() || '默认书架',
                     coverTheme: editCoverTheme || editingBook.coverTheme,
-                    coverDataUrl: editCoverDataUrl ?? null,
+                    ...(editCoverDataUrl !== editingBook.coverDataUrl
+                      ? { coverDataUrl: editCoverDataUrl ?? null }
+                      : {}),
                   });
                   setEditingBook(null);
                 }}

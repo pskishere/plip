@@ -339,6 +339,9 @@ export interface ReaderSettings {
   brightness: number;
   warmFilter: boolean;
   paperTexture: boolean;
+  volumePageTurn?: boolean;
+  keepScreenOn?: boolean;
+  hideStatusBar?: boolean;
   zhConvert: ZhConvertMode;
   translationTextColor?: TranslationTextColor;
 }
@@ -362,6 +365,9 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   brightness: 1.0,
   warmFilter: false,
   paperTexture: true,
+  volumePageTurn: false,
+  keepScreenOn: false,
+  hideStatusBar: false,
   zhConvert: 'original',
   translationTextColor: 'default',
 };

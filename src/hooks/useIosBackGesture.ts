@@ -2,12 +2,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffectEvent, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { isIosDevice } from '../lib/iosKeyboard';
-import { isTauriApp } from '../lib/native/tauriBridge';
+import { triggerHaptic } from '../lib/native/haptics';
+import { setAndroidBackEnabled } from '../lib/native/mobileNative';
+import { isAndroidRuntime, isTauriApp } from '../lib/native/tauriBridge';
 
 export const DISMISS_DRAWER_EVENT = 'plip:dismiss-drawer';
 export const DRAWER_STATE_EVENT = 'plip:drawer-state';
 
 const BACK_EVENT = 'plip:ios-back';
+const ANDROID_BACK_EVENT = 'plip:mobile-back';
 const READER_BACK_EDGE_WIDTH = 14;
 const GESTURE_IDLE_MS = 1200;
 
@@ -20,6 +23,7 @@ interface BackGestureEvent {
   phase: 'began' | 'changed' | 'finished' | 'cancelled';
   progress: number;
   velocity: number;
+  source?: 'ios' | 'android';
 }
 
 interface BackSession {
@@ -103,11 +107,18 @@ export function useIosBackGesture(
   route: string,
   canAnimateScreen: () => boolean,
   onBack: () => void,
+  canHandleAndroidNonStackBack?: () => boolean,
 ) {
   const armedEdgeWidth = useRef<number | null>(null);
   const active = useRef<BackSession | null>(null);
   const syncGesture = useEffectEvent(() => {
-    const enabled = Boolean(route || getTopDrawer());
+    const hasDrawer = Boolean(getTopDrawer());
+    if (isAndroidRuntime()) {
+      const enabled = Boolean(route || hasDrawer || canHandleAndroidNonStackBack?.());
+      setAndroidBackEnabled(enabled);
+      return;
+    }
+    const enabled = Boolean(route || hasDrawer);
     const next = enabled ? (route.startsWith('reader:') ? READER_BACK_EDGE_WIDTH : 0) : null;
     const previous = armedEdgeWidth.current;
     if (previous === next) return;
@@ -119,7 +130,7 @@ export function useIosBackGesture(
   });
 
   const handleGesture = useEffectEvent((event: Event) => {
-    const { id, phase, progress, velocity } = (event as CustomEvent<BackGestureEvent>).detail;
+    const { id, phase, progress, velocity, source } = (event as CustomEvent<BackGestureEvent>).detail;
     if (phase === 'began') {
       if (active.current?.settling) return;
       if (active.current) clearSession(active.current);
@@ -156,7 +167,14 @@ export function useIosBackGesture(
     }
 
     const session = active.current;
-    if (!session || session.id !== id || session.settling) return;
+    if (!session || session.id !== id || session.settling) {
+      // Android predictive back can begin on a non-stack route (e.g., switching back to Shelf tab).
+      if (source === 'android' && phase === 'finished' && !session) {
+        const win = window as Window & { __plipHandleAndroidBack?: () => boolean };
+        win.__plipHandleAndroidBack?.();
+      }
+      return;
+    }
     session.lastProgress = progress;
     const currentLayers = getLayers(session, progress);
     for (const [element, frame] of currentLayers) Object.assign(element.style, frame);
@@ -167,14 +185,15 @@ export function useIosBackGesture(
       window.clearTimeout(session.idleTimer);
       session.idleTimer = window.setTimeout(() => {
         if (active.current !== session || session.settling) return;
-        window.dispatchEvent(new CustomEvent<BackGestureEvent>(BACK_EVENT, {
-          detail: { id: session.id, phase: 'cancelled', progress: session.lastProgress, velocity: 0 },
+        window.dispatchEvent(new CustomEvent<BackGestureEvent>(source === 'android' ? ANDROID_BACK_EVENT : BACK_EVENT, {
+          detail: { id: session.id, phase: 'cancelled', progress: session.lastProgress, velocity: 0, source },
         }));
       }, GESTURE_IDLE_MS);
       return;
     }
 
     const finished = phase === 'finished';
+    if (finished) triggerHaptic('light');
     session.settling = true;
     window.clearTimeout(session.idleTimer);
     const reset = () => {
@@ -228,8 +247,10 @@ export function useIosBackGesture(
   });
 
   useLayoutEffect(() => {
-    if (!isTauriApp() || !isIosDevice()) return;
+    const supported = isTauriApp() && (isIosDevice() || isAndroidRuntime());
+    if (!supported) return;
     window.addEventListener(BACK_EVENT, handleGesture);
+    window.addEventListener(ANDROID_BACK_EVENT, handleGesture);
     cancelActiveGesture = () => {
       const session = active.current;
       // A committed session already played its exit; tearing it down here
@@ -252,6 +273,7 @@ export function useIosBackGesture(
     return () => {
       drawers.disconnect();
       window.removeEventListener(BACK_EVENT, handleGesture);
+      window.removeEventListener(ANDROID_BACK_EVENT, handleGesture);
       window.removeEventListener(DRAWER_STATE_EVENT, syncDrawers);
       cancelActiveGesture = null;
       if (active.current) clearSession(active.current);
@@ -264,7 +286,8 @@ export function useIosBackGesture(
   }, []);
 
   useLayoutEffect(() => {
-    if (!isTauriApp() || !isIosDevice()) return;
+    const supported = isTauriApp() && (isIosDevice() || isAndroidRuntime());
+    if (!supported) return;
     if (active.current && active.current.route !== route) {
       clearSession(active.current);
       active.current = null;

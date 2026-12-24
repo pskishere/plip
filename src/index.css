@@ -365,7 +365,7 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   display: block;
   width: 0.75rem;
   height: 0.75rem;
-  border-radius: 50%;
+  border-radius: 9999px;
   background: var(--plip-ink-soft);
 }
 .plip-setting-switch:checked {
@@ -378,6 +378,30 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 .plip-setting-switch:focus-visible {
   outline: 2px solid var(--plip-accent);
   outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .plip-setting-switch:not(.plip-update-switch) {
+    width: 2.875rem;
+    height: 1.75rem;
+    padding: 3px;
+    border-radius: 9999px;
+  }
+  .plip-setting-switch:not(.plip-update-switch)::before {
+    width: 1.375rem;
+    height: 1.375rem;
+    background: #ffffff;
+    box-shadow: 0 1.5px 4px rgb(0 0 0 / 22%), 0 0.5px 1px rgb(0 0 0 / 10%);
+  }
+  .plip-setting-switch:not(.plip-update-switch):checked::before {
+    transform: translateX(1.125rem);
+  }
+  .plip-setting-switch:not(.plip-update-switch):not(:disabled):active::before {
+    width: 1.625rem;
+  }
+  .plip-setting-switch:not(.plip-update-switch):checked:not(:disabled):active::before {
+    transform: translateX(0.875rem);
+  }
 }
 
 /* Brand-consistent sleek range slider for AppearancePanel (native range input + progress fill) */
@@ -557,9 +581,11 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   transition: scale 140ms var(--plip-motion-ease), background-color var(--plip-motion-fast, 150ms) ease, color var(--plip-motion-fast, 150ms) ease;
 }
 
-.plip-rail-item:hover {
-  background: var(--plip-surface-hover);
-  color: var(--plip-ink);
+@media (hover: hover) {
+  .plip-rail-item:hover {
+    background: var(--plip-surface-hover);
+    color: var(--plip-ink);
+  }
 }
 
 .plip-rail-item[aria-current="page"] {
@@ -657,8 +683,10 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   text-box: trim-both text;
 }
 
-.plip-shelf-status-tab:not([aria-pressed="true"]):hover {
-  background: var(--plip-surface-hover);
+@media (hover: hover) {
+  .plip-shelf-status-tab:not([aria-pressed="true"]):hover {
+    background: var(--plip-surface-hover);
+  }
 }
 
 .plip-shelf-status-tab[aria-pressed="true"] {
@@ -919,8 +947,10 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   --plip-provider-button-text: #f8f8f8;
 }
 
-.plip-provider-sign-in:enabled:hover::before {
-  background: color-mix(in srgb, var(--plip-provider-button-bg), var(--plip-provider-button-text) 6%);
+@media (hover: hover) {
+  .plip-provider-sign-in:enabled:hover::before {
+    background: color-mix(in srgb, var(--plip-provider-button-bg), var(--plip-provider-button-text) 6%);
+  }
 }
 
 .plip-brand-openai { --plip-provider-accent: #171717; }
@@ -1235,8 +1265,10 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
   background: color-mix(in srgb, var(--plip-ink) 3%, var(--plip-surface));
 }
 
-.plip-voice-option:not(:has(button[aria-pressed="true"])):hover {
-  background: var(--plip-surface-hover);
+@media (hover: hover) {
+  .plip-voice-option:not(:has(button[aria-pressed="true"])):hover {
+    background: var(--plip-surface-hover);
+  }
 }
 
 .plip-zlib-discovery-topic {
@@ -1685,9 +1717,11 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   );
   z-index: 2;
 }
-.group:hover .plip-book-cover {
-  box-shadow: 0 16px 30px -6px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(15, 23, 42, 0.09),
-    inset 0 0 0 0.5px rgba(15, 23, 42, 0.1);
+@media (hover: hover) {
+  .group:hover .plip-book-cover {
+    box-shadow: 0 16px 30px -6px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(15, 23, 42, 0.09),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.1);
+  }
 }
 
 @keyframes plip-cover-import-progress {
@@ -1701,8 +1735,10 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   border-radius: 2px;
   transition: filter 0.15s ease, background-color 0.15s ease;
 }
-.plip-mark:hover {
-  filter: brightness(0.95);
+@media (hover: hover) {
+  .plip-mark:hover {
+    filter: brightness(0.95);
+  }
 }
 
 /* Pressing a highlight opens its annotation: the mark dims a touch further so
@@ -1819,10 +1855,12 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   transition: scale 140ms var(--plip-motion-ease), transform 0.15s ease, background-color 0.15s ease, color 0.15s ease;
   user-select: none;
 }
-.plip-thought-badge:hover {
-  background-color: var(--plip-accent);
-  color: #ffffff;
-  transform: scale(1.08);
+@media (hover: hover) {
+  .plip-thought-badge:hover {
+    background-color: var(--plip-accent);
+    color: #ffffff;
+    transform: scale(1.08);
+  }
 }
 
 /* Inline footnote marker */
@@ -1846,9 +1884,11 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   user-select: none;
   transition: scale 140ms var(--plip-motion-ease), background-color 0.15s ease, color 0.15s ease;
 }
-.plip-footnote-btn:hover {
-  background-color: var(--plip-accent);
-  color: #ffffff;
+@media (hover: hover) {
+  .plip-footnote-btn:hover {
+    background-color: var(--plip-accent);
+    color: #ffffff;
+  }
 }
 
 /* Flash animation when jumping from search/notes */
@@ -2599,9 +2639,31 @@ html[data-duo-wide] .plip-agent-composer-row {
 :root {
   --plip-motion-ease: cubic-bezier(0.22, 0.72, 0.28, 1);
   --plip-motion-exit-ease: cubic-bezier(0.45, 0, 0.85, 1);
+  --plip-spring-snappy: cubic-bezier(0.2, 0.85, 0.3, 1);
+  --plip-spring-sheet: cubic-bezier(0.22, 0.78, 0.26, 1);
+  --plip-spring-pill: cubic-bezier(0.22, 0.82, 0.28, 1);
   --plip-motion-paired-duration: 220ms;
   --plip-motion-paired-shift: -24px;
   --plip-motion-overlay-shadow: -12px 0 28px -18px rgb(15 23 42 / 0.28);
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --plip-spring-snappy: linear(
+      0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%,
+      1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%,
+      1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%,
+      0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+    );
+    --plip-spring-sheet: linear(
+      0, 0.008, 0.032 2%, 0.125, 0.251 6.4%, 0.658 14%, 0.862 20.5%,
+      0.957 26.8%, 0.994 33.4%, 1.007 41.2%, 1.005 51.8%, 1.001 66.5%, 1
+    );
+    --plip-spring-pill: linear(
+      0, 0.011, 0.044 2.2%, 0.172, 0.341 6.8%, 0.788 14.2%, 0.968 19.6%,
+      1.031 24.5%, 1.041 28.9%, 1.028 35.6%, 1.005 46.2%, 0.997 58.1%, 1
+    );
+  }
 }
 
 @keyframes plip-eq-bounce {
@@ -2783,7 +2845,7 @@ html[data-duo-wide] .plip-agent-composer-row {
   }
 
   .plip-motion-panel:not([data-ios-back-outgoing]) {
-    transition: transform 280ms var(--plip-motion-ease);
+    transition: transform 340ms var(--plip-spring-sheet);
   }
 
   .plip-motion-overlay[data-motion-state="closing"] {
@@ -3012,7 +3074,12 @@ html[data-duo-wide] .plip-agent-composer-row {
   }
 
   .plip-tab-highlight {
-    transition: transform 235ms var(--plip-motion-ease);
+    transition: transform 340ms var(--plip-spring-pill), scale 180ms var(--plip-motion-ease);
+  }
+
+  .plip-mobile-navigation[data-scrubbing] .plip-tab-highlight {
+    transition: scale 140ms var(--plip-motion-ease);
+    scale: 1.05 1.06;
   }
 
   .plip-kept-page[data-page-enter="forward"] {
@@ -3090,9 +3157,15 @@ html[data-duo-wide] .plip-agent-composer-row {
   }
 
   /* Settings rows are wide. Shrinking one on press reads as the page dipping,
-     so a click there does not scale. */
+     so a click there does not scale — instead it uses native row highlight. */
   .plip-settings-module :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], summary, a[href], input[type="checkbox"], input[type="radio"]):active {
     scale: none;
+  }
+
+  .plip-settings-nav-row:not(:disabled):active,
+  .plip-settings-card button:not(:disabled):active {
+    background-color: var(--plip-surface-hover);
+    transition-duration: 60ms;
   }
 
   .plip-motion-state-icon {
@@ -3104,11 +3177,11 @@ html[data-duo-wide] .plip-agent-composer-row {
   }
 
   .plip-setting-switch {
-    transition: scale 140ms var(--plip-motion-ease), background-color 150ms ease-out;
+    transition: scale 140ms var(--plip-motion-ease), background-color 180ms ease-out;
   }
 
   .plip-setting-switch::before {
-    transition: transform 185ms var(--plip-motion-ease), background-color 150ms ease-out;
+    transition: transform 320ms var(--plip-spring-pill), width 150ms var(--plip-motion-ease), background-color 150ms ease-out;
   }
 }
 
@@ -3366,4 +3439,142 @@ html[data-duo-wide] .plip-agent-composer-row {
     -webkit-backdrop-filter: blur(12px) saturate(1.25) !important;
     backdrop-filter: blur(12px) saturate(1.25) !important;
   }
+}
+
+/* ==================== Mobile Native Feel Enhancements ==================== */
+
+/* Bottom-sheet grabber pill & drag override */
+.plip-sheet-grabber-zone {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding-top: 8px;
+  padding-bottom: 4px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.plip-sheet-grabber {
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--plip-ink-muted) 42%, transparent);
+}
+
+.plip-app-drawer[data-sheet-dragging],
+.plip-motion-overlay[data-sheet-dragging],
+.plip-motion-panel[data-sheet-dragging] {
+  transition: none !important;
+}
+
+/* Subtle iOS-style sheet depth scaling on underlying mobile workspace */
+@media (max-width: 639px) and (prefers-reduced-motion: no-preference) {
+  .plip-workspace-depth {
+    transition: transform 300ms var(--plip-spring-sheet), border-radius 260ms var(--plip-motion-ease);
+    transform-origin: 50% 0%;
+  }
+
+  html[data-mobile-sheet-open] .plip-workspace-depth {
+    transform: scale(0.968);
+    border-radius: 16px;
+  }
+}
+
+/* Native-style inset grouped settings list */
+.plip-settings-grouped-list {
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--plip-surface);
+}
+
+.plip-settings-nav-row {
+  position: relative;
+}
+
+.plip-settings-nav-row + .plip-settings-nav-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline-start: 3rem;
+  inset-inline-end: 0;
+  height: 0.5px;
+  background: var(--plip-border);
+  pointer-events: none;
+}
+
+/* Mobile sticky header scroll hairline */
+.plip-sticky-header {
+  transition: border-color 160ms ease, background-color 160ms ease;
+  border-bottom: 0.5px solid transparent;
+}
+
+.plip-sticky-header[data-scrolled="true"] {
+  border-bottom-color: var(--plip-border);
+  background: color-mix(in srgb, var(--plip-surface) 92%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+/* Native-feel Action Sheet rows */
+.plip-action-sheet-item {
+  display: flex;
+  width: 100%;
+  min-height: 3rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
+  text-align: start;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--plip-ink);
+  cursor: pointer;
+}
+
+.plip-action-sheet-item:active {
+  background: var(--plip-surface-hover);
+}
+
+.plip-action-sheet-item + .plip-action-sheet-item {
+  border-top: 0.5px solid var(--plip-border);
+}
+
+/* Bookshelf Pull-to-Refresh indicator */
+.plip-ptr-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  overflow: hidden;
+  color: var(--plip-ink-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  will-change: height, opacity;
+}
+
+/* Book-open Cover Hero transition layer */
+.plip-book-hero-layer {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  overflow: hidden;
+  box-shadow: 0 18px 46px rgb(15 23 42 / 24%);
+  will-change: transform, opacity, border-radius;
+}
+
+/* Fullscreen immersive image lightbox on mobile */
+.plip-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: #000000;
+  color: #ffffff;
+  touch-action: none;
+}
+
+/* Long-press tactile charge on book cards */
+.plip-card-charging {
+  scale: 0.95 !important;
+  transition: scale 280ms var(--plip-motion-ease) !important;
 }

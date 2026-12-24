@@ -1,5 +1,7 @@
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
 import { formatNumber, localizeLabel, translate } from '../../lib/i18n';
+import { triggerHaptic } from '../../lib/native/haptics';
+import { isNativeMobileApp } from '../../lib/native/mobileNative';
 import { Drawer, DrawerCloseButton, DrawerHeader } from '../common/Drawer';
 import { ReaderSlideDrawer, readerDrawerHeaderPadding } from './ReaderSlideDrawer';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -58,6 +60,10 @@ interface TocDrawerProps {
   onToast: (message: string) => void;
 }
 
+const TOC_VIRTUAL_THRESHOLD = 120;
+const TOC_ROW_HEIGHT = 42;
+const TOC_OVERSCAN = 12;
+
 export function TocDrawer({
   book,
   currentChapterIndex,
@@ -74,6 +80,8 @@ export function TocDrawer({
   const [filter, setFilter] = useState('');
   const tocListRef = useRef<HTMLDivElement>(null);
   const activeChapterRef = useRef<HTMLButtonElement>(null);
+  const [tocScrollTop, setTocScrollTop] = useState(0);
+  const [tocViewportHeight, setTocViewportHeight] = useState(640);
   const tabs = [
     { id: 'toc', label: translate("目录 ({count})", { count: book.toc.length }), icon: List },
     { id: 'bookmarks', label: translate("书签 ({count})", { count: bookmarks.length }), icon: BookmarkIcon },
@@ -81,6 +89,7 @@ export function TocDrawer({
   ] as const;
 
   function jumpToChapter(index: number) {
+    triggerHaptic('selection');
     onSelectChapter(index);
     onClose();
   }
@@ -91,16 +100,31 @@ export function TocDrawer({
     return book.toc.filter((item) => item.title.toLowerCase().includes(q));
   }, [book.toc, filter]);
 
+  const virtualizedToc = filteredToc.length > TOC_VIRTUAL_THRESHOLD;
   const hasFilter = filter.trim().length > 0;
   useLayoutEffect(() => {
-    if (tab !== 'toc' || hasFilter) return;
+    if (tab !== 'toc') return;
     const container = tocListRef.current;
+    if (!container) return;
+    setTocViewportHeight(Math.max(240, container.clientHeight || 640));
+    if (hasFilter) return;
+    if (virtualizedToc) {
+      const idx = filteredToc.findIndex((item) => item.index === currentChapterIndex);
+      if (idx < 0) return;
+      const totalHeight = filteredToc.length * TOC_ROW_HEIGHT;
+      const maxScroll = Math.max(0, totalHeight - container.clientHeight);
+      const targetTop = idx * TOC_ROW_HEIGHT - (container.clientHeight - TOC_ROW_HEIGHT) / 2;
+      const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+      container.scrollTop = clamped;
+      setTocScrollTop(clamped);
+      return;
+    }
     const activeEl = activeChapterRef.current;
-    if (!container || !activeEl) return;
+    if (!activeEl) return;
     const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
     const targetTop = activeEl.offsetTop - (container.clientHeight - activeEl.offsetHeight) / 2;
     container.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
-  }, [tab, hasFilter, currentChapterIndex, book.id]);
+  }, [tab, hasFilter, currentChapterIndex, book.id, virtualizedToc, filteredToc]);
 
   return (
     <ReaderSlideDrawer side="left" label={translate("目录与书签")} maxWidth="max-w-sm" onClose={onClose}>
@@ -137,15 +161,54 @@ export function TocDrawer({
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--plip-ink-muted)]" />
                 <input
+                  type="search"
+                  enterKeyHint="search"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                   placeholder={translate("筛选章节目录...")}
-                  className="h-8 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8 pr-3 text-xs outline-none"
+                  className="h-9.5 page-desktop:h-8 w-full rounded-lg bg-[var(--plip-surface-muted)] pl-8 pr-3 text-[15px] page-desktop:text-xs outline-none"
                 />
               </div>
             </div>
-            <div ref={tocListRef} className="relative flex-1 overflow-y-auto py-1">
-              {filteredToc.map((item) => {
+            <div
+              ref={tocListRef}
+              onScroll={virtualizedToc ? (event) => setTocScrollTop(event.currentTarget.scrollTop) : undefined}
+              className="relative flex-1 overflow-y-auto overscroll-contain py-1"
+            >
+              {virtualizedToc ? (() => {
+                const startIndex = Math.max(0, Math.floor(tocScrollTop / TOC_ROW_HEIGHT) - TOC_OVERSCAN);
+                const endIndex = Math.min(
+                  filteredToc.length,
+                  Math.ceil((tocScrollTop + tocViewportHeight) / TOC_ROW_HEIGHT) + TOC_OVERSCAN,
+                );
+                return (
+                  <div style={{ height: `${filteredToc.length * TOC_ROW_HEIGHT}px`, position: 'relative' }}>
+                    <div style={{ transform: `translate3d(0, ${startIndex * TOC_ROW_HEIGHT}px, 0)` }}>
+                      {filteredToc.slice(startIndex, endIndex).map((item) => {
+                        const active = item.index === currentChapterIndex;
+                        return (
+                          <button
+                            key={item.index}
+                            aria-current={active ? 'location' : undefined}
+                            onClick={() => jumpToChapter(item.index)}
+                            style={{ paddingLeft: `${20 + item.level * 14}px`, height: `${TOC_ROW_HEIGHT}px` }}
+                            className={`flex w-full items-center justify-between gap-2 pr-5 text-left text-[13px] transition hover:bg-[var(--plip-surface-hover)] cursor-pointer ${
+                              active
+                                ? 'bg-[var(--plip-accent-soft)] font-semibold text-[var(--plip-accent)]'
+                                : 'text-[var(--plip-ink)]'
+                            }`}
+                          >
+                            <span className="truncate">{item.title}</span>
+                            <span className="shrink-0 text-[11px] text-[var(--plip-ink-muted)]">
+                              {formatCharCount(item.charCount)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })() : filteredToc.map((item) => {
                 const active = item.index === currentChapterIndex;
                 return (
                   <button
@@ -180,6 +243,7 @@ export function TocDrawer({
                 <div
                   key={bm.id}
                   onClick={() => {
+                    triggerHaptic('selection');
                     onJumpBookmark(bm);
                     onClose();
                   }}
@@ -188,11 +252,14 @@ export function TocDrawer({
                   <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--plip-accent)]">
                     <span className="truncate">{bm.chapterTitle}</span>
                     <button
+                      type="button"
+                      aria-label={translate("删除")}
                       onClick={(e) => {
                         e.stopPropagation();
+                        triggerHaptic('warning');
                         onDeleteBookmark(bm.id);
                       }}
-                      className="rounded p-1 text-[var(--plip-ink-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
+                      className="flex min-h-8 min-w-8 page-desktop:min-h-0 page-desktop:min-w-0 items-center justify-center rounded-md p-1.5 page-desktop:p-1 text-[var(--plip-ink-muted)] opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 hover:bg-[var(--plip-danger-soft)] hover:text-[var(--plip-danger)] cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -242,13 +309,13 @@ const SPACING_CONTROLS = [
   { key: 'paragraphSpacing', label: '段距', unit: 'em', min: 0.5, max: 2, step: 0.15 },
 ] as const;
 
-const STEPPER_BUTTON = 'grid size-7 shrink-0 place-items-center rounded-lg text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30';
-const APPEARANCE_SWITCH = 'flex min-h-8 cursor-pointer items-center justify-between gap-3 text-xs text-[var(--plip-ink-soft)]';
+const STEPPER_BUTTON = 'grid size-9 page-desktop:size-7 shrink-0 place-items-center rounded-lg text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-30';
+const APPEARANCE_SWITCH = 'flex min-h-10 page-desktop:min-h-8 cursor-pointer items-center justify-between gap-3 text-[13px] page-desktop:text-xs text-[var(--plip-ink-soft)]';
 
 function AppearanceChoices<Value extends string>({ label, value, options, columns, onChange, hideLegend = false }: {
   label: string;
   value: Value;
-  options: readonly { value: Value; label: string; icon?: IconComponent; sampleClass?: string }[];
+  options: readonly { value: Value; label: string; icon?: IconComponent; sampleClass?: string; hiddenClass?: string }[];
   columns: string;
   onChange: (value: Value) => void;
   hideLegend?: boolean;
@@ -257,9 +324,9 @@ function AppearanceChoices<Value extends string>({ label, value, options, column
     <fieldset className="min-w-0">
       <legend className={hideLegend ? 'sr-only' : 'mb-1.5 text-xs font-medium text-[var(--plip-ink-soft)]'}>{label}</legend>
       <div className={`grid gap-0.5 rounded-lg bg-[var(--plip-surface-muted)]/85 p-0.5 ${columns}`}>
-        {options.map(({ value: option, label, icon: Icon, sampleClass = '' }) => (
-          <button key={option} type="button" aria-pressed={value === option} onClick={() => onChange(option)}
-            className={`flex min-h-7.5 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-center text-xs leading-tight text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:bg-[var(--plip-surface)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)] aria-pressed:shadow-[0_1px_3px_rgba(15,23,42,0.08)] ${sampleClass}`}>
+        {options.map(({ value: option, label, icon: Icon, sampleClass = '', hiddenClass = '' }) => (
+          <button key={option} type="button" aria-pressed={value === option} onClick={() => { triggerHaptic('selection'); onChange(option); }}
+            className={`flex min-h-9.5 page-desktop:min-h-7.5 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-center text-xs leading-tight text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:bg-[var(--plip-surface)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)] aria-pressed:shadow-[0_1px_3px_rgba(15,23,42,0.08)] ${sampleClass} ${hiddenClass}`}>
             {Icon && <Icon className="size-3.5 shrink-0" aria-hidden="true" />}
             <span className="min-w-0 truncate">{label}</span>
           </button>
@@ -360,8 +427,28 @@ export function AppearancePanel({
             <label className={APPEARANCE_SWITCH}>
               <span>{translate("单手点击下一页")}</span>
               <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.tapAnywhereNext)}
-                onChange={event => onChange({ tapAnywhereNext: event.target.checked })} />
+                onChange={event => { triggerHaptic('selection'); onChange({ tapAnywhereNext: event.target.checked }); }} />
             </label>
+
+            {isNativeMobileApp() && (
+              <>
+                <label className={APPEARANCE_SWITCH}>
+                  <span>{translate("音量键翻页")}</span>
+                  <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.volumePageTurn)}
+                    onChange={event => { triggerHaptic('selection'); onChange({ volumePageTurn: event.target.checked }); }} />
+                </label>
+                <label className={APPEARANCE_SWITCH}>
+                  <span>{translate("阅读时保持屏幕常亮")}</span>
+                  <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.keepScreenOn)}
+                    onChange={event => { triggerHaptic('selection'); onChange({ keepScreenOn: event.target.checked }); }} />
+                </label>
+                <label className={APPEARANCE_SWITCH}>
+                  <span>{translate("沉浸阅读隐藏状态栏")}</span>
+                  <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.hideStatusBar)}
+                    onChange={event => { triggerHaptic('selection'); onChange({ hideStatusBar: event.target.checked }); }} />
+                </label>
+              </>
+            )}
           </section>
         )}
 
@@ -503,11 +590,11 @@ export function AppearancePanel({
               </h3>
 
               <AppearanceChoices<ReadingMode> label={translate("翻页模式")} value={settings.readingMode}
-                columns="grid-cols-3" onChange={readingMode => onChange({ readingMode })}
+                columns={comicDirection ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-3'} onChange={readingMode => onChange({ readingMode })}
                 options={[
                   { value: 'scroll', label: translate("上下滚动"), icon: ScrollText },
                   { value: 'paged', label: translate("单页翻页"), icon: BookOpen },
-                  { value: 'dual', label: translate(comicDirection ? "双页翻页" : "桌面双栏"), icon: Columns2 },
+                  { value: 'dual', label: translate(comicDirection ? "双页翻页" : "桌面双栏"), icon: Columns2, hiddenClass: comicDirection ? '' : 'hidden sm:flex' },
                 ]} />
 
               {comicDirection && onComicDirectionChange && settings.readingMode !== 'scroll' && (
@@ -540,8 +627,28 @@ export function AppearancePanel({
               <label className={APPEARANCE_SWITCH}>
                 <span>{translate("单手点击下一页")}</span>
                 <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.tapAnywhereNext)}
-                  onChange={event => onChange({ tapAnywhereNext: event.target.checked })} />
+                  onChange={event => { triggerHaptic('selection'); onChange({ tapAnywhereNext: event.target.checked }); }} />
               </label>
+
+              {isNativeMobileApp() && (
+                <>
+                  <label className={APPEARANCE_SWITCH}>
+                    <span>{translate("音量键翻页")}</span>
+                    <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.volumePageTurn)}
+                      onChange={event => { triggerHaptic('selection'); onChange({ volumePageTurn: event.target.checked }); }} />
+                  </label>
+                  <label className={APPEARANCE_SWITCH}>
+                    <span>{translate("阅读时保持屏幕常亮")}</span>
+                    <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.keepScreenOn)}
+                      onChange={event => { triggerHaptic('selection'); onChange({ keepScreenOn: event.target.checked }); }} />
+                  </label>
+                  <label className={APPEARANCE_SWITCH}>
+                    <span>{translate("沉浸阅读隐藏状态栏")}</span>
+                    <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.hideStatusBar)}
+                      onChange={event => { triggerHaptic('selection'); onChange({ hideStatusBar: event.target.checked }); }} />
+                  </label>
+                </>
+              )}
             </section>
           </>
         )}
@@ -554,6 +661,9 @@ export function AppearancePanel({
 interface SearchDrawerProps {
   allChapters: ChapterData[];
   initialQuery: string;
+  /** Precomputed search hits from the reader when `hitsQuery` matches `query` (avoids scanning the book twice). */
+  hits?: BookSearchHit[];
+  hitsQuery?: string;
   activeIndex?: number | null;
   onQueryChange: (q: string) => void;
   onSelectHit: (index: number, hits: BookSearchHit[]) => void;
@@ -563,6 +673,8 @@ interface SearchDrawerProps {
 export function SearchDrawer({
   allChapters,
   initialQuery,
+  hits,
+  hitsQuery,
   activeIndex = null,
   onQueryChange,
   onSelectHit,
@@ -581,7 +693,10 @@ export function SearchDrawer({
     return () => clearTimeout(id);
   }, [input, onQueryChange]);
 
-  const results = useMemo(() => searchBookText(allChapters, query, 120), [allChapters, query]);
+  const results = useMemo(() => {
+    if (hits && hitsQuery !== undefined && hitsQuery === query) return hits;
+    return searchBookText(allChapters, query, 120);
+  }, [allChapters, hits, hitsQuery, query]);
   const searching = query !== input.trim();
 
   useEffect(() => {
@@ -619,12 +734,14 @@ export function SearchDrawer({
       >
         <Search className="h-4 w-4 shrink-0 text-[var(--plip-ink-muted)]" />
         <input
+          type="search"
+          enterKeyHint="search"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={translate("搜索全书正文内容...")}
           autoFocus
-          className="flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--plip-ink-muted)]"
+          className="flex-1 bg-transparent text-[15px] page-desktop:text-sm outline-none placeholder:text-[var(--plip-ink-muted)]"
         />
         {input && (
           <button

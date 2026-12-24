@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type TouchEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { Annotation, BookMeta, ChapterData } from '../../types/book';
 import { translate } from '../../lib/i18n';
@@ -9,11 +9,12 @@ import { openPdfDocument } from '../../lib/parsers/pdfDocument';
 import { getOriginalPdf, saveOriginalPdf } from '../../lib/storage/db';
 import type { SelectionExtraction } from '../../lib/text/annotatedText';
 import { ChevronLeft, ChevronRight } from '../icons/IconfontIcons';
-import { isIosReaderBackEdge } from '../../hooks/useIosBackGesture';
 import { pdfPositionForPage } from './pdfPageLocations';
+import { findQuoteLocationInChapters, normalizePdfQuoteForMatch } from './pdfQuoteMatch';
 import { createPdfPageRenderer } from './pdfPageRenderer';
-import { beginPaperDrag, beginPaperSlide, beginPaperTurn, bouncePaperBoundary, cancelPaperSlide, clearPaperTurnHost, finishPaperTurn, pdfCanvasBitmap, runWithPdfPreview, warmPdfShellBitmap, type PaperDragController } from './paperTurn';
-import { completedReaderSwipe, readerSwipeDirection } from './readerSwipe';
+import { ReaderClock } from './readerParts';
+import { beginPaperDrag, beginPaperSlide, beginPaperTurn, cancelPaperSlide, clearPaperTurnHost, finishPaperTurn, pdfCanvasBitmap, runWithPdfPreview, warmPdfShellBitmap, type PaperDragController } from './paperTurn';
+import { isPdfGestureBlockedTarget, usePdfPageGestures } from './hooks/usePdfPageGestures';
 import { scheduleIdleWork } from '../../lib/utils/idleWork';
 
 export interface PdfOriginalSelection extends SelectionExtraction {
@@ -45,123 +46,6 @@ interface PdfOriginalViewProps {
   tapAnywhereNext?: boolean;
 }
 
-function PdfRunningClock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
-  return (
-    <span className="tabular-nums shrink-0">
-      {String(now.getHours()).padStart(2, '0')}:{String(now.getMinutes()).padStart(2, '0')}
-    </span>
-  );
-}
-
-function normalizeForMatch(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function gestureBlockedTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(
-    target.closest('button, a, input, textarea, select, [data-pdf-anno-id]'),
-  );
-}
-
-/** A drag that starts on a PDF text glyph is a selection, not a page turn. */
-function pointerOnPdfGlyph(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(
-    target.closest('.plip-pdf-text-layer span')?.textContent?.trim(),
-  );
-}
-
-function findQuoteLocationInChapters(
-  allChapters: readonly ChapterData[],
-  pageCount: number,
-  page: number,
-  rawQuote: string,
-): { chapterIndex: number; blockIndex: number; startOffset: number; endOffset: number; fullBlockText: string } {
-  const fallbackPos = pdfPositionForPage(allChapters, pageCount, page) ?? { chapterIndex: 0, blockIndex: 0 };
-  const needle = normalizeForMatch(rawQuote);
-  if (!needle) {
-    const fallbackChapter = allChapters[fallbackPos.chapterIndex];
-    const fallbackBlock = fallbackChapter?.blocks[fallbackPos.blockIndex];
-    const fullText = fallbackBlock && 'text' in fallbackBlock ? fallbackBlock.text : rawQuote;
-    return {
-      chapterIndex: fallbackPos.chapterIndex,
-      blockIndex: fallbackPos.blockIndex,
-      startOffset: 0,
-      endOffset: Math.min(fullText.length, rawQuote.length),
-      fullBlockText: fullText,
-    };
-  }
-
-  const candidateChapters = [
-    fallbackPos.chapterIndex,
-    fallbackPos.chapterIndex - 1,
-    fallbackPos.chapterIndex + 1,
-  ].filter((idx) => idx >= 0 && idx < allChapters.length);
-
-  const probe = needle.slice(0, Math.min(needle.length, 40));
-  for (const chIdx of candidateChapters) {
-    const chapter = allChapters[chIdx];
-    const startIdx = chIdx === fallbackPos.chapterIndex ? fallbackPos.blockIndex : 0;
-    const order: number[] = [];
-    for (let i = startIdx; i < chapter.blocks.length; i++) order.push(i);
-    for (let i = startIdx - 1; i >= 0; i--) order.push(i);
-
-    for (const bIdx of order) {
-      const block = chapter.blocks[bIdx];
-      if (!('text' in block) || !block.text) continue;
-      const lower = block.text.toLowerCase();
-      let pos = lower.indexOf(needle);
-      let matchLen = rawQuote.length;
-      if (pos < 0) {
-        pos = lower.indexOf(probe);
-        if (pos < 0) {
-          const compactNeedle = probe.replace(/\s+/g, '');
-          if (compactNeedle.length >= 6) {
-            const compactBlock = lower.replace(/\s+/g, '');
-            const compactPos = compactBlock.indexOf(compactNeedle);
-            if (compactPos >= 0) {
-              // Map compact index back to original string index.
-              let seen = 0;
-              let origStart = 0;
-              for (let k = 0; k < block.text.length; k++) {
-                if (!/\s/.test(block.text[k])) {
-                  if (seen === compactPos) { origStart = k; break; }
-                  seen++;
-                }
-              }
-              pos = origStart;
-            }
-          }
-        }
-      }
-      if (pos >= 0) {
-        return {
-          chapterIndex: chIdx,
-          blockIndex: bIdx,
-          startOffset: pos,
-          endOffset: Math.min(block.text.length, pos + Math.max(1, matchLen)),
-          fullBlockText: block.text,
-        };
-      }
-    }
-  }
-
-  const fallbackChapter = allChapters[fallbackPos.chapterIndex];
-  const fallbackBlock = fallbackChapter?.blocks[fallbackPos.blockIndex];
-  const fullText = fallbackBlock && 'text' in fallbackBlock ? fallbackBlock.text : rawQuote;
-  return {
-    chapterIndex: fallbackPos.chapterIndex,
-    blockIndex: fallbackPos.blockIndex,
-    startOffset: 0,
-    endOffset: Math.min(fullText.length, rawQuote.length),
-    fullBlockText: fullText,
-  };
-}
-
 export default function PdfOriginalView({
   book, allChapters, annotations, showHud,
   initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
@@ -181,7 +65,6 @@ export default function PdfOriginalView({
   const animatedTurn = useRef(false);
   const playExternalTurn = useRef<(dir: 'next' | 'prev') => void>(() => {});
   const frame = useRef<HTMLDivElement>(null);
-  const pageDrag = useRef<{ paper?: PaperDragController; dir?: 'next' | 'prev' } | null>(null);
   const [error, setError] = useState(() => initialSource && 'error' in initialSource ? translate("无法打开 PDF 原文件。") : '');
   const [picking, setPicking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -193,8 +76,6 @@ export default function PdfOriginalView({
   // the reader keeps working exactly as it did before.
   const paperHost = useRef<HTMLDivElement>(null);
   const paperSheet = useRef<HTMLDivElement>(null);
-  const touchStart = useRef<{ x: number; y: number; pointerId: number; time: number } | null>(null);
-  const swiped = useRef(false);
   const suppressNextClickRef = useRef(false);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const onDisplayPage = useEffectEvent(onPageChange);
@@ -341,7 +222,7 @@ export default function PdfOriginalView({
     const lowerJoined = textChunks.join(' ').toLowerCase();
 
     for (const anno of nearbyAnnos) {
-      const q = normalizeForMatch(anno.quote);
+      const q = normalizePdfQuoteForMatch(anno.quote);
       if (q.length < 2) continue;
       const matchIdx = lowerJoined.indexOf(q.slice(0, Math.min(q.length, 80)));
       if (matchIdx < 0) continue;
@@ -355,6 +236,8 @@ export default function PdfOriginalView({
       }
     }
   }, [allChapters, annotations, pdf]);
+  const applyPageAnnotationHighlightsEvent = useEffectEvent(applyPageAnnotationHighlights);
+  const annotationById = useMemo(() => new Map(annotations.map((item) => [item.id, item])), [annotations]);
 
   // A book spread shows the page and its facing page side by side. Page 1
   // stands alone on the right, like the opening page of a printed book.
@@ -385,7 +268,7 @@ export default function PdfOriginalView({
   // The next spread is not in the document yet. Its canvases are already
   // rasterized, so the curl can show them under the leaf the way the ebook
   // shows the next columns.
-  const previewBitmaps = useEffectEvent((dir: 'next' | 'prev'): string[] | undefined => {
+  const previewBitmaps = useCallback((dir: 'next' | 'prev'): string[] | undefined => {
     if (!renderer || !pdf) return undefined;
     const current = displayedPageRef.current ?? page;
     const stride = spread ? 2 : 1;
@@ -402,9 +285,9 @@ export default function PdfOriginalView({
       urls.push(url);
     }
     return urls;
-  });
+  }, [page, pdf, renderer, spread]);
 
-  const playPdfTurn = (dir: 'next' | 'prev', clientY?: number, fromDrag = false) => {
+  const playPdfTurn = useCallback((dir: 'next' | 'prev', clientY?: number, fromDrag = false) => {
     const host = paperHost.current;
     const sheet = paperSheet.current;
     const box = viewport.current;
@@ -420,16 +303,16 @@ export default function PdfOriginalView({
       }
       setTurn({ dir, seq: ++turnSequence.current, from: displayedPageRef.current ?? page });
     }
-  };
+  }, [hasFacing, page, pageFlipStyle, previewBitmaps, spread]);
   playExternalTurn.current = playPdfTurn;
 
-  const requestPageTurn = (dir: 'next' | 'prev', clientY?: number, fromDrag = false) => {
+  const requestPageTurn = useCallback((dir: 'next' | 'prev', clientY?: number, fromDrag = false) => {
     animatedTurn.current = true;
     playPdfTurn(dir, clientY, fromDrag);
     onTurnPage(dir === 'next' ? 1 : -1);
-  };
+  }, [onTurnPage, playPdfTurn]);
 
-  const startPdfDrag = useEffectEvent((dir: 'next' | 'prev', clientY: number): PaperDragController | undefined => {
+  const startPdfDrag = useCallback((dir: 'next' | 'prev', clientY: number): PaperDragController | undefined => {
     const host = paperHost.current;
     const sheet = paperSheet.current;
     const box = viewport.current;
@@ -444,133 +327,7 @@ export default function PdfOriginalView({
       mobile,
       clientY,
     }));
-  });
-
-  const atPdfBoundary = (dir: 'next' | 'prev') => {
-    const current = displayedPageRef.current;
-    if (current === null) return true;
-    const count = pdfCountRef.current;
-    return dir === 'prev' ? current <= 1 : count > 0 && current >= count;
-  };
-
-  // The trackpad follows the leaf, like the ebook. One flick still turns a
-  // single page: the tail after a commit is absorbed instead of starting again.
-  const wheelGesture = useRef({
-    lastAt: 0,
-    delta: 0,
-    turnedDirection: 0,
-    paper: undefined as PaperDragController | undefined,
-    dir: undefined as 'next' | 'prev' | undefined,
-    progress: 0,
-    idleTimer: 0,
-    velocity: 0,
-  });
-  const turnFromGesture = useEffectEvent((direction: number, clientY: number, fromDrag = false) => {
-    const dir: 'next' | 'prev' = direction > 0 ? 'next' : 'prev';
-    if (atPdfBoundary(dir)) {
-      bouncePaperBoundary(paperSheet.current, dir);
-      return;
-    }
-    setError('');
-    requestPageTurn(dir, clientY, fromDrag);
-  });
-  const settleWheel = useEffectEvent((commit: boolean, clientY: number) => {
-    const gesture = wheelGesture.current;
-    if (gesture.idleTimer) {
-      window.clearTimeout(gesture.idleTimer);
-      gesture.idleTimer = 0;
-    }
-    const paper = gesture.paper;
-    const dir = gesture.dir;
-    gesture.paper = undefined;
-    gesture.dir = undefined;
-    const velocity = gesture.velocity;
-    gesture.velocity = 0;
-    gesture.progress = 0;
-    gesture.delta = 0;
-    if (!paper || !dir) return;
-    const useDrag = paper.release(commit, Math.max(0, velocity));
-    if (!commit) {
-      gesture.turnedDirection = 0;
-      return;
-    }
-    gesture.turnedDirection = dir === 'next' ? 1 : -1;
-    gesture.lastAt = performance.now();
-    turnFromGesture(gesture.turnedDirection, clientY, useDrag);
-  });
-
-  useEffect(() => {
-    const node = frame.current;
-    if (!node) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey) return;
-      event.preventDefault();
-      const gesture = wheelGesture.current;
-      const now = performance.now();
-      const primary = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      if (primary === 0) return;
-      const direction = Math.sign(primary);
-      if (!gesture.paper && now - gesture.lastAt > 180) {
-        gesture.delta = 0;
-        gesture.turnedDirection = 0;
-      }
-      gesture.lastAt = now;
-      if (gesture.paper && gesture.dir) {
-        const signed = gesture.dir === 'next' ? primary : -primary;
-        const span = Math.max(220, Math.min((node.clientWidth || 800) * 0.5, 440));
-        const next = gesture.progress + signed / span;
-        if (next <= 0 && signed < -1) {
-          settleWheel(false, event.clientY);
-          return;
-        }
-        gesture.progress = Math.min(0.96, Math.max(0, next));
-        gesture.velocity = gesture.velocity * 0.45 + signed * 0.55;
-        gesture.paper.move(gesture.progress, event.clientY);
-        if (gesture.progress >= 0.72) {
-          settleWheel(true, event.clientY);
-          return;
-        }
-        if (gesture.idleTimer) window.clearTimeout(gesture.idleTimer);
-        gesture.idleTimer = window.setTimeout(() => settleWheel(gesture.progress >= 0.18, event.clientY), 90);
-        return;
-      }
-      if (direction === gesture.turnedDirection) return;
-      if (Math.sign(gesture.delta) !== direction) gesture.delta = 0;
-      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? node.clientHeight : 1;
-      gesture.delta += primary * units;
-      if (Math.abs(gesture.delta) < 10) return;
-      const dir: 'next' | 'prev' = direction > 0 ? 'next' : 'prev';
-      if (atPdfBoundary(dir)) {
-        gesture.turnedDirection = direction;
-        gesture.delta = 0;
-        bouncePaperBoundary(paperSheet.current, dir);
-        return;
-      }
-      const paper = startPdfDrag(dir, event.clientY);
-      if (!paper) {
-        if (Math.abs(gesture.delta) < 32) return;
-        gesture.turnedDirection = direction;
-        gesture.delta = 0;
-        turnFromGesture(direction, event.clientY);
-        return;
-      }
-      gesture.paper = paper;
-      gesture.dir = dir;
-      gesture.progress = Math.min(0.24, Math.abs(gesture.delta) / 220);
-      gesture.delta = 0;
-      paper.move(gesture.progress, event.clientY);
-      if (gesture.idleTimer) window.clearTimeout(gesture.idleTimer);
-      gesture.idleTimer = window.setTimeout(() => settleWheel(gesture.progress >= 0.18, event.clientY), 90);
-    };
-    node.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      node.removeEventListener('wheel', onWheel);
-      const gesture = wheelGesture.current;
-      if (gesture.idleTimer) window.clearTimeout(gesture.idleTimer);
-      gesture.paper?.release(false);
-      gesture.paper = undefined;
-    };
-  }, []);
+  }, [hasFacing, pageFlipStyle, previewBitmaps, spread]);
 
   useLayoutEffect(() => {
     const host = paperHost.current;
@@ -594,7 +351,7 @@ export default function PdfOriginalView({
       if (!active) return;
       const previous = displayedPageRef.current;
       if (target.firstChild !== entry.element) target.replaceChildren(entry.element);
-      applyPageAnnotationHighlights(entry.textLayer, page);
+      applyPageAnnotationHighlightsEvent(entry.textLayer, page);
       if (previous !== page) onDisplayPage(page, pdf.numPages, previous === null);
       displayedPageRef.current = page;
       setDisplayedPage(page);
@@ -639,7 +396,7 @@ export default function PdfOriginalView({
       active = false;
       cancelAnimationFrame(warmFrame);
     };
-  }, [applyPageAnnotationHighlights, page, pdf, renderer, spread, viewportVersion]);
+  }, [page, pdf, renderer, spread, viewportVersion]);
 
   // The curl picture is added outside React, and the class that hides the real
   // spread is wiped on every render. Put it back before paint, and drop a curl
@@ -688,7 +445,7 @@ export default function PdfOriginalView({
     const entry = renderer.get(facingPage);
     const mount = () => {
       if (!active) return;
-      applyPageAnnotationHighlights(entry.textLayer, facingPage);
+      applyPageAnnotationHighlightsEvent(entry.textLayer, facingPage);
       if (slot.firstChild !== entry.element) slot.replaceChildren(entry.element);
     };
     if (entry.rendered) mount();
@@ -697,25 +454,32 @@ export default function PdfOriginalView({
       active = false;
       slot.replaceChildren();
     };
-  }, [applyPageAnnotationHighlights, facingPage, hasFacing, pdf, renderer]);
+  }, [facingPage, hasFacing, pdf, renderer]);
 
-  // Re-apply highlights when annotations change without re-rendering the canvas.
+  // Re-apply highlights on both primary and facing pages when annotations change without remounting canvases.
   useEffect(() => {
     if (!displayedPage) return;
     const textLayerEl = surface.current?.querySelector<HTMLDivElement>('.plip-pdf-text-layer') ?? null;
     applyPageAnnotationHighlights(textLayerEl, displayedPage);
-  }, [annotations, applyPageAnnotationHighlights, displayedPage]);
+    if (hasFacing && facingPage > 0) {
+      const facingTextLayerEl = facingSlot.current?.querySelector<HTMLDivElement>('.plip-pdf-text-layer') ?? null;
+      applyPageAnnotationHighlights(facingTextLayerEl, facingPage);
+    }
+  }, [annotations, applyPageAnnotationHighlights, displayedPage, facingPage, hasFacing]);
 
   const extractPdfSelection = useCallback(() => {
-    const host = surface.current;
-    if (!host || !pdf || displayedPage === null) return;
+    const primaryHost = surface.current;
+    const facingHost = facingSlot.current;
+    if ((!primaryHost && !facingHost) || !pdf || displayedPage === null) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       onSelectQuote(null);
       return;
     }
     const range = sel.getRangeAt(0);
-    if (!host.contains(range.commonAncestorContainer)) return;
+    const inPrimary = Boolean(primaryHost?.contains(range.commonAncestorContainer));
+    const inFacing = Boolean(hasFacing && facingHost?.contains(range.commonAncestorContainer));
+    if (!inPrimary && !inFacing) return;
     const rawQuote = sel.toString().replace(/\s+/g, ' ').trim();
     if (!rawQuote) {
       onSelectQuote(null);
@@ -724,7 +488,8 @@ export default function PdfOriginalView({
     const rect = range.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
 
-    const loc = findQuoteLocationInChapters(allChapters, pdf.numPages, displayedPage, rawQuote);
+    const targetPage = inFacing && facingPage > 0 ? facingPage : displayedPage;
+    const loc = findQuoteLocationInChapters(allChapters, pdf.numPages, targetPage, rawQuote);
     suppressNextClickRef.current = true;
     onSelectQuote({
       chapterIndex: loc.chapterIndex,
@@ -736,21 +501,23 @@ export default function PdfOriginalView({
       rect,
       spansBlocks: false,
     });
-  }, [allChapters, displayedPage, onSelectQuote, pdf]);
+  }, [allChapters, displayedPage, facingPage, hasFacing, onSelectQuote, pdf]);
 
   useEffect(() => {
     let timer = 0;
     const onSelectionChange = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        const host = surface.current;
-        if (!host) return;
+        const primaryHost = surface.current;
+        const facingHost = facingSlot.current;
+        if (!primaryHost && !facingHost) return;
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
           onSelectQuote(null);
           return;
         }
-        if (host.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        const ancestor = sel.getRangeAt(0).commonAncestorContainer;
+        if (primaryHost?.contains(ancestor) || (hasFacing && facingHost?.contains(ancestor))) {
           extractPdfSelection();
         }
       }, 140);
@@ -760,7 +527,7 @@ export default function PdfOriginalView({
       window.clearTimeout(timer);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
-  }, [extractPdfSelection, onSelectQuote]);
+  }, [extractPdfSelection, hasFacing, onSelectQuote]);
 
   const attach = (file: File) => {
     if (book.fileSize > 0 && file.size !== book.fileSize) {
@@ -800,148 +567,29 @@ export default function PdfOriginalView({
     }
   };
 
-  const touchSwipe = useRef<{ x: number; y: number; id: number; time: number; dir?: 'next' | 'prev'; paper?: PaperDragController } | null>(null);
-  const swipeClickUntil = useRef(0);
-
-  const handleTouchSwipeStart = (event: TouchEvent<HTMLDivElement>) => {
-    touchSwipe.current?.paper?.release(false);
-    touchSwipe.current = null;
-    if (event.touches.length !== 1) return;
-    const touch = event.touches[0];
-    if (gestureBlockedTarget(event.target) || isIosReaderBackEdge(touch.clientX)) return;
-    touchSwipe.current = { x: touch.clientX, y: touch.clientY, id: touch.identifier, time: performance.now() };
-  };
-
-  const handleTouchSwipeMove = (event: TouchEvent<HTMLDivElement>) => {
-    const start = touchSwipe.current;
-    if (!start) return;
-    if (event.touches.length !== 1) {
-      start.paper?.release(false);
-      touchSwipe.current = null;
-      return;
-    }
-    const touch = Array.from(event.touches).find((item) => item.identifier === start.id);
-    if (!touch) return;
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    if (!start.dir) {
-      const direction = readerSwipeDirection(dx, dy);
-      if (!direction) return;
-      start.dir = direction;
-      start.paper = atPdfBoundary(direction) ? undefined : startPdfDrag(direction, start.y);
-    }
-    if (!start.paper) return;
-    const width = paperSheet.current?.clientWidth || 400;
-    const progress = Math.max(0, start.dir === 'next' ? -dx : dx) / Math.max(180, width * 0.9);
-    start.paper.move(Math.min(0.96, progress), touch.clientY);
-  };
-
-  const handleTouchSwipeEnd = (event: TouchEvent<HTMLDivElement>) => {
-    const start = touchSwipe.current;
-    touchSwipe.current = null;
-    requestAnimationFrame(extractPdfSelection);
-    if (!start) return;
-    const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
-    if (!touch || event.touches.length > 0) {
-      start.paper?.release(false);
-      return;
-    }
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    const moved = Math.hypot(dx, dy) > 12;
-    if (moved) {
-      swiped.current = true;
-      swipeClickUntil.current = performance.now() + 320;
-    }
-    const hasSelection = Boolean(window.getSelection()?.toString().trim());
-    const direction = completedReaderSwipe(dx, dy, performance.now() - start.time);
-    if (start.paper) {
-      const commit = !hasSelection && direction === start.dir;
-      const useDrag = start.paper.release(commit);
-      if (commit && direction) turnFromGesture(direction === 'next' ? 1 : -1, start.y, useDrag);
-      return;
-    }
-    if (!hasSelection && direction) turnFromGesture(direction === 'next' ? 1 : -1, start.y);
-  };
-
-  const handleTouchSwipeCancel = () => {
-    touchSwipe.current?.paper?.release(false);
-    touchSwipe.current = null;
-  };
-
-  const handleSwipeStart = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === 'touch') return;
-    swiped.current = false;
-    pageDrag.current?.paper?.release(false);
-    pageDrag.current = null;
-    if (gestureBlockedTarget(event.target)) {
-      touchStart.current = null;
-      return;
-    }
-    // A mouse or pen drag turns the page the way the ebook does, unless it
-    // starts on a glyph, where the drag is selecting text.
-    const mouse = (event.pointerType === 'mouse' || event.pointerType === 'pen')
-      && event.button === 0
-      && !event.shiftKey
-      && !pointerOnPdfGlyph(event.target);
-    if (!mouse) {
-      touchStart.current = null;
-      return;
-    }
-    touchStart.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId, time: performance.now() };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-
-  const handleSwipeMove = (event: PointerEvent<HTMLDivElement>) => {
-    const start = touchStart.current;
-    if (!start || start.pointerId !== event.pointerId) return;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    let drag = pageDrag.current;
-    if (!drag) {
-      const direction = readerSwipeDirection(dx, dy);
-      if (!direction) return;
-      drag = {
-        dir: direction,
-        paper: atPdfBoundary(direction) ? undefined : startPdfDrag(direction, start.y),
-      };
-      pageDrag.current = drag;
-      if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }
-    }
-    if (!drag.paper || !drag.dir) return;
-    const width = paperSheet.current?.clientWidth || 800;
-    const progress = Math.max(0, drag.dir === 'next' ? -dx : dx) / Math.max(220, width);
-    drag.paper.move(Math.min(0.98, progress), event.clientY);
-  };
-
-  const releaseSwipeCapture = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-  };
-
-  const handleSwipeEnd = (event: PointerEvent<HTMLDivElement>) => {
-    const start = touchStart.current;
-    if (!start || start.pointerId !== event.pointerId) return;
-    touchStart.current = null;
-    releaseSwipeCapture(event);
-    const drag = pageDrag.current;
-    pageDrag.current = null;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    swiped.current = Math.hypot(dx, dy) > 12;
-    const hasSelection = Boolean(window.getSelection()?.toString().trim());
-    const direction = completedReaderSwipe(dx, dy, performance.now() - start.time);
-    if (drag?.paper) {
-      const commit = !hasSelection && direction === drag.dir;
-      const useDrag = drag.paper.release(commit);
-      if (commit && direction) turnFromGesture(direction === 'next' ? 1 : -1, start.y, useDrag);
-      return;
-    }
-    if (!hasSelection && direction) turnFromGesture(direction === 'next' ? 1 : -1, start.y);
-  };
+  const clearError = useCallback(() => setError(''), []);
+  const {
+    swipedRef,
+    swipeClickUntilRef,
+    turnFromGesture,
+    handleTouchSwipeStart,
+    handleTouchSwipeMove,
+    handleTouchSwipeEnd,
+    handleTouchSwipeCancel,
+    handleSwipeStart,
+    handleSwipeMove,
+    handleSwipeEnd,
+    handleSwipeCancel,
+  } = usePdfPageGestures({
+    frameRef: frame,
+    paperSheetRef: paperSheet,
+    displayedPageRef,
+    pdfCountRef,
+    startPdfDrag,
+    requestPageTurn,
+    extractPdfSelection,
+    onClearError: clearError,
+  });
 
   const totalPages = pdf?.numPages ?? 0;
   const visiblePageLabel = displayedPage === null ? undefined
@@ -961,12 +609,7 @@ export default function PdfOriginalView({
         onPointerDown={handleSwipeStart}
         onPointerMove={handleSwipeMove}
         onPointerUp={handleSwipeEnd}
-        onPointerCancel={(event) => {
-          touchStart.current = null;
-          pageDrag.current?.paper?.release(false);
-          pageDrag.current = null;
-          releaseSwipeCapture(event);
-        }}
+        onPointerCancel={handleSwipeCancel}
         onTouchStart={handleTouchSwipeStart}
         onTouchMove={handleTouchSwipeMove}
         onTouchEnd={handleTouchSwipeEnd}
@@ -977,22 +620,22 @@ export default function PdfOriginalView({
             suppressNextClickRef.current = false;
             return;
           }
-          if (performance.now() < swipeClickUntil.current) {
-            swipeClickUntil.current = 0;
+          if (performance.now() < swipeClickUntilRef.current) {
+            swipeClickUntilRef.current = 0;
             return;
           }
           const selText = window.getSelection()?.toString().trim();
           if (selText) return;
           const annoEl = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-pdf-anno-id]');
           if (annoEl?.dataset.pdfAnnoId) {
-            const anno = annotations.find((item) => item.id === annoEl.dataset.pdfAnnoId);
+            const anno = annotationById.get(annoEl.dataset.pdfAnnoId);
             if (anno) {
               event.stopPropagation();
               onClickAnnotation(anno, annoEl.getBoundingClientRect());
               return;
             }
           }
-          if (displayedPage === null || swiped.current || gestureBlockedTarget(event.target)) return;
+          if (displayedPage === null || swipedRef.current || isPdfGestureBlockedTarget(event.target)) return;
           const rect = event.currentTarget.getBoundingClientRect();
           const relX = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
           if (tapAnywhereNext) {
@@ -1085,7 +728,7 @@ export default function PdfOriginalView({
       {!showHud && displayedPage !== null && totalPages > 0 && (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[26] flex items-center justify-between gap-2 pb-[max(8px,var(--plip-safe-bottom))] pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 select-none sm:pl-[max(24px,env(safe-area-inset-left,0px))] sm:pr-[max(24px,env(safe-area-inset-right,0px))]">
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-            <PdfRunningClock />
+            <ReaderClock />
             <span className="shrink-0 opacity-45">·</span>
             <span className="shrink-0 tabular-nums">
               {translate("第 {page}/{total} 页", { page: displayedPage, total: totalPages })}

@@ -74,7 +74,6 @@ import {
   saveTtsSettings,
   updateBookMeta,
 } from './lib/storage/db';
-import { parseStoredOriginal } from './lib/storage/parseStoredOriginal';
 import {
   finishDocumentImportInbox,
   hasMacOverlayTitlebar,
@@ -96,11 +95,7 @@ import {
   readBookConversionSupport,
   type BookConversionSupport,
 } from './lib/native/bookConversion';
-import {
-  SUPPORTED_EXTENSIONS,
-  parseBookFile,
-} from './lib/parsers';
-import { bookFileType, COMIC_FORMATS } from './lib/parsers/bookFormats';
+import { bookFileType, COMIC_FORMATS, SUPPORTED_EXTENSIONS } from './lib/parsers/bookFormats';
 import { createBookId, parseTitleAndAuthorFromFilename } from './lib/parsers/coverGenerator';
 import { comicArchiveIsPresent, discardComicArchive, importNativeComic } from './lib/native/comicArchive';
 import {
@@ -145,19 +140,22 @@ import { FloatingPlayerContext } from './components/audiobook/FloatingPlayerCont
 import { BookAssetRevisionContext } from './components/reader/BookAssetRevisionContext';
 
 import { DISMISS_DRAWER_EVENT, useIosBackGesture } from './hooks/useIosBackGesture';
+import { triggerHaptic } from './lib/native/haptics';
+import {
+  consumeBookHeroOrigin,
+  isNativeMobileApp,
+  mobileNativeShare,
+  notifyMobileAppReady,
+  scrollActiveViewToTop,
+  type BookHeroOrigin,
+} from './lib/native/mobileNative';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
 import { startsWithOriginalPdf } from './components/reader/pdfPageLocations';
 import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
 import { VideoMiniPlayer } from './components/reader/VideoMiniPlayer';
 import { isEphemeralBookId } from './lib/books/ephemeralBook';
-import {
-  appendWebPageAsNextChapter,
-  fetchWebPageAsReaderBook,
-  importWebPageAsBook,
-  reparseWebPageForExistingBook,
-  type WebParseOptions,
-} from './lib/web/webPageExtractor';
+import type { WebParseOptions } from './lib/web/webPageExtractor';
 import { resolvePluginDisplayName, resolvePluginNavLabel } from './core/plugins/sourceProtocol';
 import type { ShelfMediaSourceHost } from './lib/media/shelfMediaSourceHost';
 import { resolveShelfSourceEntries } from './core/plugins/sourceEntries';
@@ -360,6 +358,7 @@ export function App() {
   const macOverlayTitlebar = hasMacOverlayTitlebar();
   const nativeIosBack = inTauri && isIosDevice();
   const nativeAndroid = inTauri && /\bAndroid\b/i.test(navigator.userAgent);
+  const nativeMobileBack = nativeIosBack || nativeAndroid;
   const nativeApple = inTauri && (isIosDevice() || navigator.userAgent.includes('Macintosh'));
   const nativeDocumentImport = nativeApple || nativeAndroid;
   const [privateShelfOpen, setPrivateShelfOpen] = useState(false);
@@ -380,6 +379,15 @@ export function App() {
   const dailyStats = readingStats && readingStats.key === readingStatsKey ? readingStats.days : EMPTY_DAILY_STATS;
 
   const [activeReader, setActiveReader] = useState<ActiveReader | null>(null);
+  const [heroOrigin, setHeroOrigin] = useState<BookHeroOrigin | null>(null);
+  const heroOverlayRef = useRef<HTMLDivElement>(null);
+  const mobileNavRef = useRef<HTMLElement>(null);
+  const mobileNavScrubRef = useRef<{ active: boolean; moved: boolean; startX: number; lastIdx: number }>({
+    active: false,
+    moved: false,
+    startX: 0,
+    lastIdx: -1,
+  });
   // The reading-page video window stays mounted when the page is dismissed.
   const [readerParked, setReaderParked] = useState(false);
   const readerParkedRef = useRef(false);
@@ -796,6 +804,7 @@ export function App() {
       if (!chapterResult.chapters.length) {
         setOpeningBook(true);
         setOpeningStatus(translate("正在解析这本书…"));
+        const { parseStoredOriginal } = await import('./lib/storage/parseStoredOriginal');
         const parsed = await parseStoredOriginal(book, (message) => {
           if (readerOpenAttempt.current === attempt) setOpeningStatus(message);
         }).catch((error) => {
@@ -1135,6 +1144,62 @@ export function App() {
     : activeSettingsSubpage ? `profile-settings:${settingsSubpage}`
       : profileSubpage ? 'profile-settings'
         : activeTab === 'shelf' && openCollectionId ? `collection:${openCollectionId}` : '';
+  // Dismiss native iOS/Android launch overlay seamlessly after first hydrated frame.
+  useEffect(() => {
+    if (libraryStatus === 'loading') return;
+    const frame = requestAnimationFrame(() => notifyMobileAppReady());
+    return () => cancelAnimationFrame(frame);
+  }, [libraryStatus]);
+
+  // iOS status bar tap → smoothly scroll active list/page to top.
+  useEffect(() => {
+    const onStatusBarTap = () => {
+      if (scrollActiveViewToTop()) triggerHaptic('selection');
+    };
+    window.addEventListener('plip:status-bar-tap', onStatusBarTap);
+    return () => window.removeEventListener('plip:status-bar-tap', onStatusBarTap);
+  }, []);
+
+  // Book-open Cover Hero reveal when launching a non-video book from shelf card on mobile.
+  useLayoutEffect(() => {
+    if (!activeReader || readerParked) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const origin = consumeBookHeroOrigin(activeReader.bookId);
+    if (!origin) return;
+    setHeroOrigin(origin);
+  }, [activeReader?.bookId, readerParked]);
+
+  useLayoutEffect(() => {
+    const el = heroOverlayRef.current;
+    if (!heroOrigin || !el) return;
+    const { rect } = heroOrigin;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const sx = Math.max(0.05, rect.width / Math.max(1, vw));
+    const sy = Math.max(0.05, rect.height / Math.max(1, vh));
+    const anim = el.animate(
+      [
+        {
+          transform: `translate3d(${rect.left}px, ${rect.top}px, 0) scale(${sx}, ${sy})`,
+          borderRadius: '4px',
+          opacity: 0.96,
+        },
+        {
+          transform: 'translate3d(0px, 0px, 0) scale(1, 1)',
+          borderRadius: '0px',
+          opacity: 0,
+        },
+      ],
+      { duration: 260, easing: 'cubic-bezier(0.22, 0.72, 0.28, 1)', fill: 'forwards' },
+    );
+    let cancelled = false;
+    void anim.finished.then(() => { if (!cancelled) setHeroOrigin(null); }, () => { if (!cancelled) setHeroOrigin(null); });
+    return () => {
+      cancelled = true;
+      anim.cancel();
+    };
+  }, [heroOrigin]);
+
   useIosBackGesture(backRoute, () => readerViewRef.current?.isLeavingReader() ?? true, () => {
     if (activeReader) {
       if (readerViewRef.current) readerViewRef.current.goBack();
@@ -1146,7 +1211,7 @@ export function App() {
     } else if (openCollectionId) {
       closeCollectionRef.current?.();
     }
-  });
+  }, () => Boolean(importReport || commandPaletteOpen || mindMapTarget || agentDrawerOpen || activeTab !== 'shelf'));
 
   const handleAndroidBack = useEffectEvent(() => {
     const topDrawer = Array.from(document.querySelectorAll<HTMLElement>('[data-app-drawer]')).at(-1);
@@ -1250,6 +1315,7 @@ export function App() {
 
       // Persisted bookshelf web book: re-parse in place instead of replacing with an ephemeral book!
       if (currentBook && currentBook.sourceUrl) {
+        const { reparseWebPageForExistingBook } = await import('./lib/web/webPageExtractor');
         const reparsed = await reparseWebPageForExistingBook(currentBook, rawUrl, {
           ...options,
           force,
@@ -1286,7 +1352,9 @@ export function App() {
 
       const [{ ReaderView: View }, { book, chapters, extracted }] = await Promise.all([
         loadReaderView(),
-        fetchWebPageAsReaderBook(rawUrl, undefined, force, options),
+        import('./lib/web/webPageExtractor').then(({ fetchWebPageAsReaderBook }) =>
+          fetchWebPageAsReaderBook(rawUrl, undefined, force, options),
+        ),
       ]);
       if (options?.selectionOnly && !extracted.hasSelection) {
         showToast(translate('当前页面没有选中文本，请在原网页中先划选内容'));
@@ -1313,6 +1381,7 @@ export function App() {
 
   const handleSaveSourceAsNewBook = useCallback(async (rawUrl: string, options?: WebParseOptions) => {
     try {
+      const { importWebPageAsBook } = await import('./lib/web/webPageExtractor');
       const parsed = await importWebPageAsBook(rawUrl, undefined, options);
       await saveBookWithChapters(parsed.meta, parsed.chapters);
       plipHostEvents.emit('book:imported', {
@@ -1334,7 +1403,10 @@ export function App() {
     const currentBook = booksRef.current.find((b) => b.id === activeReader.bookId);
     if (!currentBook) return;
     try {
-      const existingChapters = await getAllChaptersForBook(currentBook.id);
+      const [existingChapters, { appendWebPageAsNextChapter }] = await Promise.all([
+        getAllChaptersForBook(currentBook.id),
+        import('./lib/web/webPageExtractor'),
+      ]);
       const appended = await appendWebPageAsNextChapter(currentBook, existingChapters, rawUrl, options);
       const saved = await replaceBookChapters(currentBook.id, appended.chapters);
       await refreshLibrary();
@@ -1443,6 +1515,7 @@ export function App() {
     updatePendingImport(id, { progress: null, status: translate("正在导入…") });
     // Let the shelf paint the cover before invoking a parser that may do synchronous work.
     await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+    const { parseBookFile } = await import('./lib/parsers');
     return parseBookFile(file, (status, fraction) => {
       updatePendingImport(id, {
         status,
@@ -2076,6 +2149,7 @@ export function App() {
           );
         }
 
+        const { importWebPageAsBook } = await import('./lib/web/webPageExtractor');
         const parsed = await importWebPageAsBook(trimmed);
         await savePendingBook(entry.id, parsed);
         await refreshLibrary();
@@ -2362,10 +2436,22 @@ export function App() {
         getBookmarksForBook(book.id),
       ]);
       const md = formatNotesAsMarkdown(book, annos, bms);
-      const result = await saveNativeTextFile(translate("{title}-读书笔记.md", { title: book.title }), md, ['md']);
+      const fileName = translate("{title}-读书笔记.md", { title: book.title });
+      if (isNativeMobileApp()) {
+        const shared = await mobileNativeShare({
+          title: book.title,
+          text: md,
+          fileName,
+        });
+        if (shared) {
+          triggerHaptic('success');
+          return;
+        }
+      }
+      const result = await saveNativeTextFile(fileName, md, ['md']);
       if (result === 'cancelled') return;
       if (result === 'unavailable') {
-        downloadTextFile(translate("{title}-读书笔记.md", { title: book.title }), md, 'text/markdown;charset=utf-8');
+        downloadTextFile(fileName, md, 'text/markdown;charset=utf-8');
       }
       showToast(translate("已导出《{title}》笔记 ({length} 条)", { title: book.title, length: annos.length }));
     },
@@ -2953,6 +3039,18 @@ export function App() {
           </p>
         </div>
       )}
+      {heroOrigin && (
+        <div
+          ref={heroOverlayRef}
+          aria-hidden="true"
+          className="plip-book-hero-layer inset-0 origin-top-left"
+          style={{ background: heroOrigin.background || 'var(--plip-paper)' }}
+        >
+          {heroOrigin.coverSrc && (
+            <img src={heroOrigin.coverSrc} alt="" className="h-full w-full object-cover" />
+          )}
+        </div>
+      )}
       <ScreenPresence key={privateLockRevision} exitMs={260}>{activeBookForReader && activeReader && ReaderView && (() => {
         const activeCustomTheme = settings.customThemeId
           ? registeredReaderThemes.find((t) => t.id === settings.customThemeId) ?? null
@@ -2964,7 +3062,7 @@ export function App() {
         return (
         <div
           key="reader"
-          data-ios-back-screen={nativeIosBack ? '' : undefined}
+          data-ios-back-screen={nativeMobileBack ? '' : undefined}
           data-paper={effectivePaper}
           data-paper-texture={settings.paperTexture !== false ? 'on' : 'off'}
           style={customPaperStyle}
@@ -3035,17 +3133,17 @@ export function App() {
         <div
           ref={workspaceStage}
           key="workspace"
-          data-ios-back-reveal={nativeIosBack && workspaceBehindReader ? '' : undefined}
+          data-ios-back-reveal={nativeMobileBack && workspaceBehindReader ? '' : undefined}
           inert={workspaceBehindReader}
-          className={`flex min-h-0 overflow-hidden ${
+          className={`plip-workspace-depth flex min-h-0 overflow-hidden ${
             duoWide ? '' : 'plip-safe-x'
           } ${
             isSettingsStage
               ? 'plip-settings-stage'
               : 'bg-[var(--plip-surface)]'
           } ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : 'relative flex-1'} ${
-            !nativeIosBack ? 'plip-reader-backstage' : ''
-          } ${workspaceBehindReader && !nativeIosBack && (readerBook ?? activeBookForReader)?.format !== 'video' ? 'plip-reader-backstage-parked' : ''}`}
+            !nativeMobileBack ? 'plip-reader-backstage' : ''
+          } ${workspaceBehindReader && !nativeMobileBack && (readerBook ?? activeBookForReader)?.format !== 'video' ? 'plip-reader-backstage-parked' : ''}`}
         >
           {/* 3-Tier Adaptive Navigation Rail: desktop only (>=640px); hidden on iOS (iPhone/iPad use floating bottom bar; iPhone Duo uses dedicated right-side rail) */}
           {!foldable.isDuoRightRail && !duoWide && !isIosDevice() && (
@@ -3166,6 +3264,10 @@ export function App() {
                   closeCollectionRef={closeCollectionRef}
                   externalPlugins={externalPlugins}
                   onOpenExternalPlugin={externalPlugins.length > 0 ? handleOpenExternalPlugin : undefined}
+                  onRefreshShelf={async () => {
+                    if (cloudSync.connected) await cloudSync.sync(true);
+                    else await refreshLibrary();
+                  }}
                 />
               </KeptPage>
 
@@ -3346,8 +3448,64 @@ export function App() {
                 <>
                 <div className={`relative z-30 flex items-center justify-center gap-2 ${isIosDevice() ? '' : 'sm:hidden'} px-3.5 pb-[max(12px,calc(env(safe-area-inset-bottom,0px)-4px),var(--plip-android-safe-bottom,0px))] sm:pb-[max(16px,var(--plip-safe-bottom))]`}>
                   <nav
+                    ref={mobileNavRef}
                     aria-label={translate("主导航")}
                     style={mobileTabStyle}
+                    onTouchStart={(event) => {
+                      if (event.touches.length !== 1 || mobileNavItems.length < 2) return;
+                      mobileNavScrubRef.current = {
+                        active: true,
+                        moved: false,
+                        startX: event.touches[0].clientX,
+                        lastIdx: mobileTabIndex,
+                      };
+                    }}
+                    onTouchMove={(event) => {
+                      const scrub = mobileNavScrubRef.current;
+                      const nav = mobileNavRef.current;
+                      if (!scrub.active || !nav || event.touches.length !== 1) return;
+                      const touch = event.touches[0];
+                      if (!scrub.moved && Math.abs(touch.clientX - scrub.startX) < 10) return;
+                      scrub.moved = true;
+                      nav.dataset.scrubbing = '';
+                      const rect = nav.getBoundingClientRect();
+                      const count = mobileNavItems.length;
+                      const fraction = Math.max(0, Math.min(count - 1, ((touch.clientX - rect.left) / Math.max(1, rect.width)) * count - 0.5));
+                      nav.style.setProperty('--plip-tab-index', fraction.toFixed(3));
+                      nav.style.setProperty('--plip-tab-highlight-hidden', '0');
+                      const nearest = Math.max(0, Math.min(count - 1, Math.round(fraction)));
+                      if (nearest !== scrub.lastIdx) {
+                        scrub.lastIdx = nearest;
+                        triggerHaptic('selection');
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      const scrub = mobileNavScrubRef.current;
+                      const nav = mobileNavRef.current;
+                      if (!scrub.active) return;
+                      scrub.active = false;
+                      if (nav) {
+                        delete nav.dataset.scrubbing;
+                        nav.style.setProperty('--plip-tab-index', String(scrub.lastIdx >= 0 ? scrub.lastIdx : mobileTabIndex));
+                      }
+                      if (scrub.moved && scrub.lastIdx >= 0 && scrub.lastIdx < mobileNavItems.length) {
+                        const target = mobileNavItems[scrub.lastIdx];
+                        if (target && target.id !== activeTab) {
+                          setActiveTab(target.id);
+                        }
+                      }
+                      scrub.moved = false;
+                    }}
+                    onTouchCancel={() => {
+                      const scrub = mobileNavScrubRef.current;
+                      const nav = mobileNavRef.current;
+                      scrub.active = false;
+                      scrub.moved = false;
+                      if (nav) {
+                        delete nav.dataset.scrubbing;
+                        nav.style.setProperty('--plip-tab-index', String(mobileTabIndex));
+                      }
+                    }}
                     className={`plip-mobile-navigation pointer-events-auto relative z-30 grid w-[236px] max-w-full items-center gap-0.5 rounded-[26px] p-1 backdrop-blur-2xl backdrop-saturate-150`}
                   >
                     <span aria-hidden="true" className="pointer-events-none absolute inset-1 sm:inset-1.5">
@@ -3359,7 +3517,14 @@ export function App() {
                       return (
                         <button
                           key={item.id}
-                          onClick={() => setActiveTab(item.id)}
+                          onClick={() => {
+                            if (active) {
+                              if (scrollActiveViewToTop()) triggerHaptic('selection');
+                            } else {
+                              triggerHaptic('selection');
+                              setActiveTab(item.id);
+                            }
+                          }}
                           aria-current={active ? 'page' : undefined}
                           className={`relative flex min-h-11 sm:min-h-14 flex-col items-center justify-center gap-1 sm:gap-1.5 rounded-xl sm:rounded-2xl py-1 sm:py-1.5 text-[10px] sm:text-[12px] leading-none transition-colors cursor-pointer ${
                             active

@@ -1696,6 +1696,15 @@ export const english = {
   "官方签名已验证": "Verified official signature",
   "来源签名已验证": "Verified publisher signature",
   "未签名插件包，安装前请确认来源可信。": "Unsigned package. Make sure you trust this source before installing.",
+  "正在同步…": "Syncing…",
+  "松开立即同步": "Release to sync",
+  "下拉刷新书架": "Pull to refresh",
+  "导入到书架": "Add to Shelf",
+  "音量键翻页": "Volume buttons turn pages",
+  "阅读时保持屏幕常亮": "Keep screen awake while reading",
+  "沉浸阅读隐藏状态栏": "Hide status bar while reading",
+  "分享": "Share",
+  "{title}-插图.jpg": "{title}-image.jpg",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

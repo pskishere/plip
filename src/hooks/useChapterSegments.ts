@@ -49,8 +49,12 @@ interface UseChapterSegmentsOptions {
   viewportRef: RefObject<HTMLElement | null>;
   /** Changes when the reader moves to another chapter. */
   chapterKey: string;
+  /** Changes when typography or inline translation alters block heights (invalidates cached heights). */
+  layoutKey?: string;
   /** Called when a block the reader points at has just been mounted. */
   onNeedsMount?: () => void;
+  /** Called after the mounted segment window commits to the DOM (e.g. to refresh CSS Custom Highlights). */
+  onWindowMounted?: () => void;
 }
 
 function initialWindowFor(
@@ -81,7 +85,9 @@ export function useChapterSegments({
   estimateBlockHeight,
   viewportRef,
   chapterKey,
+  layoutKey = '',
   onNeedsMount,
+  onWindowMounted,
 }: UseChapterSegmentsOptions) {
   const segments = useMemo<ChapterSegment[] | null>(() => {
     if (!blocks || blocks.length === 0) return null;
@@ -105,6 +111,8 @@ export function useChapterSegments({
   // is not mounted stands in with this height, so the text below it stays put.
   const segmentHeights = useRef(new Map<string, number>());
   const measuredBlockHeight = useRef(new Map<string, number>());
+  const onWindowMountedRef = useRef(onWindowMounted);
+  onWindowMountedRef.current = onWindowMounted;
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const pinnedRef = useRef(pinnedBlocks);
@@ -125,6 +133,13 @@ export function useChapterSegments({
   // The last scroll position whose segments were actually measured. A short move
   // stays inside the off-screen margin, so the scroll frame can skip the walk.
   const geometrySample = useRef({ top: -1, height: 0, width: 0, ready: false });
+  const previousLayoutKeyRef = useRef(layoutKey);
+  if (previousLayoutKeyRef.current !== layoutKey) {
+    previousLayoutKeyRef.current = layoutKey;
+    segmentHeights.current.clear();
+    measuredBlockHeight.current.clear();
+    geometrySample.current = { top: -1, height: 0, width: 0, ready: false };
+  }
   // Segments that are mounted on their own, away from the window, because the
   // reader points at them.
   const [pinnedSegments, setPinnedSegments] = useState<number[]>([]);
@@ -299,6 +314,13 @@ export function useChapterSegments({
     setPinnedSegments([]);
     setMovedWindow(current => (current && current.chapterKey === chapterKey ? current : null));
   }, [chapterKey]);
+
+  // Notify observers (e.g. native CSS Custom Highlights for in-book search) after
+  // newly mounted segments have committed to the DOM, without re-rendering the parent.
+  useEffect(() => {
+    if (!segments) return;
+    onWindowMountedRef.current?.();
+  }, [chapterKey, liveWindow.start, liveWindow.end, pinnedSegments, segments]);
 
   return {
     segments,

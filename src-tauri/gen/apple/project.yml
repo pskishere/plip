@@ -127,6 +127,7 @@ targets:
           - CFBundleURLSchemes: [com.googleusercontent.apps.603228474633-1obpo34soisnglm3i2v6l53s8jsf3sd9]
         LSRequiresIPhoneOS: true
         LSSupportsOpeningDocumentsInPlace: true
+        CADisableMinimumFrameDurationOnPhone: true
         NSFaceIDUsageDescription: Use Face ID to unlock your private bookshelf in Plip.
         NSMicrophoneUsageDescription: Plip uses the microphone to record voice samples for local voice cloning.
         UIBackgroundModes: [audio]

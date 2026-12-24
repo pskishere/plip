@@ -1,10 +1,11 @@
 import React, { memo, useEffect, useState } from 'react';
-import type { Annotation, ChapterData, ReaderSettings } from '../../types/book';
-import { BlockRenderer, ReaderImage, ReaderVideo, type BlockFormatting, type ReaderBlockLabels } from './BlockRenderer';
+import type { Annotation, ChapterData, InlineFootnote, ReaderSettings } from '../../types/book';
+import { BlockRenderer, ReaderImage, ReaderVideo, TranslatedParagraph, type BlockFormatting, type ReaderBlockLabels } from './BlockRenderer';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
 import type { TocTab } from './ReaderDrawers';
 import { formatDate, translate, useLocale } from '../../lib/i18n';
 import { useLiveProgress } from '../../lib/reader/liveProgress';
+import { annotationBlockKey, type ChapterAnnotationMap } from '../../lib/reader/annotationIndex';
 import { Award } from '../icons/IconfontIcons';
 
 export function getScrollRatio(element: HTMLElement, article?: HTMLElement | null) {
@@ -96,9 +97,7 @@ export type ActivePanel = CoreReaderPanel | (string & {});
 
 export type ReaderJump = { blockIndex: number; textOffset?: number; translationLanguage?: TranslationLanguage };
 
-export function annotationBlockKey(blockIndex: number, translationLanguage?: TranslationLanguage) {
-  return translationLanguage ? `${translationLanguage}:${blockIndex}` : blockIndex;
-}
+export { annotationBlockKey } from '../../lib/reader/annotationIndex';
 
 export const EMPTY_ANNOTATIONS: Annotation[] = [];
 const NOOP_ANNOTATION = () => {};
@@ -116,6 +115,10 @@ export const AdjacentChapterSection = React.memo(function AdjacentChapterSection
   isNext,
   translations,
   translationLanguage,
+  annotationsByBlock,
+  onClickAnnotation = NOOP_ANNOTATION,
+  onOpenThought = NOOP_ANNOTATION,
+  onClickFootnote = NOOP_FOOTNOTE,
   onClickImage,
   onClickSurface,
 }: {
@@ -130,6 +133,10 @@ export const AdjacentChapterSection = React.memo(function AdjacentChapterSection
   isNext: boolean;
   translations?: Record<number, string>;
   translationLanguage?: TranslationLanguage;
+  annotationsByBlock?: ChapterAnnotationMap;
+  onClickAnnotation?: (annotation: Annotation, anchorRect: DOMRect) => void;
+  onOpenThought?: (annotation: Annotation) => void;
+  onClickFootnote?: (footnote: InlineFootnote, anchorRect: DOMRect) => void;
   onClickImage: (src: string, caption?: string) => void;
   onClickSurface: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
@@ -150,6 +157,7 @@ export const AdjacentChapterSection = React.memo(function AdjacentChapterSection
             blockIndex={bIdx}
             isFlashing={false}
             previewLabel={labels.previewImage}
+            failedLabel={labels.imageLoadFailed}
             onClickImage={onClickImage}
           />
         ) : block.type === 'video' ? (
@@ -164,7 +172,7 @@ export const AdjacentChapterSection = React.memo(function AdjacentChapterSection
             <BlockRenderer
               block={block}
               blockIndex={bIdx}
-              annotations={EMPTY_ANNOTATIONS}
+              annotations={annotationsByBlock?.get(bIdx) ?? EMPTY_ANNOTATIONS}
               settings={blockFormatting}
               labels={labels}
               isTtsActive={false}
@@ -172,21 +180,23 @@ export const AdjacentChapterSection = React.memo(function AdjacentChapterSection
               isFlashing={false}
               hasTranslation={Boolean(translations?.[bIdx])}
               searchHighlight=""
-              onClickAnnotation={NOOP_ANNOTATION}
-              onOpenThought={NOOP_ANNOTATION}
-              onClickFootnote={NOOP_FOOTNOTE}
+              onClickAnnotation={onClickAnnotation}
+              onOpenThought={onOpenThought}
+              onClickFootnote={onClickFootnote}
             />
-            {translations?.[bIdx] && (
-              <p
-                lang={translationLanguage}
-                dir="auto"
-                data-translation-for={bIdx}
-                data-ignore-offset="true"
-                className="plip-paragraph-translation"
-                style={{ marginBottom: `${blockFormatting.paragraphSpacing}em` }}
-              >
-                {translations[bIdx]}
-              </p>
+            {translations?.[bIdx] && translationLanguage && (
+              <TranslatedParagraph
+                text={translations[bIdx]}
+                blockIndex={bIdx}
+                language={translationLanguage}
+                annotations={annotationsByBlock?.get(annotationBlockKey(bIdx, translationLanguage)) ?? EMPTY_ANNOTATIONS}
+                paragraphSpacing={blockFormatting.paragraphSpacing}
+                showInlineThoughts={blockFormatting.showInlineThoughts}
+                isNarrated={false}
+                labels={labels}
+                onClickAnnotation={onClickAnnotation}
+                onOpenThought={onOpenThought}
+              />
             )}
           </React.Fragment>
         )

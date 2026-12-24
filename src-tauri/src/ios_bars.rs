@@ -173,6 +173,11 @@ pub fn apply_ios_system_bars(webview: &tauri::WebviewWindow, r: u8, g: u8, b: u8
 
             // 1. Keep WKWebView and its scrollView seamless & full-bleed behind Dynamic Island and Home Indicator
             let () = msg_send![wv_ref, setBackgroundColor: color];
+            let responds_link_preview: Bool =
+                msg_send![wv_ref, respondsToSelector: sel!(setAllowsLinkPreview:)];
+            if responds_link_preview.as_bool() {
+                let () = msg_send![wv_ref, setAllowsLinkPreview: Bool::NO];
+            }
             let responds_under_page: Bool =
                 msg_send![wv_ref, respondsToSelector: sel!(setUnderPageBackgroundColor:)];
             if responds_under_page.as_bool() {
