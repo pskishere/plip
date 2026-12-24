@@ -781,7 +781,7 @@ export function useDesktopComputeWorker({
               controller,
               connectedRef.current ? () => callbacksRef.current.onSyncNow() : undefined,
             );
-          } else {
+          } else if (next.kind === 'book_audiobook') {
             activeAudiobookRef.current = next.audiobookPackId
               ? { jobId: next.id, packId: next.audiobookPackId }
               : null;
@@ -799,6 +799,8 @@ export function useDesktopComputeWorker({
                 activeAudiobookRef.current = null;
               }
             }
+          } else {
+            outcome = { paused: true };
           }
 
           await applyJobOutcome({

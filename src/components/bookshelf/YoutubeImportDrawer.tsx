@@ -4,6 +4,13 @@ import { Drawer, DrawerHeader } from '../common/Drawer';
 import { Layers, Loader2, RefreshCw, UserRound } from '../icons/IconfontIcons';
 import { YoutubeIcon } from '../icons/YoutubeIcon';
 import { LinkIcon } from '../icons/LinkIcon';
+import {
+  fetchYoutubeChannelPlaylists,
+  fetchYoutubePlaylist,
+  fetchYoutubeSubscriptions,
+  importYoutubeBrowserCookies,
+  openYoutubeLogin,
+} from '../../lib/native/youtube';
 import type {
   YoutubeBrowserProbe,
   YoutubeCaptionTrack,
@@ -151,9 +158,8 @@ async function readSubscriptions(
  * followed channels — which have no link at all — need their own entry.
  */
 export const YoutubeImportDrawer = memo(function YoutubeImportDrawer({
-  open, onClose, onImportYoutube, onFetchPlaylist, onCreateCollection, onImportCollectionItems,
-  onFetchSubscriptions, onCreateChannelCollection, onOpenLogin, onImportCookies, onToast,
-  onFetchChannelPlaylists,
+  open, onClose, onImportYoutube, onCreateCollection, onImportCollectionItems,
+  onCreateChannelCollection, onToast,
 }: {
   open: boolean;
   onClose: () => void;
@@ -163,15 +169,9 @@ export const YoutubeImportDrawer = memo(function YoutubeImportDrawer({
     track: YoutubeCaptionTrack | null,
     onStage: (status: string) => void,
   ) => Promise<void>;
-  onFetchPlaylist: (url: string) => Promise<YoutubePlaylistInfo>;
   onCreateCollection: (info: YoutubePlaylistInfo, kind: YoutubeSourceKind) => Promise<string>;
   onImportCollectionItems: (videoIds: string[], collectionId: string) => Promise<void>;
-  onFetchSubscriptions: () => Promise<YoutubeSubscribedChannel[]>;
   onCreateChannelCollection: (channel: YoutubeSubscribedChannel) => Promise<void>;
-  onOpenLogin: () => Promise<boolean>;
-  onImportCookies: (browser?: string) => Promise<{ browser: string; signedIn: boolean }>;
-  /** The playlists a channel publishes. */
-  onFetchChannelPlaylists: (url: string) => Promise<YoutubeChannelPlaylist[]>;
   /** Report a finished import; the drawer closes itself afterwards. */
   onToast?: (message: string) => void;
 }) {
@@ -224,10 +224,10 @@ export const YoutubeImportDrawer = memo(function YoutubeImportDrawer({
           key="link"
           presetUrl={presetUrl}
           onImportYoutube={onImportYoutube}
-          onFetch={onFetchPlaylist}
+          onFetch={fetchYoutubePlaylist}
           onCreate={onCreateCollection}
           onImportItems={onImportCollectionItems}
-          onFetchChannelPlaylists={onFetchChannelPlaylists}
+          onFetchChannelPlaylists={fetchYoutubeChannelPlaylists}
           onOpenPlaylist={openPlaylist}
           onToast={onToast}
           onClose={onClose}
@@ -236,10 +236,10 @@ export const YoutubeImportDrawer = memo(function YoutubeImportDrawer({
       {mode === 'following' && (
         <FollowingPanel
           key="following"
-          onFetch={onFetchSubscriptions}
+          onFetch={fetchYoutubeSubscriptions}
           onPickChannel={onCreateChannelCollection}
-          onOpenLogin={onOpenLogin}
-          onImportCookies={onImportCookies}
+          onOpenLogin={openYoutubeLogin}
+          onImportCookies={importYoutubeBrowserCookies}
           onToast={onToast}
           onClose={onClose}
         />

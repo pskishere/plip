@@ -9,6 +9,7 @@ import {
   mergeBookSidecar,
   mergeBookTasks,
   bookStateToSidecar,
+  mergeIntoBookSidecar,
   tasksForBook,
 } from './bookSidecarSync.ts';
 import { originalFileAssetName, syncOriginalFileShards } from './bookAssetSync.ts';
@@ -225,6 +226,27 @@ test('book sidecars carry only that book’s tasks and clear them with the book'
   const cleared = clearBookTasks(merged, 50);
   assert.equal(cleared.jobs.length, 0);
   assert.equal(cleared.removedJobs?.['book_translation:a'], 50);
+});
+
+test('book sidecars preserve unknown plugin namespaces and future top-level keys, and clear them on deletion', () => {
+  const raw = new TextEncoder().encode(JSON.stringify({
+    version: 1,
+    book_id: 'book_probe',
+    entries: {},
+    translations: {},
+    plugins: { 'plip.vocab': { schemaVersion: 1, updatedAt: 1700000000000, data: { word: 'probe' } } },
+    future_field: { enabled: true },
+  }));
+  const decoded = decodeBookSidecar(raw);
+  const kept = mergeIntoBookSidecar(decoded, { version: 1, entries: {}, translations: {}, translation_shards: {} }, 'book_probe');
+  const roundtrip = JSON.parse(new TextDecoder().decode(encodeBookSidecar(kept)));
+  assert.deepEqual(roundtrip.plugins, { 'plip.vocab': { schemaVersion: 1, updatedAt: 1700000000000, data: { word: 'probe' } } });
+  assert.deepEqual(roundtrip.future_field, { enabled: true });
+
+  const cleared = mergeIntoBookSidecar(decoded, { version: 1, entries: {}, translations: {}, translation_shards: {} }, 'book_probe', { clearPlugins: true });
+  const clearedWire = JSON.parse(new TextDecoder().decode(encodeBookSidecar(cleared)));
+  assert.equal(clearedWire.plugins, undefined);
+  assert.equal(clearedWire.future_field, undefined);
 });
 
 function keyFor(bookId) {

@@ -7,12 +7,14 @@ import { DesktopTasksAndOfflineSection } from './DesktopTasksAndOfflineSection';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
 import { AgentSettingsFields, ExternalAiSettings } from './AgentSettingsFields';
 import { KnowledgeBaseSettings } from './KnowledgeBaseSettings';
+import { BuiltinPluginsSection } from './BuiltinPluginsSection';
 import { SettingsModule } from './SettingsModule';
+import type { BuiltinPluginPrefs } from '../../core/plugins/builtinPlugins';
 import { OfflineModelsSettings } from './OfflineModelsSettings';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import { formatDate, languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, type Message, translate } from '../../lib/i18n';
-import { memo, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -106,7 +108,10 @@ interface ProfileStatsViewProps {
   onImportLocalVoicePrompt: () => Promise<void>;
   onPreviewLocalVoice: (voiceId: string, lang?: 'zh' | 'en') => void;
   importSupport?: BookConversionSupport;
-  onImportCloudBook: (file: File) => Promise<void>;
+  onImportCloudBook: (file: File, meta?: { title?: string; author?: string; coverDataUrl?: string }) => Promise<void>;
+  onImportWebUrl?: (url: string, openAfterImport?: boolean) => Promise<BookMeta | undefined>;
+  builtinPlugins: BuiltinPluginPrefs;
+  onUpdateBuiltinPlugins: (patch: Partial<BuiltinPluginPrefs>) => void;
   /** Opens a desktop task's book on its saved reading page. */
   onOpenBook?: (book: BookMeta) => void;
   /** The app accent, shown as swatches on the settings index. */
@@ -119,6 +124,13 @@ interface ProfileStatsViewProps {
   closeSettingsSubpageRef?: MutableRefObject<(() => void) | null>;
 }
 
+
+const LazyPluginManagerSection =
+  import.meta.env.MODE === 'app-store'
+    ? null
+    : lazy(() =>
+        import('./PluginManagerSection').then((mod) => ({ default: mod.PluginManagerSection })),
+      );
 
 function heatColor(level: number) {
   return `color-mix(in srgb, var(--plip-accent) ${level * 25}%, var(--plip-stat-empty))`;
@@ -174,6 +186,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   onRemoveLocalTts,
   onImportLocalVoicePrompt,
   onPreviewLocalVoice,
+  onImportCloudBook,
+  onImportWebUrl,
+  builtinPlugins,
+  onUpdateBuiltinPlugins,
   onOpenBook,
   accent,
   appearance,
@@ -1582,6 +1598,15 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   {shownSettingsPage === 'library' && (
                     <>
                 <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
+                <BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />
+                {native && LazyPluginManagerSection && (
+                  <Suspense fallback={null}>
+                    <LazyPluginManagerSection
+                      onImportExternalBook={onImportCloudBook}
+                      onImportExternalMediaUrl={onImportWebUrl}
+                    />
+                  </Suspense>
+                )}
                     </>
                   )}
                   </div>

@@ -1,6 +1,6 @@
-import { memo } from 'react';
+import { memo, type ComponentType } from 'react';
 import { translate } from '../../lib/i18n';
-import { YoutubeIcon } from '../icons/YoutubeIcon';
+import { Layers } from '../icons/IconfontIcons';
 import type { CollectionPendingItem } from '../../types/book';
 import { normalizeImageUrl } from '../../lib/utils/imageUrl';
 import { formatClockShort } from '../../lib/utils/clock.ts';
@@ -17,7 +17,7 @@ import { formatClockShort } from '../../lib/utils/clock.ts';
  * block instead of two competing bars.
  */
 export const CollectionPendingList = memo(function CollectionPendingList({
-  items, busy, error, hasKnownVideos, onImport, onRefresh,
+  items, busy, error, hasKnownVideos, sourceIcon: SourceIcon, onImport, onRefresh,
 }: {
   /** The entries that are not on the shelf yet. */
   items: CollectionPendingItem[];
@@ -26,6 +26,7 @@ export const CollectionPendingList = memo(function CollectionPendingList({
   error: string;
   /** Whether the source ever listed any video for this collection. */
   hasKnownVideos: boolean;
+  sourceIcon?: ComponentType<{ className?: string }>;
   onImport: (videoId: string) => void;
   onRefresh: () => void;
 }) {
@@ -80,8 +81,8 @@ export const CollectionPendingList = memo(function CollectionPendingList({
               {normalizeImageUrl(item.thumbnail) ? (
                 <img src={normalizeImageUrl(item.thumbnail)} alt="" className="h-6 w-11 shrink-0 rounded object-cover" loading="lazy" />
               ) : (
-                <span className="grid h-6 w-11 shrink-0 place-items-center">
-                  <YoutubeIcon className="h-3.5 w-3.5" />
+                <span className="grid h-6 w-11 shrink-0 place-items-center text-[var(--plip-ink-muted)]">
+                  {SourceIcon ? <SourceIcon className="h-3.5 w-3.5" /> : <Layers className="h-3.5 w-3.5" />}
                 </span>
               )}
               <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--plip-ink)]">{item.title}</span>

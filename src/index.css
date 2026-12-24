@@ -1505,11 +1505,13 @@ html[data-fold-posture="folded"] .plip-notes-empty {
 }
 
 /* Adapt original PDF pages to Dark & Sepia reading papers without blinding white glare */
-[data-paper="dark"] .plip-pdf-surface canvas {
+[data-paper="dark"] .plip-pdf-surface canvas,
+[data-paper="dark"] .plip-pdf-facing-slot canvas {
   filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
 }
 
-[data-paper="sepia"] .plip-pdf-surface canvas {
+[data-paper="sepia"] .plip-pdf-surface canvas,
+[data-paper="sepia"] .plip-pdf-facing-slot canvas {
   filter: sepia(0.22) contrast(0.97) brightness(0.97);
 }
 

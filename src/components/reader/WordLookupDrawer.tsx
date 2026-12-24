@@ -4,9 +4,9 @@ import {
   translationLanguages, type TranslationEngine, type TranslationLanguage,
 } from '../../lib/ai/bookTranslation';
 import { translate } from '../../lib/i18n';
-import { searchBookText } from '../../lib/text/librarySearch';
+import type { ReaderSearchHit, SelectionSnapshot } from '../../core/plugins/selection';
 import type { StudyLanguage } from '../../lib/text/selectionLanguage';
-import type { AiSettings, ChapterData } from '../../types/book';
+import type { AiSettings } from '../../types/book';
 import { useMotionClosing } from '../common/MotionPresence';
 import { SelectMenu } from '../common/SelectMenu';
 import { BookOpen, ChevronDown, ExternalLink, Loader2, Sparkles, Type, Volume2 } from '../icons/IconfontIcons';
@@ -20,16 +20,15 @@ const actionButton = `${lookupButton} bg-[var(--plip-surface-muted)] text-[var(-
 const accentButton = `${lookupButton} bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] enabled:hover:bg-[var(--plip-accent-soft)]/75`;
 
 interface WordLookupDrawerProps {
-  text: string;
+  selection: Readonly<SelectionSnapshot>;
   sourceLanguage: StudyLanguage;
   defaultTargetLanguage: TranslationLanguage;
   translationReady: boolean;
   engine: TranslationEngine;
   aiSettings?: AiSettings;
-  privateBook: boolean;
   onPauseListening?: () => void;
   onToast: (text: string) => void;
-  allChapters: ChapterData[];
+  searchOccurrences: (query: string, limit: number) => ReadonlyArray<ReaderSearchHit>;
   onJump: (chapterIndex: number, blockIndex: number) => void;
   onSaveNote?: (text: string) => Promise<void>;
   onAskAi?: () => void;
@@ -72,22 +71,22 @@ function translationError(error: unknown) {
 }
 
 export function WordLookupDrawer({
-  text,
+  selection,
   sourceLanguage,
   defaultTargetLanguage,
   translationReady,
   engine,
   aiSettings,
-  privateBook,
   onPauseListening,
   onToast,
-  allChapters,
+  searchOccurrences,
   onJump,
   onSaveNote,
   onAskAi,
   onTraceInBook,
   onClose,
 }: WordLookupDrawerProps) {
+  const { text, isPrivate: privateBook } = selection;
   const [targetOverride, setTargetOverride] = useState<TranslationLanguage>();
   const targetLanguage = targetOverride ?? defaultTargetLanguage;
   const [result, setResult] = useState<SelectionTranslation>();
@@ -207,7 +206,7 @@ export function WordLookupDrawer({
     }
   }
 
-  const occurrences = useMemo(() => searchBookText(allChapters, text, 8), [allChapters, text]);
+  const occurrences = useMemo(() => searchOccurrences(text, 8), [searchOccurrences, text]);
 
   return (
     <ReaderControlDrawer title={translate("全书查词")} onClose={onClose}>

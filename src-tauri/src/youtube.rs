@@ -992,6 +992,9 @@ pub async fn youtube_download_video(
     if cfg!(any(target_os = "android", target_os = "ios")) {
         return Err("当前平台不支持下载 YouTube 视频，请改用字幕导入。".into());
     }
+    if !crate::book_id::valid_book_id(&book_id) {
+        return Err("invalid_book_id".into());
+    }
     let bin = ytdlp_binary(&app)?;
     let _temp_cookies = stage_cookie_copy(&app);
 

@@ -55,6 +55,10 @@ mod ios_reader_selection;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 mod ios_private_shelf;
 mod macos_menu;
+#[cfg(not(feature = "app-store"))]
+mod plugin_host;
+#[cfg(not(feature = "app-store"))]
+mod plugin_secrets;
 mod rag;
 #[cfg(not(feature = "app-store"))]
 mod zlib_account;
@@ -145,6 +149,8 @@ pub fn run() {
         .plugin(tauri_plugin_plip_reader_browser::init());
     #[cfg(all(target_os = "android", not(feature = "app-store")))]
     let builder = builder.plugin(tauri_plugin_plip_android_update::init());
+    #[cfg(not(feature = "app-store"))]
+    let builder = builder.manage(plugin_host::PluginStagingState::default());
     #[cfg(all(desktop, not(feature = "app-store")))]
     let builder = builder
         .plugin(desktop_update::plugin())
@@ -224,7 +230,6 @@ pub fn run() {
             cloud_library::cloud_library_sync,
             cloud_library::download_book_page_pack,
             cloud_library::download_book_media,
-            news::fetch_news_feed,
             news::fetch_news_article,
             news::scrape_webpage_webview,
             news::show_reader_webview,
@@ -411,6 +416,48 @@ pub fn run() {
             zlib_account::zlib_download,
             ios_bars::sync_ios_system_bars,
             macos_menu::sync_macos_menu,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_list,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_stage_zip,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_stage_url,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_fetch_registry,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_commit_staged,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_discard_staged,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_install_zip,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_rollback,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_uninstall,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_read_entry,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_http_fetch,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_fetch_asset,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_download_file,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_storage_get,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_storage_set,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_storage_remove,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_has_cookies,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_clear_cookies,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_open_webview_login,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_import_cookies_txt,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_import_browser_cookies,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Plip");

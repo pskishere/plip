@@ -1,4 +1,6 @@
 import { localizeLabel, translate } from '../i18n';
+import { composeAgentTools, type AgentToolContribution } from '../../core/plugins/agentTools';
+import { createNotesAgentToolContributions } from '../../plugins/notes/agentTools';
 import { chapterTitle } from '../utils/chapterTitles.ts';
 import type { ModelMessage, ToolSet } from 'ai';
 import { z } from 'zod';
@@ -45,7 +47,7 @@ import { deleteOfflineAudiobookPack, listCloudOfflineAudiobookPacks } from '../a
 import { nativeCloudLibraryStatus } from '../native/cloudLibrary';
 import { isTauriApp } from '../native/tauriBridge';
 import { translationLanguages, type TranslationLanguage } from './bookTranslation';
-import { formatCharCount, formatDuration, getLocalDateKey, uid } from '../utils';
+import { formatCharCount, formatDuration, getLocalDateKey } from '../utils';
 import {
   createChatLanguageModel,
   PlipStepTracer,
@@ -71,6 +73,8 @@ export interface AgentRuntimeContext {
   dailyStats: DailyReadingStats[] | null;
   readerSettings: ReaderSettings;
   aiSettings: AiSettings;
+  /** Whether the built-in Notes plugin (`feature.notes`) is enabled; false unregisters note tools. */
+  notesEnabled?: boolean;
   scopeBookId: string | 'all';
   activeBookId?: string;
   activeChapterIndex?: number;
@@ -421,42 +425,6 @@ function buildAgentTools(
     }
   );
 
-  const searchMyNotes = tool(
-    async ({ query, book_id }) => {
-      const q = (query || '').trim().toLowerCase();
-      const book = book_id ? resolveBook(ctx, book_id) : undefined;
-      if (book_id && !book) return JSON.stringify({ error: translate("未找到书籍") });
-      const matched = visibleNotes
-        .filter(a => !book || a.bookId === book.id)
-        .filter(
-          (a) =>
-            !q ||
-            a.quote.toLowerCase().includes(q) ||
-            a.thoughts.some((t) => t.content.toLowerCase().includes(q))
-        )
-        .sort((a, b) => b.updatedAt - a.updatedAt);
-      const bookTitleMap = new Map(visibleBooks.map((b) => [b.id, b.title]));
-      return JSON.stringify({
-        _summary: translate("检索到 {length} 条历史笔记", { length: matched.length }),
-        total: matched.length,
-        notes: matched.slice(0, 10).map((a) => ({
-          book_title: bookTitleMap.get(a.bookId) ?? translate("未知书籍"),
-          chapter_title: a.chapterTitle,
-          quote: a.quote,
-          thoughts: a.thoughts.map((t) => t.content),
-        })),
-      });
-    },
-    {
-      name: 'search_my_notes',
-      description: translate("搜索用户历史记录的划线、读书想法和灵感。"),
-      schema: z.object({
-        query: z.string().optional().describe(translate("可选关键词，为空则返回最新笔记")),
-        book_id: z.string().optional().describe(translate("可选书籍 ID")),
-      }),
-    }
-  );
-
   const getReadingAnalytics = tool(
     async () => {
       if (!ctx.dailyStats) {
@@ -501,65 +469,6 @@ function buildAgentTools(
       name: 'get_reading_analytics',
       description: translate("获取今日阅读时长、连续打卡天数与近 7 天阅读趋势。"),
       schema: z.object({}),
-    }
-  );
-
-  const createReadingNote = tool(
-    async ({ book_id, chapter_index, block_index, quote, note }) => {
-      const book = resolveBook(ctx, book_id);
-      if (!book) {
-        return JSON.stringify({ _summary: translate("未找到书籍"), saved: false });
-      }
-      const chapter = await getBookChapter(book.id, chapter_index);
-      const cleanQuote = quote.trim().slice(0, 260);
-      const containsQuote = (block: NonNullable<typeof chapter>['blocks'][number]) =>
-        'text' in block && block.text.includes(cleanQuote);
-      const hinted = block_index === undefined ? undefined : chapter?.blocks[block_index];
-      const bIdx = hinted && containsQuote(hinted) ? block_index! : chapter?.blocks.findIndex(containsQuote) ?? -1;
-      const block = chapter?.blocks[bIdx];
-      if (!chapter || !block || !('text' in block) || !cleanQuote) {
-        return JSON.stringify({ saved: false, error: translate("请先查阅该章节，并提供原文中实际出现的摘录。") });
-      }
-      const startOffset = block.text.indexOf(cleanQuote);
-      const cleanNote = note.trim();
-      const now = Date.now();
-      const chTitle = chapter.title;
-      const anno: Annotation = {
-        id: uid('anno'),
-        bookId: book.id,
-        chapterIndex: chapter.index,
-        chapterTitle: chTitle,
-        blockIndex: bIdx,
-        startOffset,
-        endOffset: startOffset + cleanQuote.length,
-        quote: cleanQuote,
-        style: 'wavy',
-        color: 'purple',
-        thoughts: [{ id: uid('th'), content: cleanNote, createdAt: now, updatedAt: now, isAi: true }],
-        createdAt: now,
-        updatedAt: now,
-      };
-      await saveAnnotation(anno);
-      visibleNotes.push(anno);
-      await ctx.onAnnotationsMutated();
-      actionsTaken.push(translate("已写入《{title}》笔记（{chTitle}）", { title: book.title, chTitle }));
-      return JSON.stringify({
-        _summary: translate("已写入《{title}》笔记", { title: book.title }),
-        saved: true,
-        book_title: book.title,
-        chapter_title: chTitle,
-      });
-    },
-    {
-      name: 'create_reading_note',
-      description: translate("在指定书籍章节中保存一条划线与 AI/读书笔记到 SQLite 本地数据库。"),
-      schema: z.object({
-        book_id: z.string().optional().describe(translate("目标书籍 ID 或书名")),
-        chapter_index: z.number().int().min(0).describe(translate("0-based 章节索引")),
-        block_index: z.number().int().min(0).optional().describe(translate("段落索引")),
-        quote: z.string().min(2).describe(translate("摘录的原著句子")),
-        note: z.string().min(2).describe(translate("总结、批注或学习感悟内容")),
-      }),
     }
   );
 
@@ -1110,15 +1019,13 @@ function buildAgentTools(
     }
   );
 
-  return {
+  const coreTools: ToolSet = {
     list_library_books: listLibraryBooks,
     rag_search_library: ragSearchLibrary,
     read_chapter_excerpt: readChapterExcerpt,
     get_book_overview: getBookOverview,
     trace_term_in_book: traceTermInBook,
-    search_my_notes: searchMyNotes,
     get_reading_analytics: getReadingAnalytics,
-    create_reading_note: createReadingNote,
     open_book_passage: openBookPassage,
     control_audiobook: controlAudiobook,
     control_translation: controlTranslation,
@@ -1128,6 +1035,26 @@ function buildAgentTools(
     [AGENT_APP_TOOLS.dropboxSyncStatus]: dropboxSyncStatus,
     update_reading_appearance: updateReadingAppearance,
   };
+
+  return composeAgentTools(
+    coreTools,
+    ctx.notesEnabled === false ? [] : createNotesAgentToolContributions<ToolSet[string]>(),
+    {
+      visibleBooks,
+      visibleNotes,
+      resolveBook: (bookIdOrQuery) => resolveBook(ctx, bookIdOrQuery),
+      getBookChapter,
+      saveAnnotation,
+      onAnnotationsMutated: ctx.onAnnotationsMutated,
+      recordAction: (summary) => { actionsTaken.push(summary); },
+      createTool: tool,
+    },
+    {
+      isPrivateContext: Boolean(
+        ctx.scopeBookId !== 'all' && ctx.books.find((b) => b.id === ctx.scopeBookId)?.isPrivate,
+      ),
+    },
+  ).tools;
 }
 
 const FRONT_MATTER_BOILERPLATE_RE =
@@ -1376,16 +1303,23 @@ export async function runReadingAgent(params: {
   signal?: AbortSignal;
   steering?: SteeringChannel;
   onHarnessEvent?: (event: HarnessEvent) => void;
+  extraTools?: ReadonlyArray<AgentToolContribution<AgentRuntimeContext, ToolSet[string]>>;
 }): Promise<AgentRunResult> {
-  const { prompt, history, ctx, onStepsChange, onStreamText, imageDataUrl, signal, steering, onHarnessEvent } = params;
+  const { prompt, history, ctx, onStepsChange, onStreamText, imageDataUrl, signal, steering, onHarnessEvent, extraTools } = params;
   const citations: RagSearchResult[] = [];
   const actionsTaken: string[] = [];
   const toolResultNotes: string[] = [];
-  const tracer = new PlipStepTracer(TOOL_LABELS, onStepsChange);
+  const mergedLabels: Record<string, string> = { ...TOOL_LABELS };
+  if (extraTools) {
+    for (const tool of extraTools) {
+      if (tool.label) mergedLabels[tool.name] = tool.label;
+    }
+  }
+  const tracer = new PlipStepTracer(mergedLabels, onStepsChange);
   const harnessState = createHarnessState({ maxRounds: 6 });
   const inFlightFingerprints = new Set<string>();
   const emitEvent = (event: HarnessEvent) => onHarnessEvent?.(event);
-  const toolsMap = buildAgentTools(
+  const baseTools = buildAgentTools(
     ctx,
     citations,
     actionsTaken,
@@ -1396,6 +1330,12 @@ export async function runReadingAgent(params: {
     emitEvent,
     signal
   );
+  const scopedBook = ctx.scopeBookId !== 'all' ? ctx.books.find((b) => b.id === ctx.scopeBookId) : undefined;
+  const activeBook = ctx.activeBookId ? ctx.books.find((b) => b.id === ctx.activeBookId) : undefined;
+  const isPrivateContext = Boolean(scopedBook?.isPrivate || activeBook?.isPrivate);
+  const toolsMap = extraTools?.length
+    ? composeAgentTools(baseTools, extraTools, ctx, { isPrivateContext, baseLabels: TOOL_LABELS }).tools
+    : baseTools;
 
   return runToolLoopReadingAgent(
     prompt,

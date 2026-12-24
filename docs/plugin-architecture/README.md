@@ -8,6 +8,7 @@
 | 文档 | 内容摘要 |
 | :--- | :--- |
 | [07-final-scope-and-spec.md](./07-final-scope-and-spec.md) | **最新确认规范**：笔记 / Zlib / AI / YouTube 四大插件边界、新闻移除与残留清理、`.plipx` 外部源包协议与安全红线 |
+| [08-plugin-developer-guide.md](./08-plugin-developer-guide.md) | **`.plipx` 开发者与发布指南**：包结构、`manifest.json`、宿主 RPC、打包脚本与去中心化 `registry.json` 静态托管 |
 | [01-overview.md](./01-overview.md) | *(历史草案)* 现状耦合热点审计、双轴微内核定位、全量模块到插件映射、三端协同与风险红线 |
 | [02-five-plugins.md](./02-five-plugins.md) | *(历史草案)* 原五大模块（含已移除新闻）的耦合度矩阵、依赖拓扑与逐一拆解蓝图 |
 | [03-reader-decoupling.md](./03-reader-decoupling.md) | `ReaderView.tsx`（5,337+ 行）7 大死结解剖、`ReaderSession`、`ReaderSurfaceHandle` 与 13 个扩展点 |

@@ -11,17 +11,22 @@ import type { BookPageFiles } from './lib/native/bookAssets';
 import type { YoutubeCaptionTrack } from './lib/native/youtube';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
 import { armReadingPageHold, desktopReadingVideoBook, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
-import { IS_WEB_PLATFORM, READING_STATS_ENABLED, ZLIBRARY_ENABLED } from './lib/distribution';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
+import { IS_WEB_PLATFORM, READING_STATS_ENABLED } from './lib/distribution';
+import { zlibPlugin } from '@plip-zlib-entry';
+import { splitWorkspaceNav } from './core/plugins/registry';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
+  BarChart3,
   BookOpen,
   Bot,
   Highlighter,
   LoaderCircle,
   List,
   Moon,
+  Plus,
   Search,
+  Sliders,
   Sun,
   Upload,
   User,
@@ -126,14 +131,13 @@ import {
   planSharedVideoCollections,
 } from './lib/collections/collectionSource';
 import { DeferredView, DeferredViewStatus } from './components/common/DeferredView';
+import { deferredTab } from './components/common/deferredTab';
 import { KeptPage, PageMotionProvider, type PageMotionDirection } from './components/common/KeptPage';
 import { Drawer, DrawerHeader } from './components/common/Drawer';
 import { PlipLogo } from './components/common/PlipLogo';
 import { DuoNavRail } from './components/shell/DuoNavRail';
 import { BookshelfView } from './components/bookshelf/BookshelfView';
 import type { PendingBookImport } from './components/bookshelf/ShelfBookCards';
-import { editionFilename, editionId } from './lib/native/zlibAccount';
-import type { ZlibBook } from './lib/native/zlibSearch';
 import { FloatingPlayerContext } from './components/audiobook/FloatingPlayerContext';
 import { BookAssetRevisionContext } from './components/reader/BookAssetRevisionContext';
 import type { ActivePageContext, AgentLaunchPayload } from './components/agent/PlipAgentDrawer';
@@ -165,9 +169,8 @@ const YoutubePreOpenModal = lazy(() =>
   import('./components/bookshelf/YoutubePreOpenModal').then((m) => ({ default: m.YoutubePreOpenModal })),
 );
 
-const TAB_LOADING_DELAY_MS = 150;
-/** Changing this re-attaches the shelf bar after the player module is reloaded. */
-const VIDEO_BAR_EPOCH = 1;
+const /** Changing this re-attaches the shelf bar after the player module is reloaded. */
+VIDEO_BAR_EPOCH = 1;
 /** Matches the page-switch animation in index.css. */
 const PAGE_SWITCH_MS = 240;
 
@@ -180,25 +183,18 @@ type ActiveReader = ReaderDestination & {
 const EMPTY_DAILY_STATS: DailyReadingStats[] = [];
 const BOOK_PARSED_PROGRESS = 85;
 
-function deferredTab<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
-  let settled = false;
-  const View = lazy(() => load().finally(() => { settled = true; }));
-  // React may retain a fallback briefly after the module has loaded.
-  const isPending = () => !settled;
-  const fallback = (failed: boolean, onBack?: () => void) => (
-    <DeferredViewStatus failed={failed} onBack={onBack} delayMs={TAB_LOADING_DELAY_MS} isPending={isPending} />
-  );
-  return [View, fallback] as const;
-}
-
+import { PlipAgentDrawer, agentTabFallback } from './plugins/ai/entry';
+import { NotesCenterView, notesTabFallback } from './plugins/notes/entry';
+import {
+  isTabEnabledByBuiltinPlugins,
+  readBuiltinPluginPrefs,
+  writeBuiltinPluginPrefs,
+  type BuiltinPluginPrefs,
+} from './core/plugins/builtinPlugins';
 const loadReaderView = () => import('./components/reader/ReaderView');
-const [PlipAgentDrawer, agentTabFallback] = deferredTab(() => import('./components/agent/PlipAgentDrawer').then(module => ({ default: module.PlipAgentDrawer })));
-const [ZlibSearchView, searchTabFallback] = deferredTab(() => import('./components/bookshelf/ZlibSearchView').then(module => ({ default: module.ZlibSearchView })));
-const [NotesCenterView, notesTabFallback] = deferredTab(() => import('./components/notes/NotesCenterView').then(module => ({ default: module.NotesCenterView })));
 const [ProfileStatsView, profileTabFallback] = deferredTab(() => import('./components/profile/ProfileStatsView').then(module => ({ default: module.ProfileStatsView })));
 
 import {
-  isZLibraryRoute,
   pendingBookImport,
   readAiSettingsPanel,
   readAppTab,
@@ -221,7 +217,20 @@ export function App() {
     syncDocumentLanguage();
     syncNativeLanguage(locale);
   }, [locale]);
-  const [activeTab, setActiveTabState] = useState<AppTab>(readAppTab);
+  const [builtinPlugins, setBuiltinPlugins] = useState<BuiltinPluginPrefs>(readBuiltinPluginPrefs);
+  const builtinPluginsRef = useRef(builtinPlugins);
+  builtinPluginsRef.current = builtinPlugins;
+  const handleUpdateBuiltinPlugins = useCallback((patch: Partial<BuiltinPluginPrefs>) => {
+    setBuiltinPlugins((previous) => {
+      const next = { ...previous, ...patch };
+      writeBuiltinPluginPrefs(next);
+      return next;
+    });
+  }, []);
+  const [activeTab, setActiveTabState] = useState<AppTab>(() => {
+    const initial = readAppTab();
+    return isTabEnabledByBuiltinPlugins(initial, builtinPluginsRef.current) ? initial : 'shelf';
+  });
   // The page being left stays visible for one beat so the new page can slide
   // over it instead of the sections cutting.
   const [pageDirection, setPageDirection] = useState<PageMotionDirection>('forward');
@@ -234,7 +243,7 @@ export function App() {
   const [mobileDialOpen, setMobileDialOpen] = useState(false);
   const [profileSection, setProfileSection] = useState(readProfileSection);
   const [aiSettingsPanel, setAiSettingsPanel] = useState(readAiSettingsPanel);
-  const [zlibLoginOpen, setZlibLoginOpen] = useState(() => ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
+  const [zlibLoginOpen, setZlibLoginOpen] = useState(() => zlibPlugin.enabled && window.location.hash === ZLIB_LOGIN_HASH);
   const [zlibLoginInDrawer] = useState(() => {
     const handheld = /Android/i.test(navigator.userAgent) || isIosDevice();
     return !handheld && window.matchMedia('(pointer: fine)').matches;
@@ -332,7 +341,10 @@ export function App() {
   }, [accessibleBooks, cancelOpenBook]);
   useEffect(() => {
     const redirectUnavailableRoute = () => {
-      if (!ZLIBRARY_ENABLED && isZLibraryRoute(window.location.hash)) {
+      if (!zlibPlugin.enabled && (window.location.hash.startsWith('#/search') || window.location.hash === '#/shelf/search')) {
+        window.history.replaceState(null, '', '#/shelf');
+      }
+      if (!isTabEnabledByBuiltinPlugins(readAppTab(), builtinPluginsRef.current)) {
         window.history.replaceState(null, '', '#/shelf');
       }
     };
@@ -344,7 +356,7 @@ export function App() {
       setActiveTabState(next);
       setProfileSection(readProfileSection());
       setAiSettingsPanel(readAiSettingsPanel());
-      setZlibLoginOpen(ZLIBRARY_ENABLED && window.location.hash === ZLIB_LOGIN_HASH);
+      setZlibLoginOpen(zlibPlugin.enabled && window.location.hash === ZLIB_LOGIN_HASH);
       leaveReaderRef.current();
     };
     redirectUnavailableRoute();
@@ -373,7 +385,7 @@ export function App() {
   }, []);
 
   const setActiveTab = useCallback((tab: AppTab, section?: 'stats' | 'settings', panel?: AiSettingsPanel) => {
-    if (!ZLIBRARY_ENABLED && tab === 'search') return;
+    if (!zlibPlugin.enabled && tab === 'search') return;
     cancelOpenBook();
     if (tab === 'search' && window.location.hash === ZLIB_LOGIN_HASH) {
       closeZlibLogin();
@@ -563,7 +575,7 @@ export function App() {
     })();
   }, [setBookDownload, showToast, updateBookPageFiles]);
 
-  const openBookRef = useRef<((book: BookMeta, destination?: ReaderDestination, options?: { skipYoutubePrecheck?: boolean }) => Promise<boolean>) | null>(null);
+  const openBookRef = useRef<((book: BookMeta, destination?: ReaderDestination, options?: { skipVideoPrecheck?: boolean }) => Promise<boolean>) | null>(null);
   const activeReaderRef = useRef<ActiveReader | null>(null);
   activeReaderRef.current = activeReader;
 
@@ -631,7 +643,7 @@ export function App() {
   const openBook = useCallback(async (
     book: BookMeta,
     destination?: ReaderDestination,
-    options?: { skipYoutubePrecheck?: boolean },
+    options?: { skipVideoPrecheck?: boolean },
   ) => {
     if (book.isPrivate && !canReadPrivate) {
       showToast(translate("未能解锁私密书架，请重试。"));
@@ -664,7 +676,7 @@ export function App() {
     try {
       // Check restricted / members-only YouTube videos BEFORE entering the reader
       // so auth & local download happen in a clean modal instead of inside the tiny PiP box.
-      if (!options?.skipYoutubePrecheck && book.youtubeVideoId && !book.downloadedVideo && isTauriApp()) {
+      if (!options?.skipVideoPrecheck && book.youtubeVideoId && !book.downloadedVideo && isTauriApp()) {
         const hasCopy = await hasLocalMediaCopy(book.id).catch(() => false);
         if (readerOpenAttempt.current !== attempt) return false;
         if (hasCopy) {
@@ -699,7 +711,7 @@ export function App() {
       // If a video book is flagged as downloaded (e.g. synced from desktop)
       // or pinned to a cloud media asset, ensure the local file has landed on
       // this device before opening a broken local <video> element.
-      if (!options?.skipYoutubePrecheck && book.format === 'video' && isTauriApp()
+      if (!options?.skipVideoPrecheck && book.format === 'video' && isTauriApp()
         && (book.downloadedVideo || book.mediaAsset)) {
         const hasCopy = await hasLocalMediaCopy(book.id).catch(() => false);
         if (readerOpenAttempt.current !== attempt) return false;
@@ -718,7 +730,7 @@ export function App() {
       }
       // A video with no subtitles MUST have subtitles ready BEFORE the reader
       // opens, so the reader never greets with an empty placeholder page.
-      if (!options?.skipYoutubePrecheck && book.format === 'video' && isTauriApp()) {
+      if (!options?.skipVideoPrecheck && book.format === 'video' && isTauriApp()) {
         const { hasMissingVideoSubtitles } = await import('./lib/media/prepareVideoTranscript');
         const missing = await hasMissingVideoSubtitles(book.id).catch(() => false);
         if (readerOpenAttempt.current !== attempt) return false;
@@ -1650,27 +1662,6 @@ export function App() {
     [importSupport, openBook, parsePendingFile, refreshLibrary, removePendingImports, savePendingBook, showToast, updatePendingImport]
   );
 
-  const handleImportWebUrl = useCallback(
-    async (rawUrl: string, openAfterImport = false): Promise<BookMeta> => {
-      const entry = pendingBookImport(rawUrl.trim());
-      setPendingImports(previous => [entry, ...previous]);
-      updatePendingImport(entry.id, { progress: null, status: translate('正在抓取并解析网页…') });
-      try {
-        const parsed = await importWebPageAsBook(rawUrl);
-        await savePendingBook(entry.id, parsed);
-        await refreshLibrary();
-        showToast(translate('已导入网页《{title}》', { title: parsed.meta.title }));
-        if (openAfterImport) {
-          await openBook(parsed.meta);
-        }
-        return parsed.meta;
-      } finally {
-        removePendingImports([entry.id]);
-      }
-    },
-    [openBook, refreshLibrary, removePendingImports, savePendingBook, showToast, updatePendingImport],
-  );
-
   const drainDocumentImport = useEffectEvent(async () => {
     const drain = documentImportDrain.current;
     if (drain.active) {
@@ -1782,34 +1773,23 @@ export function App() {
     };
   }, [inTauri]);
 
-  const importZlibBook = async (book: ZlibBook, loadFile: () => Promise<File>) => {
-    const source = editionId(book);
-    const saveEdition = async () => {
-      if ((await getAllBooks()).some((item) => item.zlibEditionId === source)) return;
-      const name = editionFilename(book);
-      const issue = bookImportProblem(name, importSupport);
-      if (issue) throw new Error(issue);
-      const entry = pendingBookImport(name, book.title, book.author ?? undefined);
-      setPendingImports(previous => [{ ...entry, progress: null, status: translate("正在导入…") }, ...previous]);
-      try {
-        const file = await loadFile();
-        const parsed = await parsePendingFile(entry.id, file);
-        parsed.meta.zlibEditionId = source;
-        if (book.author) parsed.meta.author = book.author;
-        if (!parsed.meta.coverDataUrl && book.cover) {
-          const { readZlibCover } = await import('./lib/native/zlibSearch');
-          parsed.meta.coverDataUrl = await readZlibCover(book.cover);
-        }
-        await savePendingBook(entry.id, parsed, file).catch(() => { throw 'import_failed'; });
-      } finally {
-        removePendingImports([entry.id]);
-      }
-    };
-    // Separate browser tabs share the same bookshelf.
-    if (navigator.locks) await navigator.locks.request(`zlib-import-${source}`, saveEdition);
-    else await saveEdition();
-    await refreshLibrary();
-  };
+  const importZlibBook = useMemo(
+    () => (zlibPlugin.createImporter && !IS_WEB_PLATFORM
+      ? zlibPlugin.createImporter({
+          importSupport,
+          getAllBooks,
+          bookImportProblem,
+          pendingBookImport,
+          addPendingImport: (entry) => setPendingImports((previous) => [entry, ...previous]),
+          removePendingImport: (id) => removePendingImports([id]),
+          parsePendingFile,
+          savePendingBook,
+          refreshLibrary,
+          translateImporting: () => translate("正在导入…"),
+        })
+      : undefined),
+    [importSupport, parsePendingFile, savePendingBook, removePendingImports, refreshLibrary],
+  );
 
   const handleImportYoutube = useCallback(
     async (url: string, track: YoutubeCaptionTrack | null, onStage: (status: string) => void) => {
@@ -1945,11 +1925,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     setCollections(previous => previous.map((item) => (item.id === collectionId ? updated : item)));
   }, [collections]);
 
-  const handleFetchYoutubePlaylist = useCallback(async (url: string) => {
-    const { fetchYoutubePlaylist } = await import('./lib/native/youtube');
-    return fetchYoutubePlaylist(url);
-  }, []);
-
   const handleCreateYoutubeCollection = useCallback(
     async (info: { title: string; author: string; playlistId: string; thumbnail: string; itemCount: number }, kind: YoutubeSourceKind) => {
       const isChannel = kind === 'channel';
@@ -2008,6 +1983,122 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     [updateCollections],
   );
 
+  const handleImportWebUrl = useCallback(
+    async (rawUrl: string, openAfterImport = false): Promise<BookMeta | undefined> => {
+      const trimmed = rawUrl.trim();
+      const entry = pendingBookImport(trimmed);
+      setPendingImports(previous => [entry, ...previous]);
+      updatePendingImport(entry.id, { progress: null, status: translate('正在抓取并解析网页…') });
+      try {
+        if (isTauriApp() && import.meta.env.MODE !== 'app-store') {
+          const { tryImportPluginMediaUrl } = await import('./lib/native/pluginMediaImport');
+          const outcome = await tryImportPluginMediaUrl(trimmed, {
+            onStatus: (status) => updatePendingImport(entry.id, { status }),
+          });
+          if (outcome.matched) {
+            if (outcome.kind === 'book') {
+              await savePendingBook(entry.id, outcome.parsed);
+              if (outcome.cuesCount === 0 && outcome.parsed.meta.youtubeVideoId) {
+                await prepareTranscript(
+                  entry.id,
+                  outcome.parsed.meta.youtubeVideoId,
+                  outcome.parsed.meta.id,
+                  outcome.parsed.meta.title,
+                );
+              }
+              await refreshLibrary();
+              showToast(translate('已导入媒体《{title}》', { title: outcome.parsed.meta.title }));
+              if (openAfterImport) {
+                await openBook(outcome.parsed.meta);
+              }
+              return outcome.parsed.meta;
+            }
+
+            if (outcome.pluginId === 'plip.youtube') {
+              const kind: YoutubeSourceKind = outcome.collection.kind === 'channel' ? 'channel' : 'playlist';
+              const collectionId = await handleCreateYoutubeCollection(
+                {
+                  title: outcome.collection.title,
+                  author: outcome.collection.author ?? '',
+                  playlistId: outcome.collection.externalId,
+                  thumbnail: outcome.coverDataUrl ?? outcome.collection.coverUrl ?? '',
+                  itemCount: outcome.collection.items.length,
+                },
+                kind,
+              );
+              if (outcome.collection.items.length > 0) {
+                const target = collectionsRef.current.find((item) => item.id === collectionId);
+                if (target) {
+                  const updated: CollectionMeta = {
+                    ...target,
+                    pendingItems: collectionPendingItems(
+                      outcome.collection.items.map((item) => ({
+                        videoId: item.externalId,
+                        title: item.title,
+                        thumbnail: item.thumbnail,
+                        durationSeconds: item.durationSeconds,
+                      })),
+                    ),
+                    updatedAt: Date.now(),
+                  };
+                  await saveCollection(updated);
+                  updateCollections((previous) => previous.map((item) => (item.id === collectionId ? updated : item)));
+                }
+              }
+            } else {
+              const now = Date.now();
+              const collection: CollectionMeta = {
+                id: `col_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+                title: outcome.collection.title,
+                source: 'manual',
+                author: outcome.collection.author || undefined,
+                cover: outcome.coverDataUrl ?? outcome.collection.coverUrl ?? undefined,
+                itemCount: outcome.collection.items.length,
+                addedAt: now,
+                updatedAt: now,
+              };
+              updateCollections(previous => [collection, ...previous]);
+              try {
+                await saveCollection(collection);
+              } catch (error) {
+                updateCollections(previous => previous.filter((item) => item.id !== collection.id));
+                throw error;
+              }
+            }
+            showToast(translate('已导入合集《{title}》', { title: outcome.collection.title }));
+            return undefined;
+          }
+        }
+
+        if (isTauriApp() && /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed)) {
+          throw new Error(translate('检测到 YouTube 链接，请在 YouTube 导入中打开'));
+        }
+
+        const parsed = await importWebPageAsBook(trimmed);
+        await savePendingBook(entry.id, parsed);
+        await refreshLibrary();
+        showToast(translate('已导入网页《{title}》', { title: parsed.meta.title }));
+        if (openAfterImport) {
+          await openBook(parsed.meta);
+        }
+        return parsed.meta;
+      } finally {
+        removePendingImports([entry.id]);
+      }
+    },
+    [
+      handleCreateYoutubeCollection,
+      openBook,
+      prepareTranscript,
+      refreshLibrary,
+      removePendingImports,
+      savePendingBook,
+      showToast,
+      updateCollections,
+      updatePendingImport,
+    ],
+  );
+
   const handleImportCollectionItems = useCallback(
     async (videoIds: string[], collectionId: string) => {
       for (const videoId of videoIds) {
@@ -2021,27 +2112,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     },
     [handleImportYoutubeVideoIntoCollection, refreshLibrary],
   );
-
-  const handleOpenYoutubeLogin = useCallback(async () => {
-    const { openYoutubeLogin } = await import('./lib/native/youtube');
-    return openYoutubeLogin();
-  }, []);
-
-  const handleImportYoutubeCookies = useCallback(async (browser?: string) => {
-    const { importYoutubeBrowserCookies } = await import('./lib/native/youtube');
-    return importYoutubeBrowserCookies(browser);
-  }, []);
-
-  const handleFetchYoutubeSubscriptions = useCallback(async () => {
-    const { fetchYoutubeSubscriptions } = await import('./lib/native/youtube');
-    return fetchYoutubeSubscriptions();
-  }, []);
-
-  /** The playlists a channel publishes. */
-  const handleFetchYoutubeChannelPlaylists = useCallback(async (url: string) => {
-    const { fetchYoutubeChannelPlaylists } = await import('./lib/native/youtube');
-    return fetchYoutubeChannelPlaylists(url);
-  }, []);
 
   /** The subscriptions the account follows; used to repair old collections. */
   const handleCreateChannelCollection = useCallback(async (channel: { channelId: string; title: string; handle: string; thumbnail: string }) => {
@@ -2230,14 +2300,19 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
     return () => window.removeEventListener('plip:peer-books-removed', onPeerRemoved);
   }, [books, dropLocalBooks]);
 
-  const handleImportCloudBook = useCallback(async (file: File) => {
+  const handleImportCloudBook = useCallback(async (
+    file: File,
+    meta?: { title?: string; author?: string; coverDataUrl?: string },
+  ) => {
     if (importBusy.current) throw new Error(translate('请等待当前导入完成。'));
     importBusy.current = true;
     setImporting(true);
-    const entry = pendingBookImport(file.name);
+    const entry = pendingBookImport(file.name, meta?.title, meta?.author);
     setPendingImports(previous => [entry, ...previous]);
     try {
       const parsed = await parsePendingFile(entry.id, file);
+      if (meta?.author && !parsed.meta.author) parsed.meta.author = meta.author;
+      if (meta?.coverDataUrl && !parsed.meta.coverDataUrl) parsed.meta.coverDataUrl = meta.coverDataUrl;
       await savePendingBook(entry.id, parsed, file);
     } finally {
       importBusy.current = false;
@@ -2315,12 +2390,21 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
   // A playing video keeps the reader mounted after its page is hidden. The
   // workspace is in front then, so the AI tab is the page, not the drawer.
   const agentPageOpen = !workspaceBehindReader && embeddedAgentOpen;
-  const agentOpen = activeBookForReader
+  const agentOpen = builtinPlugins.ai && (activeBookForReader
     ? agentDrawerOpen || keepEmbeddedAgent || agentPageOpen
-    : embeddedAgentOpen;
+    : embeddedAgentOpen);
   useEffect(() => {
     if (agentOpen) setAgentWasOpened(true);
   }, [agentOpen]);
+  useEffect(() => {
+    if (!builtinPlugins.ai) {
+      setAgentDrawerOpen(false);
+      if (activeTabRef.current === 'agent') setActiveTab('shelf');
+    }
+    if (!builtinPlugins.notes && activeTabRef.current === 'notes') {
+      setActiveTab('shelf');
+    }
+  }, [builtinPlugins.ai, builtinPlugins.notes, setActiveTab]);
 
   const closeAgent = () => {
     if (workspaceBehindReader) {
@@ -2352,24 +2436,17 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
       : null;
   };
 
-  const navItems: Array<{
-    id: AppTab;
-    label: string;
-    icon: typeof BookOpen;
-    badge?: number;
-  }> = [
-    { id: 'shelf', label: translate("书架"), icon: BookOpen, badge: books.length || undefined },
-    ...(ZLIBRARY_ENABLED ? [{ id: 'search' as const, label: 'zlib', icon: Search }] : []),
-    { id: 'agent', label: translate("AI"), icon: Bot },
-    { id: 'notes', label: translate("笔记"), icon: Highlighter, badge: accessibleAnnotations.length || undefined },
-    { id: 'profile', label: translate("我的"), icon: User },
-  ];
-  // The phone tab bar holds at most four tabs: zlib search is reached
-  // from the shelf header, and lights up 书架 while open.
-  const mobileNavItems = navItems.filter((item) => item.id !== 'search' && item.id !== 'notes');
-  // The tab bar already holds the main sections; the drawer only adds
-  // the ones that did not fit (zlib search and notes).
-  const drawerNavItems = navItems.filter((item) => item.id === 'search' || item.id === 'notes');
+  const navSlots = splitWorkspaceNav<AppTab, typeof BookOpen>([
+    { id: 'shelf', label: translate("书架"), icon: BookOpen, order: 10, priority: 'primary', badge: books.length || undefined },
+    ...(zlibPlugin.enabled ? [{ id: 'search' as const, label: 'zlib', icon: Search, order: 20, priority: 'secondary' as const }] : []),
+    ...(builtinPlugins.ai ? [{ id: 'agent' as const, label: translate("AI"), icon: Bot, order: 30, priority: 'primary' as const }] : []),
+    ...(builtinPlugins.notes ? [{ id: 'notes' as const, label: translate("笔记"), icon: Highlighter, order: 40, priority: 'secondary' as const, badge: accessibleAnnotations.length || undefined }] : []),
+    { id: 'profile', label: translate("我的"), icon: User, order: 50, priority: 'primary' },
+  ], { maxPrimary: 4 });
+  const navItems = navSlots.all;
+  // Constrained phone tab bars render primary items; secondary and excess items overflow to the drawer.
+  const mobileNavItems = navSlots.primary;
+  const drawerNavItems = navSlots.overflow;
   // zlib lives in the drawer, so no bottom tab is highlighted there.
   const mobileActiveTab: AppTab = activeTab;
   // -1 means "no bottom tab owns this section" (zlib lives in the
@@ -2408,7 +2485,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
       };
     }
     const firstPublicBook = books.find((book) => !book.isPrivate) ?? null;
-    if (ZLIBRARY_ENABLED && activeTab === 'search') return { area: 'shelf', label: translate("z-library 搜书"), book: null };
+    if (zlibPlugin.enabled && activeTab === 'search') return { area: 'shelf', label: translate("z-library 搜书"), book: null };
     if (activeTab === 'notes') {
       return {
         area: 'notes',
@@ -2815,7 +2892,9 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                 onVideoPlaybackStart={audiobook.pause}
                 onUpdateBook={handleUpdateBook}
                 onUpdateSettings={handleUpdateSettings}
-                onOpenAgentDrawer={openAgentDrawer}
+                notesEnabled={builtinPlugins.notes}
+                aiEnabled={builtinPlugins.ai}
+                onOpenAgentDrawer={builtinPlugins.ai ? openAgentDrawer : undefined}
                 onOpenSourceUrl={activeBookForReader.sourceUrl ? openWebPageUrl : undefined}
                 onToast={showToast}
               />
@@ -2933,7 +3012,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   showPrivateShelf={privateShelfOpen && canReadPrivate}
                   privateAuthPending={privateAuthPending}
                   onTogglePrivateShelf={togglePrivateShelf}
-                  onOpenOnlineSearch={ZLIBRARY_ENABLED ? handleOpenOnlineSearch : undefined}
+                  onOpenOnlineSearch={zlibPlugin.enabled ? handleOpenOnlineSearch : undefined}
                   books={books}
                   libraryRevision={libraryRevision}
                   libraryStatus={libraryStatus}
@@ -2955,41 +3034,41 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   collections={collections}
                   onDeleteCollection={handleDeleteCollection}
                   onToggleBookInCollection={handleToggleBookInCollection}
-                  onFetchYoutubePlaylist={handleFetchYoutubePlaylist}
                   onCreateYoutubeCollection={handleCreateYoutubeCollection}
                   onImportCollectionItems={handleImportCollectionItems}
                   onImportCollectionVideo={handleImportYoutubeVideoIntoCollection}
                   onRefreshCollection={handleRefreshCollection}
-                  onFetchYoutubeSubscriptions={handleFetchYoutubeSubscriptions}
                   onCreateChannelCollection={handleCreateChannelCollection}
-                  onFetchYoutubeChannelPlaylists={handleFetchYoutubeChannelPlaylists}
-                  onOpenYoutubeLogin={handleOpenYoutubeLogin}
-                  onImportYoutubeCookies={handleImportYoutubeCookies}
                   onToast={showToast}
                   onCollectionOpenChange={setOpenCollectionId}
                   closeCollectionRef={closeCollectionRef}
                 />
               </KeptPage>
 
-              {ZLIBRARY_ENABLED && <KeptPage page="search" active={activeTab === 'search'} frozen={workspaceBehindReader || activeTab !== 'search'}>
-              <DeferredView fallback={searchTabFallback}>
-                <ZlibSearchView
-                  initialQuery={onlineSearchQuery}
-                  books={accessibleBooks}
-                  importSupport={importSupport}
-                  onImport={IS_WEB_PLATFORM ? undefined : importZlibBook}
-                  loginOpen={zlibLoginOpen}
-                  loginInDrawer={zlibLoginInDrawer}
-                  onOpenLogin={openZlibLogin}
-                  onCloseLogin={closeZlibLogin}
-                />
-              </DeferredView>
-              </KeptPage>}
+              {zlibPlugin.enabled && zlibPlugin.View && (
+                <KeptPage page="search" active={activeTab === 'search'} frozen={workspaceBehindReader || activeTab !== 'search'}>
+                  <DeferredView fallback={zlibPlugin.fallback ?? (() => null)}>
+                    <zlibPlugin.View
+                      initialQuery={onlineSearchQuery}
+                      books={accessibleBooks}
+                      importSupport={importSupport}
+                      onImport={importZlibBook}
+                      loginOpen={zlibLoginOpen}
+                      loginInDrawer={zlibLoginInDrawer}
+                      onOpenLogin={openZlibLogin}
+                      onCloseLogin={closeZlibLogin}
+                    />
+                  </DeferredView>
+                </KeptPage>
+              )}
 
+              {builtinPlugins.ai && (
               <KeptPage page="agent" active={activeTab === 'agent'} frozen={false}>
                 <div ref={setAgentPageHost} className="h-full min-h-0 flex-1" />
               </KeptPage>
+              )}
 
+              {builtinPlugins.notes && (
               <KeptPage page="notes" active={activeTab === 'notes'} frozen={workspaceBehindReader || activeTab !== 'notes'}>
               <DeferredView fallback={notesTabFallback}>
                 <NotesCenterView
@@ -2999,13 +3078,14 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   filters={notesFilters}
                   onFiltersChange={setNotesFilters}
                   onOpenBookAt={openAnnotation}
-                  onAskAiAboutNote={handleAskAiAboutNote}
+                  onAskAiAboutNote={builtinPlugins.ai ? handleAskAiAboutNote : undefined}
                   onUpdateAnnotation={handleUpdateAnnotationFromNotes}
                   onDeleteAnnotation={handleDeleteAnnotationFromNotes}
                   onExportBookNotes={handleExportBookNotes}
                 />
               </DeferredView>
               </KeptPage>
+              )}
 
               <KeptPage page="profile" active={activeTab === 'profile'} frozen={workspaceBehindReader || activeTab !== 'profile'}>
               <DeferredView fallback={profileTabFallback}>
@@ -3034,6 +3114,9 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   onPreviewLocalVoice={audiobook.previewLocalVoice}
                   importSupport={importSupport}
                   onImportCloudBook={handleImportCloudBook}
+                  onImportWebUrl={handleImportWebUrl}
+                  builtinPlugins={builtinPlugins}
+                  onUpdateBuiltinPlugins={handleUpdateBuiltinPlugins}
                   onOpenBook={openBook}
                   accent={settings.accent}
                   appearance={settings.appAppearance}
@@ -3223,8 +3306,68 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
           <CommandPalette
             books={accessibleBooks}
             libraryRevision={libraryRevision}
-            appAppearance={settings.appAppearance}
-            onToggleAppearance={() => handleUpdateSettings({ appAppearance: isDark ? 'light' : 'dark' })}
+            quickActions={[
+              {
+                id: 'agent',
+                label: translate("AI"),
+                icon: Bot,
+                accent: true,
+                onRun: () => {
+                  if (activeBookForReader && !readerParked) {
+                    setAgentDrawerOpen(true);
+                    return;
+                  }
+                  returnToBookshelf();
+                  setActiveTab('agent');
+                },
+              },
+              ...(zlibPlugin.enabled
+                ? [{
+                    id: 'search',
+                    label: translate("z-library 搜书"),
+                    icon: Search,
+                    onRun: () => {
+                      returnToBookshelf();
+                      setActiveTab('search');
+                    },
+                  }]
+                : []),
+              {
+                id: 'import',
+                label: translate("导入本地书"),
+                icon: Plus,
+                onRun: handleTriggerImport,
+              },
+              ...(builtinPlugins.notes
+                ? [{
+                    id: 'notes',
+                    label: translate("读书笔记"),
+                    icon: Highlighter,
+                    iconClassName: 'text-amber-500',
+                    onRun: () => {
+                      returnToBookshelf();
+                      setActiveTab('notes');
+                    },
+                  }]
+                : []),
+              {
+                id: 'profile',
+                label: READING_STATS_ENABLED ? translate("阅读统计") : translate("设置"),
+                icon: READING_STATS_ENABLED ? BarChart3 : Sliders,
+                iconClassName: 'text-emerald-500',
+                onRun: () => {
+                  returnToBookshelf();
+                  setActiveTab('profile');
+                },
+              },
+              {
+                id: 'appearance',
+                label: isDark ? translate("切至日间") : translate("切至深色"),
+                icon: isDark ? Sun : Moon,
+                iconClassName: isDark ? 'text-amber-400' : 'text-[var(--plip-accent)]',
+                onRun: () => handleUpdateSettings({ appAppearance: isDark ? 'light' : 'dark' }),
+              },
+            ]}
             readingTheme={activeBookForReader ? settings.theme : undefined}
             activeEdgeVoice={ttsSettings.edgeVoice}
             onClose={() => setCommandPaletteOpen(false)}
@@ -3235,15 +3378,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                 blockIndex: book.progress.blockIndex,
               }))) return;
               audiobook.openBookForListening(book, { autoPlay: true });
-            }}
-            onTriggerImport={handleTriggerImport}
-            onSwitchTab={(tab) => {
-              if (tab === 'agent' && activeBookForReader && !readerParked) {
-                setAgentDrawerOpen(true);
-                return;
-              }
-              returnToBookshelf();
-              setActiveTab(tab);
             }}
             onChangeTheme={(theme) => handleUpdateSettings({ theme })}
             onSelectVoice={(voiceId) => {
@@ -3262,7 +3396,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
             <MacSoftwareUpdate update={macUpdate} notice />
           </Suspense>
         )}
-      {(agentOpen || agentWasOpened) && (
+      {builtinPlugins.ai && (agentOpen || agentWasOpened) && (
         <DeferredView fallback={renderAgentFallback}>
           <PlipAgentDrawer
             open={agentOpen}
@@ -3276,6 +3410,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
             dailyStats={dailyStats}
             readerSettings={settings}
             aiSettings={aiSettings}
+            notesEnabled={builtinPlugins.notes}
             onOpenAiSettings={openAiSettings}
             onUpdateReaderSettings={handleUpdateSettings}
             onOpenBook={handleOpenBookFromAgent}
@@ -3309,7 +3444,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
             onEnterReader={(targetBook) => {
               const dest = pendingYoutubeOpen.destination;
               setPendingYoutubeOpen(null);
-              void openBook(targetBook, dest, { skipYoutubePrecheck: true });
+              void openBook(targetBook, dest, { skipVideoPrecheck: true });
             }}
           />
         </Suspense>

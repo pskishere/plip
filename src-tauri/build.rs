@@ -27,6 +27,7 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSBackGesture.swift");
         sources.push("apple-account/IOSBackgroundActivity.swift");
         sources.push("apple-account/IOSReaderSelection.swift");
+        sources.push("apple-account/IOSReaderWebView.swift");
         sources.push("apple-account/IOSAudiobook.swift");
         sources.push("apple-account/IOSVideoBackground.swift");
         sources.push("apple-account/IOSLocalMT.swift");

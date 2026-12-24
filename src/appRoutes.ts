@@ -1,7 +1,8 @@
 import { bookFileType } from './lib/parsers/bookFormats';
 import { parseTitleAndAuthorFromFilename, pickCoverTheme } from './lib/parsers/coverGenerator';
 import { translate } from './lib/i18n';
-import { READING_STATS_ENABLED, ZLIBRARY_ENABLED } from './lib/distribution';
+import { READING_STATS_ENABLED } from './lib/distribution';
+import { zlibPlugin } from '@plip-zlib-entry';
 import { uid } from './lib/utils';
 import type { PendingBookImport } from './components/bookshelf/ShelfBookCards';
 
@@ -9,7 +10,7 @@ export type AppTab = 'shelf' | 'search' | 'agent' | 'notes' | 'profile';
 export type AiSettingsPanel = 'chat' | 'knowledge' | 'tasks';
 export type ImportFailure = { name: string; reason: string };
 
-export const ZLIB_LOGIN_HASH = '#/search/login';
+export const ZLIB_LOGIN_HASH = zlibPlugin.loginHash;
 
 export function pendingBookImport(name: string, title?: string, author?: string): PendingBookImport {
   const kind = bookFileType(name);
@@ -31,12 +32,12 @@ export function pendingBookImport(name: string, title?: string, author?: string)
 }
 
 export function isZLibraryRoute(hash: string) {
-  return hash === '#/search' || hash === '#/shelf/search' || hash === ZLIB_LOGIN_HASH;
+  return zlibPlugin.isRoute(hash);
 }
 
 export function readAppTab(): AppTab {
   const path = window.location.hash.slice(2);
-  if (ZLIBRARY_ENABLED && isZLibraryRoute(window.location.hash)) return 'search';
+  if (zlibPlugin.enabled && zlibPlugin.isRoute(window.location.hash)) return 'search';
   if (path === 'agent') return 'agent';
   if (path === 'notes') return 'notes';
   if (path === 'profile' || path.startsWith('profile/')) return 'profile';

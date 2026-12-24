@@ -3,7 +3,29 @@ import { isTauriApp } from '../native/tauriBridge';
 import type { BookBlock, BookMeta, ChapterData } from '../../types/book';
 import { createBookId } from '../parsers/coverGenerator';
 import { pickPlayableVideo, resolveHttpUrl, type VideoSourceCandidate } from '../parsers/videoSource';
-import type { NewsArticle } from './newsClient';
+
+export type NewsCategory =
+  | 'general'
+  | 'business'
+  | 'technology'
+  | 'entertainment'
+  | 'sports'
+  | 'science'
+  | 'health';
+
+export interface NewsArticle {
+  id: string;
+  title: string;
+  description: string;
+  content: string;
+  url: string;
+  urlDomain: string;
+  urlToImage?: string;
+  source: string;
+  category: NewsCategory;
+  publishedAt: string | null;
+  duplicateCount: number;
+}
 
 const articleBlocksCache = new Map<string, BookBlock[]>();
 const articleHtmlCache = new Map<string, string>();

@@ -286,11 +286,21 @@ export function useMediaPlayback({
     setCurrentTime(time);
   }, []);
 
-  // Resolve the playable source once per book (Tauri protocol URL or web blob).
+  // Resolve the playable source once per book (Tauri protocol URL, HTTPS stream, or web blob).
   useEffect(() => {
     if (!enabled || youtubeMode) return;
     let cancelled = false;
     setLoadFailed(false);
+    if (book.mediaStreamUrl && !localVideoMode && !book.mediaAsset && book.mediaStreamUrl.startsWith('https://')) {
+      if (objectUrlRef.current && objectUrlRef.current !== retainedMediaUrl()) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+      objectUrlRef.current = null;
+      setSourceUrl(book.mediaStreamUrl);
+      return () => {
+        cancelled = true;
+      };
+    }
     // A downloaded YouTube book is stored as {id}.bin; the ?name= query decides
     // the MIME type, so ask for the real container instead of the ".yt" book name.
     const fileName = localVideoMode ? `${book.id}.mp4` : book.fileName;
@@ -316,7 +326,7 @@ export function useMediaPlayback({
     return () => {
       cancelled = true;
     };
-  }, [book.id, book.fileName, enabled, localVideoMode, retryVersion]);
+  }, [book.id, book.fileName, book.mediaAsset, book.mediaStreamUrl, enabled, localVideoMode, retryVersion]);
 
   useEffect(() => () => {
     if (objectUrlRef.current && objectUrlRef.current !== retainedMediaUrl()) {

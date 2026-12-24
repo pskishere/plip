@@ -28,7 +28,7 @@ import {
 import type { BookMeta, BookMetaUpdate, CollectionMeta, DailyReadingStats, ReaderDestination } from '../../types/book';
 import { COVER_PALETTES, getCoverPalette } from '../../lib/parsers/coverGenerator';
 import { useLibraryTextSearch } from '../../hooks/useLibraryTextSearch';
-import { type YoutubeCaptionTrack, type YoutubeChannelPlaylist } from '../../lib/native/youtube';
+import type { YoutubeCaptionTrack } from '../../lib/native/youtube';
 import type { YoutubePlaylistInfo, YoutubeSourceKind, YoutubeSubscribedChannel } from '../../lib/native/youtubeSource';
 import { BookCover } from '../common/BookCover';
 import { YoutubeIcon } from '../icons/YoutubeIcon';
@@ -38,6 +38,8 @@ import { EmptyBookshelf } from './EmptyBookshelf';
 import { PendingShelfBook, ShelfBookCard, ShelfBookRow, type PendingBookImport } from './ShelfBookCards';
 import { CollectionCard } from './CollectionCard';
 import { CollectionPendingList } from './CollectionPendingList';
+import { resolveCollectionProvider } from '../../core/plugins/sourceProtocol';
+import { youtubeCollectionProvider } from '../../plugins/youtube/collectionProvider';
 import { useListTransition } from '../../hooks/useListTransition';
 import { useExitTransition } from '../../hooks/useExitTransition';
 import { cancelIosBackGesture } from '../../hooks/useIosBackGesture';
@@ -70,7 +72,7 @@ interface BookshelfViewProps {
   downloadProgress?: ReadonlyMap<string, number | null>;
   onOpenOnlineSearch?: (initialQuery: string) => void;
   onTriggerImport: () => void;
-  onImportWebUrl: (url: string, openAfterImport?: boolean) => Promise<BookMeta>;
+  onImportWebUrl: (url: string, openAfterImport?: boolean) => Promise<BookMeta | undefined>;
   onImportYoutube: (url: string, track: YoutubeCaptionTrack | null, onStage: (status: string) => void) => Promise<void>;
   onOpenBook: (book: BookMeta, destination?: ReaderDestination) => void;
   onOpenMindMap: (book: BookMeta) => void;
@@ -83,8 +85,6 @@ interface BookshelfViewProps {
   collections: CollectionMeta[];
   onDeleteCollection: (collectionId: string) => void;
   onToggleBookInCollection: (bookId: string, collectionId: string, member: boolean) => void;
-  /** Resolve a YouTube playlist / channel URL into a listing. */
-  onFetchYoutubePlaylist: (url: string) => Promise<YoutubePlaylistInfo>;
   /** Create a collection from a YouTube listing and return its id. */
   onCreateYoutubeCollection: (info: YoutubePlaylistInfo, kind: YoutubeSourceKind) => Promise<string>;
   /** Import YouTube videos into an existing collection. */
@@ -93,16 +93,8 @@ interface BookshelfViewProps {
   onImportCollectionVideo: (videoId: string, collectionId: string) => Promise<void>;
   /** Re-list a YouTube collection so its pending videos show up again. */
   onRefreshCollection: (collectionId: string) => Promise<void>;
-  /** Read the channels the signed-in YouTube account subscribes to. */
-  onFetchYoutubeSubscriptions: () => Promise<YoutubeSubscribedChannel[]>;
   /** Turn a subscribed channel into a collection. */
   onCreateChannelCollection: (channel: YoutubeSubscribedChannel) => Promise<void>;
-  /** The playlists a channel publishes. */
-  onFetchYoutubeChannelPlaylists: (url: string) => Promise<YoutubeChannelPlaylist[]>;
-  /** Open the in-app YouTube sign-in window. */
-  onOpenYoutubeLogin: () => Promise<boolean>;
-  /** Lift the YouTube session from the browser. */
-  onImportYoutubeCookies: (browser?: string) => Promise<{ browser: string; signedIn: boolean }>;
   /** Report a finished import to the user. */
   onToast?: (message: string) => void;
   /** The open collection, so the system back gesture can leave it. */
@@ -186,16 +178,11 @@ export const BookshelfView = memo(function BookshelfView({
   collections,
   onDeleteCollection,
   onToggleBookInCollection,
-  onFetchYoutubePlaylist,
   onCreateYoutubeCollection,
   onImportCollectionItems,
   onImportCollectionVideo,
   onRefreshCollection,
-  onFetchYoutubeSubscriptions,
   onCreateChannelCollection,
-  onFetchYoutubeChannelPlaylists,
-  onOpenYoutubeLogin,
-  onImportYoutubeCookies,
   onToast,
   onCollectionOpenChange,
   closeCollectionRef,
@@ -306,10 +293,6 @@ export const BookshelfView = memo(function BookshelfView({
   const submitWebImport = useCallback(async (openAfterImport: boolean) => {
     const trimmed = webImportUrl.trim();
     if (!trimmed || webImportBusy) return;
-    if (isTauriApp() && /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed)) {
-      setWebImportError(translate('检测到 YouTube 链接，请在 YouTube 导入中打开'));
-      return;
-    }
     setWebImportBusy(true);
     setWebImportError(null);
     try {
@@ -644,16 +627,20 @@ export const BookshelfView = memo(function BookshelfView({
   const collectionCards = (activeGroup || activeTab !== 'all' || searchQuery.trim())
     ? []
     : [
-      ...collections.map((collection) => (
-        <CollectionCard
-          key={collection.id}
-          collection={collection}
-          count={collectionCounts.get(collection.id) ?? 0}
-          active={false}
-          onOpen={openCollection}
-          onDelete={onDeleteCollection}
-        />
-      )),
+      ...collections.map((collection) => {
+        const provider = resolveCollectionProvider(collection, [youtubeCollectionProvider]);
+        return (
+          <CollectionCard
+            key={collection.id}
+            collection={collection}
+            count={collectionCounts.get(collection.id) ?? 0}
+            active={false}
+            badgeIcon={provider?.badgeIcon}
+            onOpen={openCollection}
+            onDelete={onDeleteCollection}
+          />
+        );
+      }),
     ];
 
   return (
@@ -1169,7 +1156,7 @@ export const BookshelfView = memo(function BookshelfView({
             <button
               type="button"
               onClick={closeCollection}
-              className="inline-flex cursor-pointer items-center gap-0.5 text-[17px] font-medium leading-none text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
+              className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
             >
               <ChevronLeft aria-hidden="true" className="size-4" />
               {translate("书架")}
@@ -1300,6 +1287,7 @@ export const BookshelfView = memo(function BookshelfView({
                   busy={collectionBusy}
                   error={collectionError}
                   hasKnownVideos={(activeCollection.pendingItems ?? []).length > 0}
+                  sourceIcon={resolveCollectionProvider(activeCollection, [youtubeCollectionProvider])?.badgeIcon}
                   onImport={(videoId) => void importCollectionVideo(videoId)}
                   onRefresh={() => void refreshCollectionVideos()}
                 />
@@ -1760,14 +1748,9 @@ export const BookshelfView = memo(function BookshelfView({
             open={youtubeDrawerOpen}
             onClose={() => setYoutubeDrawerOpen(false)}
             onImportYoutube={onImportYoutube}
-            onFetchPlaylist={onFetchYoutubePlaylist}
             onCreateCollection={onCreateYoutubeCollection}
             onImportCollectionItems={onImportCollectionItems}
-            onFetchSubscriptions={onFetchYoutubeSubscriptions}
             onCreateChannelCollection={onCreateChannelCollection}
-            onFetchChannelPlaylists={onFetchYoutubeChannelPlaylists}
-            onOpenLogin={onOpenYoutubeLogin}
-            onImportCookies={onImportYoutubeCookies}
             onToast={onToast}
           />
         </Suspense>

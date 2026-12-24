@@ -361,6 +361,12 @@ struct BookSidecar {
     translation_shards: BTreeMap<String, TranslationShardRef>,
     #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "serialize_tasks", deserialize_with = "deserialize_tasks")]
     tasks: Option<String>,
+    /// Plugin-scoped per-book namespaces preserved losslessly when this client does not know them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    plugins: BTreeMap<String, Value>,
+    /// Unknown top-level wire keys preserved across read/write cycles.
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
 }
 
 fn serialize_tasks<S: serde::Serializer>(tasks: &Option<String>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
@@ -396,7 +402,25 @@ impl BookSidecar {
             translations: state.translations.clone(),
             translation_shards: state.translation_shards.clone(),
             tasks: None,
+            plugins: BTreeMap::new(),
+            extra: BTreeMap::new(),
         }
+    }
+
+    fn from_state_preserving(
+        book_id: &str,
+        state: &BookState,
+        previous: Option<&BookSidecar>,
+        clear_plugins: bool,
+    ) -> Self {
+        let mut next = Self::from_state(book_id, state);
+        if !clear_plugins {
+            if let Some(old) = previous {
+                next.plugins = old.plugins.clone();
+                next.extra = old.extra.clone();
+            }
+        }
+        next
     }
 }
 
@@ -2156,6 +2180,8 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
                         translations: BookScopedEntries::new(),
                         translation_shards: BTreeMap::new(),
                         tasks: Some(tasks.clone()),
+                        plugins: BTreeMap::new(),
+                        extra: BTreeMap::new(),
                     };
                     if let Ok(bytes) = encode_book_sidecar_json(&sidecar) {
                         merged_tasks.insert(book_id.clone(), tasks);
@@ -2274,16 +2300,27 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
                 merged_all.translation_shards.insert(key.clone(), entry.clone());
             }
             let book_tasks = merged_tasks.get(&book_id).cloned();
+            let is_deleted = merged
+                .entries
+                .get(&format!("b:{book_id}"))
+                .is_some_and(|entry| entry.data.is_none());
+            let mut sidecar = BookSidecar::from_state_preserving(
+                &book_id,
+                &wire,
+                remote_row.map(|(_, old)| old),
+                is_deleted,
+            );
+            sidecar.tasks = book_tasks;
             let sidecar_changed = remote_row.is_none()
                 || remote_row.is_some_and(|(_, old)| {
-                    old.entries != wire.entries
-                        || old.translations != wire.translations
-                        || old.translation_shards != wire.translation_shards
-                        || old.tasks != book_tasks
+                    old.entries != sidecar.entries
+                        || old.translations != sidecar.translations
+                        || old.translation_shards != sidecar.translation_shards
+                        || old.tasks != sidecar.tasks
+                        || old.plugins != sidecar.plugins
+                        || old.extra != sidecar.extra
                 });
             let asset_name = book_sidecar_asset_name(&book_id);
-            let mut sidecar = BookSidecar::from_state(&book_id, &wire);
-            sidecar.tasks = book_tasks;
             if sidecar_changed {
                 changed = true;
                 sidecars_to_save.push((
@@ -3949,5 +3986,35 @@ mod file_backed_chapter_tests {
         assert!(!local.incomplete.contains("pdfbook"));
         assert!(local.incomplete.contains("epubbook"));
         assert!(!local.entries.contains_key("b:epubbook"));
+    }
+
+    #[test]
+    fn book_sidecar_preserves_unknown_plugins_and_extra_fields_and_clears_on_delete() {
+        use super::{decode_book_sidecar_json, encode_book_sidecar_json, BookSidecar, BookState};
+        use serde_json::Value;
+        let raw = serde_json::json!({
+            "version": 1,
+            "book_id": "book_probe",
+            "entries": {},
+            "translations": {},
+            "plugins": {
+                "plip.vocab": {
+                    "schemaVersion": 1,
+                    "updatedAt": 1700000000000i64,
+                    "data": { "word": "probe" }
+                }
+            },
+            "future_field": { "enabled": true }
+        });
+        let decoded = decode_book_sidecar_json(raw.to_string().as_bytes()).unwrap();
+        let kept = BookSidecar::from_state_preserving("book_probe", &BookState::default(), Some(&decoded), false);
+        let roundtrip: Value = serde_json::from_slice(&encode_book_sidecar_json(&kept).unwrap()).unwrap();
+        assert_eq!(roundtrip["plugins"], raw["plugins"]);
+        assert_eq!(roundtrip["future_field"], raw["future_field"]);
+
+        let cleared = BookSidecar::from_state_preserving("book_probe", &BookState::default(), Some(&decoded), true);
+        let cleared_wire: Value = serde_json::from_slice(&encode_book_sidecar_json(&cleared).unwrap()).unwrap();
+        assert!(cleared_wire.get("plugins").is_none());
+        assert!(cleared_wire.get("future_field").is_none());
     }
 }

@@ -1,21 +1,14 @@
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
 import { localizeLabel, translate, useLocale } from '../../lib/i18n';
 import { Drawer, DrawerHeader } from './Drawer';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ComponentType } from 'react';
 import {
-  BarChart3,
   BookOpen,
-  Bot,
   Command,
   FilePlus2,
   Headphones,
-  Highlighter,
-  Moon,
-  Plus,
   Search,
-  Sliders,
   Sparkles,
-  Sun,
   Volume2,
   X,
 } from '../icons/IconfontIcons';
@@ -24,20 +17,25 @@ import type { BookMeta, ReaderDestination, ReaderTheme } from '../../types/book'
 import { EDGE_NEURAL_VOICES } from '../../lib/audio/edgeVoices';
 import { useLibraryTextSearch } from '../../hooks/useLibraryTextSearch';
 import { BookCover } from './BookCover';
-import { READING_STATS_ENABLED, ZLIBRARY_ENABLED } from '../../lib/distribution';
+
+export interface CommandPaletteAction {
+  id: string;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  accent?: boolean;
+  iconClassName?: string;
+  onRun: () => void;
+}
 
 interface CommandPaletteProps {
   books: BookMeta[];
   libraryRevision: number;
-  appAppearance: 'light' | 'dark';
-  onToggleAppearance: () => void;
+  quickActions: ReadonlyArray<CommandPaletteAction>;
   readingTheme?: ReaderTheme;
   activeEdgeVoice?: string;
   onClose: () => void;
   onOpenBook: (book: BookMeta, destination?: ReaderDestination) => void;
   onListenBook: (book: BookMeta) => void;
-  onTriggerImport: () => void;
-  onSwitchTab: (tab: 'shelf' | 'search' | 'agent' | 'notes' | 'profile') => void;
   onChangeTheme: (theme: ReaderTheme) => void;
   onSelectVoice: (voiceId: string) => void;
 }
@@ -45,15 +43,12 @@ interface CommandPaletteProps {
 export function CommandPalette({
   books,
   libraryRevision,
-  appAppearance,
-  onToggleAppearance,
+  quickActions,
   readingTheme,
   activeEdgeVoice,
   onClose,
   onOpenBook,
   onListenBook,
-  onTriggerImport,
-  onSwitchTab,
   onChangeTheme,
   onSelectVoice,
 }: CommandPaletteProps) {
@@ -86,8 +81,6 @@ export function CommandPalette({
     );
   }, [activeEdgeVoice, locale, query]);
 
-  const isDark = appAppearance === 'dark';
-
   return (
     <Drawer label={translate("全局快捷命令")} width="sm:max-w-xl" onClose={onClose}>
       <DrawerHeader title={translate("全局快捷命令")} onClose={onClose} />
@@ -119,87 +112,30 @@ export function CommandPalette({
       {/* Results & Quick Actions */}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 space-y-4 text-xs">
         {/* Quick Actions */}
-        {!query.trim() && (
+        {!query.trim() && quickActions.length > 0 && (
           <div>
             <div className="mb-1.5 px-2 text-[10.5px] font-semibold text-[var(--plip-ink-muted)]">
               {translate("常用操作")}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              <button
-                onClick={() => {
-                  onClose();
-                  onSwitchTab('agent');
-                }}
-                className="flex items-center gap-2 rounded-xl bg-[var(--plip-accent-soft)] px-3 py-2 text-left text-[var(--plip-accent)] font-semibold hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
-              >
-                <Bot className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{translate("AI")}</span>
-              </button>
-              {ZLIBRARY_ENABLED && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onSwitchTab('search');
-                  }}
-                  className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
-                >
-                  <Search className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
-                  <span>{translate("z-library 搜书")}</span>
-                </button>
-              )}
-              <button
-                onClick={() => {
-                  onClose();
-                  onTriggerImport();
-                }}
-                className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
-                <span>{translate("导入本地书")}</span>
-              </button>
-              <button
-                onClick={() => {
-                  onClose();
-                  onSwitchTab('notes');
-                }}
-                className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
-              >
-                <Highlighter className="h-3.5 w-3.5 text-amber-500" />
-                <span>{translate("读书笔记")}</span>
-              </button>
-              <button
-                onClick={() => {
-                  onClose();
-                  onSwitchTab('profile');
-                }}
-                className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
-              >
-                {READING_STATS_ENABLED ? (
-                  <>
-                    <BarChart3 className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>{translate("阅读统计")}</span>
-                  </>
-                ) : (
-                  <>
-                    <Sliders className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>{translate("设置")}</span>
-                  </>
-                )}
-              </button>
-              <button
-                onClick={() => {
-                  onToggleAppearance();
-                  onClose();
-                }}
-                className="flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer"
-              >
-                {isDark ? (
-                  <Sun className="h-3.5 w-3.5 text-amber-400" />
-                ) : (
-                  <Moon className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
-                )}
-                <span>{isDark ? translate("切至日间") : translate("切至深色")}</span>
-              </button>
+              {quickActions.map((action) => {
+                const Icon = action.icon;
+                return (
+                  <button
+                    key={action.id}
+                    onClick={() => {
+                      onClose();
+                      action.onRun();
+                    }}
+                    className={action.accent
+                      ? 'flex items-center gap-2 rounded-xl bg-[var(--plip-accent-soft)] px-3 py-2 text-left text-[var(--plip-accent)] font-semibold hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer'
+                      : 'flex items-center gap-2 rounded-xl bg-[var(--plip-paper)] px-3 py-2 text-left hover:text-[var(--plip-accent)] transition cursor-pointer'}
+                  >
+                    <Icon className={`h-3.5 w-3.5 shrink-0 ${action.accent ? '' : (action.iconClassName ?? 'text-[var(--plip-accent)]')}`} />
+                    <span className="truncate">{action.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

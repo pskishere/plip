@@ -64,7 +64,7 @@ plip-source-example-1.0.0.plipx   # ZIP 包（通常几十 KB）
 **Zlib（书源）**
 ```json
 {
-  "id": "example.zlib",
+  "id": "plip.zlib",
   "name": "Zlib Source",
   "version": "1.0.0",
   "minAppVersion": "1.1.0",
@@ -91,7 +91,7 @@ plip-source-example-1.0.0.plipx   # ZIP 包（通常几十 KB）
 **YouTube（媒体源）**
 ```json
 {
-  "id": "example.youtube",
+  "id": "plip.youtube",
   "name": "YouTube Source",
   "version": "1.0.0",
   "minAppVersion": "1.1.0",

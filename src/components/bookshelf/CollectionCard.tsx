@@ -1,7 +1,6 @@
-import { memo } from 'react';
+import { memo, type ComponentType } from 'react';
 import { translate } from '../../lib/i18n';
 import { Layers, Trash2 } from '../icons/IconfontIcons';
-import { YoutubeIcon } from '../icons/YoutubeIcon';
 import type { CollectionMeta } from '../../types/book';
 import { normalizeImageUrl } from '../../lib/utils/imageUrl';
 
@@ -13,16 +12,16 @@ import { normalizeImageUrl } from '../../lib/utils/imageUrl';
  * cover proportions as a book card, and opens the collection instead.
  */
 export const CollectionCard = memo(function CollectionCard({
-  collection, count, active, onOpen, onDelete,
+  collection, count, active, badgeIcon: BadgeIcon, onOpen, onDelete,
 }: {
   collection: CollectionMeta;
   /** How many shelf entries currently belong to this collection. */
   count: number;
   active: boolean;
+  badgeIcon?: ComponentType<{ className?: string }>;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const isYoutube = collection.source !== 'manual';
   const coverUrl = normalizeImageUrl(collection.cover);
   return (
     <div className="group relative flex flex-col">
@@ -48,9 +47,9 @@ export const CollectionCard = memo(function CollectionCard({
               <Layers className="h-6 w-6" aria-hidden="true" />
             </span>
           )}
-          {isYoutube && (
+          {BadgeIcon && (
             <span className="absolute bottom-1.5 left-1.5 z-[3]">
-              <YoutubeIcon className="h-3.5 w-3.5" />
+              <BadgeIcon className="h-3.5 w-3.5" />
             </span>
           )}
           {active && (

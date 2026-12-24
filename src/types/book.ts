@@ -122,6 +122,10 @@ export interface BookMeta {
   /** Media books: total duration in seconds and whether the source has a video track. */
   mediaDuration?: number;
   mediaHasVideo?: boolean;
+  /** External media plugins: direct HTTPS stream URL when playable natively without local archive. */
+  mediaStreamUrl?: string;
+  /** External media plugins: identifier of the `.plipx` plugin that imported this media item. */
+  mediaPluginId?: string;
   /** YouTube videos: embedded IFrame playback by video id. */
   youtubeVideoId?: string;
   /** YouTube videos: a downloaded copy in the media archive plays locally

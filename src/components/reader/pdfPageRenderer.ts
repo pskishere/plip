@@ -140,9 +140,9 @@ export function createPdfPageRenderer(pdf: PDFDocumentProxy, width: number, heig
       pages.set(page, entry);
       return entry;
     },
-    keepNear(page: number) {
+    keepNear(page: number, radius = 2) {
       for (const existing of pages.keys()) {
-        if (Math.abs(existing - page) > 1) remove(existing);
+        if (Math.abs(existing - page) > radius) remove(existing);
       }
     },
     dispose() {

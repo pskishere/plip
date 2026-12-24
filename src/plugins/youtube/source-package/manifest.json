@@ -1,0 +1,39 @@
+{
+  "id": "plip.youtube",
+  "name": "YouTube Source",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.2",
+  "platforms": ["desktop", "android", "ios"],
+  "capabilities": ["media-resolve", "media-collection", "media-subtitles"],
+  "domains": [
+    "www.youtube.com",
+    "youtube.com",
+    "youtu.be"
+  ],
+  "assetDomains": [
+    "i.ytimg.com",
+    "*.ytimg.com",
+    "*.ggpht.com"
+  ],
+  "urlMatchPatterns": [
+    "https://*.youtube.com/*",
+    "https://youtube.com/*",
+    "https://youtu.be/*"
+  ],
+  "auth": {
+    "type": "webview-cookies",
+    "loginUrl": "https://accounts.google.com/ServiceLogin?service=youtube",
+    "cookieDomains": [".youtube.com", ".google.com"],
+    "signedInCookies": ["SAPISID", "__Secure-3PAPISID"],
+    "allowBrowserCookieImport": true
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "YouTube 视频源"
+    },
+    "en": {
+      "name": "YouTube Source"
+    }
+  },
+  "entry": "index.js"
+}

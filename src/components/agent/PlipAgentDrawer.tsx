@@ -103,6 +103,7 @@ interface PlipAgentDrawerProps {
   dailyStats: DailyReadingStats[] | null;
   readerSettings: ReaderSettings;
   aiSettings: AiSettings;
+  notesEnabled?: boolean;
   onOpenAiSettings: (panel?: 'chat' | 'knowledge') => void;
   onUpdateReaderSettings: (patch: Partial<ReaderSettings>) => void;
   onOpenBook: (book: BookMeta, chapterIndex?: number, blockIndex?: number, textOffset?: number) => Promise<boolean>;
@@ -144,6 +145,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
   dailyStats,
   readerSettings,
   aiSettings,
+  notesEnabled = true,
   onOpenAiSettings,
   onUpdateReaderSettings,
   onOpenBook,
@@ -522,6 +524,7 @@ export const PlipAgentDrawer = React.memo(function PlipAgentDrawer({
             dailyStats,
             readerSettings,
             aiSettings,
+            notesEnabled,
             scopeBookId: options?.scopeBookId ?? scopeBookId,
             activeBookId: pageContext.book?.id,
             activeChapterIndex: pageContext.chapterIndex,

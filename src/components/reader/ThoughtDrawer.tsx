@@ -4,7 +4,7 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { Pencil, Send, Sparkles, Trash2 } from '../icons/IconfontIcons';
 import type { Annotation } from '../../types/book';
 import { uid } from '../../lib/utils';
-import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from './SelectionToolbar';
+import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from '../../lib/annotations/highlightMarks';
 
 interface ThoughtDrawerProps {
   annotation: Annotation;
@@ -12,7 +12,7 @@ interface ThoughtDrawerProps {
   onClose: () => void;
   onUpdateAnnotation: (updated: Annotation) => Promise<void>;
   onDeleteAnnotation: (id: string) => Promise<void>;
-  onAskAiAboutQuote: (quote: string, blockIndex: number) => void;
+  onAskAiAboutQuote?: (quote: string, blockIndex: number) => void;
 }
 
 export function ThoughtDrawer({
@@ -125,17 +125,19 @@ export function ThoughtDrawer({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            disabled={busy}
-            onClick={() => {
-              onClose();
-              onAskAiAboutQuote(annotation.quote, annotation.blockIndex);
-            }}
-            className="flex h-7.5 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] transition cursor-pointer"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>{translate("AI 解读")}</span>
-          </button>
+          {onAskAiAboutQuote && (
+            <button
+              disabled={busy}
+              onClick={() => {
+                onClose();
+                onAskAiAboutQuote(annotation.quote, annotation.blockIndex);
+              }}
+              className="flex h-7.5 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] transition cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{translate("AI 解读")}</span>
+            </button>
+          )}
           <DrawerCloseButton onClose={busy ? undefined : onClose} />
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type TouchEvent } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { Annotation, BookMeta, ChapterData } from '../../types/book';
 import { translate } from '../../lib/i18n';
@@ -41,6 +41,8 @@ interface PdfOriginalViewProps {
   gutter?: number;
   /** The same page-flip effect the ebook reader uses, so the PDF turns like it. */
   pageFlipStyle?: 'curl' | 'slide';
+  /** Single-hand tap anywhere outside the center band turns to the next page. */
+  tapAnywhereNext?: boolean;
 }
 
 function PdfRunningClock() {
@@ -163,7 +165,7 @@ function findQuoteLocationInChapters(
 export default function PdfOriginalView({
   book, allChapters, annotations, showHud,
   initialSource, getInitialPage, requestedPage, onPageChange, onTurnPage, onToggleHud, onClearPage,
-  onSelectQuote, onClickAnnotation, spread = false, gutter = 0, pageFlipStyle = 'curl',
+  onSelectQuote, onClickAnnotation, spread = false, gutter = 0, pageFlipStyle = 'curl', tapAnywhereNext = false,
 }: PdfOriginalViewProps) {
   const initialPage = useRef(getInitialPage);
   const sourceAtOpen = useRef(initialSource);
@@ -586,7 +588,7 @@ export default function PdfOriginalView({
     let active = true;
     let warmFrame = 0;
 
-    renderer.keepNear(page);
+    renderer.keepNear(page, spread ? 3 : 2);
     const entry = renderer.get(page);
     const present = () => {
       if (!active) return;
@@ -652,6 +654,7 @@ export default function PdfOriginalView({
     const landed = stage?.hasAttribute('data-pdf-landed') ?? false;
     live.classList.toggle('plip-pdf-turn-hold', Boolean(stage) && !landed);
     if (!stage || !host || landed || stage.dataset.playing !== 'true') return;
+    if (!stage.classList.contains('plip-paper-stage')) return;
     const tick = Number(stage.dataset.curlTick || 0);
     if (!tick || performance.now() - tick < 500) return;
     clearPaperTurnHost(host);
@@ -797,7 +800,77 @@ export default function PdfOriginalView({
     }
   };
 
+  const touchSwipe = useRef<{ x: number; y: number; id: number; time: number; dir?: 'next' | 'prev'; paper?: PaperDragController } | null>(null);
+  const swipeClickUntil = useRef(0);
+
+  const handleTouchSwipeStart = (event: TouchEvent<HTMLDivElement>) => {
+    touchSwipe.current?.paper?.release(false);
+    touchSwipe.current = null;
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    if (gestureBlockedTarget(event.target) || isIosReaderBackEdge(touch.clientX)) return;
+    touchSwipe.current = { x: touch.clientX, y: touch.clientY, id: touch.identifier, time: performance.now() };
+  };
+
+  const handleTouchSwipeMove = (event: TouchEvent<HTMLDivElement>) => {
+    const start = touchSwipe.current;
+    if (!start) return;
+    if (event.touches.length !== 1) {
+      start.paper?.release(false);
+      touchSwipe.current = null;
+      return;
+    }
+    const touch = Array.from(event.touches).find((item) => item.identifier === start.id);
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (!start.dir) {
+      const direction = readerSwipeDirection(dx, dy);
+      if (!direction) return;
+      start.dir = direction;
+      start.paper = atPdfBoundary(direction) ? undefined : startPdfDrag(direction, start.y);
+    }
+    if (!start.paper) return;
+    const width = paperSheet.current?.clientWidth || 400;
+    const progress = Math.max(0, start.dir === 'next' ? -dx : dx) / Math.max(180, width * 0.9);
+    start.paper.move(Math.min(0.96, progress), touch.clientY);
+  };
+
+  const handleTouchSwipeEnd = (event: TouchEvent<HTMLDivElement>) => {
+    const start = touchSwipe.current;
+    touchSwipe.current = null;
+    requestAnimationFrame(extractPdfSelection);
+    if (!start) return;
+    const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.id);
+    if (!touch || event.touches.length > 0) {
+      start.paper?.release(false);
+      return;
+    }
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const moved = Math.hypot(dx, dy) > 12;
+    if (moved) {
+      swiped.current = true;
+      swipeClickUntil.current = performance.now() + 320;
+    }
+    const hasSelection = Boolean(window.getSelection()?.toString().trim());
+    const direction = completedReaderSwipe(dx, dy, performance.now() - start.time);
+    if (start.paper) {
+      const commit = !hasSelection && direction === start.dir;
+      const useDrag = start.paper.release(commit);
+      if (commit && direction) turnFromGesture(direction === 'next' ? 1 : -1, start.y, useDrag);
+      return;
+    }
+    if (!hasSelection && direction) turnFromGesture(direction === 'next' ? 1 : -1, start.y);
+  };
+
+  const handleTouchSwipeCancel = () => {
+    touchSwipe.current?.paper?.release(false);
+    touchSwipe.current = null;
+  };
+
   const handleSwipeStart = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'touch') return;
     swiped.current = false;
     pageDrag.current?.paper?.release(false);
     pageDrag.current = null;
@@ -805,19 +878,18 @@ export default function PdfOriginalView({
       touchStart.current = null;
       return;
     }
-    const touch = event.pointerType === 'touch' && event.isPrimary && !isIosReaderBackEdge(event.clientX);
     // A mouse or pen drag turns the page the way the ebook does, unless it
     // starts on a glyph, where the drag is selecting text.
     const mouse = (event.pointerType === 'mouse' || event.pointerType === 'pen')
       && event.button === 0
       && !event.shiftKey
       && !pointerOnPdfGlyph(event.target);
-    if (!touch && !mouse) {
+    if (!mouse) {
       touchStart.current = null;
       return;
     }
     touchStart.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId, time: performance.now() };
-    if (mouse) event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const handleSwipeMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -899,11 +971,18 @@ export default function PdfOriginalView({
           pageDrag.current = null;
           releaseSwipeCapture(event);
         }}
+        onTouchStart={handleTouchSwipeStart}
+        onTouchMove={handleTouchSwipeMove}
+        onTouchEnd={handleTouchSwipeEnd}
+        onTouchCancel={handleTouchSwipeCancel}
         onMouseUp={() => requestAnimationFrame(extractPdfSelection)}
-        onTouchEnd={() => requestAnimationFrame(extractPdfSelection)}
         onClick={(event) => {
           if (suppressNextClickRef.current) {
             suppressNextClickRef.current = false;
+            return;
+          }
+          if (performance.now() < swipeClickUntil.current) {
+            swipeClickUntil.current = 0;
             return;
           }
           const selText = window.getSelection()?.toString().trim();
@@ -917,7 +996,17 @@ export default function PdfOriginalView({
               return;
             }
           }
-          if (displayedPage !== null && !swiped.current) onToggleHud();
+          if (displayedPage === null || swiped.current || gestureBlockedTarget(event.target)) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const relX = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
+          if (tapAnywhereNext) {
+            if (relX > 0.36 && relX < 0.64) onToggleHud();
+            else turnFromGesture(1, event.clientY);
+            return;
+          }
+          if (relX < 0.28) turnFromGesture(-1, event.clientY);
+          else if (relX > 0.72) turnFromGesture(1, event.clientY);
+          else onToggleHud();
         }}
       >
         {/* The sheet matches the reading page: the curl covers the whole page,

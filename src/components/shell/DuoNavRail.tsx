@@ -9,7 +9,7 @@ export interface DuoNavItem {
 }
 
 interface DuoNavRailProps {
-  items: DuoNavItem[];
+  items: ReadonlyArray<DuoNavItem>;
   activeTab: string;
   onSelect: (id: string) => void;
   isDark: boolean;

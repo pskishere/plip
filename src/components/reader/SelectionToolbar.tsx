@@ -10,22 +10,11 @@ import {
   Volume2,
 } from '../icons/IconfontIcons';
 import type { HighlightColor, HighlightStyle } from '../../types/book';
+import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from '../../lib/annotations/highlightMarks';
 import { readSafeAreaInsets } from '../../lib/foldable';
 import { useMotionClosing } from '../common/MotionPresence';
 
-export const HIGHLIGHT_COLORS: Array<{ id: HighlightColor; label: string; hex: string }> = [
-  { id: 'blue', label: '晴空蓝', hex: '#1b88ee' },
-  { id: 'amber', label: '暖光黄', hex: '#f59e0b' },
-  { id: 'pink', label: '绯樱粉', hex: '#ec4899' },
-  { id: 'green', label: '青草绿', hex: '#10b981' },
-  { id: 'purple', label: '丁香紫', hex: '#8b5cf6' },
-];
-
-export const HIGHLIGHT_STYLES: Array<{ id: HighlightStyle; label: string }> = [
-  { id: 'wavy', label: '波浪线' },
-  { id: 'underline', label: '直线' },
-  { id: 'highlight', label: '马克笔' },
-];
+export { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES };
 
 interface SelectionToolbarProps {
   rect: DOMRect;
@@ -35,10 +24,10 @@ interface SelectionToolbarProps {
   isEditingExisting: boolean;
   canSnapSentence?: boolean;
   onCopy: () => void;
-  onApplyMark: (style: HighlightStyle, color: HighlightColor) => void;
-  onWriteThought: () => void;
+  onApplyMark?: (style: HighlightStyle, color: HighlightColor) => void;
+  onWriteThought?: () => void;
   onLookupWord: () => void;
-  onAskAi: () => void;
+  onAskAi?: () => void;
   onSpeakHere?: () => void;
   onSnapToSentence?: () => void;
   onDelete?: () => void;
@@ -142,6 +131,16 @@ export function SelectionToolbar({
     };
   }, [closing, rect]);
 
+  const actionCount = 2 + (onWriteThought ? 1 : 0) + (onAskAi ? 1 : 0) + (onSpeakHere ? 1 : 0);
+  const gridColsClass =
+    actionCount >= 5
+      ? 'grid-cols-5'
+      : actionCount === 4
+        ? 'grid-cols-4'
+        : actionCount === 3
+          ? 'grid-cols-3'
+          : 'grid-cols-2';
+
   return (
     <div
       ref={toolbarRef}
@@ -160,7 +159,7 @@ export function SelectionToolbar({
       />
 
       {/* Row 1: Core Reading Actions (Zero duplicates with Row 2 highlight styles) */}
-      <div className={`plip-selection-actions grid ${onSpeakHere ? 'grid-cols-5' : 'grid-cols-4'} gap-0.5 text-[10px] sm:text-[10.5px] font-medium whitespace-nowrap`}>
+      <div className={`plip-selection-actions grid ${gridColsClass} gap-0.5 text-[10px] sm:text-[10.5px] font-medium whitespace-nowrap`}>
         <button
           type="button"
           onClick={onCopy}
@@ -170,6 +169,7 @@ export function SelectionToolbar({
           <span>{translate("复制")}</span>
         </button>
 
+        {onWriteThought && (
         <button
           type="button"
           onClick={onWriteThought}
@@ -178,6 +178,7 @@ export function SelectionToolbar({
           <MessageSquarePlus className="h-3.5 w-3.5" />
           <span>{translate("写想法")}</span>
         </button>
+        )}
 
         <button
           type="button"
@@ -188,6 +189,7 @@ export function SelectionToolbar({
           <span>{translate("查词")}</span>
         </button>
 
+        {onAskAi && (
         <button
           type="button"
           onClick={onAskAi}
@@ -196,6 +198,7 @@ export function SelectionToolbar({
           <Sparkles className="h-3.5 w-3.5" />
           <span>{translate("AI 问书")}</span>
         </button>
+        )}
 
         {onSpeakHere && (
         <button
@@ -211,6 +214,7 @@ export function SelectionToolbar({
       </div>
 
       {/* Row 2: Unified Highlight Styles + Snap-to-Sentence + Colors + Delete */}
+      {onApplyMark && (
       <div className="plip-selection-format mt-1.5 flex flex-wrap items-center justify-between gap-y-1.5 border-t border-white/10 pt-2 px-1">
         <div className="plip-selection-styles flex items-center gap-1">
           {HIGHLIGHT_STYLES.map((st) => {
@@ -290,6 +294,7 @@ export function SelectionToolbar({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 import { MAGPIE_CHAT_DEFAULTS } from './src/types/book.ts';
 import { zlibApi } from './server/zlib-api.mjs';
@@ -24,8 +25,18 @@ const translationAssets = Object.fromEntries([
   'translator-worker.js', 'bergamot-translator-worker.js', 'bergamot-translator-worker.wasm',
 ].map(name => [`translation-engine/0.4.9/${name}`, new URL(`./node_modules/@browsermt/bergamot-translator/worker/${name}`, import.meta.url)]));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
+  resolve: {
+    alias: {
+      '@plip-zlib-entry': fileURLToPath(new URL(
+        mode === 'app-store'
+          ? './src/plugins/zlib/entry.disabled.ts'
+          : './src/plugins/zlib/entry.tsx',
+        import.meta.url,
+      )),
+    },
+  },
   plugins: [react(), tailwindcss(), {
     // Mermaid bundles a ~1.4 MB elkjs layout engine only used when diagrams explicitly request
     // `layout: elk`; omitting its loader lets Mermaid's own fallback use Dagre while shrinking dist/.
@@ -179,4 +190,4 @@ export default defineConfig({
     target: ['chrome95', 'edge95', 'safari15.4', 'firefox102'],
     cssTarget: ['chrome95', 'edge95', 'safari15.4', 'firefox102'],
   },
-});
+}));

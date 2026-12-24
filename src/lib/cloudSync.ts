@@ -24,6 +24,7 @@ import {
   mergeBookSidecar,
   mergeBookTasks,
   bookStateToSidecar,
+  mergeIntoBookSidecar,
   sidecarToBookState,
   tasksForBook,
   type BookSidecar,
@@ -430,8 +431,11 @@ export async function syncCloudLibrary(session: CloudSession) {
           remoteComicBooks: hydrated.remoteComicBooks,
           shards: storage.shards,
         });
-        const nextSidecar = bookStateToSidecar(wire, bookId);
-        nextSidecar.tasks = mergedTasks;
+        const isDeleted = plan.mergedState.entries[`b:${bookId}`]?.data === null;
+        const nextSidecar = mergeIntoBookSidecar(sidecar, wire, bookId, {
+          tasks: mergedTasks,
+          clearPlugins: isDeleted,
+        });
         const changedWire = JSON.stringify(nextSidecar) !== JSON.stringify(sidecar);
         if (changedWire || !remoteRow) {
           try {

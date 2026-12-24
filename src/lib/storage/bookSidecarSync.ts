@@ -24,6 +24,10 @@ export interface BookSidecar {
   translations: Record<string, BookScopedEntryWire>;
   translation_shards?: Record<string, TranslationShardRef>;
   tasks?: DesktopComputeJobStore;
+  /** Plugin-scoped per-book namespaces preserved losslessly across unknown clients. */
+  plugins?: Record<string, unknown>;
+  /** Unknown top-level wire keys kept out-of-band so older clients do not drop future fields. */
+  extra?: Record<string, unknown>;
 }
 
 export async function bookSidecarAssetName(bookId: string): Promise<string> {
@@ -47,8 +51,32 @@ function decodeJson(bytes: Uint8Array): unknown {
 }
 
 export function encodeBookSidecar(sidecar: BookSidecar): Uint8Array {
-  return encodeJson(sidecar);
+  const wire: Record<string, unknown> = {
+    ...(sidecar.extra ?? {}),
+    version: sidecar.version,
+    book_id: sidecar.book_id,
+    entries: sidecar.entries,
+    translations: sidecar.translations,
+    ...(sidecar.translation_shards && Object.keys(sidecar.translation_shards).length
+      ? { translation_shards: sidecar.translation_shards }
+      : {}),
+    ...(sidecar.tasks !== undefined ? { tasks: sidecar.tasks } : {}),
+    ...(sidecar.plugins && Object.keys(sidecar.plugins).length
+      ? { plugins: sidecar.plugins }
+      : {}),
+  };
+  return encodeJson(wire);
 }
+
+const KNOWN_SIDECAR_KEYS = new Set([
+  'version',
+  'book_id',
+  'entries',
+  'translations',
+  'translation_shards',
+  'tasks',
+  'plugins',
+]);
 
 function decodeTasks(raw: unknown): DesktopComputeJobStore | undefined {
   if (typeof raw === 'string') {
@@ -58,7 +86,7 @@ function decodeTasks(raw: unknown): DesktopComputeJobStore | undefined {
 }
 
 export function decodeBookSidecar(bytes: Uint8Array): BookSidecar {
-  const value = decodeJson(bytes) as Partial<BookSidecar> | null;
+  const value = decodeJson(bytes) as (Partial<BookSidecar> & Record<string, unknown>) | null;
   if (
     !value ||
     value.version !== SIDECAR_VERSION ||
@@ -71,6 +99,14 @@ export function decodeBookSidecar(bytes: Uint8Array): BookSidecar {
   ) {
     throw new Error('invalid_cloud_library');
   }
+  const extra: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (!KNOWN_SIDECAR_KEYS.has(key)) extra[key] = item;
+  }
+  const plugins =
+    value.plugins && typeof value.plugins === 'object' && !Array.isArray(value.plugins)
+      ? { ...(value.plugins as Record<string, unknown>) }
+      : undefined;
   return {
     version: 1,
     book_id: value.book_id,
@@ -81,6 +117,8 @@ export function decodeBookSidecar(bytes: Uint8Array): BookSidecar {
         ? { ...value.translation_shards }
         : {},
     tasks: decodeTasks(value.tasks),
+    ...(plugins && Object.keys(plugins).length ? { plugins } : {}),
+    ...(Object.keys(extra).length ? { extra } : {}),
   };
 }
 
@@ -110,6 +148,25 @@ export function bookStateToSidecar(state: BookState, bookId: string): BookSideca
     translations: { ...state.translations },
     translation_shards: { ...state.translation_shards },
   };
+}
+
+/**
+ * Rebuild a sidecar from merged core state while preserving unknown plugin namespaces
+ * and future top-level fields. Deleted or newly private books drop plugin data explicitly.
+ */
+export function mergeIntoBookSidecar(
+  base: BookSidecar,
+  state: BookState,
+  bookId: string,
+  options?: { tasks?: DesktopComputeJobStore; clearPlugins?: boolean },
+): BookSidecar {
+  const next = bookStateToSidecar(state, bookId);
+  if (options?.tasks !== undefined) next.tasks = options.tasks;
+  if (!options?.clearPlugins) {
+    if (base.plugins && Object.keys(base.plugins).length) next.plugins = { ...base.plugins };
+    if (base.extra && Object.keys(base.extra).length) next.extra = { ...base.extra };
+  }
+  return next;
 }
 
 function bookKeys(entries: LibraryEntries, bookId: string): LibraryEntries {

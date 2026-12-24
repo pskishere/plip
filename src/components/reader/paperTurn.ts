@@ -103,7 +103,26 @@ function pdfPageBitmap(source: HTMLElement, style?: CSSStyleDeclaration): string
   }
   // The text layer only carries the selectable glyphs and the highlight marks.
   // Copying its text would double the ink, so the printed page alone is enough.
-  return canvas.toDataURL('image/png');
+  // JPEG is opaque (paper background is already painted), 10–25x smaller than
+  // PNG on Retina canvases, and decodes fast enough for Frame 0 of the turn.
+  const url = canvas.toDataURL('image/jpeg', 0.9);
+  predecodeBitmap(url);
+  return url;
+}
+
+const decodedImages = new Map<string, HTMLImageElement>();
+
+function predecodeBitmap(url: string) {
+  if (!url || decodedImages.has(url) || typeof Image === 'undefined') return;
+  const img = new Image();
+  img.decoding = 'sync';
+  img.src = url;
+  if (decodedImages.size > 16) {
+    const oldest = decodedImages.keys().next().value;
+    if (oldest) decodedImages.delete(oldest);
+  }
+  decodedImages.set(url, img);
+  void img.decode?.().catch(() => {});
 }
 
 const bitmapCache = new WeakMap<HTMLCanvasElement, string>();
@@ -177,10 +196,11 @@ export function pdfCanvasBitmap(canvas: HTMLCanvasElement, filter = 'none'): str
   context.drawImage(canvas, 0, 0);
   let url = '';
   try {
-    url = copy.toDataURL('image/png');
+    url = copy.toDataURL('image/jpeg', 0.9);
   } catch {
     return '';
   }
+  predecodeBitmap(url);
   pdfCanvasCache.set(canvas, { filter, url });
   return url;
 }
@@ -404,6 +424,8 @@ function pageFaceSlice(
       if (!intersects(bounds)) continue;
       const image = document.createElement('img');
       image.alt = '';
+      image.decoding = 'sync';
+      image.loading = 'eager';
       image.src = source;
       Object.assign(image.style, {
         position: 'absolute',
@@ -593,6 +615,7 @@ function beginMobilePaperTurn(
   if (!width || !height) return;
   const { layout: face } = fullPageFace(sheetEl, viewport, 0, snap);
   const stage = layer('plip-mobile-paper-turn');
+  if (snap.pdfPages) stage.setAttribute('data-pdf-turn', '');
   stage.toggleAttribute('data-comic-preview', Boolean(snap.comicPreview));
   const mask = layer('plip-mobile-paper-mask');
   const fold = layer('plip-mobile-paper-fold');
@@ -626,13 +649,14 @@ function beginMobilePaperTurn(
     const offset = dir === 'next' ? pageStep ?? 0 : -(pageStep ?? 0);
     sheet.preview = fullPageFace(sheetEl, viewport, offset, snap, Boolean(snap.comicPreview || snap.pdfPreview)).layout;
     stage.append(sheet.preview);
-  } else if (chapterHint) {
+  } else if (chapterHint || snap.pdfPages) {
     sheet.preview = createChapterHintFace(chapterHint);
     stage.append(sheet.preview);
   }
   stage.append(mask, fold);
   mobileSheets.set(stage, sheet);
   setPaperHost(host, stage);
+  if (snap.pdfPages) holdPdfSpread(stage, sheetEl);
   return stage;
 }
 
@@ -641,11 +665,15 @@ function finishMobilePaperTurn(stage: HTMLElement, complete = true) {
   if (!sheet) return;
   stage.dataset.playing = 'true';
   const { mask, face, fold, extent, distance, preview } = sheet;
+  if (complete && stage.hasAttribute('data-pdf-turn')) {
+    stage.setAttribute('data-pdf-landed', '');
+    releasePdfHold(stage);
+  }
   if (complete && !stage.hasAttribute('data-comic-preview')) preview?.remove();
   const end = complete ? -extent : extent;
   const distances = [distance, end];
   const remaining = Math.abs(distance - end) / (2 * extent);
-  const duration = complete ? 110 + remaining * 120 : 90 + remaining * 90;
+  const duration = complete ? 140 + remaining * 145 : 90 + remaining * 90;
   const timing: KeyframeAnimationOptions = { duration, easing: 'cubic-bezier(.23,.68,.3,1)', fill: 'both' };
   const crease = distances.map(distance => ({ transform: mobileCrease(sheet, distance) }));
   const sweep = mask.animate(crease, timing);
@@ -656,6 +684,11 @@ function finishMobilePaperTurn(stage: HTMLElement, complete = true) {
     ? [{ opacity: 0 }, { opacity: 0.8, offset: 0.24 }, { opacity: 0.45, offset: 0.76 }, { opacity: 0 }]
     : [{ opacity }, { opacity: 0 }], timing);
   void sweep.finished.then(() => discardStage(stage), () => discardStage(stage));
+  if (stage.hasAttribute('data-pdf-turn')) {
+    window.setTimeout(() => {
+      if (stage.isConnected) discardStage(stage);
+    }, duration + 160);
+  }
 }
 
 function clearInterruptibleStage(host: HTMLElement): boolean {
@@ -1118,7 +1151,8 @@ export function beginPaperDrag(
   if (options.style === 'slide') {
     return beginPaperSlideDrag(host, sheetEl, viewport, dir, pageStep, chapterHint, comicPreview);
   }
-  if (options.mobile && !options.dual && (pageStep !== undefined || chapterHint || comicPreview)) {
+  const hasPdf = Boolean(pdfTurnPreview?.length || viewport.querySelector(pdfPageSelector));
+  if (options.mobile && !options.dual && (pageStep !== undefined || chapterHint || comicPreview || hasPdf)) {
     return beginMobilePaperDrag(host, sheetEl, viewport, dir, options.clientY, pageStep, chapterHint, comicPreview);
   }
   return beginDesktopCurlDrag(host, sheetEl, viewport, dir, options.dual, options.clientY, pageStep, chapterHint, comicPreview);
@@ -1379,9 +1413,18 @@ export function finishPaperTurn(host: HTMLElement, sheetEl: HTMLElement, viewpor
   const sheet = sheets.get(stage);
   if (!sheet) return;
   stage.dataset.playing = 'true';
-  // The PDF spread underneath is hidden, so this preview is the only picture of
-  // the page being revealed. Dropping it early shows a blank leaf, then the curl.
-  if (!stage.hasAttribute('data-comic-preview') && !stage.hasAttribute('data-pdf-turn')) sheet.preview?.remove();
+  const isPdfTurn = stage.hasAttribute('data-pdf-turn');
+  const hasPdfPreview = isPdfTurn && Boolean(sheet.preview);
+  // Keep the preview under the leaf when we have one; if the incoming page was
+  // not warmed ahead of time, release the hold now so the curling leaf reveals
+  // the real freshly-mounted PDF page underneath instead of blank paper.
+  if (!stage.hasAttribute('data-comic-preview') && !hasPdfPreview) {
+    sheet.preview?.remove();
+    if (isPdfTurn) {
+      stage.setAttribute('data-pdf-landed', '');
+      releasePdfHold(stage);
+    }
+  }
   sheet.preview = undefined;
   const { dual, next, width, spineX } = sheet;
   if (dual && !sheet.backAttached) {
@@ -1406,8 +1449,10 @@ export function finishPaperTurn(host: HTMLElement, sheetEl: HTMLElement, viewpor
     // The curl's last frame is still the spread it left. Fading that picture
     // away while the real pages are already underneath means the turn ends on
     // those pages, instead of swapping in a new picture once the motion stops.
-    if (stage.hasAttribute('data-pdf-turn')) {
-      const fade = time <= 0.55 ? 0 : Math.min(1, (time - 0.55) / 0.45);
+    if (isPdfTurn) {
+      // Let the full 3D page curl complete across the sheet before smoothly
+      // handing off onto the live PDF canvas underneath.
+      const fade = time <= 0.86 ? 0 : Math.min(1, (time - 0.86) / 0.14);
       if (fade > 0) {
         stage.setAttribute('data-pdf-landed', '');
         releasePdfHold(stage);

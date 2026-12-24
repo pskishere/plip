@@ -43,7 +43,7 @@ import type {
 import { DEFAULT_READER_SETTINGS } from '../../types/book';
 import { PaperBackgroundPicker, PaperColorPicker } from './PaperColorPicker';
 import { ReaderControlDrawer, READER_CONTROL_BODY, READER_CONTROL_SECTION, READER_CONTROL_TITLE } from './ReaderControlDrawer';
-import { HIGHLIGHT_COLORS } from './SelectionToolbar';
+import { HIGHLIGHT_COLORS } from '../../lib/annotations/highlightMarks';
 import { searchBookText, type BookSearchHit } from '../../lib/text/librarySearch';
 import { formatCharCount } from '../../lib/utils';
 import { BookMindMapContent } from './BookMindMapDrawer';
@@ -555,6 +555,36 @@ export function AppearancePanel({
             </label>
           </div>
         </section>
+
+        {fixedLayout && (
+          <section aria-labelledby={sectionId + '-flow'} className={READER_CONTROL_SECTION}>
+            <h3 id={sectionId + '-flow'} className={READER_CONTROL_TITLE}>
+              <BookOpen className="size-3.5 text-[var(--plip-accent)]" aria-hidden="true" />
+              <span>{translate("翻页设置")}</span>
+            </h3>
+
+            <AppearanceChoices<ReadingMode> label={translate("翻页模式")}
+              value={settings.readingMode === 'dual' ? 'dual' : 'paged'}
+              columns="grid-cols-2" onChange={readingMode => onChange({ readingMode })}
+              options={[
+                { value: 'paged', label: translate("单页翻页"), icon: BookOpen },
+                { value: 'dual', label: translate("双页翻页"), icon: Columns2 },
+              ]} />
+
+            <AppearanceChoices<PageFlipStyle> label={translate("翻页动效")} value={settings.pageFlipStyle ?? 'curl'}
+              columns="grid-cols-2" onChange={pageFlipStyle => onChange({ pageFlipStyle })}
+              options={[
+                { value: 'curl', label: translate("仿真翻书") },
+                { value: 'slide', label: translate("轻快左右平移") },
+              ]} />
+
+            <label className={APPEARANCE_SWITCH}>
+              <span>{translate("单手点击下一页")}</span>
+              <input type="checkbox" role="switch" className="plip-setting-switch shrink-0" checked={Boolean(settings.tapAnywhereNext)}
+                onChange={event => onChange({ tapAnywhereNext: event.target.checked })} />
+            </label>
+          </section>
+        )}
 
         {!fixedLayout && (
           <>

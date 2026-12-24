@@ -12,7 +12,7 @@ import {
 } from '../icons/IconfontIcons';
 import type { Annotation, BookMeta } from '../../types/book';
 import { BookCover } from '../common/BookCover';
-import { HIGHLIGHT_COLORS } from '../reader/SelectionToolbar';
+import { HIGHLIGHT_COLORS } from '../../lib/annotations/highlightMarks';
 import { ThoughtDrawer } from '../reader/ThoughtDrawer';
 import { useListTransition } from '../../hooks/useListTransition';
 import { DEFAULT_NOTES_FILTERS, type NotesFilters } from './notesFilters';
@@ -23,7 +23,7 @@ interface NotesCenterViewProps {
   filters: NotesFilters;
   onFiltersChange: Dispatch<SetStateAction<NotesFilters>>;
   onOpenBookAt: (book: BookMeta, annotation: Annotation) => void;
-  onAskAiAboutNote: (book: BookMeta, annotation: Annotation) => void;
+  onAskAiAboutNote?: (book: BookMeta, annotation: Annotation) => void;
   onUpdateAnnotation: (updated: Annotation) => Promise<void>;
   onDeleteAnnotation: (id: string) => Promise<void>;
   onExportBookNotes: (book: BookMeta) => void;
@@ -477,10 +477,10 @@ export const NotesCenterView = memo(function NotesCenterView({
           onClose={() => setEditingNoteId(null)}
           onUpdateAnnotation={onUpdateAnnotation}
           onDeleteAnnotation={onDeleteAnnotation}
-          onAskAiAboutQuote={() => {
+          onAskAiAboutQuote={onAskAiAboutNote ? () => {
             setEditingNoteId(null);
             onAskAiAboutNote(editingBook, editingNote);
-          }}
+          } : undefined}
         />
       )}</MotionPresence>
     </section>
