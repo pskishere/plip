@@ -16,6 +16,11 @@ export interface ReaderPendingAiQuote {
  * toolbar, keyboard shortcuts, word lookup), and exposes it here read-only plus intent
  * callbacks. Plugins own the drawer UI and its wiring; the reader never imports plugins.
  */
+export interface ReaderNoteExportTarget {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface ReaderDrawerSession {
   readonly book: BookMeta;
   readonly currentChapter: ChapterData | undefined;
@@ -25,6 +30,8 @@ export interface ReaderDrawerSession {
   readonly notesEnabled: boolean;
   readonly aiSettings: AiSettings;
   readonly onOpenAiSettings: () => void;
+  readonly openPanel: (panel: ActivePanel) => void;
+  readonly togglePanel: (panel: ActivePanel) => void;
   readonly closePanel: () => void;
   readonly jumpTo: (chapterIndex: number, blockIndex: number) => void;
   readonly toast: (message: string) => void;
@@ -35,6 +42,9 @@ export interface ReaderDrawerSession {
   readonly jumpToAnnotation: (annotation: Annotation) => void;
   /** Close any side panel and open the thought editor for an annotation. */
   readonly openThought: (annotation: Annotation) => void;
+  /** Enabled external `export-target` plugins (empty for private books). */
+  readonly noteExportTargets?: ReadonlyArray<ReaderNoteExportTarget>;
+  readonly onExportNotesToPlugin?: (pluginId: string) => Promise<void>;
 
   readonly aiMessages: AiChatMessage[];
   /** Replace and persist the companion chat for this book. */
@@ -78,15 +88,22 @@ export interface LoadedReaderDrawer extends ReaderDrawerContribution {
 
 const providers = new Map<string, ReaderDrawerProvider>();
 const loaded = new Map<string, Promise<ReadonlyArray<ReaderDrawerContribution>>>();
+const providerListeners = new Set<() => void>();
+
+function notifyProviderListeners(): void {
+  for (const listener of providerListeners) listener();
+}
 
 export function registerReaderDrawerProvider(provider: ReaderDrawerProvider): () => void {
   if (!provider.pluginId) throw new Error('Reader drawer provider is missing a pluginId');
   providers.set(provider.pluginId, provider);
   loaded.delete(provider.pluginId);
+  notifyProviderListeners();
   return () => {
     if (providers.get(provider.pluginId) === provider) {
       providers.delete(provider.pluginId);
       loaded.delete(provider.pluginId);
+      notifyProviderListeners();
     }
   };
 }
@@ -150,6 +167,14 @@ export function useReaderDrawers(
   isPluginEnabled: (pluginId: string) => boolean,
 ): ReadonlyArray<LoadedReaderDrawer> {
   const [drawers, setDrawers] = useState(EMPTY);
+  const [providerVersion, setProviderVersion] = useState(0);
+  useEffect(() => {
+    const onChange = () => setProviderVersion((v) => v + 1);
+    providerListeners.add(onChange);
+    return () => {
+      providerListeners.delete(onChange);
+    };
+  }, []);
   const enabledKey = [...providers.keys()]
     .filter((pluginId) => isPluginEnabled(pluginId))
     .sort()
@@ -165,6 +190,6 @@ export function useReaderDrawers(
       (error) => console.error('Could not load reader drawers', error),
     );
     return () => { alive = false; };
-  }, [enabledKey]);
+  }, [enabledKey, providerVersion]);
   return drawers.filter((drawer) => isPluginEnabled(drawer.pluginId));
 }

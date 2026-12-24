@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type Ref } from 'react';
-import { formatNumber, translate } from '../../../lib/i18n';
+import { formatNumber } from '../../../lib/i18n';
+import { translate } from '../i18n';
 import {
   getRagIndexStats, indexAllBooksForRag, indexBookForRag,
 } from '../ragService';
@@ -8,7 +9,7 @@ import type { BookMeta, RagIndexStats } from '../../../types/book';
 import { ChevronDown, Database, RefreshCw } from '../../../components/icons/IconfontIcons';
 import { SettingsModule } from '../../../components/profile/SettingsModule';
 
-export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref: Ref<HTMLElement> }) {
+export function KnowledgeBaseSettings({ books, ref }: { books: BookMeta[]; ref?: Ref<HTMLElement> }) {
   const visibleBookIds = useMemo(() => new Set(books.filter(book => !book.isPrivate).map(book => book.id)), [books]);
   const [feedback, showFeedback] = useState('');
   const [error, setErrorBanner] = useState('');

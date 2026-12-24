@@ -1,12 +1,20 @@
+import { createElement, lazy } from 'react';
 import type { Message } from '../../lib/i18n';
 import type { BuiltinPluginDefinition } from '../../core/plugins/builtinPlugins';
-import { registerReaderDrawerProvider } from '../../components/reader/readerDrawerSlot';
 import { Bot } from '../../components/icons/IconfontIcons';
+import { registerAiTranslations } from './i18n';
 
 const AI_PLUGIN_ID = 'feature.ai';
 
+const LazyKnowledgeBaseSettings = lazy(() =>
+  import('./components/KnowledgeBaseSettings').then((module) => ({
+    default: module.KnowledgeBaseSettings,
+  })),
+);
+
 /**
- * `feature.ai` contribution manifest: AI tab / agent drawer and command entry.
+ * `feature.ai` contribution manifest: AI tab / agent drawer, companion drawer,
+ * command entry, and Knowledge Base settings section.
  * Private-book guards, key storage and the reading session stay in the host.
  */
 export const aiPlugin: BuiltinPluginDefinition<Message, typeof Bot> = {
@@ -29,9 +37,17 @@ export const aiPlugin: BuiltinPluginDefinition<Message, typeof Bot> = {
       target: { tab: 'agent', preferReaderDrawer: true },
     },
   ],
-  activate: () =>
-    registerReaderDrawerProvider({
-      pluginId: AI_PLUGIN_ID,
-      load: () => import('./readerDrawers').then((module) => module.aiReaderDrawers),
-    }),
+  activate: (ctx) => {
+    registerAiTranslations(ctx);
+    ctx.registerReaderDrawer(() =>
+      import('./readerDrawers').then((module) => module.aiReaderDrawers),
+    );
+    ctx.registerSettingsSection({
+      id: 'ai.knowledge-base',
+      page: 'library',
+      order: 10,
+      pluginName: 'AI 助手',
+      render: (sectionCtx) => createElement(LazyKnowledgeBaseSettings, { books: sectionCtx.books }),
+    });
+  },
 };

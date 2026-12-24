@@ -1,5 +1,6 @@
 import type { Message } from '../lib/i18n';
 import type { BuiltinPluginDefinition } from '../core/plugins/builtinPlugins';
+import { createPluginContext, type PlipPluginContext } from '../core/plugins/pluginContext';
 import { aiPlugin } from './ai/plugin';
 import { notesPlugin } from './notes/plugin';
 
@@ -9,11 +10,24 @@ export const BUILTIN_PLUGINS: ReadonlyArray<BuiltinPluginDefinition<Message, typ
   aiPlugin,
 ];
 
-let activated = false;
+const activeContexts = new Map<string, PlipPluginContext>();
 
-/** Register runtime contributions (agent tools, …) of every built-in plugin exactly once. */
+/** Register runtime contributions of every built-in plugin with its own auto-disposing context. */
 export function activateBuiltinPlugins(): void {
-  if (activated) return;
-  activated = true;
-  for (const plugin of BUILTIN_PLUGINS) plugin.activate?.();
+  if (activeContexts.size > 0) return;
+  for (const plugin of BUILTIN_PLUGINS) {
+    const ctx = createPluginContext(plugin.id);
+    activeContexts.set(plugin.id, ctx);
+    const cleanup = plugin.activate?.(ctx);
+    if (typeof cleanup === 'function') {
+      ctx.onDispose(cleanup);
+    }
+  }
+}
+
+export function disposeBuiltinPlugins(): void {
+  for (const ctx of activeContexts.values()) {
+    ctx.dispose();
+  }
+  activeContexts.clear();
 }

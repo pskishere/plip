@@ -5,11 +5,14 @@ const NATIVE_ERROR_CODES: Record<string, () => string> = {
     import.meta.env?.MODE === 'app-store'
       ? translate('暂不支持直接导入该链接，请改用本地视频或字幕文件。')
       : translate('缺少对应插件，请先在设置中安装对应的媒体源插件。'),
-  signed_in_cookies_missing: () => translate('登录窗口已关闭，未检测到有效登录态。'),
+  signed_in_cookies_missing: () => translate('登录窗口已关闭，尚未检测到登录状态。'),
   webview_login_desktop_only: () => translate('桌面端才支持应用内 WebView 登录窗口。'),
   browser_cookie_import_desktop_only: () => translate('桌面端才支持从本地浏览器导入登录。'),
   browser_cookie_import_disallowed: () => translate('该插件未允许导入浏览器或 cookies.txt 登录态。'),
-  browser_session_not_found: () => translate('未在本地浏览器中检测到已登录会话。'),
+  browser_permission_denied: () => translate('系统未允许读取浏览器数据。请先在系统设置中开启完全磁盘访问权限，或直接使用应用内登录。'),
+  browser_running: () => translate('请先关闭浏览器窗口后再重试，或直接使用应用内登录。'),
+  browser_locked: () => translate('无法读取浏览器登录信息，请先在系统弹窗中允许访问，或直接使用应用内登录。'),
+  browser_session_not_found: () => translate('未在本地浏览器中检测到已登录账号，请先在浏览器中登录。'),
 };
 
 export function localizeNativeError(error: unknown): string {

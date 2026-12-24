@@ -53,7 +53,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
         />
         {invalidAddress && (
           <span id={`${id}-error`} className="text-[11px] text-[var(--plip-danger)]">
-            {translate("请输入完整的网址（以 http:// 或 https:// 开头）。")}
+            {translate("请输入完整的服务地址（以 http:// 或 https:// 开头）。")}
           </span>
         )}
       </div>
@@ -95,7 +95,7 @@ function SettingField({ label, value, secret, focus, address, models, onChange }
       </div>
       {invalidAddress && (
         <span id={`${id}-error`} className="text-[11px] text-[var(--plip-danger)]">
-          {translate("请输入完整的网址（以 http:// 或 https:// 开头）。")}
+          {translate("请输入完整的服务地址（以 http:// 或 https:// 开头）。")}
         </span>
       )}
     </div>

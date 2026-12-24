@@ -1,4 +1,4 @@
-import { localizeLabel, translate } from '../../lib/i18n';
+import { localizeLabel, translate } from './i18n';
 import { composeAgentTools, loadAgentToolContributions, type AgentPluginToolHost, type AgentToolContribution } from '../../core/plugins/agentTools';
 import { chapterTitle } from '../../lib/utils/chapterTitles.ts';
 import type { ModelMessage, ToolSet } from 'ai';
@@ -14,7 +14,7 @@ import type {
   ReaderSettings,
   ReadingMode,
 } from '../../types/book';
-import { ragModelPassage } from '../../lib/ai/ragEvidence';
+import { ragModelPassage } from './ragEvidence';
 import { READER_PAPER, READER_THEMES } from '../../types/book';
 import type { AudioCommandResult, SleepTimerOption } from '../../hooks/useAudiobook';
 import { EDGE_NEURAL_VOICES } from '../../lib/audio/edgeVoices';
@@ -47,11 +47,8 @@ import { nativeCloudLibraryStatus } from '../../lib/native/cloudLibrary';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { translationLanguages, type TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { formatCharCount, formatDuration, getLocalDateKey } from '../../lib/utils';
-import {
-  createChatLanguageModel,
-  PlipStepTracer,
-  streamRagCompletion,
-} from '../../lib/ai/modelRuntime';
+import { createChatLanguageModel } from '../../lib/ai/modelRuntime';
+import { PlipStepTracer, streamRagCompletion } from './ragRuntime';
 import { createRagSearcher, getRagIndexStats } from './ragService';
 import {
   createAssistantTextCleaner,

@@ -1,7 +1,7 @@
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
-import { translate } from '../../lib/i18n';
+import { translate } from './i18n';
 import type { AiChatMessage, AiSettings, BookMeta, ChapterData } from '../../types/book';
-import { streamRagCompletion } from '../../lib/ai/modelRuntime';
+import { streamRagCompletion } from './ragRuntime';
 import { createRagSearcher } from './ragService';
 
 function extractPlainText(chapter: ChapterData): string {

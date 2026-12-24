@@ -483,7 +483,20 @@ function extractSubscriptionsFromData(data) {
     const canonical = r.navigationEndpoint && r.navigationEndpoint.browseEndpoint && r.navigationEndpoint.browseEndpoint.canonicalBaseUrl
       ? String(r.navigationEndpoint.browseEndpoint.canonicalBaseUrl)
       : '';
-    const handle = canonical.startsWith('/@') ? canonical.slice(1) : undefined;
+    const webUrl = r.navigationEndpoint
+      && r.navigationEndpoint.commandMetadata
+      && r.navigationEndpoint.commandMetadata.webCommandMetadata
+      && r.navigationEndpoint.commandMetadata.webCommandMetadata.url
+      ? String(r.navigationEndpoint.commandMetadata.webCommandMetadata.url)
+      : '';
+    const subText = textOf(r.subscriberCountText).trim();
+    const handle = canonical.startsWith('/@')
+      ? canonical.slice(1)
+      : webUrl.startsWith('/@')
+        ? webUrl.slice(1)
+        : subText.startsWith('@')
+          ? subText
+          : undefined;
     const coverUrl = pickThumb(r.thumbnail);
     results.push({
       externalId: channelId,
@@ -706,11 +719,12 @@ module.exports = {
       throw new Error('auth_required');
     }
     let results = [];
+    let browseAuthError = false;
     try {
       const data = await innertubePost('browse', { browseId: 'FEchannels' }, true);
       results = extractSubscriptionsFromData(data);
     } catch (err) {
-      if (err && err.message === 'auth_required') throw err;
+      if (err && err.message === 'auth_required') browseAuthError = true;
     }
     if (results.length === 0) {
       const pageRes = await host.http.fetch({
@@ -725,6 +739,11 @@ module.exports = {
       if (pageRes.status >= 200 && pageRes.status < 300) {
         const initial = extractYtInitialData(pageRes.bodyText);
         if (initial) results = extractSubscriptionsFromData(initial);
+        if (results.length === 0 && browseAuthError && !initial) {
+          throw new Error('auth_required');
+        }
+      } else if (browseAuthError) {
+        throw new Error('auth_required');
       }
     }
     return results;

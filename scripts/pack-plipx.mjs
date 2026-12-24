@@ -13,6 +13,7 @@ import vm from 'node:vm';
 import { zipSync } from 'fflate';
 import { validateSourceManifest } from '../src/core/plugins/sourceProtocol.ts';
 import { findForbiddenPluginSyntax } from '../src/core/plugins/sandboxRunner.ts';
+import { encodePluginIconDataUrl } from '../src/core/plugins/pluginRegistry.ts';
 
 // Mirrors Rust host limits in `src-tauri/src/plugin_host.rs`.
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
@@ -80,6 +81,15 @@ export function packPluginDirectory(sourceDir, outDir) {
     throw new Error(
       `Entry file ${manifest.entry} uses import() / import.meta, which the plugin sandbox rejects`,
     );
+  }
+  if (manifest.icon) {
+    const iconBytes = files[manifest.icon];
+    if (!iconBytes) {
+      throw new Error(`Missing declared icon file: ${manifest.icon}`);
+    }
+    if (!encodePluginIconDataUrl(manifest.icon, iconBytes)) {
+      throw new Error(`Icon file ${manifest.icon} is invalid, unsafe, or exceeds max size`);
+    }
   }
 
   const archiveBytes = zipSync(files, { level: 6, mtime: FIXED_ARCHIVE_MTIME });

@@ -2,6 +2,7 @@ import { localizeLabel, translate } from '../../lib/i18n';
 import { useLayoutEffect, useRef } from 'react';
 import {
   BookOpen,
+  Check,
   Copy,
   Maximize2,
   MessageSquarePlus,
@@ -15,9 +16,12 @@ import { readSafeAreaInsets } from '../../lib/foldable';
 import { useMotionClosing } from '../common/MotionPresence';
 import {
   resolveSelectionActions,
+  useRegisteredSelectionActions,
   type ReaderSelectionAction,
   type SelectionActionContext,
+  type SelectionActionIcon,
 } from '../../core/plugins/selectionActions';
+import { useBuiltinPlugins } from '../../core/plugins/builtinPluginsContext';
 
 export { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES };
 
@@ -39,7 +43,7 @@ interface SelectionToolbarProps {
   /** Feature/privacy gate context forwarded to declarative plugin selection actions. */
   context?: SelectionActionContext;
   /** Optional extra selection actions contributed by plugins. */
-  extraActions?: ReadonlyArray<ReaderSelectionAction<typeof Copy>>;
+  extraActions?: ReadonlyArray<ReaderSelectionAction<SelectionActionIcon>>;
 }
 
 function computeToolbarPosition(targetRect: DOMRect, toolbarWidth: number, toolbarHeight: number, caretSize: number) {
@@ -83,6 +87,8 @@ export function SelectionToolbar({
   extraActions,
 }: SelectionToolbarProps) {
   const closing = useMotionClosing();
+  const { isPluginEnabled } = useBuiltinPlugins();
+  const registeredActions = useRegisteredSelectionActions(context, isPluginEnabled);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<HTMLSpanElement>(null);
   const getLiveRectRef = useRef(getLiveRect);
@@ -142,7 +148,7 @@ export function SelectionToolbar({
     };
   }, [closing, rect]);
 
-  const actions = resolveSelectionActions<typeof Copy>([
+  const actions = resolveSelectionActions<SelectionActionIcon>([
     {
       id: 'core.copy',
       label: translate('复制'),
@@ -190,6 +196,7 @@ export function SelectionToolbar({
           onSelect: onSpeakHere,
         }
       : null,
+    ...registeredActions,
     ...(extraActions ?? []),
   ], context);
 
@@ -288,24 +295,28 @@ export function SelectionToolbar({
             </button>
           )}
 
-          {HIGHLIGHT_COLORS.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              title={localizeLabel(c.label)}
-              aria-label={localizeLabel(c.label)}
-              onClick={() => onApplyMark(activeStyle, c.id)}
-              className="plip-selection-color grid size-3.5 cursor-pointer place-items-center rounded-full transition-transform hover:scale-115"
-            >
-              <span
-                aria-hidden="true"
-                className={`plip-selection-color-dot size-3.5 rounded-full ${
-                  activeColor === c.id ? 'ring-2 ring-white ring-offset-1 ring-offset-[#22252a]' : ''
-                }`}
-                style={{ backgroundColor: c.hex }}
-              />
-            </button>
-          ))}
+          {HIGHLIGHT_COLORS.map((c) => {
+            const selected = activeColor === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                title={localizeLabel(c.label)}
+                aria-label={localizeLabel(c.label)}
+                aria-pressed={selected}
+                onClick={() => onApplyMark(activeStyle, c.id)}
+                className="plip-selection-color grid size-4 cursor-pointer place-items-center rounded-full transition-transform hover:scale-115"
+              >
+                <span
+                  aria-hidden="true"
+                  className="plip-selection-color-dot grid size-4 place-items-center rounded-full"
+                  style={{ backgroundColor: c.hex }}
+                >
+                  {selected && <Check className="size-2.5 text-white" />}
+                </span>
+              </button>
+            );
+          })}
 
           {isEditingExisting && onDelete && (
             <button

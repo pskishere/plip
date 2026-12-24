@@ -1,5 +1,7 @@
 import type { CollectionMeta } from '../../types/book';
 
+export type PluginKind = 'source' | 'feature';
+
 export type SourcePlatform = 'desktop' | 'android' | 'ios' | 'web';
 
 export type SourceCapability =
@@ -7,7 +9,18 @@ export type SourceCapability =
   | 'book-download'
   | 'media-resolve'
   | 'media-collection'
-  | 'media-subtitles';
+  | 'media-subtitles'
+  | 'dictionary-lookup'
+  | 'export-target';
+
+export type FeatureCapability =
+  | 'notes-center'
+  | 'reader-drawer'
+  | 'agent-tools'
+  | 'ai-assistant'
+  | 'rag-knowledge';
+
+export type PluginCapability = SourceCapability | FeatureCapability;
 
 export type SourceErrorCode =
   | 'network'
@@ -47,30 +60,70 @@ export type SourceAuthSpec =
       allowBrowserCookieImport?: boolean;
     };
 
+export type PluginSettingFieldType = 'text' | 'url' | 'boolean' | 'number' | 'select' | 'secret';
+
+export interface PluginSettingOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginSettingField {
+  key: string;
+  type: PluginSettingFieldType;
+  label: string;
+  description?: string;
+  placeholder?: string;
+  required?: boolean;
+  default?: string | number | boolean;
+  options?: PluginSettingOption[];
+  min?: number;
+  max?: number;
+}
+
+export type PluginSettingValues = Record<string, string | number | boolean>;
+
 export interface SourcePluginManifest {
   id: string;
   name: string;
+  kind?: PluginKind;
   version: string;
   minAppVersion: string;
   platforms: SourcePlatform[];
-  capabilities: SourceCapability[];
+  capabilities: PluginCapability[];
   domains: string[];
   assetDomains?: string[];
   urlMatchPatterns?: string[];
   auth?: SourceAuthSpec;
+  settings?: PluginSettingField[];
   entry: string;
+  icon?: string;
   locales?: Record<string, Record<string, string>>;
 }
 
+export function isFeaturePluginManifest(
+  manifest: { kind?: PluginKind; capabilities: readonly PluginCapability[] },
+): boolean {
+  return manifest.kind === 'feature'
+    || (manifest.capabilities.length > 0 && manifest.capabilities.every((cap) => VALID_FEATURE_CAPABILITIES.has(cap)));
+}
+
+export type HostHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD';
+
+export type HostHttpAuthSpec =
+  | { kind: 'sapisidhash'; origin: string }
+  | { kind: 'bearer'; secretKey: string }
+  | { kind: 'basic'; secretKey: string; usernameKey?: string }
+  | { kind: 'header'; headerName: string; secretKey: string; prefix?: string };
+
 export interface HostHttpRequest {
   url: string;
-  method?: 'GET' | 'POST' | 'HEAD';
+  method?: HostHttpMethod;
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
   redirect?: 'deny' | 'manual';
-  /** Declarative signing computed by the host without exposing plaintext cookies. */
-  auth?: { kind: 'sapisidhash'; origin: string };
+  /** Declarative auth computed/injected by the host without exposing plaintext secrets or cookies. */
+  auth?: HostHttpAuthSpec;
 }
 
 export interface HostHttpResponse {
@@ -109,6 +162,11 @@ export interface HostRpcClient {
     set: (key: string, value: string) => Promise<void>;
     remove: (key: string) => Promise<void>;
   };
+  settings?: {
+    get: (key: string) => Promise<string | number | boolean | null>;
+    getAll: () => Promise<PluginSettingValues>;
+    hasSecret: (key: string) => Promise<boolean>;
+  };
   log: {
     info: (message: string) => void;
     warn: (message: string) => void;
@@ -127,15 +185,17 @@ export interface SourceBookItem {
 }
 
 export interface BookSourceAdapter {
-  search: (params: { query: string; page: number }) => Promise<{
+  search: (params: { query: string; page: number; site?: string }) => Promise<{
     items: SourceBookItem[];
     hasNext: boolean;
     totalPages?: number;
+    site?: string;
   }>;
-  resolveDownload: (params: { externalId: string; item: SourceBookItem }) => Promise<
+  resolveDownload: (params: { externalId: string; item: SourceBookItem; site?: string }) => Promise<
     | { ok: true; url: string; headers?: Record<string, string>; fileName: string; format?: string }
     | { ok: false; errorCode: SourceErrorCode }
   >;
+  setSite?: (site: string) => Promise<void>;
   login?: (form: Record<string, string>) => Promise<{ signedIn: boolean; label?: string }>;
   logout?: () => Promise<void>;
   account?: () => Promise<{ signedIn: boolean; label?: string }>;
@@ -192,6 +252,65 @@ export interface MediaSourceAdapter {
   listChannelPlaylists?: (url: string) => Promise<MediaChannelPlaylistItem[]>;
 }
 
+export interface DictionaryLookupRequest {
+  term: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+}
+
+export interface DictionaryLookupMeaning {
+  partOfSpeech?: string;
+  definitions: Array<{ definition: string; example?: string }>;
+}
+
+export interface DictionaryLookupResult {
+  phonetic?: string;
+  audioUrl?: string;
+  meanings: DictionaryLookupMeaning[];
+  attribution?: string;
+  sourceUrl?: string;
+}
+
+export interface DictionarySourceAdapter {
+  lookup: (params: DictionaryLookupRequest) => Promise<DictionaryLookupResult | null>;
+}
+
+export interface ExportNotesRequest {
+  book: {
+    id: string;
+    title: string;
+    author?: string;
+    format?: string;
+  };
+  annotations: Array<{
+    id: string;
+    quote: string;
+    chapterTitle?: string;
+    color?: string;
+    thoughts: Array<{ id: string; content: string; isAi?: boolean; createdAt: number }>;
+    createdAt: number;
+    updatedAt: number;
+  }>;
+  bookmarks: Array<{
+    id: string;
+    chapterTitle?: string;
+    excerpt?: string;
+    createdAt: number;
+  }>;
+  markdown: string;
+}
+
+export interface ExportNotesResult {
+  ok: boolean;
+  message?: string;
+  url?: string;
+  errorCode?: SourceErrorCode;
+}
+
+export interface ExportTargetAdapter {
+  exportNotes: (params: ExportNotesRequest) => Promise<ExportNotesResult>;
+}
+
 export interface CollectionSourceProvider<Icon = unknown> {
   readonly id: string;
   readonly label: string;
@@ -218,12 +337,116 @@ export const VALID_SOURCE_CAPABILITIES: ReadonlySet<string> = new Set<SourceCapa
   'media-resolve',
   'media-collection',
   'media-subtitles',
+  'dictionary-lookup',
+  'export-target',
+]);
+export const VALID_FEATURE_CAPABILITIES: ReadonlySet<string> = new Set<FeatureCapability>([
+  'notes-center',
+  'reader-drawer',
+  'agent-tools',
+  'ai-assistant',
+  'rag-knowledge',
+]);
+export const VALID_PLUGIN_CAPABILITIES: ReadonlySet<string> = new Set<string>([
+  ...VALID_SOURCE_CAPABILITIES,
+  ...VALID_FEATURE_CAPABILITIES,
 ]);
 const VALID_DOMAIN_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const MAX_URL_MATCH_PATTERNS = 32;
 const MAX_FORM_FIELDS = 16;
 const MAX_COOKIE_ENTRIES = 32;
+const MAX_PLUGIN_SETTINGS = 24;
+const MAX_SETTING_OPTIONS = 32;
 const VALID_COOKIE_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
+const VALID_SETTING_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const VALID_SETTING_TYPES: ReadonlySet<string> = new Set<PluginSettingFieldType>([
+  'text',
+  'url',
+  'boolean',
+  'number',
+  'select',
+  'secret',
+]);
+
+function validateManifestSettings(settings: unknown): boolean {
+  if (!Array.isArray(settings) || settings.length > MAX_PLUGIN_SETTINGS) return false;
+  const seenKeys = new Set<string>();
+  for (const item of settings) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const field = item as Record<string, unknown>;
+    const key = typeof field.key === 'string' ? field.key : '';
+    if (!VALID_SETTING_KEY.test(key) || seenKeys.has(key)) return false;
+    seenKeys.add(key);
+
+    const type = typeof field.type === 'string' ? field.type : '';
+    if (!VALID_SETTING_TYPES.has(type)) return false;
+
+    const label = typeof field.label === 'string' ? field.label.trim() : '';
+    if (!label || [...label].length > 128) return false;
+
+    if (field.description !== undefined) {
+      if (typeof field.description !== 'string' || [...field.description].length > 512) return false;
+    }
+    if (field.placeholder !== undefined) {
+      if (typeof field.placeholder !== 'string' || [...field.placeholder].length > 128) return false;
+    }
+    if (field.required !== undefined && typeof field.required !== 'boolean') return false;
+
+    if (type === 'number') {
+      if (field.min !== undefined && (typeof field.min !== 'number' || !Number.isFinite(field.min))) return false;
+      if (field.max !== undefined && (typeof field.max !== 'number' || !Number.isFinite(field.max))) return false;
+      if (typeof field.min === 'number' && typeof field.max === 'number' && field.min > field.max) return false;
+    } else if (field.min !== undefined || field.max !== undefined) {
+      return false;
+    }
+
+    const optionValues = new Set<string>();
+    if (type === 'select') {
+      if (!Array.isArray(field.options) || field.options.length === 0 || field.options.length > MAX_SETTING_OPTIONS) {
+        return false;
+      }
+      for (const opt of field.options) {
+        if (!opt || typeof opt !== 'object' || Array.isArray(opt)) return false;
+        const rawOpt = opt as Record<string, unknown>;
+        const value = typeof rawOpt.value === 'string' ? rawOpt.value : '';
+        const optLabel = typeof rawOpt.label === 'string' ? rawOpt.label.trim() : '';
+        if (
+          !value.trim()
+          || [...value].length > 128
+          || !optLabel
+          || [...optLabel].length > 128
+          || optionValues.has(value)
+        ) {
+          return false;
+        }
+        optionValues.add(value);
+      }
+    } else if (field.options !== undefined && (!Array.isArray(field.options) || field.options.length > 0)) {
+      return false;
+    }
+
+    if (field.default !== undefined && field.default !== null) {
+      if (type === 'secret') return false;
+      if (type === 'text' || type === 'url') {
+        if (typeof field.default !== 'string' || [...field.default].length > 512) return false;
+      } else if (type === 'select') {
+        if (typeof field.default !== 'string' || !optionValues.has(field.default)) return false;
+      } else if (type === 'boolean') {
+        if (typeof field.default !== 'boolean') return false;
+      } else if (type === 'number') {
+        if (
+          typeof field.default !== 'number'
+          || !Number.isFinite(field.default)
+          || (typeof field.min === 'number' && field.default < field.min)
+          || (typeof field.max === 'number' && field.default > field.max)
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 
 /** Mirrors `is_blocked_hostname` in src-tauri/src/http_client.rs (non-IP part). */
 function isBlockedHostname(host: string): boolean {
@@ -265,6 +488,12 @@ function isSafeRelativeEntry(entry: string): boolean {
   if (typeof entry !== 'string' || !entry || entry.length > 160) return false;
   if (entry.startsWith('/') || entry.includes('\\') || entry.includes('\0')) return false;
   return entry.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+const VALID_PLUGIN_ICON_EXT = /\.(?:svg|png|webp)$/i;
+
+export function isSafePluginIconPath(icon: string): boolean {
+  return isSafeRelativeEntry(icon) && VALID_PLUGIN_ICON_EXT.test(icon);
 }
 
 /**
@@ -321,15 +550,18 @@ export function validateSourceManifest(input: unknown): { ok: true; manifest: So
   const raw = input as Partial<SourcePluginManifest>;
   if (typeof raw.id !== 'string' || !isValidPluginId(raw.id)) return { ok: false, error: 'invalid_id' };
   if (typeof raw.name !== 'string' || !raw.name.trim()) return { ok: false, error: 'invalid_name' };
+  const kind: PluginKind = raw.kind === undefined ? 'source' : raw.kind;
+  if (kind !== 'source' && kind !== 'feature') return { ok: false, error: 'invalid_kind' };
   if (typeof raw.version !== 'string' || !VALID_SEMVER.test(raw.version)) return { ok: false, error: 'invalid_version' };
   if (typeof raw.minAppVersion !== 'string' || !VALID_SEMVER.test(raw.minAppVersion)) return { ok: false, error: 'invalid_min_app_version' };
   if (!Array.isArray(raw.platforms) || raw.platforms.length === 0 || !raw.platforms.every((p) => typeof p === 'string' && VALID_SOURCE_PLATFORMS.has(p))) {
     return { ok: false, error: 'invalid_platforms' };
   }
-  if (!Array.isArray(raw.capabilities) || raw.capabilities.length === 0 || !raw.capabilities.every((c) => typeof c === 'string' && VALID_SOURCE_CAPABILITIES.has(c))) {
+  const allowedCaps = kind === 'feature' ? VALID_FEATURE_CAPABILITIES : VALID_SOURCE_CAPABILITIES;
+  if (!Array.isArray(raw.capabilities) || raw.capabilities.length === 0 || !raw.capabilities.every((c) => typeof c === 'string' && allowedCaps.has(c))) {
     return { ok: false, error: 'invalid_capabilities' };
   }
-  if (!Array.isArray(raw.domains) || raw.domains.length === 0 || !raw.domains.every((d) => typeof d === 'string' && isSafeDomainPattern(d))) {
+  if (!Array.isArray(raw.domains) || (kind === 'source' && raw.domains.length === 0) || !raw.domains.every((d) => typeof d === 'string' && isSafeDomainPattern(d))) {
     return { ok: false, error: 'invalid_domains' };
   }
   if (raw.assetDomains && (!Array.isArray(raw.assetDomains) || !raw.assetDomains.every((d) => typeof d === 'string' && isSafeDomainPattern(d)))) {
@@ -343,6 +575,9 @@ export function validateSourceManifest(input: unknown): { ok: true; manifest: So
       return { ok: false, error: 'invalid_auth' };
     }
     const auth = raw.auth as Record<string, unknown>;
+    if (kind === 'feature' && auth.type !== 'none') {
+      return { ok: false, error: 'invalid_auth' };
+    }
     if (auth.type === 'none') {
       // valid
     } else if (auth.type === 'form') {
@@ -381,7 +616,13 @@ export function validateSourceManifest(input: unknown): { ok: true; manifest: So
       return { ok: false, error: 'invalid_auth' };
     }
   }
+  if (raw.settings !== undefined && !validateManifestSettings(raw.settings)) {
+    return { ok: false, error: 'invalid_settings' };
+  }
   if (!isSafeRelativeEntry(raw.entry ?? '')) return { ok: false, error: 'invalid_entry' };
+  if (raw.icon !== undefined && (typeof raw.icon !== 'string' || !isSafePluginIconPath(raw.icon))) {
+    return { ok: false, error: 'invalid_icon' };
+  }
   return { ok: true, manifest: raw as SourcePluginManifest };
 }
 
@@ -451,6 +692,16 @@ export function resolvePluginDisplayName(
   return manifest.name;
 }
 
+/** Resolve the compact navigation menu label (`navLabel`), falling back to the display name. */
+export function resolvePluginNavLabel(
+  manifest: { name: string; locales?: Record<string, Record<string, string>> },
+  locale: string,
+): string {
+  const localized = lookupPluginLocaleText('navLabel', locale, manifest.locales);
+  if (localized && localized.trim()) return localized;
+  return resolvePluginDisplayName(manifest, locale);
+}
+
 export function normalizeSourceError(error: unknown): SourceErrorCode {
   const code = typeof error === 'string'
     ? error
@@ -470,11 +721,12 @@ export function resolveCollectionProvider<Icon>(
 }
 
 export interface PluginPermissionDiff {
-  addedCapabilities: SourceCapability[];
+  addedCapabilities: PluginCapability[];
   addedDomains: string[];
   addedAssetDomains: string[];
   addedUrlMatchPatterns: string[];
   authChanged: boolean;
+  kindChanged: boolean;
   hasEscalation: boolean;
 }
 
@@ -534,6 +786,7 @@ export function diffPluginPermissions(
     (p) => !prevPatterns.has(p.trim().toLowerCase()),
   );
   const authChanged = authSignature(prev.auth) !== authSignature(next.auth);
+  const kindChanged = (prev.kind ?? 'source') !== (next.kind ?? 'source');
 
   return {
     addedCapabilities,
@@ -541,11 +794,13 @@ export function diffPluginPermissions(
     addedAssetDomains,
     addedUrlMatchPatterns,
     authChanged,
+    kindChanged,
     hasEscalation:
       addedCapabilities.length > 0
       || addedDomains.length > 0
       || addedAssetDomains.length > 0
       || addedUrlMatchPatterns.length > 0
-      || authChanged,
+      || authChanged
+      || kindChanged,
   };
 }

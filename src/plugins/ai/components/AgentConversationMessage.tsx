@@ -1,4 +1,5 @@
-import { formatDate, translate, useLocale } from '../../../lib/i18n';
+import { formatDate, useLocale } from '../../../lib/i18n';
+import { translate } from '../i18n';
 import { memo, useId, useRef, useState, type RefObject } from 'react';
 import {
   BookOpen,

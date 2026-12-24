@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useLocale } from '../lib/i18n';
+import { useLocale, type Locale } from '../lib/i18n';
 import { isEphemeralBookId } from '../lib/books/ephemeralBook';
 import { isIosRuntime, isAndroidRuntime } from '../lib/native/tauriBridge';
 import { useHasOnlineDesktop } from '../lib/media/deviceEventBus';
@@ -74,6 +74,13 @@ function translateBatch(
   return translator.translate(pending, { contextBefore, chapterTitle: chapter.chapterTitle });
 }
 
+function resolveDefaultTranslationLanguage(locale: Locale): TranslationLanguage {
+  if (Object.hasOwn(translationLanguages, locale)) return locale as TranslationLanguage;
+  const base = locale.split('-')[0];
+  if (base && Object.hasOwn(translationLanguages, base)) return base as TranslationLanguage;
+  return 'en';
+}
+
 export function useBookTranslation(
   bookId: string,
   chapters: ChapterData[],
@@ -99,7 +106,10 @@ export function useBookTranslation(
   const phoneRuntime = isIosRuntime() || isAndroidRuntime();
   const delegateWholeBook = phoneRuntime && hasOnlineDesktop;
   const [desktopJobActive, setDesktopJobActive] = useState(false);
-  const [preferences, setPreferences] = useState<BookTranslationPreferences>({ language: locale, visible: false });
+  const [preferences, setPreferences] = useState<BookTranslationPreferences>({
+    language: resolveDefaultTranslationLanguage(locale),
+    visible: false,
+  });
   const [preferredEngine, setPreferredEngine] = useState<TranslationEngine>('llm');
   // Phones keep the saved engine for a desktop job, but do not run or download
   // an on-device model themselves.
@@ -175,10 +185,10 @@ export function useBookTranslation(
           setPreferences(saved);
           return;
         }
-        const defaultLang =
+        const defaultLang: TranslationLanguage =
           defaults?.language && defaults.language !== 'auto' && Object.hasOwn(translationLanguages, defaults.language)
             ? defaults.language
-            : locale;
+            : resolveDefaultTranslationLanguage(locale);
         setPreferences({
           language: defaultLang,
           // Videos open with translation on when defaultAutoTranslate is set;

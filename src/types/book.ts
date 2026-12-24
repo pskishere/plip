@@ -322,6 +322,8 @@ export interface ReaderSettings {
   appAppearance: 'light' | 'dark';
   accent: AccentColor;
   theme: ReaderTheme;
+  /** Optional id of a plugin-registered declarative `reader.theme`; falls back to `theme` when unavailable. */
+  customThemeId?: string;
   readingMode: ReadingMode;
   pageFlipStyle: PageFlipStyle;
   fontFamily: FontFamily;

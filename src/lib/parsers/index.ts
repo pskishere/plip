@@ -1,62 +1,152 @@
+import formats from './book-formats.json';
 import { translate } from '../i18n';
 import { convertBookLocally } from '../native/bookConversion';
 import type { BookMeta, ParsedBookResult } from '../../types/book';
 import { parseTitleAndAuthorFromFilename } from './coverGenerator';
 import type { BookParseProgress } from './importProgress';
-
 import { bookFileType } from './bookFormats';
+import {
+  registerBookParser,
+  resolveBookParser,
+} from './parserRegistry';
 
-export { SUPPORTED_EXTENSIONS, isSupportedBookFile } from './bookFormats';
+export { SUPPORTED_EXTENSIONS, getSupportedBookExtensions, isSupportedBookFile } from './bookFormats';
+export {
+  listRegisteredBookParsers,
+  registerBookParser,
+  resolveBookParser,
+  type BookParserContribution,
+} from './parserRegistry';
+
+let builtinParsersRegistered = false;
+
+/**
+ * Lazily register all built-in book parsers into the extensible `parserRegistry`.
+ * Custom/plugin parsers with higher `priority` or new extensions override or extend
+ * these without modifying this module.
+ */
+export function ensureBuiltinBookParsersRegistered(): void {
+  if (builtinParsersRegistered) return;
+  builtinParsersRegistered = true;
+
+  // PalmDOC and Mobipocket share the `.prc` extension; sniff the header at higher priority.
+  registerBookParser({
+    id: 'builtin.palmdoc',
+    extensions: ['prc'],
+    format: 'mobi',
+    priority: 10,
+    canParse: async (file) => (await file.slice(60, 68).text()) === 'TEXtREAd',
+    parse: (file, { format, extension, onProgress }) =>
+      parseConvertedBook(file, format, extension, onProgress),
+  });
+
+  registerBookParser({
+    id: 'builtin.epub',
+    extensions: formats.epub,
+    format: 'epub',
+    parse: async (file, { onProgress }) => (await import('./epubParser')).parseEpubFile(file, onProgress),
+  });
+
+  registerBookParser({
+    id: 'builtin.pdf',
+    extensions: formats.pdf,
+    format: 'pdf',
+    parse: async (file, { onProgress }) => {
+      const { parsePdfFile } = await import('./pdfParser');
+      return parsePdfFile(file, onProgress);
+    },
+  });
+
+  registerBookParser({
+    id: 'builtin.markdown',
+    extensions: formats.md,
+    format: 'md',
+    parse: async (file) => (await import('./markdownParser')).parseMarkdownFile(file),
+  });
+
+  registerBookParser({
+    id: 'builtin.txt',
+    extensions: formats.txt,
+    format: 'txt',
+    parse: async (file) => (await import('./txtParser')).parseTxtFile(file),
+  });
+
+  for (const format of ['mobi', 'fb2'] as const) {
+    registerBookParser({
+      id: `builtin.${format}`,
+      extensions: formats[format],
+      format,
+      parse: async (file) => {
+        const { parseFoliateBook } = await import('./documentBookParser');
+        return parseFoliateBook(file, format);
+      },
+    });
+  }
+
+  for (const format of ['html', 'rtf', 'docx', 'odt'] as const) {
+    registerBookParser({
+      id: `builtin.${format}`,
+      extensions: formats[format],
+      format,
+      parse: async (file) => {
+        const { parseDocumentBook } = await import('./documentBookParser');
+        return parseDocumentBook(file, format);
+      },
+    });
+  }
+
+  for (const format of ['cbz', 'cbr', 'cb7', 'cbt'] as const) {
+    registerBookParser({
+      id: `builtin.${format}`,
+      extensions: formats[format],
+      format,
+      parse: async (file, { onProgress }) => {
+        const { parseComicBook } = await import('./imageBookParser');
+        return parseComicBook(file, format, onProgress);
+      },
+    });
+  }
+
+  for (const format of ['video', 'audio'] as const) {
+    registerBookParser({
+      id: `builtin.${format}`,
+      extensions: formats[format],
+      format,
+      parse: async (file, { onProgress }) => {
+        const { parseMediaBookFile } = await import('./mediaParser');
+        return parseMediaBookFile(file, format, onProgress);
+      },
+    });
+  }
+
+  registerBookParser({
+    id: 'builtin.djvu',
+    extensions: formats.djvu,
+    format: 'djvu',
+    parse: async (file, { onProgress }) => {
+      const { parseDjvuBook } = await import('./imageBookParser');
+      return parseDjvuBook(file, onProgress);
+    },
+  });
+}
 
 export async function parseBookFile(
   file: File,
-  onProgress?: BookParseProgress
+  onProgress?: BookParseProgress,
 ): Promise<ParsedBookResult> {
+  ensureBuiltinBookParsersRegistered();
+  const resolved = await resolveBookParser(file);
+  if (resolved) {
+    return resolved.parser.parse(file, {
+      format: resolved.format,
+      extension: resolved.extension,
+      onProgress,
+    });
+  }
+
   const kind = bookFileType(file.name);
   if (!kind) throw new Error(translate("暂不支持此文件格式：{name}", { name: file.name }));
-  const { format, extension } = kind;
-  // PalmDOC and Mobipocket share the PRC extension but have different headers.
-  const palmDoc = extension === 'prc' && await file.slice(60, 68).text() === 'TEXtREAd';
-  if (palmDoc) return parseConvertedBook(file, format, extension, onProgress);
-
-  switch (format) {
-    case 'epub': return (await import('./epubParser')).parseEpubFile(file, onProgress);
-    case 'pdf': {
-      const { parsePdfFile } = await import('./pdfParser');
-      return parsePdfFile(file, onProgress);
-    }
-    case 'md': return (await import('./markdownParser')).parseMarkdownFile(file);
-    case 'txt': return (await import('./txtParser')).parseTxtFile(file);
-    case 'mobi':
-    case 'fb2': {
-      const { parseFoliateBook } = await import('./documentBookParser');
-      return parseFoliateBook(file, format);
-    }
-    case 'html':
-    case 'rtf':
-    case 'docx':
-    case 'odt': {
-      const { parseDocumentBook } = await import('./documentBookParser');
-      return parseDocumentBook(file, format);
-    }
-    case 'cbz':
-    case 'cbr':
-    case 'cb7':
-    case 'cbt': {
-      const { parseComicBook } = await import('./imageBookParser');
-      return parseComicBook(file, format, onProgress);
-    }
-    case 'video':
-    case 'audio': {
-      const { parseMediaBookFile } = await import('./mediaParser');
-      return parseMediaBookFile(file, format, onProgress);
-    }
-    case 'djvu': {
-      const { parseDjvuBook } = await import('./imageBookParser');
-      return parseDjvuBook(file, onProgress);
-    }
-    default: return parseConvertedBook(file, format, extension, onProgress);
-  }
+  return parseConvertedBook(file, kind.format, kind.extension, onProgress);
 }
 
 async function parseConvertedBook(

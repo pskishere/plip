@@ -1,17 +1,29 @@
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zipSync } from 'fflate';
+import { buildAllFeaturePlugins } from './build-feature-plugins.mjs';
 import {
   buildPluginSourceBundle,
   renderPluginDirectoryHtml,
 } from './publish-plugins.mjs';
 import { packPluginDirectory } from './pack-plipx.mjs';
 import { buildPluginRegistry } from './build-plugin-registry.mjs';
-import { parsePluginRegistryIndex } from '../src/core/plugins/pluginRegistry.ts';
+import {
+  parsePluginRegistryIndex,
+  resolveRegistryEntrySignature,
+} from '../src/core/plugins/pluginRegistry.ts';
+import {
+  generateEd25519KeyPair,
+  verifyPluginSignature,
+} from './plugin-signing.mjs';
+
+before(async () => {
+  await buildAllFeaturePlugins();
+});
 
 test('buildPluginSourceBundle packs archives, validates sha256, cleans stale files, and writes html', () => {
   const outDir = mkdtempSync(join(tmpdir(), 'plip-plugins-bundle-'));
@@ -37,7 +49,9 @@ test('buildPluginSourceBundle packs archives, validates sha256, cleans stale fil
     assert.equal(rawRegistry.description, 'Official static source bundle');
 
     const ids = rawRegistry.plugins.map((p) => p.id).sort();
-    assert.deepEqual(ids, ['plip.youtube', 'plip.zlib']);
+    assert.deepEqual(ids, ['plip.ai', 'plip.notes', 'plip.youtube', 'plip.zlib']);
+    assert.equal(rawRegistry.plugins.find((p) => p.id === 'plip.notes')?.kind, 'feature');
+    assert.equal(rawRegistry.plugins.find((p) => p.id === 'plip.ai')?.kind, 'feature');
 
     for (const entry of rawRegistry.plugins) {
       const fileName = `${entry.id}-${entry.version}.plipx`;
@@ -48,12 +62,14 @@ test('buildPluginSourceBundle packs archives, validates sha256, cleans stale fil
       assert.equal(entry.sizeBytes, bytes.byteLength);
       assert.ok(entry.description && entry.description.length > 0);
       assert.ok(entry.locales?.['zh-CN']?.name);
+      assert.match(entry.icon ?? '', /^data:image\/svg\+xml;base64,/);
     }
 
     const html = readFileSync(res.htmlPath, 'utf8');
     assert.match(html, /https:\/\/plip\.ycheung\.cn\/plugins\/registry\.json/);
     assert.match(html, /plip\.zlib/);
     assert.match(html, /plip\.youtube/);
+    assert.match(html, /class="plugin-icon-box"/);
     assert.match(html, /badge-platform">Desktop</);
     assert.match(html, /badge-platform">Android</);
     assert.match(html, /badge-platform">iOS</);
@@ -122,10 +138,11 @@ test('buildPluginSourceBundle supports writeHtml=false and clean=false flags', (
     assert.equal(existsSync(join(outDir, 'index.html')), false);
     assert.equal(existsSync(join(outDir, 'registry.json')), true);
 
-    // Pack an older version (0.9.0) into outDir and verify clean=false keeps it while selecting 1.0.0.
+    // Pack an older version (0.9.0) into outDir and verify clean=false keeps it while selecting the latest version.
     cpSync('src/plugins/zlib/source-package', olderSrc, { recursive: true });
     const manifestPath = join(olderSrc, 'manifest.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const latestVersion = manifest.version;
     manifest.version = '0.9.0';
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
     packPluginDirectory(olderSrc, outDir);
@@ -140,7 +157,7 @@ test('buildPluginSourceBundle supports writeHtml=false and clean=false flags', (
       writeHtml: false,
     });
     assert.equal(existsSync(extraPath), true);
-    assert.equal(rebuilt.index.plugins.find((p) => p.id === 'plip.zlib')?.version, '1.0.0');
+    assert.equal(rebuilt.index.plugins.find((p) => p.id === 'plip.zlib')?.version, latestVersion);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
     rmSync(olderSrc, { recursive: true, force: true });
@@ -184,4 +201,65 @@ test('renderPluginDirectoryHtml escapes special HTML characters', () => {
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /Safe &amp; &quot;quoted&quot;/);
+});
+
+test('buildPluginSourceBundle signs every entry with Ed25519 and rejects malformed signatures in registry parsing', () => {
+  const outDir = mkdtempSync(join(tmpdir(), 'plip-plugins-signed-'));
+  try {
+    const keyPair = generateEd25519KeyPair('plip-test-2026');
+    const keyPath = join(outDir, 'test-ed25519.pem');
+    writeFileSync(keyPath, keyPair.privateKeyPem, { mode: 0o600 });
+
+    const res = buildPluginSourceBundle({
+      baseUrl: 'https://plip.ycheung.cn/plugins',
+      outDir,
+      name: 'Signed Plip Plugins',
+      writeHtml: false,
+      signKey: keyPath,
+      keyId: 'plip-test-2026',
+    });
+
+    assert.equal(res.index.publicKeys?.['plip-test-2026'], keyPair.publicKeyBase64);
+    assert.ok(res.index.plugins.length >= 2);
+    for (const entry of res.index.plugins) {
+      assert.equal(entry.signature?.algorithm, 'ed25519');
+      assert.equal(entry.signature?.keyId, 'plip-test-2026');
+      const resolved = resolveRegistryEntrySignature(res.index, entry);
+      assert.equal(resolved?.publicKey, keyPair.publicKeyBase64);
+      assert.equal(
+        verifyPluginSignature({
+          id: entry.id,
+          version: entry.version,
+          sha256: entry.sha256,
+          signature: entry.signature,
+          publicKeyBase64: resolved.publicKey,
+        }),
+        true,
+      );
+      // Tampered SHA-256 fails Ed25519 verification.
+      assert.equal(
+        verifyPluginSignature({
+          id: entry.id,
+          version: entry.version,
+          sha256: '0'.repeat(64),
+          signature: entry.signature,
+          publicKeyBase64: resolved.publicKey,
+        }),
+        false,
+      );
+    }
+
+    // Re-parsing written registry.json preserves signatures and drops entries with malformed signatures.
+    const rawJson = JSON.parse(readFileSync(join(outDir, 'registry.json'), 'utf8'));
+    const parsedGood = parsePluginRegistryIndex(rawJson);
+    assert.equal(parsedGood.ok, true);
+    assert.equal(parsedGood.index.plugins.length, res.index.plugins.length);
+
+    rawJson.plugins[0].signature.value = 'not-valid-base64!!!';
+    const parsedBad = parsePluginRegistryIndex(rawJson);
+    assert.equal(parsedBad.ok, true);
+    assert.equal(parsedBad.index.plugins.length, res.index.plugins.length - 1);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
 });

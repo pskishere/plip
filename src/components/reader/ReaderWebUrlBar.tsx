@@ -180,7 +180,7 @@ export function ReaderWebUrlBar({
           onFocus={() => setInputFocused(true)}
           onBlur={() => setInputFocused(false)}
           onChange={(event) => setUrlInput(event.target.value)}
-          placeholder={translate('输入网址并回车解析…')}
+          placeholder={translate('输入网址并回车导入…')}
           aria-label={translate('源网页地址')}
           spellCheck={false}
           className="h-7 min-w-0 flex-1 bg-transparent pl-1 text-xs text-[var(--plip-ink)] placeholder:text-[var(--plip-ink-muted)] focus:outline-none"
@@ -190,8 +190,8 @@ export function ReaderWebUrlBar({
           type="button"
           onClick={() => void handleReload()}
           disabled={submitting}
-          title={translate('重新解析网页')}
-          aria-label={translate('重新解析网页')}
+          title={translate('重新提取网页')}
+          aria-label={translate('重新提取网页')}
           className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50"
         >
           <RefreshCw className={`size-3.5 ${busy ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
@@ -221,11 +221,11 @@ export function ReaderWebUrlBar({
               type="button"
               disabled={submitting}
               onClick={() => void handleParseLive(false)}
-              title={translate('解析当前页')}
+              title={translate('提取当前页')}
               className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-accent)] px-2.5 text-[11px] font-medium text-white shadow-xs transition hover:opacity-90 disabled:opacity-50"
             >
               <Sparkles className="size-3" aria-hidden="true" />
-              <span>{translate('解析当前页')}</span>
+              <span>{translate('提取当前页')}</span>
             </button>
 
             <button
@@ -336,7 +336,7 @@ export function ReaderWebUrlBar({
 
       {mode === 'source' && pickerActive && (
         <div className="pointer-events-auto rounded-full bg-[var(--plip-accent)] px-3 py-1 text-[11px] font-medium text-white shadow-md">
-          {translate('点击网页中要提取的正文区域，然后点击「解析当前页」')}
+          {translate('点击网页中要提取的正文区域，然后点击「提取当前页」')}
         </div>
       )}
     </div>

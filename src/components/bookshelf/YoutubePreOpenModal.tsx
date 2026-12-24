@@ -26,7 +26,9 @@ async function loadYoutubePluginAuth() {
   const host = await import('../../lib/native/pluginHost');
   if (!cachedIds) {
     const installed = await host.listInstalledPlugins().catch(() => []);
-    if (!installed.some((item) => item.manifest.id === YOUTUBE_PLUGIN_ID)) return null;
+    if (!installed.some((item) => item.manifest.id === YOUTUBE_PLUGIN_ID && item.enabled !== false)) {
+      return null;
+    }
   }
   return host;
 }
@@ -60,26 +62,6 @@ export function YoutubePreOpenModal({
   const [loginBrowserOpened, setLoginBrowserOpened] = useState(false);
   const [inAppLoginWaiting, setInAppLoginWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [youtubePluginInstalled, setYoutubePluginInstalled] = useState<boolean>(() => {
-    if (import.meta.env.MODE === 'app-store') return false;
-    return Boolean(getInstalledExternalPluginIdsSync()?.has(YOUTUBE_PLUGIN_ID));
-  });
-  const cookiesInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (import.meta.env.MODE === 'app-store') return;
-    let active = true;
-    void loadYoutubePluginAuth()
-      .then((host) => {
-        if (active) setYoutubePluginInstalled(Boolean(host));
-      })
-      .catch(() => {
-        if (active) setYoutubePluginInstalled(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   // Sign-in lives in the plip.youtube plugin vault (yt-dlp reads it from there).
   const checkYoutubeAuthCookies = useCallback(async (): Promise<boolean> => {
@@ -403,46 +385,6 @@ export function YoutubePreOpenModal({
     }
   };
 
-  const handlePluginCookiesFilePicked = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || busy) return;
-    if (file.size === 0 || file.size > 2 * 1024 * 1024) {
-      setMessage(translate('cookies.txt 文件需在 2 MB 以内。'));
-      return;
-    }
-    setBusy(true);
-    setMessage('');
-    try {
-      const pluginHost = await loadYoutubePluginAuth();
-      if (!pluginHost) {
-        setMessage(translate('未在 cookies.txt 中检测到有效的已登录 Cookie。'));
-        return;
-      }
-      const text = await file.text();
-      const ok = await pluginHost.importPluginCookiesText(YOUTUBE_PLUGIN_ID, text);
-      if (!ok) {
-        setMessage(translate('未在 cookies.txt 中检测到有效的已登录 Cookie。'));
-        return;
-      }
-      setLoginBrowserOpened(false);
-      await startPreparation(false);
-    } catch (error) {
-      setMessage(localizeNativeError(error instanceof Error ? error.message : String(error)));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleImportCookieFile = () => {
-    setMessage('');
-    if (!youtubePluginInstalled) {
-      setMessage(localizeNativeError('plugin_missing'));
-      return;
-    }
-    cookiesInputRef.current?.click();
-  };
-
   const youtubeUrl = book.youtubeVideoId
     ? `https://www.youtube.com/watch?v=${book.youtubeVideoId}`
     : null;
@@ -592,21 +534,6 @@ export function YoutubePreOpenModal({
                   {translate('我已登录，保存并下载')}
                 </button>
               </div>
-              <input
-                ref={cookiesInputRef}
-                type="file"
-                accept=".txt,.cookies,text/plain"
-                className="hidden"
-                onChange={(event) => void handlePluginCookiesFilePicked(event)}
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleImportCookieFile()}
-                className="inline-flex h-8 w-full items-center justify-center rounded-xl bg-[var(--plip-surface-muted)] px-3 font-medium text-[var(--plip-ink)] cursor-pointer hover:opacity-85 disabled:opacity-50"
-              >
-                {translate('导入 cookies.txt')}
-              </button>
             </>
           )}
 

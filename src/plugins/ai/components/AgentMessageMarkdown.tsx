@@ -1,12 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
-
-let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null;
-function loadMermaid() {
-  if (!mermaidModulePromise) {
-    mermaidModulePromise = import('mermaid');
-  }
-  return mermaidModulePromise;
-}
+import { loadMermaid } from '../../../lib/ai/mermaidLoader';
 
 function MermaidDiagramBlock({ code }: { code: string }) {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');

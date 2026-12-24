@@ -1,0 +1,34 @@
+{
+  "id": "plip.notes",
+  "name": "Notes",
+  "kind": "feature",
+  "version": "1.0.1",
+  "minAppVersion": "1.0.2",
+  "platforms": ["desktop", "android", "ios"],
+  "capabilities": ["notes-center", "reader-drawer", "agent-tools"],
+  "domains": [],
+  "locales": {
+    "zh-CN": {
+      "name": "笔记",
+      "navLabel": "笔记",
+      "description": "划线、想法、笔记中心与 AI 笔记工具；卸载后保留所有本地与云端笔记"
+    },
+    "zh-TW": {
+      "name": "筆記",
+      "navLabel": "筆記",
+      "description": "劃線、想法、筆記中心與 AI 筆記工具；解除安裝後保留所有本機與雲端筆記"
+    },
+    "en": {
+      "name": "Notes",
+      "navLabel": "Notes",
+      "description": "Highlights, thoughts, Notes Center, and AI note tools; uninstalling keeps all saved notes"
+    },
+    "ja": {
+      "name": "ノート",
+      "navLabel": "ノート",
+      "description": "ハイライト、メモ、ノートセンターと AI ノートツール。アンインストール後もデータは保持されます"
+    }
+  },
+  "entry": "index.js",
+  "icon": "icon.svg"
+}

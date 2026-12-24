@@ -11,7 +11,7 @@ export async function listChatModels(
 ): Promise<string[]> {
   const { baseUrl, apiKey } = endpoint;
   if (!serviceOrigin(baseUrl) || (provider && !officialChatBase(provider, baseUrl))) {
-    throw new Error(translate('请输入完整的网址（以 http:// 或 https:// 开头）。'));
+    throw new Error(translate('请输入完整的服务地址（以 http:// 或 https:// 开头）。'));
   }
   const loopback = magpieBaseUrl(baseUrl);
   const url = new URL(loopback ?? baseUrl.trim());

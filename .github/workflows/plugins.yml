@@ -8,6 +8,9 @@ on:
     branches: ['main']
     paths:
       - 'src/plugins/**/source-package/**'
+      - 'src/plugins/notes/**'
+      - 'src/plugins/ai/**'
+      - 'scripts/build-feature-plugins.mjs'
       - 'scripts/pack-plipx.mjs'
       - 'scripts/build-plugin-registry.mjs'
       - 'scripts/publish-plugins.mjs'
@@ -36,6 +39,9 @@ jobs:
         with: { node-version: 24 }
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
+
+      - name: Compile feature plugin bundles
+        run: node scripts/build-feature-plugins.mjs
 
       - name: Run plugin package & registry tests
         run: |

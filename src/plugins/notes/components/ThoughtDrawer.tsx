@@ -1,10 +1,19 @@
-import { formatDate, localizeLabel, translate, type Message } from '../../../lib/i18n';
-import { Drawer, DrawerCloseButton } from '../../../components/common/Drawer';
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { Pencil, Send, Sparkles, Trash2 } from '../../../components/icons/IconfontIcons';
+import {
+  Check,
+  Drawer,
+  DrawerCloseButton,
+  formatDate,
+  HIGHLIGHT_COLORS,
+  HIGHLIGHT_STYLES,
+  Pencil,
+  Send,
+  Sparkles,
+  Trash2,
+  uid,
+} from '../../../core/plugins/hostSdk';
+import { localizeLabel, translate, type Message } from '../i18n';
 import type { Annotation } from '../../../types/book';
-import { uid } from '../../../lib/utils';
-import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from '../../../lib/annotations/highlightMarks';
 
 interface ThoughtDrawerProps {
   annotation: Annotation;
@@ -178,18 +187,17 @@ export function ThoughtDrawer({
                 return (
                   <button
                     key={c.id}
+                    type="button"
+                    title={localizeLabel(c.label)}
                     aria-label={localizeLabel(c.label)}
                     aria-pressed={active}
                     disabled={busy}
                     onClick={() => handleChangeMark({ style: mark.style, color: c.id })}
-                    className="h-4 w-4 rounded-full transition-transform hover:scale-110 cursor-pointer"
-                    style={{
-                      backgroundColor: c.hex,
-                      boxShadow: active
-                        ? `0 0 0 2px var(--plip-surface), 0 0 0 3.5px ${c.hex}`
-                        : undefined,
-                    }}
-                  />
+                    className="grid size-5 cursor-pointer place-items-center rounded-full transition-transform hover:scale-110"
+                    style={{ backgroundColor: c.hex }}
+                  >
+                    {active && <Check className="size-3 text-white" aria-hidden="true" />}
+                  </button>
                 );
               })}
             </div>

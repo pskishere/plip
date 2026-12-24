@@ -1,25 +1,36 @@
 import {
   isPrivateOrLocalHostname,
   isValidPluginId,
+  VALID_FEATURE_CAPABILITIES,
   VALID_SOURCE_CAPABILITIES,
   VALID_SOURCE_PLATFORMS,
-  type SourceCapability,
+  type PluginCapability,
+  type PluginKind,
   type SourcePlatform,
 } from './sourceProtocol';
+
+export interface PluginRegistrySignature {
+  algorithm: 'ed25519';
+  keyId: string;
+  value: string;
+}
 
 export interface PluginRegistryEntry {
   id: string;
   name: string;
+  kind?: PluginKind;
   version: string;
   minAppVersion?: string;
   description?: string;
   author?: string;
   homepage?: string;
-  capabilities: SourceCapability[];
+  capabilities: PluginCapability[];
   platforms?: SourcePlatform[];
   downloadUrl: string;
   sha256: string;
+  signature?: PluginRegistrySignature;
   sizeBytes?: number;
+  icon?: string;
   locales?: Record<string, { name?: string; description?: string }>;
 }
 
@@ -28,6 +39,8 @@ export interface PluginRegistryIndex {
   name: string;
   description?: string;
   updatedAt?: string;
+  /** Optional map of `keyId` -> base64 raw 32-byte Ed25519 public key for publisher verification. */
+  publicKeys?: Record<string, string>;
   plugins: PluginRegistryEntry[];
 }
 
@@ -132,6 +145,142 @@ export function derivePluginSourceLabel(url: string): string {
 
 const VALID_SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const VALID_SHA256 = /^[0-9a-f]{64}$/i;
+const VALID_SIGNATURE_KEY_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const BASE64_STANDARD_RE = /^[A-Za-z0-9+/]+=*$/;
+
+function isBase64OfByteLength(raw: unknown, expectedBytes: number): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length % 4 !== 0 || !BASE64_STANDARD_RE.test(trimmed)) return false;
+  try {
+    return atob(trimmed).length === expectedBytes;
+  } catch {
+    return false;
+  }
+}
+
+function parseEntrySignature(raw: unknown): PluginRegistrySignature | null | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.algorithm !== 'ed25519') return null;
+  if (typeof obj.keyId !== 'string' || !VALID_SIGNATURE_KEY_ID.test(obj.keyId.trim())) return null;
+  if (!isBase64OfByteLength(obj.value, 64)) return null;
+  return {
+    algorithm: 'ed25519',
+    keyId: obj.keyId.trim(),
+    value: obj.value.trim(),
+  };
+}
+
+/** Combine a registry entry's Ed25519 signature with its matching publisher public key (if listed). */
+export function resolveRegistryEntrySignature(
+  index: Pick<PluginRegistryIndex, 'publicKeys'> | undefined,
+  entry: Pick<PluginRegistryEntry, 'signature'>,
+): (PluginRegistrySignature & { publicKey?: string }) | undefined {
+  if (!entry.signature) return undefined;
+  const publicKey = index?.publicKeys?.[entry.signature.keyId];
+  return {
+    ...entry.signature,
+    ...(publicKey ? { publicKey } : {}),
+  };
+}
+const MAX_PLUGIN_ICON_BYTES = 64 * 1024;
+const MAX_PLUGIN_ICON_DATA_URL_LENGTH = 96 * 1024;
+const PLUGIN_ICON_DATA_URL_RE = /^data:image\/(svg\+xml|png|webp);base64,([A-Za-z0-9+/]+=*)$/;
+const FORBIDDEN_SVG_PATTERN = /<(?:script|foreignobject|iframe|object|embed)\b|javascript:|vbscript:|\son[a-z]+\s*=/i;
+
+/** Verify static SVG markup contains no scripts, event handlers, or embedded active objects. */
+export function isSafePluginSvgMarkup(svg: string): boolean {
+  const trimmed = svg.trim();
+  if (!trimmed || trimmed.length > MAX_PLUGIN_ICON_BYTES) return false;
+  if (!/^<svg[\s>]/i.test(trimmed) || !/<\/svg>$/i.test(trimmed)) return false;
+  return !FORBIDDEN_SVG_PATTERN.test(trimmed);
+}
+
+function decodeBase64ToUtf8(base64: string): string | null {
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+/** Validate and normalize a plugin icon data URL (`svg+xml`, `png`, or `webp` base64 only). */
+export function normalizeSafePluginIconDataUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_PLUGIN_ICON_DATA_URL_LENGTH) return undefined;
+  const match = PLUGIN_ICON_DATA_URL_RE.exec(trimmed);
+  if (!match) return undefined;
+  const [, subtype, base64] = match;
+  if (!base64 || base64.length % 4 === 1) return undefined;
+  if (subtype === 'svg+xml') {
+    const decoded = decodeBase64ToUtf8(base64);
+    if (!decoded || !isSafePluginSvgMarkup(decoded)) return undefined;
+  }
+  return trimmed;
+}
+
+const MONOCHROME_SVG_COLORS = new Set(['none', 'currentcolor', 'black', '#000', '#000000']);
+
+/**
+ * Returns true when an SVG icon data URL is strictly single-color monochrome (only `none`,
+ * `currentColor`, or black strokes/fills, with no gradients), so hosts can safely tint it via
+ * CSS `mask-image` without flattening multi-color or layered white-on-color SVGs into a solid blob.
+ */
+export function isMonochromeSvgIconDataUrl(iconDataUrl: string | undefined): boolean {
+  if (!iconDataUrl || !iconDataUrl.startsWith('data:image/svg+xml;base64,')) return false;
+  const decoded = decodeBase64ToUtf8(iconDataUrl.slice('data:image/svg+xml;base64,'.length));
+  if (!decoded || /<(?:lineargradient|radialgradient)\b/i.test(decoded)) return false;
+  const colorAttrRe = /\b(?:fill|stroke)\s*=\s*["']([^"']+)["']/gi;
+  let sawPaint = false;
+  for (const match of decoded.matchAll(colorAttrRe)) {
+    const value = match[1]!.trim().toLowerCase();
+    if (!MONOCHROME_SVG_COLORS.has(value)) return false;
+    if (value !== 'none') sawPaint = true;
+  }
+  return sawPaint;
+}
+
+/** Validate raw plugin icon bytes from a `.plipx` archive and encode them as a safe data URL. */
+export function encodePluginIconDataUrl(relPath: string, bytes: Uint8Array): string | null {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength > MAX_PLUGIN_ICON_BYTES) {
+    return null;
+  }
+  const lower = relPath.toLowerCase();
+  let mime: string;
+  if (lower.endsWith('.svg')) {
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      return null;
+    }
+    if (!isSafePluginSvgMarkup(text)) return null;
+    mime = 'image/svg+xml';
+  } else if (lower.endsWith('.png')) {
+    mime = 'image/png';
+  } else if (lower.endsWith('.webp')) {
+    mime = 'image/webp';
+  } else {
+    return null;
+  }
+  return `data:${mime};base64,${encodeBytesToBase64(bytes)}`;
+}
 
 /** Validate a public HTTPS URL suitable for plugin sources or `.plipx` package downloads. */
 export function normalizePublicHttpsUrl(raw: string): string | null {
@@ -217,9 +366,15 @@ function parseEntry(raw: unknown): PluginRegistryEntry | null {
   if (typeof item.id !== 'string' || !isValidPluginId(item.id)) return null;
   if (typeof item.name !== 'string' || !item.name.trim()) return null;
   if (typeof item.version !== 'string' || !VALID_SEMVER.test(item.version)) return null;
+  const kind: PluginKind | undefined =
+    item.kind === undefined ? undefined : item.kind === 'source' || item.kind === 'feature' ? item.kind : undefined;
+  if (item.kind !== undefined && !kind) return null;
   if (!Array.isArray(item.capabilities) || item.capabilities.length === 0) return null;
+  const isFeature = kind === 'feature'
+    || (kind === undefined && item.capabilities.every((c) => typeof c === 'string' && VALID_FEATURE_CAPABILITIES.has(c)));
+  const allowedCaps = isFeature ? VALID_FEATURE_CAPABILITIES : VALID_SOURCE_CAPABILITIES;
   const capabilities = item.capabilities.filter(
-    (c): c is SourceCapability => typeof c === 'string' && VALID_SOURCE_CAPABILITIES.has(c),
+    (c): c is PluginCapability => typeof c === 'string' && allowedCaps.has(c),
   );
   if (capabilities.length !== item.capabilities.length) return null;
 
@@ -227,6 +382,8 @@ function parseEntry(raw: unknown): PluginRegistryEntry | null {
   if (!downloadUrl) return null;
 
   if (typeof item.sha256 !== 'string' || !VALID_SHA256.test(item.sha256.trim())) return null;
+  const signature = parseEntrySignature(item.signature);
+  if (signature === null) return null;
 
   const minAppVersion = typeof item.minAppVersion === 'string' && VALID_SEMVER.test(item.minAppVersion)
     ? item.minAppVersion
@@ -238,6 +395,7 @@ function parseEntry(raw: unknown): PluginRegistryEntry | null {
   const sizeBytes = typeof item.sizeBytes === 'number' && Number.isFinite(item.sizeBytes) && item.sizeBytes > 0
     ? Math.round(item.sizeBytes)
     : undefined;
+  const icon = normalizeSafePluginIconDataUrl(item.icon);
 
   let locales: Record<string, { name?: string; description?: string }> | undefined;
   if (item.locales && typeof item.locales === 'object' && !Array.isArray(item.locales)) {
@@ -255,6 +413,7 @@ function parseEntry(raw: unknown): PluginRegistryEntry | null {
   return {
     id: item.id,
     name: item.name.trim(),
+    ...(isFeature ? { kind: 'feature' as const } : kind === 'source' ? { kind: 'source' as const } : {}),
     version: item.version,
     ...(minAppVersion ? { minAppVersion } : {}),
     ...(typeof item.description === 'string' && item.description.trim() ? { description: item.description.trim() } : {}),
@@ -264,7 +423,9 @@ function parseEntry(raw: unknown): PluginRegistryEntry | null {
     ...(platforms && platforms.length > 0 ? { platforms } : {}),
     downloadUrl,
     sha256: item.sha256.trim().toLowerCase(),
+    ...(signature ? { signature } : {}),
     ...(sizeBytes ? { sizeBytes } : {}),
+    ...(icon ? { icon } : {}),
     ...(locales ? { locales } : {}),
   };
 }
@@ -301,6 +462,18 @@ export function parsePluginRegistryIndex(
     }
   }
 
+  let publicKeys: Record<string, string> | undefined;
+  if (raw.publicKeys && typeof raw.publicKeys === 'object' && !Array.isArray(raw.publicKeys)) {
+    const cleaned: Record<string, string> = {};
+    for (const [keyId, pubValue] of Object.entries(raw.publicKeys as Record<string, unknown>)) {
+      const trimmedId = keyId.trim();
+      if (!VALID_SIGNATURE_KEY_ID.test(trimmedId)) continue;
+      if (!isBase64OfByteLength(pubValue, 32)) continue;
+      cleaned[trimmedId] = pubValue.trim();
+    }
+    if (Object.keys(cleaned).length > 0) publicKeys = cleaned;
+  }
+
   return {
     ok: true,
     index: {
@@ -308,6 +481,7 @@ export function parsePluginRegistryIndex(
       name: raw.name.trim(),
       ...(typeof raw.description === 'string' && raw.description.trim() ? { description: raw.description.trim() } : {}),
       ...(typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? { updatedAt: raw.updatedAt.trim() } : {}),
+      ...(publicKeys ? { publicKeys } : {}),
       plugins: Array.from(byId.values()),
     },
   };

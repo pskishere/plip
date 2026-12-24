@@ -17,7 +17,10 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { packPluginDirectory } from './pack-plipx.mjs';
 import { buildPluginRegistry } from './build-plugin-registry.mjs';
-import { normalizePublicHttpsUrl } from '../src/core/plugins/pluginRegistry.ts';
+import {
+  isMonochromeSvgIconDataUrl,
+  normalizePublicHttpsUrl,
+} from '../src/core/plugins/pluginRegistry.ts';
 
 const DEFAULT_PLUGINS_ROOT = resolve('src/plugins');
 const DEFAULT_OUT_DIR = resolve('packages/plugins');
@@ -30,6 +33,13 @@ const CAPABILITY_LABELS = {
   'media-resolve': '媒体解析 / Media',
   'media-collection': '合集订阅 / Collection',
   'media-subtitles': '字幕 / Subtitles',
+  'dictionary-lookup': '划词词典 / Dictionary',
+  'export-target': '笔记导出 / Notes Export',
+  'notes-center': '笔记中心 / Notes',
+  'reader-drawer': '阅读抽屉 / Reader Drawer',
+  'agent-tools': 'AI 笔记工具 / Agent Tools',
+  'ai-assistant': 'AI 对话 / AI Assistant',
+  'rag-knowledge': '知识库 / Knowledge Base',
 };
 
 const PLATFORM_LABELS = {
@@ -96,11 +106,20 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
         .map((platform) => `<span class="badge badge-platform">${escapeHtml(PLATFORM_LABELS[platform] ?? platform)}</span>`)
         .join('');
       const fileName = `${plugin.id}-${plugin.version}.plipx`;
+      const isSvgIcon = isMonochromeSvgIconDataUrl(plugin.icon);
+      const iconHtml = plugin.icon
+        ? isSvgIcon
+          ? `<span class="plugin-icon-box" aria-hidden="true"><span class="plugin-icon-mask" style="-webkit-mask-image:url('${escapeHtml(plugin.icon)}');mask-image:url('${escapeHtml(plugin.icon)}')"></span></span>`
+          : `<span class="plugin-icon-box" aria-hidden="true"><img class="plugin-icon" src="${escapeHtml(plugin.icon)}" alt="" width="18" height="18" /></span>`
+        : '';
       return `      <article class="card">
         <div class="card-head">
-          <div>
-            <h2>${escapeHtml(displayName)}</h2>
-            <div class="meta"><code>${escapeHtml(plugin.id)}</code> · v${escapeHtml(plugin.version)}${plugin.minAppVersion ? ` · Plip ≥ ${escapeHtml(plugin.minAppVersion)}` : ''} · ${escapeHtml(formatBytes(plugin.sizeBytes))}</div>
+          <div class="card-brand">
+            ${iconHtml}
+            <div>
+              <h2>${escapeHtml(displayName)}</h2>
+              <div class="meta"><code>${escapeHtml(plugin.id)}</code> · v${escapeHtml(plugin.version)}${plugin.minAppVersion ? ` · Plip ≥ ${escapeHtml(plugin.minAppVersion)}` : ''} · ${escapeHtml(formatBytes(plugin.sizeBytes))}</div>
+            </div>
           </div>
           <a class="btn primary" href="${escapeHtml(plugin.downloadUrl)}" download="${escapeHtml(fileName)}">下载 .plipx</a>
         </div>
@@ -185,6 +204,34 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
       padding: 16px 18px;
     }
     .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .card-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .plugin-icon-box {
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      flex: 0 0 36px;
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+      color: var(--accent);
+    }
+    .plugin-icon-mask {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      background: currentColor;
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+      -webkit-mask-position: center;
+      mask-position: center;
+      -webkit-mask-size: contain;
+      mask-size: contain;
+    }
+    .plugin-icon {
+      width: 18px;
+      height: 18px;
+      object-fit: contain;
+    }
     .meta { font-size: 13px; color: var(--muted); }
     .desc { margin: 10px 0 12px; font-size: 14px; }
     .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
@@ -300,6 +347,8 @@ export function buildPluginSourceBundle({
   sourceDirs,
   clean = true,
   writeHtml = true,
+  signKey,
+  keyId,
 } = {}) {
   const normalizedBase = normalizePublicHttpsUrl(baseUrl);
   if (!normalizedBase) {
@@ -325,7 +374,11 @@ export function buildPluginSourceBundle({
   }
 
   const packed = dirs.map((dir) => packPluginDirectory(dir, absOut));
-  const index = buildPluginRegistry(absOut, normalizedBase, name, { description });
+  const index = buildPluginRegistry(absOut, normalizedBase, name, {
+    description,
+    ...(signKey ? { signKey } : {}),
+    ...(keyId ? { keyId } : {}),
+  });
   const registryUrl = new URL('registry.json', baseWithSlash).href;
 
   let htmlPath = null;
@@ -353,6 +406,8 @@ function parseCliArgs(argv) {
     sourceDirs: [],
     clean: true,
     writeHtml: true,
+    signKey: undefined,
+    keyId: undefined,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -372,6 +427,10 @@ function parseCliArgs(argv) {
     } else if (arg === '--source') {
       const val = argv[++i];
       if (val) opts.sourceDirs.push(val);
+    } else if (arg === '--sign-key') {
+      opts.signKey = argv[++i] ?? '';
+    } else if (arg === '--key-id') {
+      opts.keyId = argv[++i] ?? '';
     } else if (arg === '--no-clean') {
       opts.clean = false;
     } else if (arg === '--no-html') {
@@ -396,6 +455,8 @@ Options:
   --name <title>         Registry display name (default: ${DEFAULT_NAME})
   --description <text>   Optional registry description
   --source <dir>         Explicit plugin source-package directory (repeatable)
+  --sign-key <pem|path>  Ed25519 private key PEM or path to sign registry entries
+  --key-id <id>          Optional signing keyId (defaults to key fingerprint)
   --no-clean             Keep existing .plipx files in output directory
   --no-html              Skip generating static index.html
 `);

@@ -1,4 +1,5 @@
-import { localizeLabel, translate, useLocale } from '../../../lib/i18n';
+import { useLocale } from '../../../lib/i18n';
+import { localizeLabel, translate } from '../i18n';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Bot,

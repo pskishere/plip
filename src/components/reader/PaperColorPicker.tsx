@@ -1,10 +1,14 @@
 import { translate } from '../../lib/i18n';
 import { READER_PAPER, READER_THEMES, type ReaderTheme } from '../../types/book';
+import type { ReaderThemeContribution } from '../../core/plugins/hostSlots';
 
 interface PaperColorPickerProps {
   label: string;
   value: ReaderTheme;
+  customThemeId?: string;
+  customThemes?: ReadonlyArray<ReaderThemeContribution>;
   onChange: (paper: ReaderTheme) => void;
+  onSelectCustomTheme?: (theme: ReaderThemeContribution) => void;
   variant?: 'compact' | 'swatch';
   showLabel?: boolean;
 }
@@ -15,14 +19,24 @@ const PAPER_PREVIEW: Record<ReaderTheme, { ink: string; border: string }> = {
   dark: { ink: '#ececec', border: 'rgba(255, 255, 255, 0.14)' },
 };
 
-export function PaperColorPicker({ label, value, onChange, variant = 'compact', showLabel = false }: PaperColorPickerProps) {
+export function PaperColorPicker({
+  label,
+  value,
+  customThemeId,
+  customThemes,
+  onChange,
+  onSelectCustomTheme,
+  variant = 'compact',
+  showLabel = false,
+}: PaperColorPickerProps) {
+  const activeCustom = Boolean(customThemeId && customThemes?.some((t) => t.id === customThemeId));
   if (variant === 'swatch') {
     return (
       <fieldset className="min-w-0">
         <legend className={showLabel ? 'mb-1.5 text-xs font-medium text-[var(--plip-ink-soft)]' : 'sr-only'}>{label}</legend>
         <div className="grid grid-cols-3 gap-2">
           {READER_THEMES.map(paper => {
-            const selected = value === paper;
+            const selected = !activeCustom && value === paper;
             const preview = PAPER_PREVIEW[paper];
             return (
               <button
@@ -48,6 +62,34 @@ export function PaperColorPicker({ label, value, onChange, variant = 'compact', 
               </button>
             );
           })}
+          {customThemes?.map((theme) => {
+            const selected = customThemeId === theme.id;
+            const themeLabel = typeof theme.label === 'function' ? theme.label() : theme.label;
+            const fallbackBorder = PAPER_PREVIEW[theme.base].border;
+            return (
+              <button
+                key={theme.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onSelectCustomTheme?.(theme)}
+                style={{
+                  backgroundColor: theme.tokens.paper,
+                  color: theme.tokens.ink,
+                  borderColor: selected ? 'var(--plip-accent)' : (theme.tokens.border ?? fallbackBorder),
+                }}
+                className={`group relative flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--plip-accent)] pointer-coarse:min-h-12 ${
+                  selected
+                    ? 'ring-2 ring-[var(--plip-accent)]/35 shadow-[0_2px_10px_rgba(27,136,238,0.14)]'
+                    : 'hover:brightness-[0.98]'
+                }`}
+              >
+                <span aria-hidden="true" className="plip-font-serif text-[13px] font-semibold opacity-85">
+                  Aa
+                </span>
+                <span className="truncate">{themeLabel}</span>
+              </button>
+            );
+          })}
         </div>
       </fieldset>
     );
@@ -61,7 +103,7 @@ export function PaperColorPicker({ label, value, onChange, variant = 'compact', 
           <button
             key={paper}
             type="button"
-            aria-pressed={value === paper}
+            aria-pressed={!activeCustom && value === paper}
             onClick={() => onChange(paper)}
             className="flex min-h-8 pointer-coarse:min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1 text-xs text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--plip-accent)] aria-pressed:bg-[var(--plip-accent-soft)] aria-pressed:font-semibold aria-pressed:text-[var(--plip-accent)]"
           >

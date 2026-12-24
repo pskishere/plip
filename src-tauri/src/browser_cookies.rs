@@ -9,6 +9,7 @@
 #![cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 
 use serde::Serialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -65,40 +66,75 @@ pub(crate) struct PreparedBrowserSpec {
     _profile: Option<ReadableProfile>,
 }
 
-/// Discover the newest local profile directory (macOS/Linux) or build a
-/// readable ABE-filtered temporary profile copy (Windows) for a Chromium browser.
-pub(crate) fn prepare_browser_cookie_spec(
+/// Discover all local profile directories (macOS/Linux, newest first) or build
+/// readable ABE-filtered temporary profile copies (Windows) for a Chromium browser.
+pub(crate) fn prepare_browser_cookie_specs(
     browser_id: &str,
-) -> Result<PreparedBrowserSpec, (BrowserCookieFailure, String)> {
-    #[cfg(target_os = "windows")]
-    let mut profile = None;
-    let mut browser_spec = browser_id.to_owned();
-    if chromium_browser(browser_id) {
-        if let Some(files) = chromium_files(browser_id) {
+) -> Result<Vec<PreparedBrowserSpec>, (BrowserCookieFailure, String)> {
+    if !chromium_browser(browser_id) {
+        return Ok(vec![PreparedBrowserSpec {
+            spec: browser_id.to_owned(),
             #[cfg(target_os = "windows")]
-            {
-                let readable = readable_profile(&files.cookies, &files.local_state)
-                    .map_err(|failure| (failure, failure_message(browser_id, failure)))?;
-                browser_spec = format!("{browser_id}:{}", readable.profile.to_string_lossy());
-                profile = Some(readable);
+            _profile: None,
+        }]);
+    }
+    let all_files = chromium_all_files(browser_id);
+    if all_files.is_empty() {
+        return Ok(vec![PreparedBrowserSpec {
+            spec: browser_id.to_owned(),
+            #[cfg(target_os = "windows")]
+            _profile: None,
+        }]);
+    }
+    let mut specs = Vec::new();
+    #[cfg(target_os = "windows")]
+    let mut last_err: Option<(BrowserCookieFailure, String)> = None;
+    for files in all_files.into_iter().take(6) {
+        #[cfg(target_os = "windows")]
+        {
+            match readable_profile(&files.cookies, &files.local_state) {
+                Ok(readable) => {
+                    let spec = format!("{browser_id}:{}", readable.profile.to_string_lossy());
+                    specs.push(PreparedBrowserSpec {
+                        spec,
+                        _profile: Some(readable),
+                    });
+                }
+                Err(failure) => {
+                    last_err = Some((failure, failure_message(browser_id, failure)));
+                }
             }
-            #[cfg(not(target_os = "windows"))]
-            {
-                if let Some(profile_dir) = chromium_profile_dir(&files.cookies) {
-                    browser_spec = format!("{browser_id}:{}", profile_dir.to_string_lossy());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(profile_dir) = chromium_profile_dir(&files.cookies) {
+                let spec = format!("{browser_id}:{}", profile_dir.to_string_lossy());
+                if !specs.iter().any(|existing: &PreparedBrowserSpec| existing.spec == spec) {
+                    specs.push(PreparedBrowserSpec { spec });
                 }
             }
         }
     }
-    Ok(PreparedBrowserSpec {
-        spec: browser_spec,
-        #[cfg(target_os = "windows")]
-        _profile: profile,
-    })
+    #[cfg(target_os = "windows")]
+    if specs.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+    }
+    if specs.is_empty() {
+        specs.push(PreparedBrowserSpec {
+            spec: browser_id.to_owned(),
+            #[cfg(target_os = "windows")]
+            _profile: None,
+        });
+    }
+    Ok(specs)
 }
 
 /// How a yt-dlp cookie read ended.
 pub(crate) struct YtdlpOutput {
+    /// Captured stderr so callers can distinguish permission / lock errors from "not signed in".
+    pub(crate) stderr: String,
     /// The browser did not answer within the time limit.
     pub(crate) timed_out: bool,
 }
@@ -112,7 +148,7 @@ pub(crate) fn run_ytdlp(bin: &str, args: &[String]) -> Result<YtdlpOutput, Strin
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -123,6 +159,14 @@ pub(crate) fn run_ytdlp(bin: &str, args: &[String]) -> Result<YtdlpOutput, Strin
         Ok(child) => child,
         Err(error) => return Err(format!("{error}")),
     };
+    let mut pipe = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut p) = pipe.take() {
+            let _ = p.read_to_string(&mut text);
+        }
+        text
+    });
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut timed_out = false;
     loop {
@@ -139,7 +183,44 @@ pub(crate) fn run_ytdlp(bin: &str, args: &[String]) -> Result<YtdlpOutput, Strin
         }
         std::thread::sleep(Duration::from_millis(60));
     }
-    Ok(YtdlpOutput { timed_out })
+    let stderr = reader.join().unwrap_or_default();
+    Ok(YtdlpOutput { stderr, timed_out })
+}
+
+/// Work out why yt-dlp could not read a browser's cookies.
+pub(crate) fn classify_failure(stderr: &str, timed_out: bool) -> BrowserCookieFailure {
+    if timed_out {
+        return BrowserCookieFailure::Timeout;
+    }
+    let text = stderr.to_lowercase();
+    if (text.contains("could not copy") && text.contains("cookie"))
+        || text.contains("database is locked")
+    {
+        return BrowserCookieFailure::Running;
+    }
+    if text.contains("failed to decrypt")
+        || text.contains("app-bound")
+        || text.contains("safe storage")
+        || text.contains("user interaction is not allowed")
+    {
+        return BrowserCookieFailure::Locked;
+    }
+    if text.contains("operation not permitted")
+        || text.contains("permission denied")
+        || text.contains("permissionerror")
+    {
+        return BrowserCookieFailure::PermissionDenied;
+    }
+    if text.contains("unsupported platform") {
+        return BrowserCookieFailure::Unsupported;
+    }
+    if text.contains("could not find")
+        || text.contains("no such file")
+        || text.contains("not found")
+    {
+        return BrowserCookieFailure::Missing;
+    }
+    BrowserCookieFailure::Unknown
 }
 
 /// Explain a failed probe in the user's words.
@@ -301,7 +382,12 @@ fn browser_profile_dirs(browser: &str) -> Vec<PathBuf> {
         "firefox" => support("Firefox/Profiles"),
         "safari" => home
             .as_ref()
-            .map(|home| vec![home.join("Library/Cookies")])
+            .map(|home| {
+                vec![
+                    home.join("Library/Containers/com.apple.Safari/Data/Library/Cookies"),
+                    home.join("Library/Cookies"),
+                ]
+            })
             .unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -411,46 +497,52 @@ fn chromium_profile_dir(cookies_path: &Path) -> Option<PathBuf> {
 }
 
 enum ChromiumLookup {
-    Found(ChromiumFiles),
+    Found(Vec<ChromiumFiles>),
     PermissionDenied,
     Missing,
 }
 
-/// Find the cookie database and the key file of a Chromium browser.
+/// Find the cookie databases (newest first) and key file of a Chromium browser.
 ///
 /// The layout has moved over the years: Chrome 127 put the database into
 /// the "Network" folder of the profile, older versions kept it in the
-/// profile folder itself. The newest database wins, because that is the
-/// profile the user is actually using.
+/// profile folder itself. Multiple profiles can live side by side, so every
+/// discovered cookie database is returned newest-first.
 fn lookup_chromium_files(browser: &str) -> ChromiumLookup {
     let mut permission_denied = false;
+    let mut results = Vec::new();
     for root in browser_profile_dirs(browser) {
         if !root.is_dir() {
             continue;
         }
         let mut found = ChromiumFilesFound::default();
         collect_chromium_files(&root, 0, &mut found);
-        if let (Some((_, local_state)), Some((_, cookies))) = (found.local_state, found.cookies) {
-            return ChromiumLookup::Found(ChromiumFiles {
-                cookies,
-                local_state,
-            });
+        if let Some((_, local_state)) = found.local_state {
+            found.cookies.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, cookies) in found.cookies {
+                results.push(ChromiumFiles {
+                    cookies,
+                    local_state: local_state.clone(),
+                });
+            }
         }
         if found.permission_denied {
             permission_denied = true;
         }
     }
-    if permission_denied {
+    if !results.is_empty() {
+        ChromiumLookup::Found(results)
+    } else if permission_denied {
         ChromiumLookup::PermissionDenied
     } else {
         ChromiumLookup::Missing
     }
 }
 
-fn chromium_files(browser: &str) -> Option<ChromiumFiles> {
+fn chromium_all_files(browser: &str) -> Vec<ChromiumFiles> {
     match lookup_chromium_files(browser) {
-        ChromiumLookup::Found(files) => Some(files),
-        ChromiumLookup::PermissionDenied | ChromiumLookup::Missing => None,
+        ChromiumLookup::Found(files) => files,
+        ChromiumLookup::PermissionDenied | ChromiumLookup::Missing => Vec::new(),
     }
 }
 
@@ -459,8 +551,8 @@ fn chromium_files(browser: &str) -> Option<ChromiumFiles> {
 struct ChromiumFilesFound {
     /// The key file, with the time it was written.
     local_state: Option<(std::time::SystemTime, PathBuf)>,
-    /// The cookie database, with the time it was written.
-    cookies: Option<(std::time::SystemTime, PathBuf)>,
+    /// All discovered cookie databases with their modification timestamps.
+    cookies: Vec<(std::time::SystemTime, PathBuf)>,
     /// True when the OS denied reading the profile directory (e.g. macOS TCC).
     permission_denied: bool,
 }
@@ -500,15 +592,16 @@ fn collect_chromium_files(dir: &Path, depth: usize, found: &mut ChromiumFilesFou
             .metadata()
             .and_then(|meta| meta.modified())
             .unwrap_or(std::time::UNIX_EPOCH);
-        let slot = match name {
-            LOCAL_STATE_FILE => &mut found.local_state,
-            COOKIE_DATABASE_FILE => &mut found.cookies,
+        match name {
+            LOCAL_STATE_FILE => {
+                if found.local_state.as_ref().is_none_or(|(stamp, _)| written > *stamp) {
+                    found.local_state = Some((written, path));
+                }
+            }
+            COOKIE_DATABASE_FILE => {
+                found.cookies.push((written, path));
+            }
             _ => continue,
-        };
-        // Several profiles can live side by side; the one that was written
-        // last is the one in use.
-        if slot.as_ref().is_none_or(|(stamp, _)| written > *stamp) {
-            *slot = Some((written, path));
         }
     }
 }

@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
+import { isFeaturePluginManifest, type PluginCapability, type PluginKind } from '../../core/plugins/sourceProtocol';
 import { isTauriApp } from './tauriBridge';
 
 export interface ExternalPluginSummary {
   readonly id: string;
   readonly name: string;
   readonly locales?: Record<string, Record<string, string>>;
+  readonly iconDataUrl?: string;
+  readonly isFeature: boolean;
   readonly hasBookSearch: boolean;
   readonly hasMediaSource: boolean;
+  readonly hasDictionaryLookup: boolean;
+  readonly hasExportTarget: boolean;
 }
 
 const EMPTY_PLUGINS: ReadonlyArray<ExternalPluginSummary> = Object.freeze([]);
@@ -25,11 +30,14 @@ function notify() {
 
 function computeFingerprint(
   records: ReadonlyArray<{
+    enabled?: boolean;
+    iconDataUrl?: string;
     manifest: {
       id: string;
+      kind?: PluginKind;
       version?: string;
       name: string;
-      capabilities: readonly string[];
+      capabilities: readonly PluginCapability[];
       urlMatchPatterns?: readonly string[];
     };
   }>,
@@ -39,7 +47,7 @@ function computeFingerprint(
       const m = record.manifest;
       const caps = [...m.capabilities].sort().join(',');
       const patterns = [...(m.urlMatchPatterns ?? [])].sort().join(',');
-      return `${m.id}|${m.version ?? ''}|${m.name}|${caps}|${patterns}`;
+      return `${m.id}|${record.enabled !== false ? '1' : '0'}|${m.kind ?? 'source'}|${m.version ?? ''}|${m.name}|${caps}|${patterns}|${record.iconDataUrl ?? ''}`;
     })
     .sort()
     .join('\n');
@@ -47,10 +55,12 @@ function computeFingerprint(
 
 function summarize(
   records: ReadonlyArray<{
+    iconDataUrl?: string;
     manifest: {
       id: string;
+      kind?: PluginKind;
       name: string;
-      capabilities: readonly string[];
+      capabilities: readonly PluginCapability[];
       locales?: Record<string, Record<string, string>>;
     };
   }>,
@@ -59,15 +69,19 @@ function summarize(
     id: record.manifest.id,
     name: record.manifest.name,
     locales: record.manifest.locales,
+    iconDataUrl: record.iconDataUrl,
+    isFeature: isFeaturePluginManifest(record.manifest),
     hasBookSearch: record.manifest.capabilities.includes('book-search'),
     hasMediaSource:
       record.manifest.capabilities.includes('media-resolve')
       || record.manifest.capabilities.includes('media-collection'),
+    hasDictionaryLookup: record.manifest.capabilities.includes('dictionary-lookup'),
+    hasExportTarget: record.manifest.capabilities.includes('export-target'),
   }));
 }
 
 function ensureStarted() {
-  if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp() || initialized) return;
+  if (import.meta.env.MODE === 'app-store' || !isTauriApp() || initialized) return;
   initialized = true;
   void import('./pluginHost')
     .then(async ({ getNativePluginRuntime }) => {
@@ -78,13 +92,14 @@ function ensureStarted() {
           hydrated = true;
         }
         if (!hydrated) return;
-        const nextFingerprint = computeFingerprint(installed);
+        const enabled = installed.filter((item) => item.enabled !== false);
+        const nextFingerprint = computeFingerprint(enabled);
         if (cachedIds !== undefined && nextFingerprint === cachedFingerprint) {
           return;
         }
         cachedFingerprint = nextFingerprint;
-        cachedPlugins = summarize(installed);
-        cachedIds = new Set(installed.map((item) => item.manifest.id));
+        cachedPlugins = summarize(enabled);
+        cachedIds = new Set(enabled.map((item) => item.manifest.id));
         notify();
       };
       runtime.subscribe(() => syncFromRuntime(false));
@@ -146,11 +161,17 @@ export function subscribeInstalledExternalPlugins(listener: () => void): () => v
 }
 
 export async function resolveInstalledExternalPluginRecord(pluginId: string) {
-  if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp()) return null;
+  if (import.meta.env.MODE === 'app-store' || !isTauriApp()) return null;
   const { getNativePluginRuntime } = await import('./pluginHost');
   const runtime = getNativePluginRuntime();
-  const existing = runtime.getInstalled().find((item) => item.manifest.id === pluginId);
+  const existing = runtime
+    .getInstalled()
+    .find((item) => item.manifest.id === pluginId && item.enabled !== false);
   if (existing) return existing;
   await runtime.refresh().catch(() => {});
-  return runtime.getInstalled().find((item) => item.manifest.id === pluginId) ?? null;
+  return (
+    runtime
+      .getInstalled()
+      .find((item) => item.manifest.id === pluginId && item.enabled !== false) ?? null
+  );
 }

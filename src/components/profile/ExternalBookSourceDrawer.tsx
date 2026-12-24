@@ -7,11 +7,18 @@ import {
   type SourceErrorCode,
 } from '../../core/plugins/sourceProtocol';
 import {
+  cancelPluginDownload,
+  cleanupPluginDownload,
+  createPluginDownloadId,
   downloadPluginFile,
+  downloadPluginFileToTemp,
   fetchPluginAsset,
   getNativePluginRuntime,
+  readPluginDownloadedFile,
   type InstalledPluginInfo,
+  type PluginDownloadProgress,
 } from '../../lib/native/pluginHost';
+import { isTauriApp, type NativeBookSource } from '../../lib/native/tauriBridge';
 import { Drawer, DrawerHeader } from '../common/Drawer';
 import { Download, Loader2, RotateCcw, Search, UserRound } from '../icons/IconfontIcons';
 
@@ -51,7 +58,7 @@ export function ExternalBookSourceDrawer({
   initialQuery?: string;
   authVersion?: number;
   onClose: () => void;
-  onImportBook?: (file: File, meta?: ExternalBookImportMeta) => Promise<void>;
+  onImportBook?: (source: File | NativeBookSource, meta?: ExternalBookImportMeta) => Promise<void>;
   onOpenAuth?: () => void;
 }) {
   const locale = useLocale();
@@ -69,6 +76,8 @@ export function ExternalBookSourceDrawer({
   const [totalPages, setTotalPages] = useState<number | undefined>(undefined);
   const [searching, setSearching] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<PluginDownloadProgress | null>(null);
+  const activeDownloadIdRef = useRef<string | null>(null);
   const [error, setError] = useState('');
   const [authNeeded, setAuthNeeded] = useState(false);
   const [notice, setNotice] = useState('');
@@ -168,15 +177,41 @@ export function ExternalBookSourceDrawer({
     void runSearch(clean, 1);
   }, [initialQuery, runSearch]);
 
+  useEffect(() => {
+    return () => {
+      if (activeDownloadIdRef.current) {
+        void cancelPluginDownload(activeDownloadIdRef.current);
+      }
+    };
+  }, []);
+
+  const formatDrawerDownloadLabel = (progress: PluginDownloadProgress | null) => {
+    if (progress?.percent !== undefined) {
+      return translate('下载中 {percent}%', { percent: progress.percent });
+    }
+    if (progress && progress.downloadedBytes > 0) {
+      const size = progress.downloadedBytes >= 1024 * 1024
+        ? `${(progress.downloadedBytes / (1024 * 1024)).toFixed(1)} MB`
+        : progress.downloadedBytes >= 1024
+          ? `${Math.round(progress.downloadedBytes / 1024)} KB`
+          : `${progress.downloadedBytes} B`;
+      return translate('已下载 {size}', { size });
+    }
+    return translate('导入中…');
+  };
+
   const handleImport = async (item: SourceBookItem) => {
     if (!onImportBook || importingId !== null) return;
     setImportingId(item.externalId);
+    setDownloadProgress(null);
     setError('');
     setNotice('');
     setAuthNeeded(false);
+    let stagedDownloadId: string | null = null;
     try {
-      let file: File;
+      let source: File | NativeBookSource;
       let coverDataUrl: string | undefined;
+      let fileName = `${item.title || 'ebook'}.bin`;
       try {
         const runtime = getNativePluginRuntime();
         const resolved = await runtime.resolveBookDownload(manifest.id, {
@@ -190,28 +225,62 @@ export function ExternalBookSourceDrawer({
           setError(isTripped ? formatSourceError('plugin_tripped') : formatSourceError(resolved.errorCode));
           return;
         }
+        fileName = resolved.fileName || fileName;
         const cachedCover = coversById[item.externalId];
-        const [bytes, fetchedCover] = await Promise.all([
-          downloadPluginFile(manifest.id, resolved.url, resolved.headers),
-          cachedCover
-            ? Promise.resolve(cachedCover)
-            : item.coverUrl
-              ? fetchPluginAsset(manifest.id, item.coverUrl).catch(() => undefined)
-              : Promise.resolve(undefined),
-        ]);
-        coverDataUrl = fetchedCover;
-        const blobPart: BlobPart =
-          bytes.buffer instanceof ArrayBuffer
-          && bytes.byteOffset === 0
-          && bytes.byteLength === bytes.buffer.byteLength
-            ? bytes.buffer
-            : (() => {
-                const copy = new Uint8Array(bytes.byteLength);
-                copy.set(bytes);
-                return copy;
-              })();
-        file = new File([blobPart], resolved.fileName || `${item.title || 'ebook'}.bin`);
+        const coverPromise = cachedCover
+          ? Promise.resolve(cachedCover)
+          : item.coverUrl
+            ? fetchPluginAsset(manifest.id, item.coverUrl).catch(() => undefined)
+            : Promise.resolve(undefined);
+
+        if (isTauriApp()) {
+          const downloadId = createPluginDownloadId();
+          activeDownloadIdRef.current = downloadId;
+          const [staged, fetchedCover] = await Promise.all([
+            downloadPluginFileToTemp(manifest.id, resolved.url, fileName, {
+              headers: resolved.headers,
+              downloadId,
+              onProgress: (progress) => setDownloadProgress(progress),
+            }),
+            coverPromise,
+          ]);
+          activeDownloadIdRef.current = null;
+          stagedDownloadId = staged.downloadId;
+          coverDataUrl = fetchedCover;
+          source = {
+            name: fileName,
+            nativePath: staged.path,
+            read: async () => {
+              const bytes = await readPluginDownloadedFile(staged.downloadId);
+              const copy = new Uint8Array(bytes.byteLength);
+              copy.set(bytes);
+              return new File([copy], fileName);
+            },
+          };
+        } else {
+          const [bytes, fetchedCover] = await Promise.all([
+            downloadPluginFile(manifest.id, resolved.url, resolved.headers),
+            coverPromise,
+          ]);
+          coverDataUrl = fetchedCover;
+          const blobPart: BlobPart =
+            bytes.buffer instanceof ArrayBuffer
+            && bytes.byteOffset === 0
+            && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.buffer
+              : (() => {
+                  const copy = new Uint8Array(bytes.byteLength);
+                  copy.set(bytes);
+                  return copy;
+                })();
+          source = new File([blobPart], fileName);
+        }
       } catch (err) {
+        const rawMsg = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+        if (rawMsg === 'cancelled') {
+          setNotice(translate('已取消下载'));
+          return;
+        }
         setTripped(getNativePluginRuntime().getHealth(manifest.id) === 'tripped');
         setAuthNeeded(normalizeSourceError(err) === 'auth_required');
         setError(formatSourceError(err));
@@ -219,24 +288,29 @@ export function ExternalBookSourceDrawer({
       }
 
       try {
-        await onImportBook(file, {
+        await onImportBook(source, {
           title: item.title || undefined,
           author: item.author || undefined,
           coverDataUrl,
         });
-        setNotice(translate('已导入「{title}」到书架', { title: item.title || file.name }));
+        setNotice(translate('已导入「{title}」到书架', { title: item.title || fileName }));
       } catch (err) {
         const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
         setError(msg.trim() || translate('操作失败，请稍后重试。'));
       }
     } finally {
+      activeDownloadIdRef.current = null;
+      if (stagedDownloadId) {
+        void cleanupPluginDownload(stagedDownloadId);
+      }
       setImportingId(null);
+      setDownloadProgress(null);
     }
   };
 
   return (
     <Drawer label={displayName} width="sm:max-w-xl" onClose={onClose}>
-      <DrawerHeader title={`${displayName} · v${manifest.version}`} onClose={onClose} />
+      <DrawerHeader title={displayName} onClose={onClose} />
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -315,7 +389,7 @@ export function ExternalBookSourceDrawer({
           <p className="rounded-xl bg-[var(--plip-surface-muted)]/50 px-3 py-6 text-center text-xs text-[var(--plip-ink-muted)]">
             {hasSearched && !error
               ? translate('未找到相关书籍')
-              : translate('在上方输入关键词，通过插件沙箱安全搜索书源。')}
+              : translate('在上方输入关键词搜索书籍。')}
           </p>
         ) : (
           <ul className="space-y-1.5">
@@ -341,17 +415,31 @@ export function ExternalBookSourceDrawer({
                     </p>
                   </div>
                   {canDownload && (
-                    <button
-                      type="button"
-                      disabled={importingId !== null}
-                      onClick={() => void handleImport(item)}
-                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-[11px] font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white disabled:opacity-50"
-                    >
-                      {busy
-                        ? <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden="true" />
-                        : <Download className="size-3" aria-hidden="true" />}
-                      <span>{busy ? translate('导入中…') : translate('加入书架')}</span>
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={importingId !== null}
+                        onClick={() => void handleImport(item)}
+                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-[11px] font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white disabled:opacity-50"
+                      >
+                        {busy
+                          ? <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden="true" />
+                          : <Download className="size-3" aria-hidden="true" />}
+                        <span className="tabular-nums">
+                          {busy ? formatDrawerDownloadLabel(downloadProgress) : translate('加入书架')}
+                        </span>
+                      </button>
+                      {busy && isTauriApp() && (
+                        <button
+                          type="button"
+                          onClick={() => activeDownloadIdRef.current && void cancelPluginDownload(activeDownloadIdRef.current)}
+                          aria-label={translate('取消下载')}
+                          className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg px-2 text-[11px] font-medium text-[var(--plip-danger)] transition hover:bg-[var(--plip-danger-soft)]"
+                        >
+                          {translate('取消')}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </li>
               );

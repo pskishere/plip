@@ -7,6 +7,8 @@ BASE_URL="${PLIP_PLUGINS_BASE_URL:-https://plip.ycheung.cn/plugins}"
 SOURCE_NAME="${PLIP_PLUGINS_NAME:-Plip Plugins}"
 OUT_DIR="packages/plugins"
 
+node scripts/build-feature-plugins.mjs
+
 node --import ./scripts/ts-resolve-register.mjs --test \
   "src/plugins/**/source-package/*.test.mjs" \
   "src/core/plugins/pluginRegistry.test.mjs" \

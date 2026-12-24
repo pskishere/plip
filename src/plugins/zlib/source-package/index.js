@@ -51,11 +51,17 @@ function safeFileName(title, ext) {
   return `${stem}.${safeExt}`;
 }
 
-async function candidateSites(host) {
+async function candidateSites(host, explicitSite) {
+  const ordered = [];
+  const cleanExplicit = typeof explicitSite === 'string' ? explicitSite.trim().toLowerCase() : '';
+  if (cleanExplicit && MIRROR_SITES.includes(cleanExplicit)) {
+    ordered.push(cleanExplicit);
+  }
   const preferred = (await host.storage.get('preferred_site')) || '';
   const clean = String(preferred).trim().toLowerCase();
-  const ordered = [];
-  if (clean && MIRROR_SITES.includes(clean)) ordered.push(clean);
+  if (clean && MIRROR_SITES.includes(clean) && !ordered.includes(clean)) {
+    ordered.push(clean);
+  }
   for (const site of MIRROR_SITES) {
     if (!ordered.includes(site)) ordered.push(site);
   }
@@ -99,8 +105,8 @@ function extractDownloadLink(json) {
   return '';
 }
 
-async function fetchJsonWithFailover(host, buildRequest, allowFailover) {
-  const sites = await candidateSites(host);
+async function fetchJsonWithFailover(host, buildRequest, allowFailover, explicitSite) {
+  const sites = await candidateSites(host, explicitSite);
   const attempts = allowFailover ? sites.slice(0, MAX_MIRROR_FAILOVER) : [sites[0]];
   let lastError = 'unavailable';
 
@@ -130,7 +136,7 @@ async function fetchJsonWithFailover(host, buildRequest, allowFailover) {
       lastError = 'invalid_response';
       continue;
     }
-    if (i > 0) {
+    if (i > 0 || (explicitSite && site === String(explicitSite).trim().toLowerCase())) {
       await rememberSite(host, site);
     }
     return { site, json };
@@ -140,15 +146,26 @@ async function fetchJsonWithFailover(host, buildRequest, allowFailover) {
 }
 
 module.exports = {
+  async setSite(input) {
+    const raw = typeof input === 'string' ? input : (input && input.site);
+    const clean = String(raw || '').trim().toLowerCase();
+    if (clean && MIRROR_SITES.includes(clean)) {
+      await rememberSite(host, clean);
+      return { site: clean };
+    }
+    return { site: null };
+  },
+
   async search(params = {}) {
     const query = String(params.query || '').trim();
     const page = Math.max(1, Number(params.page) || 1);
+    const requestedSite = typeof params.site === 'string' ? params.site.trim().toLowerCase() : '';
     if (!query) return { items: [], hasNext: false };
     const body = new URLSearchParams({ message: query, page: String(page), limit: '20' }).toString();
-    const { json } = await fetchJsonWithFailover(
+    const { site, json } = await fetchJsonWithFailover(
       host,
-      (site) => ({
-        url: `https://${site}/eapi/book/search`,
+      (candidate) => ({
+        url: `https://${candidate}/eapi/book/search`,
         method: 'POST',
         headers: {
           ...EAPI_HEADERS,
@@ -158,6 +175,7 @@ module.exports = {
         redirect: 'deny',
       }),
       true,
+      requestedSite,
     );
     if (!json || json.success !== 1 || !Array.isArray(json.books)) {
       throw new Error(classifyPayloadError(json, 'invalid_response'));
@@ -179,6 +197,7 @@ module.exports = {
       items,
       hasNext,
       ...(typeof pagination.total_pages === 'number' ? { totalPages: pagination.total_pages } : {}),
+      site,
     };
   },
 
@@ -187,6 +206,7 @@ module.exports = {
     const raw = item.raw || {};
     const id = String(raw.id || '').trim();
     const hash = String(raw.hash || '').trim();
+    const requestedSite = typeof params.site === 'string' ? params.site.trim().toLowerCase() : '';
     if (!id || !hash) return { ok: false, errorCode: 'file_unavailable' };
     let site;
     let json;
@@ -200,6 +220,7 @@ module.exports = {
           redirect: 'deny',
         }),
         true,
+        requestedSite,
       );
       site = result.site;
       json = result.json;

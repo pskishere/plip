@@ -329,7 +329,7 @@ export async function parsePdfFile(
     const analysisShare = 0.5;
     for (let p = 1; p <= numPages; p++) {
       if (onProgress && shouldReportReadProgress(p - 1, numPages)) {
-        onProgress(translate("正在分析 PDF 结构（{p}/{numPages} 页）…", { p, numPages }), analysisShare * (p - 1) / numPages);
+        onProgress(translate("正在读取 PDF（第 {p}/{numPages} 页）…", { p, numPages }), analysisShare * (p - 1) / numPages);
       }
       const page = await pdf.getPage(p);
       try {

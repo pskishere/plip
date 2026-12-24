@@ -1,16 +1,38 @@
 import { bookFileType } from './lib/parsers/bookFormats';
 import { parseTitleAndAuthorFromFilename, pickCoverTheme } from './lib/parsers/coverGenerator';
+import { isValidPluginId } from './core/plugins/sourceProtocol';
 import { translate } from './lib/i18n';
 import { READING_STATS_ENABLED } from './lib/distribution';
 import { uid } from './lib/utils';
 import type { PendingBookImport } from './components/bookshelf/ShelfBookCards';
 
-export type AppTab = 'shelf' | 'agent' | 'notes' | 'profile';
-const APP_TABS: ReadonlySet<string> = new Set<AppTab>(['shelf', 'agent', 'notes', 'profile']);
+export type PluginPageTab = `plugin:${string}`;
+export type AppTab = 'shelf' | 'agent' | 'notes' | 'profile' | PluginPageTab;
+const CORE_APP_TABS: ReadonlySet<string> = new Set(['shelf', 'agent', 'notes', 'profile']);
+
+export function pluginTabId(pluginId: string): PluginPageTab {
+  return `plugin:${pluginId}`;
+}
+
+export function isPluginPageTab(value: string): value is PluginPageTab {
+  return value.startsWith('plugin:') && isValidPluginId(value.slice('plugin:'.length));
+}
+
+export function pluginIdFromTab(tab: PluginPageTab): string {
+  return tab.slice('plugin:'.length);
+}
 
 export function isAppTab(value: string): value is AppTab {
-  return APP_TABS.has(value);
+  return CORE_APP_TABS.has(value) || isPluginPageTab(value);
 }
+
+export function tabToHash(tab: AppTab): string {
+  if (isPluginPageTab(tab)) {
+    return `#/plugin/${encodeURIComponent(pluginIdFromTab(tab))}`;
+  }
+  return `#/${tab}`;
+}
+
 export type AiSettingsPanel = 'chat' | 'knowledge' | 'tasks';
 export type ImportFailure = { name: string; reason: string };
 
@@ -38,6 +60,14 @@ export function readAppTab(): AppTab {
   if (path === 'agent') return 'agent';
   if (path === 'notes') return 'notes';
   if (path === 'profile' || path.startsWith('profile/')) return 'profile';
+  if (path.startsWith('plugin/')) {
+    try {
+      const id = decodeURIComponent(path.slice('plugin/'.length).split('/')[0] ?? '');
+      if (isValidPluginId(id)) return pluginTabId(id);
+    } catch {
+      // Fall through to shelf on malformed URI component.
+    }
+  }
   return 'shelf';
 }
 

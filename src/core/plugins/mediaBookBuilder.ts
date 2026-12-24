@@ -422,7 +422,8 @@ function resolvePluginForCollection(
   return (
     installed.find(
       (record) =>
-        record.manifest.id === targetId
+        record.enabled !== false
+        && record.manifest.id === targetId
         && record.manifest.capabilities.includes(capability),
     ) ?? null
   );

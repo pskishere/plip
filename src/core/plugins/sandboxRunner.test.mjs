@@ -476,3 +476,201 @@ test('the real worker bootstrap answers liveness pings and keeps slow I/O worker
   await assert.rejects(() => sandbox.call('slow', undefined, 10), /timeout/);
   sandbox.dispose();
 });
+
+test('PluginRuntimeManager skips disabled plugins and disposes active sandboxes when disabled', async () => {
+  const { PluginRuntimeManager } = await import('./pluginRuntime.ts');
+  let enabled = true;
+  let disposedCount = 0;
+  let bootCount = 0;
+
+  const record = () => ({
+    manifest: {
+      id: 'plip.sample',
+      name: 'Sample',
+      version: '1.0.0',
+      minAppVersion: '1.0.2',
+      platforms: ['desktop'],
+      capabilities: ['media-resolve'],
+      domains: ['example.com'],
+      urlMatchPatterns: ['https://example.com/watch/*'],
+      entry: 'index.js',
+    },
+    hasBackup: false,
+    enabled,
+  });
+
+  const runtime = new PluginRuntimeManager({
+    listPlugins: async () => [record()],
+    readEntry: async () => 'module.exports = { resolveMedia: () => ({ externalId: "1", title: "ok", playable: { kind: "download-required" } }) };',
+    createRpc: () => makeRpc(['example.com']),
+    createSandbox: async () => {
+      bootCount += 1;
+      return {
+        methods: new Set(['resolveMedia']),
+        hasMethod: (name) => name === 'resolveMedia',
+        call: async () => ({ externalId: '1', title: 'ok', playable: { kind: 'download-required' } }),
+        dispose: () => { disposedCount += 1; },
+      };
+    },
+  });
+
+  await runtime.refresh();
+  assert.equal(runtime.getInstalled().length, 1);
+  assert.equal(runtime.getEnabled().length, 1);
+  assert.equal(runtime.getByCapability('media-resolve').length, 1);
+  assert.equal(runtime.findMediaPluginForUrl('https://example.com/watch/1')?.manifest.id, 'plip.sample');
+
+  await runtime.resolveMedia('plip.sample', 'https://example.com/watch/1');
+  assert.equal(bootCount, 1);
+  assert.equal(runtime.getHealth('plip.sample'), 'ready');
+
+  // Disabling terminates the live sandbox and hides the plugin from capability / URL lookups.
+  enabled = false;
+  await runtime.refresh();
+  assert.equal(disposedCount, 1);
+  assert.equal(runtime.getInstalled().length, 1);
+  assert.equal(runtime.getEnabled().length, 0);
+  assert.equal(runtime.getByCapability('media-resolve').length, 0);
+  assert.equal(runtime.findMediaPluginForUrl('https://example.com/watch/1'), null);
+  await assert.rejects(() => runtime.resolveMedia('plip.sample', 'https://example.com/watch/1'), /plugin_disabled/);
+
+  // Re-enabling allows booting a fresh sandbox again.
+  enabled = true;
+  await runtime.refresh();
+  await runtime.resolveMedia('plip.sample', 'https://example.com/watch/1');
+  assert.equal(bootCount, 2);
+  runtime.disposeAll();
+});
+
+test('sandbox exposes read-only host.settings RPC and runtime sanitizes dictionary & export results', async () => {
+  const { PluginRuntimeManager } = await import('./pluginRuntime.ts');
+  const rpc = {
+    ...makeRpc(['api.example.com']),
+    settings: {
+      get: async (key) => (key === 'language' ? 'zh-CN' : null),
+      getAll: async () => ({ language: 'zh-CN', includeHighlights: true }),
+      hasSecret: async (key) => key === 'apiToken',
+    },
+  };
+
+  const sandbox = await createPluginSandbox(
+    `
+      module.exports = {
+        async inspectSettings() {
+          return {
+            lang: await host.settings.get('language'),
+            all: await host.settings.getAll(),
+            hasToken: await host.settings.hasSecret('apiToken'),
+            hasOther: await host.settings.hasSecret('missing'),
+          };
+        },
+        async lookup({ term }) {
+          return {
+            phonetic: '/test/',
+            audioUrl: 'http://insecure.example/a.mp3',
+            sourceUrl: 'https://api.example.com/dict/' + term,
+            attribution: 'Example Dict',
+            meanings: [
+              { partOfSpeech: 'noun', definitions: [{ definition: 'a trial', example: 'a quick test' }] },
+              { partOfSpeech: 'empty', definitions: [{ definition: '   ' }] },
+            ],
+          };
+        },
+        async exportNotes({ book, annotations }) {
+          return {
+            ok: true,
+            message: 'Exported ' + annotations.length + ' notes for ' + book.title,
+            url: 'https://127.0.0.1/private',
+          };
+        },
+      };
+    `,
+    rpc,
+    { defaultTimeoutMs: 500, createWorker: createVmWorkerFactory() },
+  );
+
+  assert.deepEqual(await sandbox.call('inspectSettings'), {
+    lang: 'zh-CN',
+    all: { language: 'zh-CN', includeHighlights: true },
+    hasToken: true,
+    hasOther: false,
+  });
+  sandbox.dispose();
+
+  const runtime = new PluginRuntimeManager({
+    listPlugins: async () => [{
+      manifest: {
+        id: 'plip.dict-export',
+        name: 'Dict & Export',
+        version: '1.0.0',
+        minAppVersion: '1.0.2',
+        platforms: ['desktop'],
+        capabilities: ['dictionary-lookup', 'export-target'],
+        domains: ['api.example.com'],
+        entry: 'index.js',
+      },
+      hasBackup: false,
+      enabled: true,
+    }],
+    readEntry: async () => `
+      module.exports = {
+        async lookup({ term }) {
+          return {
+            phonetic: '/test/',
+            audioUrl: 'http://insecure.example/a.mp3',
+            sourceUrl: 'https://api.example.com/dict/' + term,
+            attribution: 'Example Dict',
+            meanings: [
+              { partOfSpeech: 'noun', definitions: [{ definition: 'a trial', example: 'a quick test' }] },
+            ],
+          };
+        },
+        async exportNotes({ book, annotations }) {
+          return {
+            ok: true,
+            message: 'Exported ' + annotations.length + ' notes for ' + book.title,
+            url: 'https://127.0.0.1/private',
+          };
+        },
+      };
+    `,
+    createRpc: () => rpc,
+    createSandbox: (code, r, opts) => createPluginSandbox(code, r, {
+      ...opts,
+      defaultTimeoutMs: 500,
+      createWorker: createVmWorkerFactory(),
+    }),
+  });
+
+  await runtime.refresh();
+  const dict = await runtime.lookupDictionary('plip.dict-export', {
+    term: 'test',
+    sourceLanguage: 'en',
+    targetLanguage: 'zh',
+  });
+  assert.deepEqual(dict, {
+    phonetic: '/test/',
+    sourceUrl: 'https://api.example.com/dict/test',
+    attribution: 'Example Dict',
+    meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: 'a trial', example: 'a quick test' }] }],
+  });
+
+  const exported = await runtime.exportNotes('plip.dict-export', {
+    book: { id: 'b1', title: 'Demo' },
+    annotations: [{
+      id: 'a1',
+      quote: 'hello',
+      thoughts: [],
+      createdAt: 1,
+      updatedAt: 1,
+    }],
+    bookmarks: [],
+    markdown: '# Demo',
+  });
+  // Private/loopback returned URLs are stripped while safe message is kept.
+  assert.deepEqual(exported, {
+    ok: true,
+    message: 'Exported 1 notes for Demo',
+  });
+  runtime.disposeAll();
+});

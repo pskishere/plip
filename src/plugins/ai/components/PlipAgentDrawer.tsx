@@ -4,7 +4,8 @@ import { isIosDevice } from '../../../lib/iosKeyboard';
 import { useFoldableViewport } from '../../../lib/foldable';
 import { chatModelName, missingChatField } from '../../../lib/ai/modelSettings';
 import { createSteeringChannel, type SteeringChannel } from '../harness/types';
-import { useLocale, translate } from '../../../lib/i18n';
+import { useLocale } from '../../../lib/i18n';
+import { translate } from '../i18n';
 import { createPortal } from 'react-dom';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {

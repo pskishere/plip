@@ -11,5 +11,4 @@ export const [PlipAgentDrawer, agentTabFallback] = deferredTab(() =>
 );
 
 export { AiCompanionDrawer } from './components/AiCompanionDrawer';
-export { KnowledgeBaseSettings } from './components/KnowledgeBaseSettings';
 export type { ActivePageContext, AgentLaunchPayload } from './components/PlipAgentDrawer';

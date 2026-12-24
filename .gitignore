@@ -2,6 +2,8 @@ node_modules/
 /dist/
 /dist-app-store/
 /packages/
+/src/plugins/notes/source-package/index.js
+/src/plugins/ai/source-package/index.js
 /src-tauri/target/
 /src-tauri/gen/schemas/
 /design/

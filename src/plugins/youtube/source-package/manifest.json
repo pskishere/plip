@@ -1,7 +1,7 @@
 {
   "id": "plip.youtube",
   "name": "YouTube Source",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "minAppVersion": "1.0.2",
   "platforms": ["desktop", "android", "ios"],
   "capabilities": ["media-resolve", "media-collection", "media-subtitles"],
@@ -23,7 +23,7 @@
   ],
   "auth": {
     "type": "webview-cookies",
-    "loginUrl": "https://accounts.google.com/ServiceLogin?service=youtube",
+    "loginUrl": "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com%2F",
     "cookieDomains": [".youtube.com", ".google.com"],
     "signedInCookies": ["SAPISID", "__Secure-3PAPISID"],
     "allowBrowserCookieImport": true
@@ -31,20 +31,21 @@
   "locales": {
     "zh-CN": {
       "name": "YouTube 视频源",
-      "description": "解析 YouTube 视频、播放列表、频道订阅与字幕"
+      "description": "导入 YouTube 视频、播放列表、关注频道与字幕"
     },
     "zh-TW": {
       "name": "YouTube 影片來源",
-      "description": "解析 YouTube 影片、播放清單、頻道訂閱與字幕"
+      "description": "匯入 YouTube 影片、播放清單、關注頻道與字幕"
     },
     "en": {
       "name": "YouTube Source",
-      "description": "Resolve YouTube videos, playlists, subscriptions, and captions"
+      "description": "Import YouTube videos, playlists, subscriptions, and subtitles"
     },
     "ja": {
       "name": "YouTube ソース",
-      "description": "YouTube の動画、再生リスト、登録チャンネル、字幕を解析します"
+      "description": "YouTube の動画、再生リスト、登録チャンネル、字幕を取り込みます"
     }
   },
-  "entry": "index.js"
+  "entry": "index.js",
+  "icon": "icon.svg"
 }

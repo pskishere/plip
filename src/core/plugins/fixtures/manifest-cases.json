@@ -810,6 +810,248 @@
         "entry": null
       },
       "valid": false
+    },
+    {
+      "name": "valid svg icon",
+      "patch": {
+        "icon": "icon.svg"
+      },
+      "valid": true
+    },
+    {
+      "name": "valid nested png icon",
+      "patch": {
+        "icon": "assets/logo.png"
+      },
+      "valid": true
+    },
+    {
+      "name": "icon path traversal",
+      "patch": {
+        "icon": "../icon.svg"
+      },
+      "valid": false
+    },
+    {
+      "name": "icon unsupported extension",
+      "patch": {
+        "icon": "icon.html"
+      },
+      "valid": false
+    },
+    {
+      "name": "valid feature plugin with empty domains",
+      "patch": {
+        "kind": "feature",
+        "capabilities": [
+          "notes-center",
+          "reader-drawer",
+          "agent-tools"
+        ],
+        "domains": []
+      },
+      "valid": true
+    },
+    {
+      "name": "feature plugin cannot declare source capability",
+      "patch": {
+        "kind": "feature",
+        "capabilities": [
+          "book-search"
+        ],
+        "domains": []
+      },
+      "valid": false
+    },
+    {
+      "name": "feature plugin cannot declare form auth",
+      "patch": {
+        "kind": "feature",
+        "capabilities": [
+          "ai-assistant"
+        ],
+        "domains": [],
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "email",
+              "type": "email",
+              "label": "Email"
+            }
+          ]
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown plugin kind",
+      "patch": {
+        "kind": "theme"
+      },
+      "valid": false
+    },
+    {
+      "name": "dictionary-lookup and export-target source capabilities",
+      "patch": {
+        "capabilities": [
+          "dictionary-lookup",
+          "export-target"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "name": "valid declarative settings schema",
+      "patch": {
+        "capabilities": [
+          "export-target"
+        ],
+        "settings": [
+          {
+            "key": "apiToken",
+            "type": "secret",
+            "label": "API Token",
+            "required": true
+          },
+          {
+            "key": "databaseId",
+            "type": "text",
+            "label": "Database ID",
+            "placeholder": "db_123"
+          },
+          {
+            "key": "endpoint",
+            "type": "url",
+            "label": "Endpoint",
+            "default": "https://api.example.com"
+          },
+          {
+            "key": "includeHighlights",
+            "type": "boolean",
+            "label": "Include highlights",
+            "default": true
+          },
+          {
+            "key": "batchSize",
+            "type": "number",
+            "label": "Batch size",
+            "min": 1,
+            "max": 100,
+            "default": 20
+          },
+          {
+            "key": "format",
+            "type": "select",
+            "label": "Format",
+            "default": "md",
+            "options": [
+              {
+                "value": "md",
+                "label": "Markdown"
+              },
+              {
+                "value": "json",
+                "label": "JSON"
+              }
+            ]
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "name": "secret setting cannot declare a default value",
+      "patch": {
+        "settings": [
+          {
+            "key": "apiToken",
+            "type": "secret",
+            "label": "API Token",
+            "default": "leaked"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "duplicate setting keys rejected",
+      "patch": {
+        "settings": [
+          {
+            "key": "token",
+            "type": "text",
+            "label": "A"
+          },
+          {
+            "key": "token",
+            "type": "text",
+            "label": "B"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "select setting without options rejected",
+      "patch": {
+        "settings": [
+          {
+            "key": "mode",
+            "type": "select",
+            "label": "Mode"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "select setting default must exist in options",
+      "patch": {
+        "settings": [
+          {
+            "key": "mode",
+            "type": "select",
+            "label": "Mode",
+            "default": "xml",
+            "options": [
+              {
+                "value": "md",
+                "label": "Markdown"
+              }
+            ]
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "number setting min cannot exceed max",
+      "patch": {
+        "settings": [
+          {
+            "key": "limit",
+            "type": "number",
+            "label": "Limit",
+            "min": 50,
+            "max": 10
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown setting field type rejected",
+      "patch": {
+        "settings": [
+          {
+            "key": "avatar",
+            "type": "file",
+            "label": "Avatar"
+          }
+        ]
+      },
+      "valid": false
     }
   ]
 }

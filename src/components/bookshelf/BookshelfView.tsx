@@ -292,7 +292,7 @@ export const BookshelfView = memo(function BookshelfView({
       setWebImportUrl('');
       setWebImportOpen(false);
     } catch (err) {
-      setWebImportError(err instanceof Error && err.message ? err.message : translate('解析网页失败，请检查链接或稍后重试'));
+      setWebImportError(err instanceof Error && err.message ? err.message : translate('读取网页失败，请检查链接或稍后重试'));
     } finally {
       setWebImportBusy(false);
     }
@@ -1830,7 +1830,7 @@ export const BookshelfView = memo(function BookshelfView({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--plip-accent)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--plip-accent-hover)] disabled:opacity-50 cursor-pointer"
               >
                 {webImportBusy && <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />}
-                <span>{webImportBusy ? translate('正在抓取并解析网页…') : translate('导入并阅读')}</span>
+                <span>{webImportBusy ? translate('正在读取网页内容…') : translate('导入并阅读')}</span>
               </button>
             </div>
           </form>

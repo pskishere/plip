@@ -17,6 +17,10 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
     private static var active: YoutubeLogin?
 
     private let webView: WKWebView
+    private let targetURL: URL
+    private let cookieDomains: [String]
+    private let signedInCookies: Set<String>
+    private let returnJson: Bool
     private let onResult: @convention(c) (UnsafePointer<CChar>?, Int32) -> Void
     /// The result is handed over through a C function pointer, so the
     /// string has to stay alive until the other side has read it.
@@ -30,7 +34,17 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
     /// The window the login is shown in.
     private weak var controller: UIViewController?
 
-    init(onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void) {
+    init(
+        targetURL: URL,
+        cookieDomains: [String],
+        signedInCookies: Set<String>,
+        returnJson: Bool,
+        onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void
+    ) {
+        self.targetURL = targetURL
+        self.cookieDomains = cookieDomains
+        self.signedInCookies = signedInCookies
+        self.returnJson = returnJson
         self.onResult = onResult
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
@@ -53,7 +67,14 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
             + "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     /// Open the window on top of the app.
-    static func open(onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void) {
+    static func open(
+        targetURL: URL? = nil,
+        cookieDomains: [String] = [],
+        signedInCookies: Set<String> = [],
+        returnJson: Bool = false,
+        onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void
+    ) {
+        let resolvedURL = targetURL ?? YoutubeLogin.loginURL
         guard active == nil else {
             onResult(nil, 1)
             return
@@ -75,13 +96,19 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
             return
         }
 
-        let login = YoutubeLogin(onResult: onResult)
+        let login = YoutubeLogin(
+            targetURL: resolvedURL,
+            cookieDomains: cookieDomains,
+            signedInCookies: signedInCookies,
+            returnJson: returnJson,
+            onResult: onResult
+        )
         active = login
         let controller = login.buildController()
         controller.presentationController?.delegate = login
         login.controller = controller
         presenter.present(controller, animated: true) {
-            login.webView.load(URLRequest(url: YoutubeLogin.loginURL))
+            login.webView.load(URLRequest(url: login.targetURL))
         }
     }
 
@@ -153,24 +180,40 @@ private final class YoutubeLogin: NSObject, UIAdaptivePresentationControllerDele
         }
 
         let store = webView.configuration.websiteDataStore.httpCookieStore
+        let returnJson = self.returnJson
+        let cookieDomains = self.cookieDomains
+        let signedInCookies = self.signedInCookies
         store.getAllCookies { [weak self] cookies in
             guard let self else {
                 NSLog("[plip-yt] finish ignored: the window was gone")
                 return
             }
-            let header = YoutubeLogin.header(for: cookies)
-            let hasSession = plipYoutubeCookieHasSession(header)
-            NSLog("[plip-yt] cookies=\(cookies.count) header=\(header.count) hasSession=\(hasSession)")
+            let payload: String
+            let hasSession: Bool
+            if returnJson {
+                let (json, matchedSession) = plipWebviewCookieJson(
+                    cookies,
+                    allowedDomains: cookieDomains,
+                    signedInCookies: signedInCookies
+                )
+                payload = json
+                hasSession = matchedSession
+            } else {
+                let header = YoutubeLogin.header(for: cookies)
+                payload = header
+                hasSession = !header.isEmpty && plipYoutubeCookieHasSession(header)
+            }
+            NSLog("[plip-yt] cookies=\(cookies.count) payload=\(payload.count) hasSession=\(hasSession)")
             DispatchQueue.main.async {
                 Self.active = nil
                 controller?.dismiss(animated: true)
-                if header.isEmpty || !hasSession {
+                if payload.isEmpty || !hasSession {
                     // No session: the user has to sign in first.
                     NSLog("[plip-yt] no session in the window")
                     callback(nil, 2)
                     return
                 }
-                let pointer = strdup(header)
+                let pointer = strdup(payload)
                 self.cookiePointer = pointer
                 NSLog("[plip-yt] handing the session back")
                 callback(pointer, 0)
@@ -249,6 +292,70 @@ func plipYoutubeCookieHasSession(_ header: String) -> Bool {
     }
 }
 
+private func plipCookieDomainMatches(_ cookieDomain: String, allowedDomains: [String]) -> Bool {
+    let raw = cookieDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        .lowercased()
+    guard !raw.isEmpty else { return false }
+    for rule in allowedDomains {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasPrefix(".") {
+            let suffix = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if !suffix.isEmpty && (raw == suffix || raw.hasSuffix(".\(suffix)")) {
+                return true
+            }
+        } else if !trimmed.isEmpty && raw == trimmed {
+            return true
+        }
+    }
+    return false
+}
+
+func plipWebviewCookieJson(
+    _ cookies: [HTTPCookie],
+    allowedDomains: [String],
+    signedInCookies: Set<String>
+) -> (String, Bool) {
+    let now = Date()
+    var rows: [[String: String]] = []
+    var hasSession = signedInCookies.isEmpty
+    for cookie in cookies {
+        if let expires = cookie.expiresDate, expires <= now { continue }
+        let path = cookie.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !path.isEmpty && path != "/" { continue }
+        let name = cookie.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !value.isEmpty else { continue }
+        guard plipCookieDomainMatches(cookie.domain, allowedDomains: allowedDomains) else { continue }
+        rows.append([
+            "domain": cookie.domain,
+            "name": name,
+            "value": value,
+        ])
+        if signedInCookies.contains(name) {
+            hasSession = true
+        }
+    }
+    guard !rows.isEmpty, hasSession,
+          let data = try? JSONSerialization.data(withJSONObject: rows, options: []),
+          let text = String(data: data, encoding: .utf8)
+    else {
+        return ("", false)
+    }
+    return (text, true)
+}
+
+private func plipParseStringArrayJson(_ pointer: UnsafePointer<CChar>?) -> [String] {
+    guard let pointer else { return [] }
+    let text = String(cString: pointer)
+    guard let data = text.data(using: .utf8),
+          let parsed = try? JSONSerialization.jsonObject(with: data) as? [String]
+    else {
+        return []
+    }
+    return parsed
+}
+
 /// Read the session of the sign-in window and hand it to the app.
 ///
 /// The string the callback gets has to be freed by the caller; it is the
@@ -259,6 +366,32 @@ public func plipIOSYoutubeSignIn(
 ) {
     DispatchQueue.main.async {
         YoutubeLogin.open(onResult: onResult)
+    }
+}
+
+/// Generalized iOS WebView sign-in for any `webview-cookies` plugin.
+@_cdecl("plip_ios_webview_sign_in")
+public func plipIOSWebviewSignIn(
+    _ loginUrlPtr: UnsafePointer<CChar>?,
+    _ cookieDomainsJsonPtr: UnsafePointer<CChar>?,
+    _ signedInCookiesJsonPtr: UnsafePointer<CChar>?,
+    _ onResult: @escaping @convention(c) (UnsafePointer<CChar>?, Int32) -> Void
+) {
+    let urlString = loginUrlPtr.map { String(cString: $0) } ?? ""
+    guard let targetURL = URL(string: urlString), targetURL.scheme?.lowercased() == "https" else {
+        onResult(nil, 1)
+        return
+    }
+    let cookieDomains = plipParseStringArrayJson(cookieDomainsJsonPtr)
+    let signedIn = Set(plipParseStringArrayJson(signedInCookiesJsonPtr))
+    DispatchQueue.main.async {
+        YoutubeLogin.open(
+            targetURL: targetURL,
+            cookieDomains: cookieDomains,
+            signedInCookies: signedIn,
+            returnJson: true,
+            onResult: onResult
+        )
     }
 }
 

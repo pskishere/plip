@@ -1,0 +1,34 @@
+{
+  "id": "plip.ai",
+  "name": "AI Assistant",
+  "kind": "feature",
+  "version": "1.0.1",
+  "minAppVersion": "1.0.2",
+  "platforms": ["desktop", "android", "ios"],
+  "capabilities": ["ai-assistant", "reader-drawer", "rag-knowledge"],
+  "domains": [],
+  "locales": {
+    "zh-CN": {
+      "name": "AI 助手",
+      "navLabel": "AI",
+      "description": "AI 对话、阅读问书、上下文解读与知识库检索；卸载后保留模型配置"
+    },
+    "zh-TW": {
+      "name": "AI 助手",
+      "navLabel": "AI",
+      "description": "AI 對話、閱讀問書、上下文解讀與知識庫檢索；解除安裝後保留模型設定"
+    },
+    "en": {
+      "name": "AI Assistant",
+      "navLabel": "AI",
+      "description": "AI chat, reading companion, contextual analysis, and knowledge base search; keeps saved model settings"
+    },
+    "ja": {
+      "name": "AI アシスタント",
+      "navLabel": "AI",
+      "description": "AI チャット、読書アシスタント、文脈解説とナレッジベース検索。アンインストール後もモデル設定は保持されます"
+    }
+  },
+  "entry": "index.js",
+  "icon": "icon.svg"
+}

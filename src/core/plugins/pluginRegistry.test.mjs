@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {
   compareSemver,
   derivePluginSourceLabel,
+  encodePluginIconDataUrl,
+  isMonochromeSvgIconDataUrl,
   normalizePublicHttpsUrl,
+  normalizeSafePluginIconDataUrl,
   parsePluginRegistryIndex,
   resolvePluginSourceInput,
   resolveRegistryEntryText,
@@ -180,4 +183,29 @@ test('resolvePluginSourceInput normalizes GitHub repositories, tags, blob URLs, 
     derivePluginSourceLabel('https://github.com/pskishere/plip/releases/download/plugins-latest/registry.json'),
     'GitHub · pskishere/plip',
   );
+});
+
+test('plugin icon data URL validation accepts static SVG/PNG/WebP and rejects scripts or remote URLs', () => {
+  const safeSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#ff0000"/></svg>';
+  const encoded = encodePluginIconDataUrl('icon.svg', new TextEncoder().encode(safeSvg));
+  assert.ok(encoded && encoded.startsWith('data:image/svg+xml;base64,'));
+  assert.equal(normalizeSafePluginIconDataUrl(encoded), encoded);
+  assert.equal(isMonochromeSvgIconDataUrl(encoded), false);
+
+  const monoSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4 4H20" stroke="#000000" stroke-width="2"/></svg>';
+  const encodedMono = encodePluginIconDataUrl('icon.svg', new TextEncoder().encode(monoSvg));
+  assert.ok(encodedMono);
+  assert.equal(isMonochromeSvgIconDataUrl(encodedMono), true);
+
+  const scriptSvg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+  assert.equal(encodePluginIconDataUrl('icon.svg', new TextEncoder().encode(scriptSvg)), null);
+  assert.equal(
+    normalizeSafePluginIconDataUrl(`data:image/svg+xml;base64,${Buffer.from(scriptSvg).toString('base64')}`),
+    undefined,
+  );
+
+  const onloadSvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>';
+  assert.equal(encodePluginIconDataUrl('icon.svg', new TextEncoder().encode(onloadSvg)), null);
+  assert.equal(normalizeSafePluginIconDataUrl('https://evil.example/logo.svg'), undefined);
+  assert.equal(normalizeSafePluginIconDataUrl('data:text/html;base64,PGgxPmg8L2gxPg=='), undefined);
 });

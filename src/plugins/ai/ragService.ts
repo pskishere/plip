@@ -1,4 +1,5 @@
 import { embeddingKey, isLocalEmbeddingAddress, serviceOrigin } from '../../lib/ai/modelSettings';
+import { loadAiEmbeddingRuntime } from '../../lib/ai/aiSdkLoader';
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AiSettings,
@@ -6,7 +7,7 @@ import type {
   RagSearchResult,
 } from '../../types/book';
 import { isTauriApp } from '../../lib/native/tauriBridge';
-import { locateRagSource } from '../../lib/ai/ragEvidence';
+import { locateRagSource } from './ragEvidence';
 import { getAllBooks, getAllChaptersForBook, getBookChapter } from '../../lib/storage/db';
 
 function isEmbeddingConfigured(aiSettings?: AiSettings): boolean {
@@ -26,10 +27,7 @@ async function fetchEmbeddings(
   inputs: string[],
   signal?: AbortSignal
 ): Promise<number[][]> {
-  const [{ createEmbeddingModel }, { embed, embedMany }] = await Promise.all([
-    import('../../lib/ai/modelRuntime'),
-    import('ai'),
-  ]);
+  const [{ createEmbeddingModel }, { embed, embedMany }] = await loadAiEmbeddingRuntime();
   signal?.throwIfAborted();
   const model = createEmbeddingModel(aiSettings);
   const cleaned = inputs.map((t) => t.slice(0, 1500));

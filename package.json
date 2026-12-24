@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --import ./scripts/ts-resolve-register.mjs --test \"server/**/*.test.mjs\" \"src/**/*.test.mjs\" \"scripts/**/*.test.mjs\"",
     "typecheck": "tsc --noEmit",
-    "plugins:build": "node --import ./scripts/ts-resolve-register.mjs scripts/publish-plugins.mjs",
+    "plugins:build": "node scripts/build-feature-plugins.mjs && node --import ./scripts/ts-resolve-register.mjs scripts/publish-plugins.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "app:dev": "tauri dev",

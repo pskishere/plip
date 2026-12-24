@@ -1,10 +1,14 @@
-export type BuiltinPluginId = 'feature.notes' | 'feature.ai';
+import type { PlipPluginContext } from './pluginContext';
+
+export type BuiltinPluginId = 'feature.notes' | 'feature.ai' | (string & {});
 
 export interface BuiltinPluginPrefs {
   /** Built-in Notes plugin (`feature.notes`): highlights, thoughts, notes center, and agent note tools. */
   notes: boolean;
   /** Built-in AI plugin (`feature.ai`): AI assistant tab/drawer, ask-AI actions, and reading insights. */
   ai: boolean;
+  /** Additional built-in plugin toggles keyed by `prefKey`. */
+  [key: string]: boolean;
 }
 
 export const DEFAULT_BUILTIN_PLUGIN_PREFS: BuiltinPluginPrefs = {
@@ -19,10 +23,16 @@ export function parseBuiltinPluginPrefs(raw: unknown): BuiltinPluginPrefs {
     return { ...DEFAULT_BUILTIN_PLUGIN_PREFS };
   }
   const obj = raw as Record<string, unknown>;
-  return {
+  const next: BuiltinPluginPrefs = {
     notes: typeof obj.notes === 'boolean' ? obj.notes : DEFAULT_BUILTIN_PLUGIN_PREFS.notes,
     ai: typeof obj.ai === 'boolean' ? obj.ai : DEFAULT_BUILTIN_PLUGIN_PREFS.ai,
   };
+  for (const [key, value] of Object.entries(obj)) {
+    if (key !== 'notes' && key !== 'ai' && typeof value === 'boolean') {
+      next[key] = value;
+    }
+  }
+  return next;
 }
 
 export function readBuiltinPluginPrefs(): BuiltinPluginPrefs {
@@ -51,7 +61,7 @@ export function isTabEnabledByBuiltinPlugins(
   plugins: ReadonlyArray<Pick<BuiltinPluginDefinition, 'prefKey' | 'nav'>>,
 ): boolean {
   const owner = plugins.find((plugin) => plugin.nav?.some((item) => item.id === tab));
-  return owner ? prefs[owner.prefKey] : true;
+  return owner ? prefs[owner.prefKey] !== false : true;
 }
 
 /** Where a plugin command or nav entry leads. The host decides how to present it. */
@@ -87,7 +97,7 @@ export interface BuiltinPluginCommand<Msg = string, Icon = unknown> {
  */
 export interface BuiltinPluginDefinition<Msg = string, Icon = unknown> {
   readonly id: BuiltinPluginId;
-  readonly prefKey: keyof BuiltinPluginPrefs;
+  readonly prefKey: string;
   readonly version: string;
   readonly author: string;
   readonly capabilities: ReadonlyArray<string>;
@@ -96,15 +106,15 @@ export interface BuiltinPluginDefinition<Msg = string, Icon = unknown> {
   readonly icon: Icon;
   readonly nav?: ReadonlyArray<BuiltinPluginNavItem<Msg, Icon>>;
   readonly commands?: ReadonlyArray<BuiltinPluginCommand<Msg, Icon>>;
-  /** One-time registration of runtime contributions (agent tools, …). */
-  readonly activate?: () => void | (() => void);
+  /** One-time registration of runtime contributions with an auto-tracked plugin context. */
+  readonly activate?: (ctx: PlipPluginContext) => void | (() => void);
 }
 
 function enabledBuiltinPlugins<T extends Pick<BuiltinPluginDefinition, 'prefKey'>>(
   plugins: ReadonlyArray<T>,
   prefs: BuiltinPluginPrefs,
 ): T[] {
-  return plugins.filter((plugin) => prefs[plugin.prefKey]);
+  return plugins.filter((plugin) => prefs[plugin.prefKey] !== false);
 }
 
 /** Whether a plugin id is enabled; ids not owned by a built-in plugin are always enabled. */
@@ -114,7 +124,7 @@ export function isBuiltinPluginEnabled(
   plugins: ReadonlyArray<Pick<BuiltinPluginDefinition, 'id' | 'prefKey'>>,
 ): boolean {
   const plugin = plugins.find((item) => item.id === pluginId);
-  return plugin ? prefs[plugin.prefKey] : true;
+  return plugin ? prefs[plugin.prefKey] !== false : true;
 }
 
 export function collectBuiltinNavItems<Msg, Icon>(

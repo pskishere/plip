@@ -216,8 +216,8 @@ html[data-ios] .plip-pdf-text-layer {
   }
 
   .plip-selection-color-dot {
-    width: 0.8125rem;
-    height: 0.8125rem;
+    width: 0.9375rem;
+    height: 0.9375rem;
   }
 }
 
@@ -1237,6 +1237,15 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 
 .plip-voice-option:not(:has(button[aria-pressed="true"])):hover {
   background: var(--plip-surface-hover);
+}
+
+.plip-zlib-discovery-topic {
+  background: var(--plip-surface);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+}
+
+:root[data-theme="dark"] .plip-zlib-discovery-topic {
+  box-shadow: 0 1px 4px rgb(0 0 0 / 30%);
 }
 
 @container page (min-width: 720px) {

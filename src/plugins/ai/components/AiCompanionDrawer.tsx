@@ -1,7 +1,7 @@
 import { DrawerCloseButton } from '../../../components/common/Drawer';
 import { ReaderSlideDrawer, readerDrawerHeaderPadding } from '../../../components/reader/ReaderSlideDrawer';
 import { chatModelName, missingChatField } from '../../../lib/ai/modelSettings';
-import { translate } from '../../../lib/i18n';
+import { translate } from '../i18n';
 import React, { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   BookmarkPlus,
@@ -199,7 +199,7 @@ export function AiCompanionDrawer({
         const errorMsg: AiChatMessage = {
           id: uid('ai_err'),
           role: 'assistant',
-          content: translate("**请求出错**：{message}\n\n请前往「我的 → 设置 → AI 设置」检查 API 配置。", { message: (err as Error).message }),
+          content: translate("**请求出错**：{message}\n\n请前往「我的 → 设置 → AI 与翻译」检查 API 配置。", { message: (err as Error).message }),
           createdAt: Date.now(),
         };
         onUpdateMessages([...nextHistory, errorMsg]);

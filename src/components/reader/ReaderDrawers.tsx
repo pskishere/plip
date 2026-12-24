@@ -33,6 +33,8 @@ import type {
   ZhConvertMode,
 } from '../../types/book';
 import { DEFAULT_READER_SETTINGS } from '../../types/book';
+import { useBuiltinPlugins } from '../../core/plugins/builtinPluginsContext';
+import { useReaderThemes } from '../../core/plugins/hostSlots';
 import { PaperBackgroundPicker, PaperColorPicker } from './PaperColorPicker';
 import { ReaderControlDrawer, READER_CONTROL_BODY, READER_CONTROL_SECTION, READER_CONTROL_TITLE } from './ReaderControlDrawer';
 import { searchBookText, type BookSearchHit } from '../../lib/text/librarySearch';
@@ -270,6 +272,8 @@ function AppearanceChoices<Value extends string>({ label, value, options, column
 export function AppearancePanel({
   settings, onChange, onClose, toggleKey, fixedLayout = false, notesEnabled = true, comicDirection, onComicDirectionChange,
 }: AppearancePanelProps) {
+  const { isPluginEnabled } = useBuiltinPlugins();
+  const pluginThemes = useReaderThemes(isPluginEnabled);
   const sectionId = useId();
   const brightnessId = useId();
   const fontSizeId = useId();
@@ -292,7 +296,10 @@ export function AppearancePanel({
             showLabel
             label={translate("颜色")}
             value={settings.theme}
-            onChange={theme => onChange({ theme })}
+            customThemeId={settings.customThemeId}
+            customThemes={pluginThemes}
+            onChange={theme => onChange({ theme, customThemeId: undefined })}
+            onSelectCustomTheme={theme => onChange({ theme: theme.base, customThemeId: theme.id })}
           />
 
           <PaperBackgroundPicker

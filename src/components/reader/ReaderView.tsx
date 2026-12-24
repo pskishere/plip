@@ -1,11 +1,12 @@
 import { FloatingPlayerSlot } from '../audiobook/FloatingPlayerContext';
 import { DismissStack } from '../../lib/reader/dismissStack';
 import { MotionPresence, useMotionClosing } from '../common/MotionPresence';
+import { PluginErrorBoundary } from '../common/PluginErrorBoundary';
 import { translate, useLocale } from '../../lib/i18n';
 import { chapterTitle } from '../../lib/utils/chapterTitles.ts';
 import { COMIC_FORMATS, IMAGE_SPREAD_FORMATS } from '../../lib/parsers/bookFormats';
 import { imagePagesOfChapter, previousScanSpreadStart, scanChapterSpread } from '../../lib/parsers/scannedPages';
-import React, { Fragment, lazy, startTransition, Suspense, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, startTransition, Suspense, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import {
   AutoPageTurn,
   Bookmark as BookmarkIcon,
@@ -113,8 +114,15 @@ import {
 } from '../../lib/reader/selectionSnapshot';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { WordLookupDrawer } from './WordLookupDrawer';
-import { useReaderDrawers, type ReaderDrawerSession } from './readerDrawerSlot';
+import { useReaderDrawers, type ReaderDrawerSession, type ReaderNoteExportTarget } from './readerDrawerSlot';
 import { useBuiltinPlugins } from '../../core/plugins/builtinPluginsContext';
+import { plipHostEvents } from '../../core/plugins/hostEvents';
+import {
+  resolveHostCommands,
+  useReaderBlockDecorators,
+  useReaderToolbarItems,
+  type ReaderToolbarContext,
+} from '../../core/plugins/hostSlots';
 import { captureVisiblePdfCanvasDataUrl } from '../../lib/ai/imageCapture';
 import { publishLiveProgress } from '../../lib/reader/liveProgress';
 import {
@@ -131,6 +139,7 @@ import {
   SearchDrawer,
   ShortcutsDrawer,
   TocDrawer,
+  type TocTab,
 } from './ReaderDrawers';
 import { loadPdfOriginalView, type prepareOriginalPdf } from './originalPdfPrep';
 import {
@@ -302,6 +311,8 @@ interface ReaderViewProps {
   onOpenSourceUrl?: (url: string, force?: boolean, options?: WebParseOptions) => Promise<void>;
   onSaveSourceAsNewBook?: (url: string, options?: WebParseOptions) => Promise<void>;
   onAppendSourceChapter?: (url: string, options?: WebParseOptions) => Promise<void>;
+  noteExportTargets?: ReadonlyArray<ReaderNoteExportTarget>;
+  onExportNotesToPlugin?: (pluginId: string, book: BookMeta) => Promise<void>;
   onToast: (message: string) => void;
 }
 
@@ -328,6 +339,21 @@ function comicPreferences(book: BookMeta, data: ReaderInitialData, readingMode: 
     return { mode, direction: value?.direction === 'rtl' ? 'rtl' as const : 'ltr' as const };
   } catch {
     return { mode: fallback, direction: 'ltr' as const };
+  }
+}
+
+function ThrowPluginDrawerError({ error }: { error: unknown }): never {
+  throw error instanceof Error ? error : new Error(String(error));
+}
+
+function renderIsolatedPluginDrawer(
+  drawer: { render: (session: ReaderDrawerSession) => ReactElement | null },
+  session: ReaderDrawerSession,
+): ReactElement | null {
+  try {
+    return drawer.render(session);
+  } catch (error) {
+    return <ThrowPluginDrawerError error={error} />;
   }
 }
 
@@ -359,6 +385,8 @@ export const ReaderView = React.memo(function ReaderView({
   onOpenSourceUrl,
   onSaveSourceAsNewBook,
   onAppendSourceChapter,
+  noteExportTargets,
+  onExportNotesToPlugin,
   onToast,
 }: ReaderViewProps) {
   // Built-in plugin flags: disabling Notes/AI hides reader entry points without touching stored data.
@@ -367,6 +395,7 @@ export const ReaderView = React.memo(function ReaderView({
   const aiEnabled = builtinPluginPrefs.ai;
   // `reader.drawer` extension point: drawers contributed by enabled plugins.
   const pluginDrawers = useReaderDrawers(isPluginEnabled);
+  const blockDecorators = useReaderBlockDecorators(Boolean(book.isPrivate), isPluginEnabled);
   const [webMode, setWebMode] = useState<WebReaderMode>('reader');
   const [webReloadRevision, setWebReloadRevision] = useState(0);
   const [webNavState, setWebNavState] = useState<ReaderWebViewNavState | null>(null);
@@ -514,7 +543,14 @@ export const ReaderView = React.memo(function ReaderView({
     }
     if (!canUseAi && activePanel === 'ai') setActivePanel('none');
   }, [activePanel, canUseAi, notesEnabled]);
-  const tocTab = activePanel === 'toc' || activePanel === 'bookmarks' || activePanel === 'mindmap' ? activePanel : null;
+  const tocTab: TocTab | null =
+    activePanel === 'toc'
+      ? 'toc'
+      : activePanel === 'bookmarks'
+        ? 'bookmarks'
+        : activePanel === 'mindmap'
+          ? 'mindmap'
+          : null;
 
   const [selectionState, setSelectionState] = useState<(SelectionExtraction & { chapterIndex?: number }) | null>(null);
   const [editingAnnotation, setEditingAnnotation] = useState<{
@@ -1008,6 +1044,12 @@ export const ReaderView = React.memo(function ReaderView({
       };
       lastSavedProgressRef.current = { ...saved, ...nextProgress };
       publishLiveProgress(book.id, { percent, finished: percent >= 99 || book.finished });
+      plipHostEvents.emit('reading:progress', {
+        bookId: book.id,
+        chapterIndex: chIdx,
+        progress: percent,
+        isPrivate: Boolean(bookRef.current.isPrivate),
+      });
       onUpdateBook(bookRef.current.id, {
         lastReadAt: Date.now(),
         ...(percent >= 99 ? { finished: true } : {}),
@@ -2906,6 +2948,27 @@ export const ReaderView = React.memo(function ReaderView({
         case '?':
           setActivePanel((p) => (p === 'shortcuts' ? 'none' : 'shortcuts'));
           break;
+        default: {
+          if (e.metaKey || e.ctrlKey || e.altKey || e.key.length !== 1) break;
+          const lowerKey = e.key.toLowerCase();
+          const cmdCtx = {
+            scope: 'reader' as const,
+            isPrivate: Boolean(book.isPrivate),
+            activeBook: book,
+            activePanel,
+            openPanel: (panel: ActivePanel) => setActivePanel(panel),
+            togglePanel: (panel: ActivePanel) => setActivePanel((p) => (p === panel ? 'none' : panel)),
+            toast: onToast,
+          };
+          const matched = resolveHostCommands(cmdCtx, isPluginEnabled).find(
+            (cmd) => cmd.shortcut?.toLowerCase() === lowerKey,
+          );
+          if (matched) {
+            e.preventDefault();
+            void matched.execute(cmdCtx);
+          }
+          break;
+        }
       }
     };
 
@@ -2917,14 +2980,14 @@ export const ReaderView = React.memo(function ReaderView({
     aiEnabled,
     allChapters.length,
     autoScrollActive,
-    book.id,
-    book.isPrivate,
+    book,
     canUseAi,
     chapterIndex,
     comicOptions?.direction,
     hasOriginalPdfText,
     cycleReadingMode,
     editingAnnotation,
+    isPluginEnabled,
     jumpToReaderPosition,
     handleToggleBookmark,
     isDark,
@@ -2933,6 +2996,7 @@ export const ReaderView = React.memo(function ReaderView({
     nextPageOrChapter,
     notesEnabled,
     onOpenAgentDrawer,
+    onToast,
     returnToBookshelf,
     startAtReadingPosition,
     onUpdateSettings,
@@ -3061,12 +3125,18 @@ export const ReaderView = React.memo(function ReaderView({
   };
 
   const handleUpdateAnnotation = async (updated: Annotation) => {
+    const existed = annotations.some((item) => item.id === updated.id);
     await saveAnnotation(updated);
     setAnnotations((prev) =>
       prev.some((item) => item.id === updated.id)
         ? prev.map((item) => (item.id === updated.id ? updated : item))
         : [...prev, updated]
     );
+    plipHostEvents.emit(existed ? 'annotation:updated' : 'annotation:created', {
+      bookId: updated.bookId,
+      annotationId: updated.id,
+      isPrivate: Boolean(bookRef.current.isPrivate),
+    });
   };
 
   const handleSaveLookupTranslation = async (text: string) => {
@@ -3090,6 +3160,11 @@ export const ReaderView = React.memo(function ReaderView({
     setAnnotations((prev) => prev.filter((a) => a.id !== id));
     setEditingAnnotation(null);
     onToast(translate("已删除划线与想法"));
+    plipHostEvents.emit('annotation:deleted', {
+      bookId: bookRef.current.id,
+      annotationId: id,
+      isPrivate: Boolean(bookRef.current.isPrivate),
+    });
   };
 
   const handleSaveAiAsThought = async (content: string, quote?: string, blockIdx?: number) => {
@@ -3732,10 +3807,36 @@ export const ReaderView = React.memo(function ReaderView({
             onOpenThought={handleOpenThought}
           />
         )}
+        {blockDecorators.length > 0 && (() => {
+          const plainText = 'text' in block ? block.text : '';
+          const decoratorCtx = {
+            bookId: book.id,
+            chapterIndex,
+            blockIndex: bIdx,
+            blockType: block.type,
+            plainText,
+            isPrivate: Boolean(book.isPrivate),
+          };
+          return blockDecorators.map((decorator) => {
+            if (!decorator.renderAfter) return null;
+            try {
+              const node = decorator.renderAfter(decoratorCtx);
+              if (!node) return null;
+              return (
+                <div key={decorator.id} data-ignore-offset="true" data-block-decorator={decorator.id}>
+                  {node}
+                </div>
+              );
+            } catch (error) {
+              console.error(`Reader block decorator "${decorator.id}" failed:`, error);
+              return null;
+            }
+          });
+        })()}
       </React.Fragment>
     );
   }, [
-    chapterIndex, chapterAnnotationsByBlock, blockFormatting, blockLabels, fallbackSearchQuery, useNativeHighlights, openImagePreview, translation.language, inlineParagraphs,
+    book.id, book.isPrivate, blockDecorators, chapterIndex, chapterAnnotationsByBlock, blockFormatting, blockLabels, fallbackSearchQuery, useNativeHighlights, openImagePreview, translation.language, inlineParagraphs,
     handleClickAnnotation, handleOpenThought, handleClickFootnote,
   ]);
   const chapterBlocks = currentChapter?.blocks;
@@ -3926,6 +4027,23 @@ export const ReaderView = React.memo(function ReaderView({
       ? BookOpen
       : ScrollText;
 
+  const readerToolbarContext = useMemo<ReaderToolbarContext>(
+    () => ({
+      book,
+      isPrivate: Boolean(book.isPrivate),
+      activePanel,
+      settings,
+      pdfOriginalOpen,
+      openPanel: (panel) => setActivePanel(panel),
+      togglePanel: (panel) => setActivePanel((p) => (p === panel ? 'none' : panel)),
+      closePanel: () => setActivePanel('none'),
+      toast: onToast,
+    }),
+    [activePanel, book, onToast, pdfOriginalOpen, settings],
+  );
+  const pluginDockToolbarItems = useReaderToolbarItems(readerToolbarContext, isPluginEnabled, 'dock');
+  const pluginMobileToolbarItems = useReaderToolbarItems(readerToolbarContext, isPluginEnabled, 'mobile');
+
   const dockButtons = [
     {
       id: 'toc',
@@ -3995,6 +4113,16 @@ export const ReaderView = React.memo(function ReaderView({
           },
         }]
       : []),
+    ...pluginDockToolbarItems.map((item) => ({
+      id: `plugin-tool:${item.id}`,
+      label: typeof item.label === 'function' ? item.label() : item.label,
+      icon: item.icon,
+      badge: item.badge?.(readerToolbarContext),
+      active: item.isActive
+        ? item.isActive(readerToolbarContext)
+        : Boolean(item.panelId && activePanel === item.panelId),
+      onClick: () => item.onSelect(readerToolbarContext),
+    })),
     {
       id: 'search',
       label: translate("全书搜索"),
@@ -4159,6 +4287,8 @@ export const ReaderView = React.memo(function ReaderView({
     notesEnabled,
     aiSettings,
     onOpenAiSettings,
+    openPanel: (panel) => setActivePanel(panel),
+    togglePanel: (panel) => setActivePanel((p) => (p === panel ? 'none' : panel)),
     closePanel: () => setActivePanel('none'),
     jumpTo: (chIdx, bIdx) => jumpToReaderPosition(chIdx, { jumpBlock: bIdx, recordUndo: true }),
     toast: onToast,
@@ -4173,6 +4303,11 @@ export const ReaderView = React.memo(function ReaderView({
       setActivePanel('none');
       setThoughtDrawerAnnoId(anno.id);
     },
+    noteExportTargets: book.isPrivate ? undefined : noteExportTargets,
+    onExportNotesToPlugin:
+      !book.isPrivate && onExportNotesToPlugin
+        ? (pluginId) => onExportNotesToPlugin(pluginId, book)
+        : undefined,
     aiMessages,
     updateAiMessages: (next) => {
       setAiMessages(next);
@@ -5296,9 +5431,14 @@ export const ReaderView = React.memo(function ReaderView({
               </div>
             )}
             {!foldable.isDuoRightRail && (
-            <div className={`plip-reader-tool-actions grid ${
-              notesEnabled && canUseAi ? 'grid-cols-5' : notesEnabled || canUseAi ? 'grid-cols-4' : 'grid-cols-3'
-            } px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]`}>
+            <div
+              style={{
+                gridTemplateColumns: `repeat(${
+                  3 + (notesEnabled ? 1 : 0) + (canUseAi ? 1 : 0) + pluginMobileToolbarItems.length
+                }, minmax(0, 1fr))`,
+              }}
+              className="plip-reader-tool-actions grid px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]"
+            >
               <button
                 onClick={() => setActivePanel('toc')}
                 className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
@@ -5352,6 +5492,20 @@ export const ReaderView = React.memo(function ReaderView({
                 <span>{translate("AI 问书")}</span>
               </button>
               )}
+              {pluginMobileToolbarItems.map((item) => {
+                const Icon = item.icon;
+                const label = typeof item.label === 'function' ? item.label() : item.label;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => item.onSelect(readerToolbarContext)}
+                    className="flex flex-col items-center gap-1 rounded-[16px] py-1.5 cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
+                  >
+                    <Icon className="size-5" />
+                    <span className="truncate max-w-full">{label}</span>
+                  </button>
+                );
+              })}
             </div>
             )}
           </nav>
@@ -5415,6 +5569,20 @@ export const ReaderView = React.memo(function ReaderView({
               <span>{translate("AI 问书")}</span>
             </button>
             )}
+            {pluginMobileToolbarItems.map((item) => {
+              const Icon = item.icon;
+              const label = typeof item.label === 'function' ? item.label() : item.label;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => item.onSelect(readerToolbarContext)}
+                  className="flex h-[50px] w-full flex-col items-center justify-center gap-1 rounded-[18px] cursor-pointer hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-accent)] active:scale-95 transition"
+                >
+                  <Icon className="size-[18px]" />
+                  <span className="truncate max-w-full px-1">{label}</span>
+                </button>
+              );
+            })}
           </nav>
         </div>
       )}
@@ -5439,7 +5607,21 @@ export const ReaderView = React.memo(function ReaderView({
           activeColor={editingAnnotation?.annotation.color ?? preferredColor}
           isEditingExisting={Boolean(editingAnnotation)}
           canSnapSentence={Boolean(selectionState && !selectionState.spansBlocks)}
-          context={{ notesEnabled, aiEnabled, isPrivate: Boolean(book.isPrivate) }}
+          context={{
+            notesEnabled,
+            aiEnabled,
+            isPrivate: Boolean(book.isPrivate),
+            bookId: book.id,
+            selectedText: activeQuoteText,
+            chapterIndex,
+            blockIndex: selectionState?.blockIndex ?? editingAnnotation?.annotation.blockIndex,
+            closeToolbar: () => {
+              setSelectionState(null);
+              setEditingAnnotation(null);
+              window.getSelection()?.removeAllRanges();
+            },
+            toast: onToast,
+          }}
           onSnapToSentence={handleSnapToSentence}
           onCopy={async () => {
             const snapshot = captureActiveSelectionSnapshot();
@@ -5610,8 +5792,18 @@ export const ReaderView = React.memo(function ReaderView({
       {pluginDrawers
         .filter((drawer) => drawer.layer === 'panel')
         .map((drawer) => {
-          const element = drawer.render(drawerSession);
-          return element && <Fragment key={drawer.id}>{element}</Fragment>;
+          const element = renderIsolatedPluginDrawer(drawer, drawerSession);
+          return element && (
+            <PluginErrorBoundary
+              key={drawer.id}
+              pluginId={drawer.pluginId}
+              variant="drawer"
+              resetKey={`${book.id}:${activePanel}`}
+              onClose={() => setActivePanel('none')}
+            >
+              {element}
+            </PluginErrorBoundary>
+          );
         })}
 
       {activePanel === 'shortcuts' && (
@@ -5674,9 +5866,23 @@ export const ReaderView = React.memo(function ReaderView({
 
       {pluginDrawers
         .filter((drawer) => drawer.layer === 'overlay')
-        .map((drawer) => (
-          <MotionPresence key={drawer.id}>{!leavingScreen && drawer.render(drawerSession)}</MotionPresence>
-        ))}
+        .map((drawer) => {
+          const element = !leavingScreen ? renderIsolatedPluginDrawer(drawer, drawerSession) : null;
+          return (
+            <MotionPresence key={drawer.id}>
+              {element && (
+                <PluginErrorBoundary
+                  pluginId={drawer.pluginId}
+                  variant="drawer"
+                  resetKey={`${book.id}:${drawerSession.thoughtAnnotation?.id ?? ''}`}
+                  onClose={drawerSession.closeThought}
+                >
+                  {element}
+                </PluginErrorBoundary>
+              )}
+            </MotionPresence>
+          );
+        })}
     </div>
   );
 });

@@ -81,7 +81,7 @@ export function reversePageDirection(direction: 'next' | 'prev') {
   return direction === 'next' ? 'prev' : 'next';
 }
 
-export type ActivePanel =
+export type CoreReaderPanel =
   | 'none'
   | TocTab
   | 'notes'
@@ -90,6 +90,9 @@ export type ActivePanel =
   | 'search'
   | 'ai'
   | 'shortcuts';
+
+/** Built-in core panels plus any plugin-contributed custom panel id. */
+export type ActivePanel = CoreReaderPanel | (string & {});
 
 export type ReaderJump = { blockIndex: number; textOffset?: number; translationLanguage?: TranslationLanguage };
 

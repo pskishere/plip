@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { writeFile } from '@tauri-apps/plugin-fs';
 import {
   DEFAULT_PLUGIN_MARKETPLACE_SOURCES,
   normalizePublicHttpsUrl,
@@ -7,17 +9,53 @@ import {
   type SavedPluginSource,
 } from '../../core/plugins/pluginRegistry';
 import { PluginRuntimeManager } from '../../core/plugins/pluginRuntime';
+import {
+  extractDiagnosticHost,
+  PluginDiagnosticsStore,
+} from '../../core/plugins/pluginDiagnostics';
 import { createPluginSandbox } from '../../core/plugins/sandboxRunner';
 import type {
   HostHttpRequest,
   HostHttpResponse,
   HostRpcClient,
+  PluginSettingField,
+  PluginSettingValues,
   SourcePluginManifest,
 } from '../../core/plugins/sourceProtocol';
 
 export interface InstalledPluginInfo {
   manifest: SourcePluginManifest;
   hasBackup: boolean;
+  enabled?: boolean;
+  iconDataUrl?: string;
+}
+
+export interface PluginDownloadProgress {
+  downloadId: string;
+  pluginId: string;
+  downloadedBytes: number;
+  totalBytes?: number;
+  percent?: number;
+}
+
+export interface PluginStagedDownload {
+  downloadId: string;
+  path: string;
+  sizeBytes: number;
+  contentType?: string;
+}
+
+export interface PluginSignatureSpec {
+  algorithm: 'ed25519';
+  keyId: string;
+  value: string;
+  publicKey?: string;
+}
+
+export interface PluginSignatureVerification {
+  status: 'verified-official' | 'verified-publisher' | 'unverified';
+  keyId?: string;
+  publisher?: string;
 }
 
 export interface StagedPluginPreview {
@@ -25,29 +63,39 @@ export interface StagedPluginPreview {
   manifest: SourcePluginManifest;
   sha256: string;
   sizeBytes: number;
+  iconDataUrl?: string;
+  signatureVerification: PluginSignatureVerification;
 }
 
 export function listInstalledPlugins(): Promise<InstalledPluginInfo[]> {
   return invoke<InstalledPluginInfo[]>('plugin_list');
 }
 
+export function setPluginEnabled(pluginId: string, enabled: boolean): Promise<boolean> {
+  return invoke<boolean>('plugin_set_enabled', { pluginId, enabled });
+}
+
 export function stagePluginArchive(
   bytes: Uint8Array,
   expectedSha256?: string,
+  signature?: PluginSignatureSpec,
 ): Promise<StagedPluginPreview> {
   return invoke<StagedPluginPreview>('plugin_stage_zip', {
     bytes: Array.from(bytes),
     ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
+    ...(signature ? { signature } : {}),
   });
 }
 
 export function stagePluginUrl(
   url: string,
   expectedSha256?: string,
+  signature?: PluginSignatureSpec,
 ): Promise<StagedPluginPreview> {
   return invoke<StagedPluginPreview>('plugin_stage_url', {
     url: url.trim(),
     ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
+    ...(signature ? { signature } : {}),
   });
 }
 
@@ -129,10 +177,12 @@ export async function fetchDevWorkspaceRegistry(): Promise<PluginRegistryIndex |
 export function stageDevWorkspacePackage(
   fileName: string,
   expectedSha256?: string,
+  signature?: PluginSignatureSpec,
 ): Promise<StagedPluginPreview> {
   return invoke<StagedPluginPreview>('plugin_stage_dev_package', {
     fileName,
     ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
+    ...(signature ? { signature } : {}),
   });
 }
 
@@ -155,6 +205,104 @@ export function clearPluginSession(pluginId: string): Promise<void> {
   return invoke('plugin_storage_remove', { pluginId, key: '__session' });
 }
 
+const PLUGIN_SETTINGS_KV_KEY = '__settings';
+
+function coerceSettingValue(
+  field: PluginSettingField,
+  raw: unknown,
+): string | number | boolean | undefined {
+  if (field.type === 'secret' || raw === undefined || raw === null) return undefined;
+  if (field.type === 'boolean') return typeof raw === 'boolean' ? raw : undefined;
+  if (field.type === 'number') {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+    if (field.min !== undefined && raw < field.min) return field.min;
+    if (field.max !== undefined && raw > field.max) return field.max;
+    return raw;
+  }
+  if (field.type === 'select') {
+    if (typeof raw !== 'string') return undefined;
+    return field.options?.some((opt) => opt.value === raw) ? raw : undefined;
+  }
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+/** Read non-secret declarative settings for an installed plugin, applying manifest defaults. */
+export async function loadPluginSettings(
+  pluginId: string,
+  schema: ReadonlyArray<PluginSettingField> = [],
+): Promise<PluginSettingValues> {
+  const out: PluginSettingValues = {};
+  for (const field of schema) {
+    if (field.type !== 'secret' && field.default !== undefined) {
+      out[field.key] = field.default;
+    }
+  }
+  const raw = await invoke<string | null>('plugin_storage_get', {
+    pluginId,
+    key: PLUGIN_SETTINGS_KV_KEY,
+  }).catch(() => null);
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    const map = parsed as Record<string, unknown>;
+    if (schema.length === 0) {
+      for (const [k, v] of Object.entries(map)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+    for (const field of schema) {
+      const val = coerceSettingValue(field, map[field.key]);
+      if (val !== undefined) out[field.key] = val;
+    }
+  } catch {
+    // Ignore corrupted settings JSON and keep defaults.
+  }
+  return out;
+}
+
+/** Persist non-secret declarative settings for an installed plugin into its isolated KV store. */
+export async function savePluginSettings(
+  pluginId: string,
+  values: PluginSettingValues,
+  schema: ReadonlyArray<PluginSettingField>,
+): Promise<void> {
+  const sanitized: PluginSettingValues = {};
+  for (const field of schema) {
+    if (field.type === 'secret') continue;
+    const val = coerceSettingValue(field, values[field.key]);
+    if (val !== undefined) sanitized[field.key] = val;
+  }
+  await invoke('plugin_storage_set', {
+    pluginId,
+    key: PLUGIN_SETTINGS_KV_KEY,
+    value: JSON.stringify(sanitized),
+  });
+}
+
+/** List which `type: "secret"` setting keys currently hold encrypted values (never returns plaintext). */
+export function listPluginSettingSecretKeys(pluginId: string): Promise<string[]> {
+  return invoke<string[]>('plugin_settings_secret_keys', { pluginId });
+}
+
+export function setPluginSettingSecret(
+  pluginId: string,
+  key: string,
+  value: string,
+): Promise<void> {
+  return invoke('plugin_settings_set_secret', { pluginId, key, value });
+}
+
+export function removePluginSettingSecret(
+  pluginId: string,
+  key: string,
+): Promise<void> {
+  return invoke('plugin_settings_remove_secret', { pluginId, key });
+}
+
 export function rollbackPlugin(pluginId: string): Promise<SourcePluginManifest> {
   return invoke<SourcePluginManifest>('plugin_rollback', { pluginId });
 }
@@ -169,7 +317,7 @@ export function uninstallPlugin(
   });
 }
 
-function readPluginEntry(pluginId: string): Promise<string> {
+export function readPluginEntry(pluginId: string): Promise<string> {
   return invoke<string>('plugin_read_entry', { pluginId });
 }
 
@@ -204,6 +352,10 @@ export function importPluginBrowserCookies(
   });
 }
 
+export function openMacosPrivacySettings(): Promise<void> {
+  return invoke<void>('open_macos_privacy_settings');
+}
+
 export function fetchPluginAsset(pluginId: string, url: string): Promise<string> {
   return invoke<string>('plugin_fetch_asset', { pluginId, url });
 }
@@ -221,15 +373,135 @@ export async function downloadPluginFile(
   return new Uint8Array(buffer);
 }
 
+export function createPluginDownloadId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `dl_${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+  return `dl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Stream a plugin file directly to a host temp file, emitting progress updates and
+ * supporting cancellation via `cancelPluginDownload(downloadId)`.
+ */
+export async function downloadPluginFileToTemp(
+  pluginId: string,
+  url: string,
+  fileName: string,
+  options?: {
+    headers?: Record<string, string>;
+    downloadId?: string;
+    onProgress?: (progress: PluginDownloadProgress) => void;
+  },
+): Promise<PluginStagedDownload> {
+  const downloadId = options?.downloadId ?? createPluginDownloadId();
+  let unlisten: UnlistenFn | null = null;
+  if (options?.onProgress) {
+    const onProgress = options.onProgress;
+    unlisten = await listen<PluginDownloadProgress>('plugin-download-progress', (event) => {
+      if (event.payload?.downloadId === downloadId) {
+        onProgress(event.payload);
+      }
+    }).catch(() => null);
+  }
+  try {
+    return await invoke<PluginStagedDownload>('plugin_download_to_temp', {
+      pluginId,
+      url,
+      fileName,
+      downloadId,
+      ...(options?.headers ? { headers: options.headers } : {}),
+    });
+  } finally {
+    unlisten?.();
+  }
+}
+
+export function cancelPluginDownload(downloadId: string): Promise<void> {
+  return invoke<void>('plugin_cancel_download', { downloadId }).catch(() => {});
+}
+
+export async function readPluginDownloadedFile(downloadId: string): Promise<Uint8Array> {
+  const buffer = await invoke<ArrayBuffer>('plugin_read_downloaded_file', { downloadId });
+  return new Uint8Array(buffer);
+}
+
+export async function savePluginDownloadedFile(
+  downloadId: string,
+  targetPath: string,
+): Promise<void> {
+  if (targetPath.startsWith('content://')) {
+    const bytes = await readPluginDownloadedFile(downloadId);
+    await writeFile(targetPath, bytes);
+    return;
+  }
+  await invoke<void>('plugin_save_downloaded_file', { downloadId, targetPath });
+}
+
+export function cleanupPluginDownload(downloadId: string): Promise<void> {
+  return invoke<void>('plugin_cleanup_download', { downloadId }).catch(() => {});
+}
+
+let diagnosticsInstance: PluginDiagnosticsStore | null = null;
+
+/** Shared in-memory diagnostics ring buffer for installed native plugins. */
+export function getPluginDiagnosticsStore(): PluginDiagnosticsStore {
+  if (!diagnosticsInstance) {
+    diagnosticsInstance = new PluginDiagnosticsStore();
+  }
+  return diagnosticsInstance;
+}
+
 /**
  * Create a Tauri-backed HostRpcClient strictly scoped to one installed plugin id.
  * Requests, storage keys, and logs are isolated per plugin on the Rust host side.
  */
 function createNativePluginRpc(pluginId: string): HostRpcClient {
+  const diagnostics = getPluginDiagnosticsStore();
   return {
     http: {
-      fetch: (request: HostHttpRequest) =>
-        invoke<HostHttpResponse>('plugin_http_fetch', { pluginId, request }),
+      fetch: async (request: HostHttpRequest) => {
+        const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const httpMethod = (request.method ?? 'GET').toUpperCase();
+        const host = extractDiagnosticHost(request.url);
+        try {
+          const response = await invoke<HostHttpResponse>('plugin_http_fetch', { pluginId, request });
+          const durationMs = Math.round(
+            (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+          );
+          diagnostics.record({
+            pluginId,
+            category: 'http',
+            level: response.status >= 400 ? 'warn' : 'info',
+            message: `${httpMethod} ${host ?? '(invalid-url)'} → ${response.status}`,
+            meta: {
+              httpMethod,
+              ...(host ? { host } : {}),
+              status: response.status,
+              durationMs,
+            },
+          });
+          return response;
+        } catch (error) {
+          const durationMs = Math.round(
+            (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
+          );
+          const code = typeof error === 'string' ? error : error instanceof Error ? error.message : 'network';
+          diagnostics.record({
+            pluginId,
+            category: 'http',
+            level: 'error',
+            message: `${httpMethod} ${host ?? '(invalid-url)'} failed`,
+            meta: {
+              httpMethod,
+              ...(host ? { host } : {}),
+              durationMs,
+              errorCode: code,
+            },
+          });
+          throw error;
+        }
+      },
     },
     auth: {
       getSession: async () => {
@@ -276,10 +548,42 @@ function createNativePluginRpc(pluginId: string): HostRpcClient {
         invoke('plugin_storage_set', { pluginId, key, value }),
       remove: (key: string) => invoke('plugin_storage_remove', { pluginId, key }),
     },
+    settings: {
+      get: async (key: string) => {
+        const record = getNativePluginRuntime()
+          .getInstalled()
+          .find((item) => item.manifest.id === pluginId);
+        const schema = record?.manifest.settings ?? [];
+        if (schema.some((field) => field.key === key && field.type === 'secret')) {
+          return null;
+        }
+        const all = await loadPluginSettings(pluginId, schema);
+        return key in all ? all[key]! : null;
+      },
+      getAll: async () => {
+        const record = getNativePluginRuntime()
+          .getInstalled()
+          .find((item) => item.manifest.id === pluginId);
+        return loadPluginSettings(pluginId, record?.manifest.settings ?? []);
+      },
+      hasSecret: async (key: string) => {
+        const keys = await listPluginSettingSecretKeys(pluginId).catch((): string[] => []);
+        return keys.includes(key);
+      },
+    },
     log: {
-      info: (message: string) => console.info(`[plugin:${pluginId}]`, message),
-      warn: (message: string) => console.warn(`[plugin:${pluginId}]`, message),
-      error: (message: string) => console.error(`[plugin:${pluginId}]`, message),
+      info: (message: string) => {
+        console.info(`[plugin:${pluginId}]`, message);
+        diagnostics.record({ pluginId, category: 'log', level: 'info', message });
+      },
+      warn: (message: string) => {
+        console.warn(`[plugin:${pluginId}]`, message);
+        diagnostics.record({ pluginId, category: 'log', level: 'warn', message });
+      },
+      error: (message: string) => {
+        console.error(`[plugin:${pluginId}]`, message);
+        diagnostics.record({ pluginId, category: 'log', level: 'error', message });
+      },
     },
   };
 }
@@ -294,6 +598,7 @@ export function getNativePluginRuntime(): PluginRuntimeManager {
       readEntry: readPluginEntry,
       createRpc: createNativePluginRpc,
       createSandbox: createPluginSandbox,
+      diagnostics: getPluginDiagnosticsStore(),
     });
     if (typeof window !== 'undefined') {
       window.addEventListener('plip:memory-pressure', () => {

@@ -1,14 +1,18 @@
-import type { CollectionMeta } from '../../types/book';
+import type { CollectionMeta, ParsedBookResult } from '../../types/book';
 import type { SubtitleCue } from '../parsers/subtitleParser';
 import { translate, type Message } from '../i18n';
 import {
+  buildPluginMediaBook,
   importPluginCollectionItem,
+  normalizeExternalMediaUrl,
   pickPreferredCaptionTrack,
   refreshPluginCollection,
   resolvePluginMediaUrl,
   type PluginCollectionItemImportOutcome,
   type PluginCollectionRefreshOutcome,
   type PluginMediaImportOutcome,
+  type ResolvedPluginCollection,
+  type ResolvedPluginMedia,
 } from '../../core/plugins/mediaBookBuilder';
 import {
   normalizeSourceError,
@@ -30,7 +34,7 @@ const MEDIA_PLUGIN_ERRORS: Record<SourceErrorCode, Message> = {
   auth_required: '该媒体源需要登录后才能导入。',
   quota: '今天的媒体源额度已用完，请稍后再试。',
   unavailable: '媒体源暂时无法访问，请稍后重试。',
-  invalid_response: '插件无法解析该媒体链接，请检查链接格式。',
+  invalid_response: '暂时无法识别这个链接，请检查后重试。',
   file_unavailable: '该媒体内容当前不可用。',
 };
 
@@ -62,9 +66,124 @@ function mediaLabels() {
   return {
     videoSectionTitle: translate('视频'),
     emptyTranscriptPlaceholder: translate('该视频暂无字幕文本，可直接播放。'),
-    resolvingStatus: translate('正在通过插件解析媒体…'),
-    captionsStatus: translate('正在抓取字幕…'),
+    resolvingStatus: translate('正在获取内容…'),
+    captionsStatus: translate('正在获取字幕…'),
   };
+}
+
+export type PluginMediaPreviewOutcome =
+  | {
+      kind: 'media';
+      pluginId: string;
+      sourceUrl: string;
+      media: ResolvedPluginMedia;
+      coverDataUrl?: string;
+    }
+  | {
+      kind: 'collection';
+      pluginId: string;
+      sourceUrl: string;
+      collection: ResolvedPluginCollection;
+      coverDataUrl?: string;
+    };
+
+const PREVIEW_SKIP_FALLBACK_ERRORS: ReadonlySet<string> = new Set([
+  'auth_required',
+  'network',
+  'rate_limited',
+  'timeout',
+  'plugin_tripped',
+]);
+
+/**
+ * Preview a pasted URL through a specific installed `.plipx` media plugin without
+ * importing yet, so the drawer can display video subtitle options or collection items.
+ */
+export async function tryPreviewPluginMediaUrl(
+  pluginId: string,
+  rawUrl: string,
+  capabilities: ReadonlyArray<string>,
+): Promise<PluginMediaPreviewOutcome> {
+  const normalizedUrl = normalizeExternalMediaUrl(rawUrl);
+  if (!normalizedUrl) {
+    throw toMediaPluginError('invalid_response');
+  }
+  const runtime = getNativePluginRuntime();
+  await runtime.refresh();
+  const canMedia = capabilities.includes('media-resolve');
+  const canCollection = capabilities.includes('media-collection');
+
+  const fetchCover = async (coverUrl?: string): Promise<string | undefined> => {
+    if (!coverUrl) return undefined;
+    try {
+      return await fetchPluginAsset(pluginId, coverUrl);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const resolveCollection = async (): Promise<PluginMediaPreviewOutcome> => {
+    const collection = await runtime.resolveCollection(pluginId, normalizedUrl);
+    const coverDataUrl = await fetchCover(collection.coverUrl);
+    return { kind: 'collection', pluginId, sourceUrl: normalizedUrl, collection, coverDataUrl };
+  };
+
+  try {
+    if (!canMedia && canCollection) {
+      return await resolveCollection();
+    }
+    try {
+      const media = await runtime.resolveMedia(pluginId, normalizedUrl);
+      const coverDataUrl = await fetchCover(media.coverUrl);
+      return { kind: 'media', pluginId, sourceUrl: normalizedUrl, media, coverDataUrl };
+    } catch (mediaError) {
+      const msg = mediaError instanceof Error ? mediaError.message : String(mediaError);
+      if (canCollection && !PREVIEW_SKIP_FALLBACK_ERRORS.has(msg)) {
+        try {
+          return await resolveCollection();
+        } catch (colError) {
+          const colMsg = colError instanceof Error ? colError.message : String(colError);
+          if (PREVIEW_SKIP_FALLBACK_ERRORS.has(colMsg)) {
+            throw colError;
+          }
+        }
+      }
+      throw mediaError;
+    }
+  } catch (error) {
+    throw toMediaPluginError(error);
+  }
+}
+
+/**
+ * Build a `ParsedBookResult` from an already-previewed `.plipx` media item using an
+ * explicitly chosen subtitle track (or `null` for no subtitles).
+ */
+export async function tryBuildPluginMediaBookWithTrack(input: {
+  pluginId: string;
+  sourceUrl: string;
+  media: ResolvedPluginMedia;
+  trackId: string | null;
+  coverDataUrl?: string;
+  supportsSubtitles: boolean;
+}): Promise<{ parsed: ParsedBookResult; cuesCount: number }> {
+  let cues: SubtitleCue[] = [];
+  if (input.trackId && input.supportsSubtitles) {
+    try {
+      cues = await getNativePluginRuntime().fetchCaptions(input.pluginId, input.trackId);
+    } catch {
+      // Proceed without subtitles when captions cannot be fetched.
+    }
+  }
+  const parsed = buildPluginMediaBook({
+    pluginId: input.pluginId,
+    sourceUrl: input.sourceUrl,
+    media: input.media,
+    cues,
+    coverDataUrl: input.coverDataUrl,
+    labels: mediaLabels(),
+  });
+  return { parsed, cuesCount: cues.length };
 }
 
 /**

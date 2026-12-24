@@ -1,11 +1,11 @@
-import type { CSSProperties } from 'react';
+import type { ComponentType, CSSProperties } from 'react';
 import { Moon, Sun } from '../icons/IconfontIcons';
 import { translate } from '../../lib/i18n';
 
 export interface DuoNavItem {
   id: string;
   label: string;
-  icon: typeof Moon;
+  icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
 }
 
 interface DuoNavRailProps {

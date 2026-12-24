@@ -42,7 +42,9 @@ const defaultLoadPlugin = async (): Promise<YoutubePluginBridge | null> => {
   if (import.meta.env.MODE === 'app-store') return null;
   const host = await import('../../native/pluginHost');
   const installed = await host.listInstalledPlugins().catch(() => []);
-  if (!installed.some((item) => item.manifest.id === YOUTUBE_SOURCE_PLUGIN_ID)) return null;
+  if (!installed.some((item) => item.manifest.id === YOUTUBE_SOURCE_PLUGIN_ID && item.enabled !== false)) {
+    return null;
+  }
   return {
     hasAuthCookies: () => host.hasPluginAuthCookies(YOUTUBE_SOURCE_PLUGIN_ID),
     openWebviewLogin: () => host.openPluginWebviewLogin(YOUTUBE_SOURCE_PLUGIN_ID),

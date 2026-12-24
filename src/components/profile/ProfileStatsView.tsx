@@ -6,15 +6,16 @@ import { CloudSyncSettings } from './CloudSyncSettings';
 import { DesktopTasksAndOfflineSection } from './DesktopTasksAndOfflineSection';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
 import { AgentSettingsFields, ExternalAiSettings } from './AgentSettingsFields';
-import { KnowledgeBaseSettings } from '../../plugins/ai/entry';
 import { BuiltinPluginsSection } from './BuiltinPluginsSection';
 import { SettingsModule } from './SettingsModule';
+import { PluginErrorBoundary } from '../common/PluginErrorBoundary';
 import type { BuiltinPluginPrefs } from '../../core/plugins/builtinPlugins';
 import { useBuiltinPlugins } from '../../core/plugins/builtinPluginsContext';
+import { useSettingsSections } from '../../core/plugins/hostSlots';
 import { OfflineModelsSettings } from './OfflineModelsSettings';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
-import { formatDate, languageOptions, localizeLabel, setLanguagePreference, useLanguagePreference, useLocale, type LanguagePreference, type Message, translate } from '../../lib/i18n';
+import { formatDate, localizeLabel, setLanguagePreference, useLanguageOptions, useLanguagePreference, useLocale, type LanguagePreference, type Message, translate } from '../../lib/i18n';
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
   BarChart3,
@@ -74,6 +75,7 @@ import {
   saveRecordedLocalVoicePrompt,
   setLocalTtsModelVariant,
 } from '../../lib/native/tauriBridge';
+import { isExternalFeaturePluginsMode } from '../../lib/native/featurePluginRuntime';
 import { speechModelDownload, translationModelDownload } from '../../hooks/useOfflineModelDownload';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { isHandheldDevice } from '../../lib/mobilePerf';
@@ -110,8 +112,6 @@ interface ProfileStatsViewProps {
   onImportLocalVoicePrompt: () => Promise<void>;
   onPreviewLocalVoice: (voiceId: string, lang?: 'zh' | 'en') => void;
   importSupport?: BookConversionSupport;
-  onImportCloudBook: (file: File, meta?: { title?: string; author?: string; coverDataUrl?: string }) => Promise<void>;
-  onImportWebUrl?: (url: string, openAfterImport?: boolean) => Promise<BookMeta | undefined>;
   onUpdateBuiltinPlugins: (patch: Partial<BuiltinPluginPrefs>) => void;
   /** Opens a desktop task's book on its saved reading page. */
   onOpenBook?: (book: BookMeta) => void;
@@ -151,7 +151,7 @@ const SETTINGS_PAGES: { id: SettingsPage; icon: IconComponent; label: Message; d
   { id: 'ai', icon: Bot, label: 'AI 与翻译', description: '对话模型、阅读翻译、外部 AI' },
   { id: 'voice', icon: Headphones, label: '语音与离线', description: '朗读方式、离线资源' },
   { id: 'library', icon: BookOpen, label: '知识库', description: '书库内容的整理' },
-  { id: 'plugins', icon: Grid2x2, label: '插件', description: '内置功能、扩展插件' },
+  { id: 'plugins', icon: Grid2x2, label: '插件', description: '笔记、AI、书源与影音' },
 ];
 
 function readSettingsPageFromHash(): SettingsPage | null {
@@ -188,8 +188,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   onRemoveLocalTts,
   onImportLocalVoicePrompt,
   onPreviewLocalVoice,
-  onImportCloudBook,
-  onImportWebUrl,
   onUpdateBuiltinPlugins,
   onOpenBook,
   accent,
@@ -198,10 +196,12 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   onSettingsSubpageChange,
   closeSettingsSubpageRef,
 }: ProfileStatsViewProps) {
-  const { prefs: builtinPlugins } = useBuiltinPlugins();
+  const { prefs: builtinPlugins, isPluginEnabled } = useBuiltinPlugins();
+  const externalFeatureMode = isExternalFeaturePluginsMode();
   const section = READING_STATS_ENABLED ? requestedSection : 'settings';
   const locale = useLocale();
   const languagePreference = useLanguagePreference();
+  const availableLanguages = useLanguageOptions();
   const [translationPrefs, setTranslationPrefs] = useState<DefaultTranslationPreferences>({
     language: 'auto',
     autoShow: false,
@@ -444,7 +444,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
     ));
   const retainStats = READING_STATS_ENABLED && native && iosDevice && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
-  const knowledgeModuleRef = useRef<HTMLElement>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(() => readSettingsPageFromHash());
   // The settings list stays mounted once a subpage has been opened, so it can
   // slide back in when the reader leaves the subpage.
@@ -478,6 +477,18 @@ export const ProfileStatsView = memo(function ProfileStatsView({
       closeSettingsSubpageRef.current = null;
     };
   }, [closeSettingsSubpageRef]);
+
+  const activeSettingsPage: SettingsPage = shownSettingsPage ?? 'tasks';
+  const settingsSectionContext = useMemo(
+    () => ({
+      page: activeSettingsPage,
+      books,
+      annotations,
+      isExternalFeatureMode: externalFeatureMode,
+    }),
+    [activeSettingsPage, annotations, books, externalFeatureMode],
+  );
+  const pluginSettingsSections = useSettingsSections(settingsSectionContext, isPluginEnabled);
 
   useEffect(() => {
     if (!requestedAiPanel || section !== 'settings') return;
@@ -761,7 +772,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                             chevronDirection="right"
                             value={languagePreference}
                             onChange={setLanguagePreference}
-                            options={[{ value: 'system', label: translate("跟随系统") }, ...languageOptions]}
+                            options={[{ value: 'system', label: translate("跟随系统") }, ...availableLanguages]}
                             className="plip-settings-language"
                           />
                         </div>
@@ -1250,7 +1261,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                               <div className="space-y-2.5 rounded-xl bg-[var(--plip-surface-muted)]/55 p-3 text-xs">
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="font-medium text-[var(--plip-ink)]">
-                                    {translate("添加自定义克隆音色")}
+                                    {translate("录制我的人声")}
                                   </span>
                                   <button
                                     type="button"
@@ -1607,24 +1618,33 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </>
                   )}
 
-                  {shownSettingsPage === 'library' && builtinPlugins.ai && (
-                    <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
-                  )}
-
                   {shownSettingsPage === 'plugins' && (
                     native && LazyPluginManagerSection ? (
-                      <Suspense fallback={<BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />}>
-                        <LazyPluginManagerSection
-                          builtinPrefs={builtinPlugins}
-                          onUpdateBuiltinPlugins={onUpdateBuiltinPlugins}
-                          onImportExternalBook={onImportCloudBook}
-                          onImportExternalMediaUrl={onImportWebUrl}
-                        />
+                      <Suspense fallback={null}>
+                        <LazyPluginManagerSection />
                       </Suspense>
                     ) : (
                       <BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />
                     )
                   )}
+
+                  {shownSettingsPage && pluginSettingsSections.map((sectionItem) => {
+                    const rendered = sectionItem.render(settingsSectionContext);
+                    if (!rendered) return null;
+                    return (
+                      <PluginErrorBoundary
+                        key={sectionItem.id}
+                        pluginId={sectionItem.pluginId}
+                        pluginName={sectionItem.pluginName ? translate(sectionItem.pluginName as Message) : undefined}
+                        variant="section"
+                        resetKey={`${shownSettingsPage}:${externalFeatureMode ? 'ext' : 'builtin'}`}
+                      >
+                        <Suspense fallback={null}>
+                          {rendered}
+                        </Suspense>
+                      </PluginErrorBoundary>
+                    );
+                  })}
                   </div>
                 </div>
               </div>

@@ -16,7 +16,16 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { validateSourceManifest } from '../src/core/plugins/sourceProtocol.ts';
-import { normalizePublicHttpsUrl, parsePluginRegistryIndex } from '../src/core/plugins/pluginRegistry.ts';
+import {
+  encodePluginIconDataUrl,
+  normalizePublicHttpsUrl,
+  parsePluginRegistryIndex,
+} from '../src/core/plugins/pluginRegistry.ts';
+import {
+  loadEd25519SigningKey,
+  signPluginPackage,
+  verifyPluginSignature,
+} from './plugin-signing.mjs';
 
 export function buildPluginRegistry(
   packagesDir,
@@ -29,6 +38,14 @@ export function buildPluginRegistry(
     throw new Error(`Base URL must be a public https:// URL: ${baseUrl}`);
   }
   const baseWithSlash = normalizedBase.endsWith('/') ? normalizedBase : `${normalizedBase}/`;
+  const signKeyInput =
+    options.signKey
+    || process.env.PLIP_PLUGIN_SIGNING_KEY
+    || process.env.PLIP_PLUGIN_SIGNING_KEY_FILE
+    || '';
+  const signingKey = signKeyInput
+    ? loadEd25519SigningKey(signKeyInput, options.keyId || process.env.PLIP_PLUGIN_SIGNING_KEY_ID)
+    : null;
   const absDir = resolve(packagesDir);
   const files = readdirSync(absDir)
     .filter((name) => name.endsWith('.plipx'))
@@ -74,9 +91,44 @@ export function buildPluginRegistry(
     const defaultDescription =
       locales?.en?.description ?? Object.values(locales ?? {}).find((l) => l.description)?.description;
 
+    let icon;
+    if (manifest.icon) {
+      const iconBytes = unpacked[manifest.icon];
+      if (!iconBytes) {
+        throw new Error(`Archive ${fileName} is missing declared icon file: ${manifest.icon}`);
+      }
+      icon = encodePluginIconDataUrl(manifest.icon, iconBytes);
+      if (!icon) {
+        throw new Error(`Archive ${fileName} has invalid or unsafe icon file: ${manifest.icon}`);
+      }
+    }
+
+    let signature;
+    if (signingKey) {
+      signature = signPluginPackage({
+        id: manifest.id,
+        version: manifest.version,
+        sha256,
+        privateKey: signingKey.privateKey,
+        keyId: signingKey.keyId,
+      });
+      if (
+        !verifyPluginSignature({
+          id: manifest.id,
+          version: manifest.version,
+          sha256,
+          signature,
+          publicKeyBase64: signingKey.publicKeyBase64,
+        })
+      ) {
+        throw new Error(`Self-verification failed for Ed25519 signature of ${manifest.id}@${manifest.version}`);
+      }
+    }
+
     rawEntries.push({
       id: manifest.id,
       name: manifest.name,
+      ...(manifest.kind ? { kind: manifest.kind } : {}),
       version: manifest.version,
       minAppVersion: manifest.minAppVersion,
       ...(defaultDescription ? { description: defaultDescription } : {}),
@@ -84,7 +136,9 @@ export function buildPluginRegistry(
       platforms: manifest.platforms,
       downloadUrl: new URL(encodeURIComponent(fileName), baseWithSlash).href,
       sha256,
+      ...(signature ? { signature } : {}),
       sizeBytes: bytes.byteLength,
+      ...(icon ? { icon } : {}),
       ...(locales ? { locales } : {}),
     });
   }
@@ -110,6 +164,7 @@ export function buildPluginRegistry(
     name: registryName,
     ...(registryDescription ? { description: registryDescription } : {}),
     updatedAt: new Date().toISOString(),
+    ...(signingKey ? { publicKeys: { [signingKey.keyId]: signingKey.publicKeyBase64 } } : {}),
     plugins: rawEntries,
   });
   if (!parsed.ok) {

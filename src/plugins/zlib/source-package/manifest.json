@@ -1,7 +1,7 @@
 {
   "id": "plip.zlib",
   "name": "Zlib Source",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.0.2",
   "platforms": ["desktop", "android", "ios"],
   "capabilities": ["book-search", "book-download"],
@@ -32,28 +32,33 @@
   "locales": {
     "zh-CN": {
       "name": "Zlib 书源",
+      "navLabel": "Zlib",
       "description": "搜索并导入 Z-Library 电子书",
       "email": "邮箱",
       "password": "密码"
     },
     "zh-TW": {
       "name": "Zlib 書源",
+      "navLabel": "Zlib",
       "description": "搜尋並匯入 Z-Library 電子書",
       "email": "電子郵件",
       "password": "密碼"
     },
     "en": {
       "name": "Zlib Source",
+      "navLabel": "Zlib",
       "description": "Search and import ebooks from Z-Library",
       "email": "Email",
       "password": "Password"
     },
     "ja": {
       "name": "Zlib ソース",
+      "navLabel": "Zlib",
       "description": "Z-Library の電子書籍を検索してインポートします",
       "email": "メールアドレス",
       "password": "パスワード"
     }
   },
-  "entry": "index.js"
+  "entry": "index.js",
+  "icon": "icon.svg"
 }

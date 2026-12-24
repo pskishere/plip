@@ -1,32 +1,36 @@
-import { MotionPresence } from '../../../components/common/MotionPresence';
-import { localizeLabel, translate, useLocale } from '../../../lib/i18n';
 import { memo, useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import {
+  BookCover,
   BookOpen,
+  Check,
   Download,
+  HIGHLIGHT_COLORS,
   Highlighter,
+  MotionPresence,
   Pencil,
   Search,
   Trash2,
+  useListTransition,
+  useLocale,
   X,
-} from '../../../components/icons/IconfontIcons';
+} from '../../../core/plugins/hostSdk';
+import { localizeLabel, translate } from '../i18n';
 import type { Annotation, BookMeta } from '../../../types/book';
-import { BookCover } from '../../../components/common/BookCover';
-import { HIGHLIGHT_COLORS } from '../../../lib/annotations/highlightMarks';
 import { ThoughtDrawer } from './ThoughtDrawer';
-import { useListTransition } from '../../../hooks/useListTransition';
 import { DEFAULT_NOTES_FILTERS, type NotesFilters } from './notesFilters';
 
 interface NotesCenterViewProps {
   books: BookMeta[];
   annotations: Annotation[];
-  filters: NotesFilters;
-  onFiltersChange: Dispatch<SetStateAction<NotesFilters>>;
+  filters?: NotesFilters;
+  onFiltersChange?: Dispatch<SetStateAction<NotesFilters>>;
   onOpenBookAt: (book: BookMeta, annotation: Annotation) => void;
   onAskAiAboutNote?: (book: BookMeta, annotation: Annotation) => void;
   onUpdateAnnotation: (updated: Annotation) => Promise<void>;
   onDeleteAnnotation: (id: string) => Promise<void>;
   onExportBookNotes: (book: BookMeta) => void;
+  exportTargets?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  onExportBookNotesToPlugin?: (pluginId: string, book: BookMeta) => Promise<void>;
 }
 
 interface NoteCardProps {
@@ -204,10 +208,16 @@ export const NotesCenterView = memo(function NotesCenterView({
   onUpdateAnnotation,
   onDeleteAnnotation,
   onExportBookNotes,
+  exportTargets,
+  onExportBookNotesToPlugin,
 }: NotesCenterViewProps) {
-  const { bookId: selectedBookId, color: colorFilter, kind, query } = filters;
+  const [internalFilters, setInternalFilters] = useState<NotesFilters>(DEFAULT_NOTES_FILTERS);
+  const activeFilters = filters ?? internalFilters;
+  const setFilters = onFiltersChange ?? setInternalFilters;
+  const { bookId: selectedBookId, color: colorFilter, kind, query } = activeFilters;
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [exportingTargetId, setExportingTargetId] = useState<string | null>(null);
 
   const locale = useLocale();
   const currentYear = new Date().getFullYear();
@@ -231,8 +241,8 @@ export const NotesCenterView = memo(function NotesCenterView({
   }, [onDeleteAnnotation]);
 
   const selectBook = useCallback((bookId: string) => {
-    onFiltersChange(current => ({ ...current, bookId }));
-  }, [onFiltersChange]);
+    setFilters(current => ({ ...current, bookId }));
+  }, [setFilters]);
 
   const bookMap = useMemo(() => new Map(books.map((b) => [b.id, b])), [books]);
 
@@ -277,7 +287,7 @@ export const NotesCenterView = memo(function NotesCenterView({
   const resultsMotionRef = useListTransition<HTMLDivElement>(JSON.stringify([selectedBookId, colorFilter, kind]));
 
   function patchFilters(patch: Partial<NotesFilters>) {
-    onFiltersChange((current) => ({ ...current, ...patch }));
+    setFilters((current) => ({ ...current, ...patch }));
   }
 
   return (
@@ -360,24 +370,22 @@ export const NotesCenterView = memo(function NotesCenterView({
                       <button
                         key={color.id}
                         type="button"
+                        title={localizeLabel(color.label)}
                         aria-pressed={active}
                         aria-label={translate("筛选{label}划线", { label: localizeLabel(color.label) })}
                         onClick={() => patchFilters({ color: active ? 'all' : color.id })}
                         className={`flex h-6 w-6 items-center justify-center rounded-full transition cursor-pointer ${
                           active
-                            ? 'scale-110 ring-2 ring-offset-1 ring-offset-[var(--plip-surface)]'
+                            ? 'opacity-100'
                             : 'opacity-75 hover:opacity-100 hover:scale-105'
                         }`}
-                        style={
-                          active
-                            ? ({ '--tw-ring-color': color.hex } as React.CSSProperties)
-                            : undefined
-                        }
                       >
                         <span
-                          className="h-3.5 w-3.5 rounded-full shadow-2xs"
+                          className="grid size-4 place-items-center rounded-full shadow-2xs"
                           style={{ backgroundColor: color.hex }}
-                        />
+                        >
+                          {active && <Check className="size-2.5 text-white" aria-hidden="true" />}
+                        </span>
                       </button>
                     );
                   })}
@@ -403,14 +411,34 @@ export const NotesCenterView = memo(function NotesCenterView({
             </div>
 
             {selectedBook && (
-              <button
-                type="button"
-                onClick={() => onExportBookNotes(selectedBook)}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)] transition cursor-pointer"
-              >
-                <Download className="size-4" />
-                <span>{translate("导出 MD")}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onExportBookNotes(selectedBook)}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-accent)] transition cursor-pointer"
+                >
+                  <Download className="size-4" />
+                  <span>{translate("导出 MD")}</span>
+                </button>
+                {!selectedBook.isPrivate && exportTargets && exportTargets.length > 0 && onExportBookNotesToPlugin && (
+                  exportTargets.map((target) => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      disabled={exportingTargetId !== null}
+                      onClick={() => {
+                        setExportingTargetId(target.id);
+                        void onExportBookNotesToPlugin(target.id, selectedBook).finally(() =>
+                          setExportingTargetId(null),
+                        );
+                      }}
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-accent)] disabled:opacity-50"
+                    >
+                      <span>{translate('导出到 {name}', { name: target.name })}</span>
+                    </button>
+                  ))
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -444,7 +472,7 @@ export const NotesCenterView = memo(function NotesCenterView({
             {hasFilters && (
               <button
                 type="button"
-                onClick={() => onFiltersChange(DEFAULT_NOTES_FILTERS)}
+                onClick={() => setFilters(DEFAULT_NOTES_FILTERS)}
                 className="mt-4 inline-flex h-8 items-center rounded-full bg-[var(--plip-accent-soft)] px-4 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
               >
                 {translate("清除全部筛选")}

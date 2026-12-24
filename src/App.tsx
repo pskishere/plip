@@ -1,4 +1,5 @@
 import { MotionPresence, PopoverPresence, ScreenPresence } from './components/common/MotionPresence';
+import { PluginErrorBoundary } from './components/common/PluginErrorBoundary';
 import { invoke } from '@tauri-apps/api/core';
 import { useMacUpdate } from './hooks/useMacUpdate';
 import { useAndroidUpdate } from './hooks/useAndroidUpdate';
@@ -12,7 +13,7 @@ import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib
 import { armReadingPageHold, desktopReadingVideoBook, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
 import { READING_STATS_ENABLED } from './lib/distribution';
 import { buildCommandRegistry, splitWorkspaceNav } from './core/plugins/workspaceNav';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
   BarChart3,
@@ -157,7 +158,7 @@ import {
   reparseWebPageForExistingBook,
   type WebParseOptions,
 } from './lib/web/webPageExtractor';
-import { resolvePluginDisplayName } from './core/plugins/sourceProtocol';
+import { resolvePluginDisplayName, resolvePluginNavLabel } from './core/plugins/sourceProtocol';
 import type { ShelfMediaSourceHost } from './lib/media/shelfMediaSourceHost';
 import { resolveShelfSourceEntries } from './core/plugins/sourceEntries';
 import {
@@ -165,14 +166,21 @@ import {
   useInstalledExternalPlugins,
   type ExternalPluginSummary,
 } from './lib/native/externalPluginBridge';
+import {
+  AI_FEATURE_PLUGIN_ID,
+  isExternalFeaturePluginsMode,
+  NOTES_FEATURE_PLUGIN_ID,
+  useActiveFeaturePlugins,
+} from './lib/native/featurePluginRuntime';
+import { getPluginNavIcon, type PluginGlyphProps } from './components/common/PluginGlyph';
 import type { InstalledPluginInfo } from './lib/native/pluginHost';
 
-const LazyExternalBookSourceDrawer =
+const LazyExternalBookSourcePage =
   import.meta.env.MODE === 'app-store'
     ? null
     : lazy(() =>
-        import('./components/profile/ExternalBookSourceDrawer').then((m) => ({
-          default: m.ExternalBookSourceDrawer,
+        import('./components/bookshelf/ExternalBookSourcePage').then((m) => ({
+          default: m.ExternalBookSourcePage,
         })),
       );
 const LazyExternalMediaSourceDrawer =
@@ -181,14 +189,6 @@ const LazyExternalMediaSourceDrawer =
     : lazy(() =>
         import('./components/profile/ExternalMediaSourceDrawer').then((m) => ({
           default: m.ExternalMediaSourceDrawer,
-        })),
-      );
-const LazyPluginAuthDrawer =
-  import.meta.env.MODE === 'app-store'
-    ? null
-    : lazy(() =>
-        import('./components/profile/PluginAuthDrawer').then((m) => ({
-          default: m.PluginAuthDrawer,
         })),
       );
 
@@ -228,28 +228,39 @@ import {
   type ActivePageContext,
   type AgentLaunchPayload,
 } from './plugins/ai/entry';
-import { DEFAULT_NOTES_FILTERS, NotesCenterView, notesTabFallback } from './plugins/notes/entry';
 import { BUILTIN_PLUGINS } from './plugins/builtin';
 import {
   collectBuiltinCommands,
   collectBuiltinNavItems,
   isBuiltinPluginEnabled,
   isTabEnabledByBuiltinPlugins,
+  parseBuiltinPluginPrefs,
   readBuiltinPluginPrefs,
   writeBuiltinPluginPrefs,
   type BuiltinPluginPrefs,
   type BuiltinPluginTarget,
 } from './core/plugins/builtinPlugins';
 import { BuiltinPluginsContext, type BuiltinPluginsState } from './core/plugins/builtinPluginsContext';
+import { plipHostEvents } from './core/plugins/hostEvents';
+import {
+  readerThemeTokensToCssVars,
+  useHostCommands,
+  useReaderThemes,
+  useWorkspacePages,
+} from './core/plugins/hostSlots';
 const loadReaderView = () => import('./components/reader/ReaderView');
 const [ProfileStatsView, profileTabFallback] = deferredTab(() => import('./components/profile/ProfileStatsView').then(module => ({ default: module.ProfileStatsView })));
 
 import {
   isAppTab,
+  isPluginPageTab,
   pendingBookImport,
+  pluginIdFromTab,
+  pluginTabId,
   readAiSettingsPanel,
   readAppTab,
   readProfileSection,
+  tabToHash,
   type AiSettingsPanel,
   type AppTab,
   type ImportFailure,
@@ -268,22 +279,50 @@ export function App() {
     syncDocumentLanguage();
     syncNativeLanguage(locale);
   }, [locale]);
-  const [builtinPlugins, setBuiltinPlugins] = useState<BuiltinPluginPrefs>(readBuiltinPluginPrefs);
+  const externalFeatureMode = isExternalFeaturePluginsMode();
+  const activeFeaturePlugins = useActiveFeaturePlugins();
+  const [storedBuiltinPrefs, setStoredBuiltinPrefs] = useState<BuiltinPluginPrefs>(readBuiltinPluginPrefs);
+  const builtinPlugins = useMemo<BuiltinPluginPrefs>(() => (
+    externalFeatureMode
+      ? { notes: activeFeaturePlugins.notesInstalled, ai: activeFeaturePlugins.aiInstalled }
+      : storedBuiltinPrefs
+  ), [activeFeaturePlugins.aiInstalled, activeFeaturePlugins.notesInstalled, externalFeatureMode, storedBuiltinPrefs]);
   const builtinPluginsRef = useRef(builtinPlugins);
   builtinPluginsRef.current = builtinPlugins;
   const builtinPluginsState = useMemo<BuiltinPluginsState>(() => ({
     prefs: builtinPlugins,
-    isPluginEnabled: (pluginId) => isBuiltinPluginEnabled(pluginId, builtinPlugins, BUILTIN_PLUGINS),
-  }), [builtinPlugins]);
+    isPluginEnabled: (pluginId) => {
+      if (externalFeatureMode) {
+        if (pluginId === 'feature.notes') return activeFeaturePlugins.isInstalled(NOTES_FEATURE_PLUGIN_ID);
+        if (pluginId === 'feature.ai') return activeFeaturePlugins.isInstalled(AI_FEATURE_PLUGIN_ID);
+        if (activeFeaturePlugins.isInstalled(pluginId)) return true;
+        if (pluginId === NOTES_FEATURE_PLUGIN_ID || pluginId === AI_FEATURE_PLUGIN_ID) return false;
+      }
+      if (pluginId === NOTES_FEATURE_PLUGIN_ID || pluginId === 'feature.notes') return builtinPlugins.notes;
+      if (pluginId === AI_FEATURE_PLUGIN_ID || pluginId === 'feature.ai') return builtinPlugins.ai;
+      return isBuiltinPluginEnabled(pluginId, builtinPlugins, BUILTIN_PLUGINS);
+    },
+  }), [activeFeaturePlugins, builtinPlugins, externalFeatureMode]);
+  const registeredWorkspacePages = useWorkspacePages(builtinPluginsState.isPluginEnabled);
+  const registeredReaderThemes = useReaderThemes(builtinPluginsState.isPluginEnabled);
   const handleUpdateBuiltinPlugins = useCallback((patch: Partial<BuiltinPluginPrefs>) => {
-    setBuiltinPlugins((previous) => {
-      const next = { ...previous, ...patch };
+    setStoredBuiltinPrefs((previous) => {
+      const next = parseBuiltinPluginPrefs({ ...previous, ...patch });
       writeBuiltinPluginPrefs(next);
+      for (const [key, value] of Object.entries(patch)) {
+        if (typeof value === 'boolean' && previous[key] !== value) {
+          plipHostEvents.emit('plugin:toggled', { pluginId: `feature.${key}`, enabled: value });
+        }
+      }
       return next;
     });
   }, []);
+  const PlipAgentComponent = externalFeatureMode
+    ? activeFeaturePlugins.aiExports?.PlipAgentDrawer
+    : PlipAgentDrawer;
   const [activeTab, setActiveTabState] = useState<AppTab>(() => {
     const initial = readAppTab();
+    if (externalFeatureMode) return initial;
     return isTabEnabledByBuiltinPlugins(initial, builtinPluginsRef.current, BUILTIN_PLUGINS) ? initial : 'shelf';
   });
   // The page being left stays visible for one beat so the new page can slide
@@ -336,7 +375,6 @@ export function App() {
   }, [allAnnotations, publicBooks]);
   const accessibleBooks = canReadPrivate ? books : publicBooks;
   const accessibleAnnotations = canReadPrivate ? allAnnotations : publicAnnotations;
-  const [notesFilters, setNotesFilters] = useState(DEFAULT_NOTES_FILTERS);
   const [readingStats, setReadingStats] = useState<{ key: string; days: DailyReadingStats[] } | null>(null);
   const readingStatsKey = LOCAL_READING_STATS_KEY;
   const dailyStats = readingStats && readingStats.key === readingStatsKey ? readingStats.days : EMPTY_DAILY_STATS;
@@ -367,8 +405,14 @@ export function App() {
 
   const beginPageMotion = useCallback((from: AppTab, to: AppTab) => {
     if (from === to || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const order: AppTab[] = ['shelf', 'agent', 'notes', 'profile'];
-    const direction: PageMotionDirection = order.indexOf(to) < order.indexOf(from) ? 'back' : 'forward';
+    const rank = (tab: AppTab): number => {
+      if (tab === 'shelf') return 10;
+      if (isPluginPageTab(tab)) return 20;
+      if (tab === 'agent') return 30;
+      if (tab === 'notes') return 40;
+      return 50;
+    };
+    const direction: PageMotionDirection = rank(to) < rank(from) ? 'back' : 'forward';
     if (pageMotionTimerRef.current !== null) window.clearTimeout(pageMotionTimerRef.current);
     setPageMotionArmed(true);
     setPageDirection(direction);
@@ -388,7 +432,7 @@ export function App() {
       if (window.location.hash.startsWith('#/search') || window.location.hash === '#/shelf/search') {
         window.history.replaceState(null, '', '#/shelf');
       }
-      if (!isTabEnabledByBuiltinPlugins(readAppTab(), builtinPluginsRef.current, BUILTIN_PLUGINS)) {
+      if (!externalFeatureMode && !isTabEnabledByBuiltinPlugins(readAppTab(), builtinPluginsRef.current, BUILTIN_PLUGINS)) {
         window.history.replaceState(null, '', '#/shelf');
       }
     };
@@ -412,7 +456,10 @@ export function App() {
   }, [beginPageMotion, cancelOpenBook]);
 
   const setActiveTab = useCallback((tab: AppTab, section?: 'stats' | 'settings', panel?: AiSettingsPanel) => {
-    const resolvedTab: AppTab = isTabEnabledByBuiltinPlugins(tab, builtinPluginsRef.current, BUILTIN_PLUGINS) ? tab : 'shelf';
+    const resolvedTab: AppTab =
+      isPluginPageTab(tab) || isTabEnabledByBuiltinPlugins(tab, builtinPluginsRef.current, BUILTIN_PLUGINS)
+        ? tab
+        : 'shelf';
     cancelOpenBook();
     if (resolvedTab === 'profile') {
       const next = !READING_STATS_ENABLED
@@ -423,7 +470,7 @@ export function App() {
       setProfileSection(next);
       setAiSettingsPanel(panel);
     } else if (readAppTab() !== resolvedTab) {
-      window.history.pushState(null, '', `#/${resolvedTab}`);
+      window.history.pushState(null, '', tabToHash(resolvedTab));
     }
     beginPageMotion(activeTabRef.current, resolvedTab);
     setActiveTabState(resolvedTab);
@@ -899,6 +946,7 @@ export function App() {
     () => (
       import.meta.env.MODE === 'app-store'
         ? {
+            navBookPlugins: [],
             externalYoutubePlugin: null,
             extraShelfPlugins: [],
             commandPlugins: [],
@@ -907,31 +955,64 @@ export function App() {
     ),
     [externalPlugins],
   );
+  const [navBookRecords, setNavBookRecords] = useState<ReadonlyMap<string, InstalledPluginInfo>>(() => new Map());
+  const [bookPluginQueries, setBookPluginQueries] = useState<Record<string, { query: string; tick: number }>>({});
   const [activeExternalPlugin, setActiveExternalPlugin] = useState<{
-    kind: 'book' | 'media';
+    kind: 'media';
     record: InstalledPluginInfo;
     initialQuery?: string;
   } | null>(null);
-  const [activeExternalAuth, setActiveExternalAuth] = useState<InstalledPluginInfo | null>(null);
-  const [externalAuthVersion, setExternalAuthVersion] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const ids = sourceEntries.navBookPlugins.map((plugin) => plugin.id);
+    if (ids.length === 0) {
+      setNavBookRecords((prev) => (prev.size === 0 ? prev : new Map()));
+      return;
+    }
+    void Promise.all(ids.map((id) => resolveInstalledExternalPluginRecord(id))).then((resolved) => {
+      if (!alive) return;
+      const next = new Map<string, InstalledPluginInfo>();
+      for (const record of resolved) {
+        if (record) next.set(record.manifest.id, record);
+      }
+      setNavBookRecords(next);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [sourceEntries.navBookPlugins]);
   useEffect(() => {
     const installedIds = new Set(externalPlugins.map((plugin) => plugin.id));
     setActiveExternalPlugin((current) => (
       current && !installedIds.has(current.record.manifest.id) ? null : current
     ));
-    setActiveExternalAuth((current) => (
-      current && !installedIds.has(current.manifest.id) ? null : current
-    ));
-  }, [externalPlugins]);
+    if (
+      activeFeaturePlugins.hydrated
+      && isPluginPageTab(activeTabRef.current)
+      && !sourceEntries.navBookPlugins.some((p) => p.id === pluginIdFromTab(activeTabRef.current as `plugin:${string}`))
+    ) {
+      setActiveTab('shelf');
+    }
+  }, [activeFeaturePlugins.hydrated, externalPlugins, setActiveTab, sourceEntries.navBookPlugins]);
   const handleOpenExternalPlugin = useCallback(async (plugin: ExternalPluginSummary, initialQuery?: string) => {
+    if (plugin.hasBookSearch) {
+      if (initialQuery?.trim()) {
+        setBookPluginQueries((prev) => ({
+          ...prev,
+          [plugin.id]: { query: initialQuery.trim(), tick: (prev[plugin.id]?.tick ?? 0) + 1 },
+        }));
+      }
+      setActiveTab(pluginTabId(plugin.id));
+      return;
+    }
     const record = await resolveInstalledExternalPluginRecord(plugin.id);
     if (!record) return;
     setActiveExternalPlugin({
-      kind: plugin.hasBookSearch ? 'book' : 'media',
+      kind: 'media',
       record,
       initialQuery,
     });
-  }, []);
+  }, [setActiveTab]);
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = settings.appAppearance;
@@ -1226,7 +1307,7 @@ export function App() {
       });
     } catch (error) {
       console.error('Could not fetch webpage for reading', error);
-      showToast(translate('解析网页失败，请检查链接或稍后重试'));
+      showToast(translate('读取网页失败，请检查链接或稍后重试'));
     }
   }, [activeReader, refreshLibrary, showToast]);
 
@@ -1234,11 +1315,17 @@ export function App() {
     try {
       const parsed = await importWebPageAsBook(rawUrl, undefined, options);
       await saveBookWithChapters(parsed.meta, parsed.chapters);
+      plipHostEvents.emit('book:imported', {
+        bookId: parsed.meta.id,
+        title: parsed.meta.title,
+        format: parsed.meta.format,
+        isPrivate: Boolean(parsed.meta.isPrivate),
+      });
       await refreshLibrary();
       showToast(translate('已导入网页《{title}》', { title: parsed.meta.title }));
     } catch (error) {
       console.error('Could not save webpage to bookshelf', error);
-      showToast(translate('解析网页失败，请检查链接或稍后重试'));
+      showToast(translate('读取网页失败，请检查链接或稍后重试'));
     }
   }, [refreshLibrary, showToast]);
 
@@ -1273,7 +1360,7 @@ export function App() {
       showToast(translate('已追加新章节《{title}》', { title: appended.addedTitle }));
     } catch (error) {
       console.error('Could not append webpage chapter', error);
-      showToast(translate('解析网页失败，请检查链接或稍后重试'));
+      showToast(translate('读取网页失败，请检查链接或稍后重试'));
     }
   }, [activeReader, refreshLibrary, showToast]);
 
@@ -1383,6 +1470,12 @@ export function App() {
     });
     pendingBookUpdate.current = publish.catch(() => {});
     await publish;
+    plipHostEvents.emit('book:imported', {
+      bookId: meta.id,
+      title: meta.title,
+      format: meta.format,
+      isPrivate: Boolean(meta.isPrivate),
+    });
   }, [updatePendingImport]);
 
   const handleCloudLibraryChanged = useCallback(async () => {
@@ -1561,7 +1654,6 @@ export function App() {
     cancelOpenBook(books.filter(book => book.isPrivate).map(book => book.id));
     setPrivateUnlocked(false);
     setPrivateLockRevision((revision) => revision + 1);
-    setNotesFilters(DEFAULT_NOTES_FILTERS);
     setMindMapTarget((target) => target?.book.isPrivate ? null : target);
     setActiveReader((reader) => books.find((book) => book.id === reader?.bookId)?.isPrivate ? null : reader);
     if (audiobook.book?.isPrivate) audiobook.stop();
@@ -1666,7 +1758,7 @@ export function App() {
               updatePendingImport(id, { status: translate('正在导入漫画…') });
               archive = await importNativeComic(nativeSource);
             } else if (importKind === 'video' || importKind === 'audio') {
-              updatePendingImport(id, { status: translate('正在导入媒体文件…') });
+              updatePendingImport(id, { status: translate('正在导入文件…') });
               const bookId = createBookId(name, source instanceof File ? source.size : 0);
               const stored = await importNativeMedia(nativeSource ?? { name }, bookId);
               const file = source instanceof File ? source : await source.read();
@@ -1878,7 +1970,7 @@ export function App() {
       const trimmed = rawUrl.trim();
       const entry = pendingBookImport(trimmed);
       setPendingImports(previous => [entry, ...previous]);
-      updatePendingImport(entry.id, { progress: null, status: translate('正在抓取并解析网页…') });
+      updatePendingImport(entry.id, { progress: null, status: translate('正在读取网页内容…') });
       try {
         if (isTauriApp() && import.meta.env.MODE !== 'app-store') {
           const { tryImportPluginMediaUrl } = await import('./lib/native/pluginMediaImport');
@@ -2117,6 +2209,13 @@ export function App() {
       await dropLocalBooks(ids);
       showToast(translate("已从书架移除 {length} 本书", { length: ids.length }));
       const shared = ids.filter((id) => !books.some((book) => book.id === id && book.isPrivate));
+      const privateDeleted = ids.filter((id) => books.some((book) => book.id === id && book.isPrivate));
+      if (shared.length > 0) {
+        plipHostEvents.emit('book:deleted', { bookIds: shared, isPrivate: false });
+      }
+      if (privateDeleted.length > 0) {
+        plipHostEvents.emit('book:deleted', { bookIds: privateDeleted, isPrivate: true });
+      }
       // The ids travel on their own. The per-book sidecar sync still runs, but the
       // other device does not have to wait for it to take the book off the shelf.
       window.dispatchEvent(new CustomEvent('plip:request-cloud-sync', {
@@ -2137,31 +2236,124 @@ export function App() {
   }, [books, dropLocalBooks]);
 
   const handleImportCloudBook = useCallback(async (
-    file: File,
+    source: File | NativeBookSource,
     meta?: { title?: string; author?: string; coverDataUrl?: string },
   ) => {
     if (importBusy.current) throw new Error(translate('请等待当前导入完成。'));
     importBusy.current = true;
     setImporting(true);
-    const entry = pendingBookImport(file.name, meta?.title, meta?.author);
+    const entry = pendingBookImport(source.name, meta?.title, meta?.author);
     setPendingImports(previous => [entry, ...previous]);
     try {
-      const parsed = await parsePendingFile(entry.id, file);
-      const rawStem = file.name.replace(/\.[^.]+$/, '').trim();
-      const guessedTitle = parseTitleAndAuthorFromFilename(file.name).title.trim();
+      const nativeSource = source instanceof File ? undefined : source;
+      const importKind = bookFileType(source.name)?.format;
+      let archive: ParsedBookResult | undefined;
+      if (nativeSource && importKind === 'cbz') {
+        updatePendingImport(entry.id, { status: translate('正在导入漫画…') });
+        archive = await importNativeComic(nativeSource);
+      }
+      let parsed: ParsedBookResult;
+      let originalFile: File | undefined;
+      if (archive) {
+        parsed = archive;
+      } else {
+        originalFile = source instanceof File ? source : await source.read();
+        parsed = await parsePendingFile(entry.id, originalFile);
+      }
+      const rawStem = source.name.replace(/\.[^.]+$/, '').trim();
+      const guessedTitle = parseTitleAndAuthorFromFilename(source.name).title.trim();
       const parsedTitle = parsed.meta.title?.trim() ?? '';
       if (meta?.title?.trim() && (!parsedTitle || parsedTitle === rawStem || parsedTitle === guessedTitle)) {
         parsed.meta.title = meta.title.trim();
       }
       if (meta?.author && !parsed.meta.author) parsed.meta.author = meta.author;
       if (meta?.coverDataUrl && !parsed.meta.coverDataUrl) parsed.meta.coverDataUrl = meta.coverDataUrl;
-      await savePendingBook(entry.id, parsed, file);
+      if (archive) {
+        try {
+          await savePendingBook(entry.id, parsed);
+        } catch (error) {
+          await discardComicArchive(parsed.meta.id).catch(() => {});
+          throw error;
+        }
+      } else {
+        await savePendingBook(entry.id, parsed, originalFile);
+      }
     } finally {
       importBusy.current = false;
       setImporting(false);
       removePendingImports([entry.id]);
     }
-  }, [parsePendingFile, removePendingImports, savePendingBook]);
+  }, [parsePendingFile, removePendingImports, savePendingBook, updatePendingImport]);
+
+  const noteExportTargets = useMemo(() => {
+    if (import.meta.env.MODE === 'app-store') return [];
+    return externalPlugins
+      .filter((plugin) => !plugin.isFeature && plugin.hasExportTarget)
+      .map((plugin) => ({
+        id: plugin.id,
+        name: resolvePluginDisplayName(plugin, locale),
+      }));
+  }, [externalPlugins, locale]);
+
+  const handleExportBookNotesToPlugin = useCallback(
+    async (pluginId: string, book: BookMeta) => {
+      if (import.meta.env.MODE === 'app-store') return;
+      if (book.isPrivate) {
+        showToast(translate('私密书籍不支持导出到外部插件。'));
+        return;
+      }
+      const targetName =
+        noteExportTargets.find((target) => target.id === pluginId)?.name ?? pluginId;
+      showToast(translate('正在导出到 {name}…', { name: targetName }));
+      try {
+        const [{ getNativePluginRuntime }, annos, bms] = await Promise.all([
+          import('./lib/native/pluginHost'),
+          getAnnotationsForBook(book.id),
+          getBookmarksForBook(book.id),
+        ]);
+        const markdown = formatNotesAsMarkdown(book, annos, bms);
+        const result = await getNativePluginRuntime().exportNotes(pluginId, {
+          book: {
+            id: book.id,
+            title: book.title,
+            ...(book.author ? { author: book.author } : {}),
+            ...(book.format ? { format: book.format } : {}),
+          },
+          annotations: annos.map((anno) => ({
+            id: anno.id,
+            quote: anno.quote,
+            ...(anno.chapterTitle ? { chapterTitle: anno.chapterTitle } : {}),
+            color: anno.color,
+            thoughts: anno.thoughts.map((thought) => ({
+              id: thought.id,
+              content: thought.content,
+              ...(thought.isAi ? { isAi: true } : {}),
+              createdAt: thought.createdAt,
+            })),
+            createdAt: anno.createdAt,
+            updatedAt: anno.updatedAt,
+          })),
+          bookmarks: bms.map((bm) => ({
+            id: bm.id,
+            ...(bm.chapterTitle ? { chapterTitle: bm.chapterTitle } : {}),
+            ...(bm.excerpt ? { excerpt: bm.excerpt } : {}),
+            createdAt: bm.createdAt,
+          })),
+          markdown,
+        });
+        if (result.ok) {
+          showToast(result.message || translate('已导出到「{name}」', { name: targetName }));
+        } else if (result.errorCode === 'auth_required') {
+          showToast(translate('「{name}」需要先在插件设置中完成配置或登录。', { name: targetName }));
+        } else {
+          showToast(result.message || translate('导出到「{name}」失败', { name: targetName }));
+        }
+      } catch {
+        showToast(translate('导出到「{name}」失败', { name: targetName }));
+      }
+    },
+    [noteExportTargets, showToast],
+  );
 
   const handleExportBookNotes = useCallback(
     async (book: BookMeta) => {
@@ -2186,6 +2378,38 @@ export function App() {
     ? accessibleBooks.find((b) => b.id === activeReader.bookId) ??
       (ephemeralBook?.id === activeReader.bookId ? ephemeralBook : null)
     : null;
+  const activeReaderBookId = activeBookForReader?.id;
+  const activeReaderBookRef = useRef(activeBookForReader);
+  activeReaderBookRef.current = activeBookForReader;
+  useEffect(() => {
+    const opened = activeReaderBookRef.current;
+    if (!activeReaderBookId || !opened) return;
+    plipHostEvents.emit('book:opened', {
+      bookId: opened.id,
+      title: opened.title,
+      format: opened.format,
+      isPrivate: Boolean(opened.isPrivate),
+    });
+    return () => {
+      plipHostEvents.emit('book:closed', {
+        bookId: opened.id,
+        isPrivate: Boolean(opened.isPrivate),
+      });
+    };
+  }, [activeReaderBookId]);
+  const globalCommandContext = useMemo(
+    () => ({
+      scope: 'global' as const,
+      isPrivate: Boolean(activeBookForReader?.isPrivate),
+      activeBook: activeBookForReader,
+      navigateToTab: (tab: string) => {
+        if (isAppTab(tab)) setActiveTab(tab);
+      },
+      toast: showToast,
+    }),
+    [activeBookForReader, setActiveTab, showToast],
+  );
+  const pluginGlobalCommands = useHostCommands(globalCommandContext, builtinPluginsState.isPluginEnabled);
   // The reader renders from a book that keeps its identity while it is open.
   // Saving progress replaces the book object in the library, and handing the
   // reader a new object re-renders the whole reader on every scroll pause and
@@ -2245,6 +2469,7 @@ export function App() {
     if (agentOpen) setAgentWasOpened(true);
   }, [agentOpen]);
   useEffect(() => {
+    if (externalFeatureMode && !activeFeaturePlugins.hydrated) return;
     if (!builtinPlugins.ai) {
       setAgentDrawerOpen(false);
       if (activeTabRef.current === 'agent') setActiveTab('shelf');
@@ -2252,7 +2477,7 @@ export function App() {
     if (!builtinPlugins.notes && activeTabRef.current === 'notes') {
       setActiveTab('shelf');
     }
-  }, [builtinPlugins.ai, builtinPlugins.notes, setActiveTab]);
+  }, [activeFeaturePlugins.hydrated, builtinPlugins.ai, builtinPlugins.notes, externalFeatureMode, setActiveTab]);
 
   const closeAgent = () => {
     if (workspaceBehindReader) {
@@ -2303,10 +2528,30 @@ export function App() {
     returnToBookshelf();
     setActiveTab(target.tab);
   };
-  const navSlots = splitWorkspaceNav<AppTab, typeof BookOpen>([
+  const registeredPageTabIds = new Set(registeredWorkspacePages.map((page) => page.tabId));
+  const navSlots = splitWorkspaceNav<AppTab, ComponentType<PluginGlyphProps>>([
     { id: 'shelf', label: translate("书架"), icon: BookOpen, order: 10, priority: 'primary', badge: navBadges.shelf },
+    ...sourceEntries.navBookPlugins.map((plugin, index) => ({
+      id: pluginTabId(plugin.id),
+      label: resolvePluginNavLabel(plugin, locale),
+      icon: Search,
+      order: 20 + index,
+      priority: 'secondary' as const,
+    })),
+    ...registeredWorkspacePages.flatMap((page) => (
+      isAppTab(page.tabId)
+        ? [{
+            id: page.tabId,
+            label: typeof page.label === 'function' ? page.label() : page.label,
+            icon: page.icon,
+            order: page.order,
+            priority: page.priority,
+            badge: navBadges[page.tabId],
+          }]
+        : []
+    )),
     ...collectBuiltinNavItems(BUILTIN_PLUGINS, builtinPlugins).flatMap((item) => (
-      isAppTab(item.id)
+      isAppTab(item.id) && !registeredPageTabIds.has(item.id)
         ? [{ id: item.id, label: translate(item.label), icon: item.icon, order: item.order, priority: item.priority, badge: navBadges[item.id] }]
         : []
     )),
@@ -2708,19 +2953,29 @@ export function App() {
           </p>
         </div>
       )}
-      <ScreenPresence key={privateLockRevision} exitMs={260}>{activeBookForReader && activeReader && ReaderView && (
+      <ScreenPresence key={privateLockRevision} exitMs={260}>{activeBookForReader && activeReader && ReaderView && (() => {
+        const activeCustomTheme = settings.customThemeId
+          ? registeredReaderThemes.find((t) => t.id === settings.customThemeId) ?? null
+          : null;
+        const effectivePaper = activeCustomTheme?.base ?? settings.theme;
+        const customPaperStyle = activeCustomTheme
+          ? readerThemeTokensToCssVars(activeCustomTheme.tokens)
+          : undefined;
+        return (
         <div
           key="reader"
           data-ios-back-screen={nativeIosBack ? '' : undefined}
-          data-paper={settings.theme}
+          data-paper={effectivePaper}
           data-paper-texture={settings.paperTexture !== false ? 'on' : 'off'}
+          style={customPaperStyle}
           inert={readerParked || undefined}
           aria-hidden={readerParked || undefined}
           className={`plip-reader-screen absolute inset-0 z-10 flex h-full w-full min-h-0 flex-col overflow-hidden bg-[var(--plip-paper)] select-text${
             (readerBook ?? activeBookForReader)?.format === 'video' ? ' plip-reader-quiet' : ''
           }${readerParked ? ' plip-reader-held' : ''}`}
         >
-          <div ref={paperStage} data-paper={settings.theme} data-paper-texture={settings.paperTexture !== false ? 'on' : 'off'}
+          <div ref={paperStage} data-paper={effectivePaper} data-paper-texture={settings.paperTexture !== false ? 'on' : 'off'}
+            style={customPaperStyle}
             className="plip-page-stage flex min-h-0 flex-1 flex-col overflow-hidden">
             <DeferredView key={activeBookForReader.id} fallback={failed => (
               <DeferredViewStatus failed={failed} onBack={returnToBookshelf} />
@@ -2766,6 +3021,8 @@ export function App() {
                     ? handleAppendSourceChapter
                     : undefined
                 }
+                noteExportTargets={noteExportTargets.length > 0 ? noteExportTargets : undefined}
+                onExportNotesToPlugin={noteExportTargets.length > 0 ? handleExportBookNotesToPlugin : undefined}
                 onToast={showToast}
               />
               </BookAssetRevisionContext.Provider>
@@ -2773,7 +3030,8 @@ export function App() {
             </DeferredView>
           </div>
         </div>
-      )}</ScreenPresence>
+        );
+      })()}</ScreenPresence>
         <div
           ref={workspaceStage}
           key="workspace"
@@ -2911,30 +3169,83 @@ export function App() {
                 />
               </KeptPage>
 
+              {LazyExternalBookSourcePage && sourceEntries.navBookPlugins.map((plugin) => {
+                const tabId = pluginTabId(plugin.id);
+                const record = navBookRecords.get(plugin.id);
+                const pendingQuery = bookPluginQueries[plugin.id];
+                return (
+                  <KeptPage key={tabId} page={tabId} active={activeTab === tabId} frozen={workspaceBehindReader || activeTab !== tabId}>
+                    {record && (
+                      <PluginErrorBoundary
+                        pluginId={plugin.id}
+                        pluginName={plugin.name}
+                        variant="page"
+                        resetKey={record.manifest.version}
+                      >
+                        <Suspense fallback={null}>
+                          <LazyExternalBookSourcePage
+                            plugin={record}
+                            books={accessibleBooks}
+                            initialQuery={pendingQuery?.query}
+                            initialQueryTick={pendingQuery?.tick}
+                            importSupport={importSupport}
+                            onImportBook={handleImportCloudBook}
+                          />
+                        </Suspense>
+                      </PluginErrorBoundary>
+                    )}
+                  </KeptPage>
+                );
+              })}
+
+              {registeredWorkspacePages.map((page) => {
+                if (!isAppTab(page.tabId)) return null;
+                const pageActive = activeTab === page.tabId;
+                const pageLabel = typeof page.label === 'function' ? page.label() : page.label;
+                const pageBooks = page.allowPrivate ? accessibleBooks : publicBooks;
+                const pageAnnotations = page.allowPrivate ? accessibleAnnotations : publicAnnotations;
+                return (
+                  <KeptPage
+                    key={page.id}
+                    page={page.tabId}
+                    active={pageActive}
+                    frozen={workspaceBehindReader || !pageActive}
+                  >
+                    <div className={`${pageOwnsTopInset ? 'plip-safe-top' : ''} flex h-full min-h-0 flex-1 flex-col`}>
+                      <PluginErrorBoundary
+                        pluginId={page.pluginId}
+                        pluginName={pageLabel}
+                        variant="page"
+                        resetKey={`${privateLockRevision}:${page.id}`}
+                      >
+                        <Suspense fallback={null}>
+                          {page.render({
+                            tabId: page.tabId,
+                            active: pageActive,
+                            books: pageBooks,
+                            annotations: pageAnnotations,
+                            privateLockRevision,
+                            openBook: (book) => { void openBook(book); },
+                            openBookAtAnnotation: openAnnotation,
+                            askAiAboutNote: builtinPlugins.ai ? handleAskAiAboutNote : undefined,
+                            updateAnnotation: handleUpdateAnnotationFromNotes,
+                            deleteAnnotation: handleDeleteAnnotationFromNotes,
+                            exportBookNotes: handleExportBookNotes,
+                            exportTargets: noteExportTargets.length > 0 ? noteExportTargets : undefined,
+                            exportBookNotesToPlugin: noteExportTargets.length > 0 ? handleExportBookNotesToPlugin : undefined,
+                            toast: showToast,
+                            navigateToTab: (tab) => { if (isAppTab(tab)) setActiveTab(tab); },
+                          })}
+                        </Suspense>
+                      </PluginErrorBoundary>
+                    </div>
+                  </KeptPage>
+                );
+              })}
+
               {builtinPlugins.ai && (
               <KeptPage page="agent" active={activeTab === 'agent'} frozen={false}>
                 <div ref={setAgentPageHost} className={`${pageOwnsTopInset ? 'plip-safe-top' : ''} h-full min-h-0 flex-1`} />
-              </KeptPage>
-              )}
-
-              {builtinPlugins.notes && (
-              <KeptPage page="notes" active={activeTab === 'notes'} frozen={workspaceBehindReader || activeTab !== 'notes'}>
-              <div className={`${pageOwnsTopInset ? 'plip-safe-top' : ''} flex h-full min-h-0 flex-1 flex-col`}>
-              <DeferredView fallback={notesTabFallback}>
-                <NotesCenterView
-                  key={privateLockRevision}
-                  books={accessibleBooks}
-                  annotations={accessibleAnnotations}
-                  filters={notesFilters}
-                  onFiltersChange={setNotesFilters}
-                  onOpenBookAt={openAnnotation}
-                  onAskAiAboutNote={builtinPlugins.ai ? handleAskAiAboutNote : undefined}
-                  onUpdateAnnotation={handleUpdateAnnotationFromNotes}
-                  onDeleteAnnotation={handleDeleteAnnotationFromNotes}
-                  onExportBookNotes={handleExportBookNotes}
-                />
-              </DeferredView>
-              </div>
               </KeptPage>
               )}
 
@@ -2964,8 +3275,6 @@ export function App() {
                   onImportLocalVoicePrompt={audiobook.importLocalVoicePrompt}
                   onPreviewLocalVoice={audiobook.previewLocalVoice}
                   importSupport={importSupport}
-                  onImportCloudBook={handleImportCloudBook}
-                  onImportWebUrl={handleImportWebUrl}
                   onUpdateBuiltinPlugins={handleUpdateBuiltinPlugins}
                   onOpenBook={openBook}
                   accent={settings.accent}
@@ -3166,10 +3475,19 @@ export function App() {
                 iconClassName: command.iconClassName,
                 onRun: () => openBuiltinPluginTarget(command.target),
               })),
+              ...pluginGlobalCommands.map((command) => ({
+                id: `plugin-cmd:${command.id}`,
+                label: typeof command.label === 'function' ? command.label() : command.label,
+                icon: command.icon,
+                order: command.order,
+                accent: command.accent,
+                iconClassName: command.iconClassName,
+                onRun: () => { void command.execute(globalCommandContext); },
+              })),
               ...sourceEntries.commandPlugins.map((plugin) => ({
                 id: `ext-plugin:${plugin.id}`,
                 label: resolvePluginDisplayName(plugin, locale),
-                icon: plugin.hasBookSearch ? Search : Layers,
+                icon: plugin.hasBookSearch ? Search : getPluginNavIcon(plugin.id, plugin.iconDataUrl, Layers),
                 order: 20,
                 onRun: () => {
                   returnToBookshelf();
@@ -3231,34 +3549,42 @@ export function App() {
             <MacSoftwareUpdate update={macUpdate} notice />
           </Suspense>
         )}
-      {builtinPlugins.ai && (agentOpen || agentWasOpened) && (
-        <DeferredView fallback={renderAgentFallback}>
-          <PlipAgentDrawer
-            open={agentOpen}
-            embeddedHost={activeBookForReader && !keepEmbeddedAgent && !agentPageOpen ? null : agentPageHost}
-            onClose={closeAgent}
-            pageContext={activePageContext}
-            launchPayload={agentLaunchPayload}
-            onConsumeLaunch={handleConsumeAgentLaunch}
-            books={publicBooks}
-            annotations={publicAnnotations}
-            dailyStats={dailyStats}
-            readerSettings={settings}
-            aiSettings={aiSettings}
-            onOpenAiSettings={openAiSettings}
-            onUpdateReaderSettings={handleUpdateSettings}
-            onOpenBook={handleOpenBookFromAgent}
-            onStartListening={startAgentListening}
-            onToggleAudioPlay={audiobook.togglePlay}
-            onSetAudioRate={audiobook.setRate}
-            onSetEdgeVoice={audiobook.setEdgeVoice}
-            onSetAudioEngine={handleSetAgentAudioEngine}
-            onSetLocalVoice={audiobook.setLocalVoice}
-            onSetSleepTimer={audiobook.setSleepTimer}
-            onAnnotationsMutated={refreshAnnotations}
-            onToast={showToast}
-          />
-        </DeferredView>
+      {builtinPlugins.ai && PlipAgentComponent && (agentOpen || agentWasOpened) && (
+        <PluginErrorBoundary
+          pluginId={AI_FEATURE_PLUGIN_ID}
+          pluginName={translate('AI 助手')}
+          variant={agentPageOpen ? 'page' : 'drawer'}
+          resetKey={`${agentOpen ? 'open' : 'closed'}:${activeFeaturePlugins.aiInstalled ? 'ext' : 'builtin'}`}
+          onClose={agentPageOpen ? () => setActiveTab('shelf') : closeAgent}
+        >
+          <DeferredView fallback={renderAgentFallback}>
+            <PlipAgentComponent
+              open={agentOpen}
+              embeddedHost={activeBookForReader && !keepEmbeddedAgent && !agentPageOpen ? null : agentPageHost}
+              onClose={closeAgent}
+              pageContext={activePageContext}
+              launchPayload={agentLaunchPayload}
+              onConsumeLaunch={handleConsumeAgentLaunch}
+              books={publicBooks}
+              annotations={publicAnnotations}
+              dailyStats={dailyStats}
+              readerSettings={settings}
+              aiSettings={aiSettings}
+              onOpenAiSettings={openAiSettings}
+              onUpdateReaderSettings={handleUpdateSettings}
+              onOpenBook={handleOpenBookFromAgent}
+              onStartListening={startAgentListening}
+              onToggleAudioPlay={audiobook.togglePlay}
+              onSetAudioRate={audiobook.setRate}
+              onSetEdgeVoice={audiobook.setEdgeVoice}
+              onSetAudioEngine={handleSetAgentAudioEngine}
+              onSetLocalVoice={audiobook.setLocalVoice}
+              onSetSleepTimer={audiobook.setSleepTimer}
+              onAnnotationsMutated={refreshAnnotations}
+              onToast={showToast}
+            />
+          </DeferredView>
+        </PluginErrorBoundary>
       )}
 
       {pendingYoutubeOpen && (
@@ -3283,48 +3609,121 @@ export function App() {
           />
         </Suspense>
       )}
-      <MotionPresence>{activeExternalPlugin && activeExternalPlugin.kind === 'book' && LazyExternalBookSourceDrawer && (
-        <Suspense fallback={null}>
-          <LazyExternalBookSourceDrawer
-            key={activeExternalPlugin.record.manifest.id}
-            plugin={activeExternalPlugin.record}
-            initialQuery={activeExternalPlugin.initialQuery}
-            authVersion={externalAuthVersion}
-            onClose={() => setActiveExternalPlugin(null)}
-            onImportBook={handleImportCloudBook}
-            onOpenAuth={
-              activeExternalPlugin.record.manifest.auth && activeExternalPlugin.record.manifest.auth.type !== 'none'
-                ? () => setActiveExternalAuth(activeExternalPlugin.record)
-                : undefined
-            }
-          />
-        </Suspense>
-      )}</MotionPresence>
       <MotionPresence>{activeExternalPlugin && activeExternalPlugin.kind === 'media' && LazyExternalMediaSourceDrawer && (
-        <Suspense fallback={null}>
-          <LazyExternalMediaSourceDrawer
-            key={activeExternalPlugin.record.manifest.id}
-            plugin={activeExternalPlugin.record}
-            authVersion={externalAuthVersion}
-            onClose={() => setActiveExternalPlugin(null)}
+        <PluginErrorBoundary
+          pluginId={activeExternalPlugin.record.manifest.id}
+          pluginName={activeExternalPlugin.record.manifest.name}
+          variant="drawer"
+          resetKey={activeExternalPlugin.record.manifest.version}
+          onClose={() => setActiveExternalPlugin(null)}
+        >
+          <Suspense fallback={null}>
+            <LazyExternalMediaSourceDrawer
+              key={activeExternalPlugin.record.manifest.id}
+              plugin={activeExternalPlugin.record}
+              onClose={() => setActiveExternalPlugin(null)}
+            onSaveMediaBook={async (parsed, cuesCount) => {
+              const entry = pendingBookImport(parsed.meta.title);
+              setPendingImports((previous) => [entry, ...previous]);
+              try {
+                await savePendingBook(entry.id, parsed);
+                if (
+                  cuesCount === 0
+                  && (parsed.meta.youtubeVideoId || parsed.meta.mediaPluginId)
+                ) {
+                  await prepareTranscript(
+                    entry.id,
+                    parsed.meta.youtubeVideoId ?? '',
+                    parsed.meta.id,
+                    parsed.meta.title,
+                  );
+                }
+                await refreshLibrary();
+                showToast(translate('已导入媒体《{title}》', { title: parsed.meta.title }));
+              } finally {
+                removePendingImports([entry.id]);
+              }
+            }}
+            onSaveMediaCollection={async ({ pluginId, sourceUrl, collection, coverDataUrl, selectedItemIds }) => {
+              const mappedItems = collection.items.map((item) => ({
+                videoId: item.externalId,
+                title: item.title,
+                thumbnail: item.thumbnail,
+                durationSeconds: item.durationSeconds,
+                url: item.url,
+              }));
+              let savedId: string;
+              if (pluginId === YOUTUBE_SOURCE_PLUGIN_ID) {
+                const kind = collection.kind === 'channel' ? 'channel' as const : 'playlist' as const;
+                const col = upsertYoutubePluginCollection(collectionsRef.current, {
+                  externalId: collection.externalId,
+                  kind,
+                  title: collection.title,
+                  author: collection.author,
+                  cover: coverDataUrl ?? collection.coverUrl,
+                  sourceUrl,
+                  items: mappedItems,
+                });
+                const existed = collectionsRef.current.some((item) => item.id === col.id);
+                updateCollections((previous) =>
+                  existed
+                    ? previous.map((item) => (item.id === col.id ? col : item))
+                    : [col, ...previous],
+                );
+                try {
+                  await saveCollection(col);
+                } catch (error) {
+                  if (!existed) {
+                    updateCollections((previous) => previous.filter((item) => item.id !== col.id));
+                  }
+                  throw error;
+                }
+                savedId = col.id;
+              } else {
+                const { canonicalPluginCollectionId } = await import('./core/plugins/mediaBookBuilder');
+                const now = Date.now();
+                const canonicalId = canonicalPluginCollectionId(pluginId, collection.externalId);
+                const existing = collectionsRef.current.find((item) => item.id === canonicalId);
+                const col: CollectionMeta = {
+                  ...(existing ?? { addedAt: now }),
+                  id: canonicalId,
+                  title: collection.title || existing?.title || collection.externalId,
+                  source: 'plugin',
+                  sourcePluginId: pluginId,
+                  sourceUrl,
+                  author: collection.author || existing?.author || undefined,
+                  cover: coverDataUrl ?? collection.coverUrl ?? existing?.cover ?? undefined,
+                  itemCount: collection.items.length,
+                  pendingItems: collectionPendingItems(mappedItems),
+                  updatedAt: now,
+                };
+                updateCollections((previous) =>
+                  existing
+                    ? previous.map((item) => (item.id === canonicalId ? col : item))
+                    : [col, ...previous],
+                );
+                try {
+                  await saveCollection(col);
+                } catch (error) {
+                  if (!existing) {
+                    updateCollections((previous) => previous.filter((item) => item.id !== canonicalId));
+                  }
+                  throw error;
+                }
+                savedId = col.id;
+              }
+              if (selectedItemIds.length > 0) {
+                await shelfMediaSourceHost.importCollectionItems(selectedItemIds, savedId);
+                showToast(translate('已导入 {count} 个视频', { count: selectedItemIds.length }));
+              } else {
+                showToast(translate('已导入合集《{title}》', { title: collection.title }));
+              }
+            }}
             onImportMediaUrl={handleImportWebUrl}
-            onOpenAuth={
-              activeExternalPlugin.record.manifest.auth && activeExternalPlugin.record.manifest.auth.type !== 'none'
-                ? () => setActiveExternalAuth(activeExternalPlugin.record)
-                : undefined
-            }
+            onToast={showToast}
           />
-        </Suspense>
-      )}</MotionPresence>
-      <MotionPresence>{activeExternalAuth && LazyPluginAuthDrawer && (
-        <Suspense fallback={null}>
-          <LazyPluginAuthDrawer
-            key={activeExternalAuth.manifest.id}
-            plugin={activeExternalAuth}
-            onAuthChanged={() => setExternalAuthVersion((v) => v + 1)}
-            onClose={() => setActiveExternalAuth(null)}
-          />
-        </Suspense>
+          </Suspense>
+        </PluginErrorBoundary>
       )}</MotionPresence>
       <MotionPresence>{importReport && (
         <Drawer label={translate('导入结果')} descriptionId="book-import-summary" onClose={() => setImportReport(null)}>

@@ -5,10 +5,14 @@ import './index.css';
 import { App } from './App';
 import { ensureLocaleLoaded, isLocaleLoaded } from './lib/i18n';
 import { isTauriApp } from './lib/native/tauriBridge';
+import { isExternalFeaturePluginsMode } from './lib/native/featurePluginRuntime';
 import { activateBuiltinPlugins } from './plugins/builtin';
 
-// Register first-party plugin runtime contributions (agent tools, …) before first render.
-activateBuiltinPlugins();
+// In Web & App Store builds, Notes/AI ship as lazy built-in modules.
+// In native non-App-Store builds, Notes/AI are standalone external `.plipx` packages.
+if (!isExternalFeaturePluginsMode()) {
+  activateBuiltinPlugins();
+}
 
 if (!('CSSStartingStyleRule' in window)) {
   document.documentElement.dataset.motionEntryFallback = '';

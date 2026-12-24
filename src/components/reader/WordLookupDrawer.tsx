@@ -3,7 +3,12 @@ import {
   createChapterTranslator, TranslationConfigError, TranslationLanguageError, TranslationLocalMtNotReadyError,
   translationLanguages, type TranslationEngine, type TranslationLanguage,
 } from '../../lib/ai/bookTranslation';
-import { translate } from '../../lib/i18n';
+import { translate, useLocale } from '../../lib/i18n';
+import {
+  resolvePluginDisplayName,
+  type DictionaryLookupResult,
+} from '../../core/plugins/sourceProtocol';
+import { isTauriApp } from '../../lib/native/tauriBridge';
 import type { ReaderSearchHit, SelectionSnapshot } from '../../lib/reader/selectionSnapshot';
 import type { StudyLanguage } from '../../lib/text/selectionLanguage';
 import type { AiSettings } from '../../types/book';
@@ -45,6 +50,12 @@ interface DictEntry {
   phonetic?: string;
   audioUrl?: string;
   meanings: DictMeaning[];
+}
+
+interface PluginDictCard {
+  pluginId: string;
+  pluginName: string;
+  entry: DictionaryLookupResult;
 }
 
 type SelectionTranslation = { target: TranslationLanguage } & (
@@ -96,7 +107,9 @@ export function WordLookupDrawer({
   const [speechRate, setSpeechRate] = useState<1 | 0.75>(1);
   const speech = useRef<PronunciationPlayer>({});
   const closing = useMotionClosing();
+  const locale = useLocale();
   const [dictData, setDictData] = useState<DictEntry | null>(null);
+  const [pluginDictCards, setPluginDictCards] = useState<PluginDictCard[]>([]);
   const currentTranslation = result?.target === targetLanguage ? result : undefined;
 
   useEffect(() => {
@@ -148,6 +161,57 @@ export function WordLookupDrawer({
       .catch(() => {});
     return () => controller.abort();
   }, [closing, privateBook, sourceLanguage, text]);
+
+  useEffect(() => {
+    if (import.meta.env.MODE === 'app-store' || closing || privateBook || !isTauriApp()) {
+      setPluginDictCards([]);
+      return;
+    }
+    const term = text.trim();
+    if (!term || term.length > 160) {
+      setPluginDictCards([]);
+      return;
+    }
+    let alive = true;
+    setPluginDictCards([]);
+    void import('../../lib/native/pluginHost')
+      .then(async ({ getNativePluginRuntime }) => {
+        const runtime = getNativePluginRuntime();
+        let providers = runtime.getByCapability('dictionary-lookup');
+        if (providers.length === 0 && runtime.getInstalled().length === 0) {
+          await runtime.refresh().catch(() => {});
+          providers = runtime.getByCapability('dictionary-lookup');
+        }
+        if (!alive || providers.length === 0) return;
+        const settled = await Promise.allSettled(
+          providers.map(async (record): Promise<PluginDictCard | null> => {
+            const entry = await runtime.lookupDictionary(record.manifest.id, {
+              term,
+              sourceLanguage,
+              targetLanguage,
+            });
+            if (!entry) return null;
+            return {
+              pluginId: record.manifest.id,
+              pluginName: resolvePluginDisplayName(record.manifest, locale),
+              entry,
+            };
+          }),
+        );
+        if (!alive) return;
+        const next: PluginDictCard[] = [];
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled' && outcome.value) {
+            next.push(outcome.value);
+          }
+        }
+        setPluginDictCards(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [closing, locale, privateBook, sourceLanguage, targetLanguage, text]);
 
   useEffect(() => () => stopSpeech(speech.current), [closing]);
 
@@ -296,6 +360,72 @@ export function WordLookupDrawer({
             ))}
           </section>
         )}
+
+        {pluginDictCards.map(({ pluginId, pluginName, entry }) => (
+          <section key={pluginId} className={READER_CONTROL_SECTION} aria-label={pluginName}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className={READER_CONTROL_TITLE}>
+                <BookOpen className="size-3.5 shrink-0 text-[var(--plip-accent)]" aria-hidden="true" />
+                <span className="truncate">{pluginName}</span>
+              </h3>
+              <div className="flex items-center gap-1.5">
+                {entry.phonetic && (
+                  <span className="font-mono text-[11px] text-[var(--plip-ink-muted)]">{entry.phonetic}</span>
+                )}
+                {entry.audioUrl && (
+                  <button
+                    type="button"
+                    aria-label={translate('朗读选中文字')}
+                    onClick={() => {
+                      onPauseListening?.();
+                      stopSpeech(speech.current);
+                      const audio = new Audio(entry.audioUrl);
+                      audio.playbackRate = speechRate;
+                      speech.current.audio = audio;
+                      void audio.play().catch(() => {});
+                    }}
+                    className={actionButton}
+                  >
+                    <Volume2 className="size-3 shrink-0" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {entry.meanings.map((meaning, mIdx) => (
+              <div key={mIdx} className="space-y-1.5">
+                {meaning.partOfSpeech && (
+                  <span className="inline-block rounded-md bg-[var(--plip-accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--plip-accent)]">
+                    {meaning.partOfSpeech}
+                  </span>
+                )}
+                {meaning.definitions.slice(0, 3).map((def, dIdx) => (
+                  <div key={dIdx} className="space-y-0.5">
+                    <p className="leading-relaxed [overflow-wrap:anywhere]">{def.definition}</p>
+                    {def.example && (
+                      <p className="italic text-[var(--plip-ink-soft)] [overflow-wrap:anywhere]">{def.example}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ))}
+            {(entry.attribution || entry.sourceUrl) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] text-[var(--plip-ink-muted)]">
+                {entry.attribution && <span className="truncate">{entry.attribution}</span>}
+                {entry.sourceUrl && (
+                  <a
+                    href={entry.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-[var(--plip-accent)] hover:underline"
+                  >
+                    <span>{translate('来源')}</span>
+                    <ExternalLink className="size-2.5" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            )}
+          </section>
+        ))}
 
         {occurrences.length > 0 && (
           <details className={`group ${READER_CONTROL_SECTION}`}>

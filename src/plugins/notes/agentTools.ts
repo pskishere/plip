@@ -1,8 +1,11 @@
 import { z } from 'zod';
-import { translate } from '../../lib/i18n';
-import { uid } from '../../lib/utils';
-import type { AgentPluginToolHost, AgentToolContribution } from '../../core/plugins/agentTools';
+import {
+  uid,
+  type AgentPluginToolHost,
+  type AgentToolContribution,
+} from '../../core/plugins/hostSdk';
 import type { Annotation } from '../../types/book';
+import { translate } from './i18n';
 
 export type NotesAgentToolHost<TTool> = AgentPluginToolHost<TTool>;
 

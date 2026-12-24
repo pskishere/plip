@@ -17,6 +17,9 @@ const ALLOWED_RPC_METHODS = new Set([
   'storage.get',
   'storage.set',
   'storage.remove',
+  'settings.get',
+  'settings.getAll',
+  'settings.hasSecret',
   'log.info',
   'log.warn',
   'log.error',
@@ -154,6 +157,15 @@ export async function dispatchHostRpc(
       return rpc.storage.set(String(arg.key ?? ''), String(arg.value ?? ''));
     case 'storage.remove':
       return rpc.storage.remove(String(arg.key ?? ''));
+    case 'settings.get':
+      if (!rpc.settings) return null;
+      return rpc.settings.get(String(arg.key ?? ''));
+    case 'settings.getAll':
+      if (!rpc.settings) return {};
+      return rpc.settings.getAll();
+    case 'settings.hasSecret':
+      if (!rpc.settings) return false;
+      return rpc.settings.hasSecret(String(arg.key ?? ''));
     case 'log.info':
       rpc.log.info(String(arg.message ?? ''));
       return null;
@@ -265,6 +277,11 @@ const WORKER_BOOTSTRAP = `
       get: (key) => _rpc('storage.get', { key }),
       set: (key, value) => _rpc('storage.set', { key, value }),
       remove: (key) => _rpc('storage.remove', { key }),
+    }),
+    settings: Object.freeze({
+      get: (key) => _rpc('settings.get', { key }),
+      getAll: () => _rpc('settings.getAll', {}),
+      hasSecret: (key) => _rpc('settings.hasSecret', { key }),
     }),
     log: Object.freeze({
       info: (message) => { void _rpc('log.info', { message }); },

@@ -12,8 +12,6 @@ use crate::plugin_host::{
     is_https_url_allowed, is_safe_domain_pattern, is_safe_public_https_url, is_valid_plugin_id,
     read_installed_manifest, should_inject_cookie,
 };
-#[cfg(not(test))]
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use reqwest::Url;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::{Deserialize, Serialize};
@@ -30,15 +28,11 @@ const STORE_FORMAT_VERSION: u8 = 1;
 const STORE_KEY_LEN: usize = 32;
 const MAX_ENTRIES_PER_ORIGIN: usize = 64;
 
-#[cfg(not(test))]
-const MASTER_KEY_SERVICE: &str = "com.pskishere.plip";
-#[cfg(not(test))]
-const MASTER_KEY_ACCOUNT: &str = "plugin-vault-master-key";
-
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const YOUTUBE_WATCH_URL: &str = "https://www.youtube.com/watch";
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const YOUTUBE_ORIGIN: &str = "https://www.youtube.com";
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const YOUTUBE_COOKIE_DOMAIN: &str = ".youtube.com";
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 const YOUTUBE_SESSION_COOKIE_NAMES: &[&str] = &[
@@ -60,6 +54,10 @@ struct PluginVault {
     /// Exact normalized HTTPS origin -> custom auth header_name -> header_value (write-only).
     #[serde(default)]
     headers_by_origin: BTreeMap<String, BTreeMap<String, String>>,
+    /// Write-only secret settings declared under `manifest.settings` (`type == "secret"`).
+    /// Plaintext values are only ever read inside Rust `plugin_http_fetch`, never returned to JS.
+    #[serde(default)]
+    settings_secrets: BTreeMap<String, String>,
 }
 
 pub fn secrets_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -136,46 +134,11 @@ fn load_file_key_unlocked(base_dir: &Path) -> Result<Option<[u8; STORE_KEY_LEN]>
     }
 }
 
-#[cfg(not(test))]
-fn load_keyring_key_unlocked() -> Option<[u8; STORE_KEY_LEN]> {
-    let entry = keyring::Entry::new(MASTER_KEY_SERVICE, MASTER_KEY_ACCOUNT).ok()?;
-    let encoded = entry.get_password().ok()?;
-    let decoded = BASE64_STANDARD.decode(encoded.trim()).ok()?;
-    if decoded.len() != STORE_KEY_LEN {
-        return None;
-    }
-    let mut key = [0u8; STORE_KEY_LEN];
-    key.copy_from_slice(&decoded);
-    Some(key)
-}
-
-#[cfg(not(test))]
-fn save_keyring_key_unlocked(key: &[u8; STORE_KEY_LEN]) -> bool {
-    let Ok(entry) = keyring::Entry::new(MASTER_KEY_SERVICE, MASTER_KEY_ACCOUNT) else {
-        return false;
-    };
-    let encoded = BASE64_STANDARD.encode(key);
-    entry.set_password(&encoded).is_ok() && load_keyring_key_unlocked() == Some(*key)
-}
-
 fn load_existing_key_unlocked(base_dir: &Path) -> Result<Option<[u8; STORE_KEY_LEN]>, String> {
-    #[cfg(not(test))]
-    {
-        if let Some(key) = load_keyring_key_unlocked() {
-            return Ok(Some(key));
-        }
-        if let Some(file_key) = load_file_key_unlocked(base_dir)? {
-            if save_keyring_key_unlocked(&file_key) {
-                let _ = fs::remove_file(master_key_path(base_dir));
-            }
-            return Ok(Some(file_key));
-        }
-        Ok(None)
-    }
-    #[cfg(test)]
-    {
-        load_file_key_unlocked(base_dir)
-    }
+    // Store the vault master key inside the app's own private 0600 data folder
+    // (matching `oauth_common::macos_local_store`'s `app-credentials.key`) so
+    // macOS never pops up system Keychain password prompts.
+    load_file_key_unlocked(base_dir)
 }
 
 fn load_or_create_key_unlocked(base_dir: &Path) -> Result<[u8; STORE_KEY_LEN], String> {
@@ -184,12 +147,6 @@ fn load_or_create_key_unlocked(base_dir: &Path) -> Result<[u8; STORE_KEY_LEN], S
     }
     let mut key = [0u8; STORE_KEY_LEN];
     getrandom::fill(&mut key).map_err(|_| "session_store".to_owned())?;
-    #[cfg(not(test))]
-    {
-        if save_keyring_key_unlocked(&key) {
-            return Ok(key);
-        }
-    }
     write_private_atomic(base_dir, &master_key_path(base_dir), &key)?;
     Ok(key)
 }
@@ -216,6 +173,13 @@ fn read_vault_unlocked(base_dir: &Path, plugin_id: &str) -> Result<PluginVault, 
         .open_in_place(nonce, Aad::from(plugin_id.as_bytes()), &mut payload)
         .map_err(|_| "session_store".to_owned())?;
     serde_json::from_slice(plaintext).map_err(|_| "session_store".to_owned())
+}
+
+fn read_vault_for_write_unlocked(base_dir: &Path, plugin_id: &str) -> Result<PluginVault, String> {
+    if !master_key_path(base_dir).exists() {
+        return Ok(PluginVault::default());
+    }
+    read_vault_unlocked(base_dir, plugin_id)
 }
 
 #[cfg(test)]
@@ -395,7 +359,7 @@ pub fn merge_origin_set_cookies(
     let origin = normalize_https_origin(request_url)?;
     let now_unix = now_unix_secs();
     let _guard = VAULT_LOCK.lock().map_err(|_| "session_store".to_owned())?;
-    let mut vault = read_vault_unlocked(base_dir, plugin_id)?;
+    let mut vault = read_vault_for_write_unlocked(base_dir, plugin_id)?;
     let jar = vault.cookies_by_origin.entry(origin).or_default();
     let mut changed = false;
     for raw in set_cookie_values {
@@ -454,14 +418,35 @@ pub fn cookie_header_for_request(
     (!header.is_empty()).then_some(header)
 }
 
-pub fn sapisid_for_origin(base_dir: &Path, plugin_id: &str, origin: &str) -> Option<String> {
+#[derive(Clone, Debug, Default)]
+pub struct SapisidTokens {
+    pub sapisid: Option<String>,
+    pub papisid_1p: Option<String>,
+    pub papisid_3p: Option<String>,
+}
+
+pub fn sapisid_tokens_for_origin(
+    base_dir: &Path,
+    plugin_id: &str,
+    origin: &str,
+) -> Option<SapisidTokens> {
     let normalized = normalize_https_origin(origin).ok()?;
     let _guard = VAULT_LOCK.lock().ok()?;
     let vault = read_vault_unlocked(base_dir, plugin_id).ok()?;
     let jar = vault.cookies_by_origin.get(&normalized)?;
-    jar.get("SAPISID")
-        .or_else(|| jar.get("__Secure-3PAPISID"))
-        .cloned()
+    let tokens = SapisidTokens {
+        sapisid: jar.get("SAPISID").cloned(),
+        papisid_1p: jar.get("__Secure-1PAPISID").cloned(),
+        papisid_3p: jar.get("__Secure-3PAPISID").cloned(),
+    };
+    (tokens.sapisid.is_some() || tokens.papisid_1p.is_some() || tokens.papisid_3p.is_some())
+        .then_some(tokens)
+}
+
+#[cfg(test)]
+pub fn sapisid_for_origin(base_dir: &Path, plugin_id: &str, origin: &str) -> Option<String> {
+    let tokens = sapisid_tokens_for_origin(base_dir, plugin_id, origin)?;
+    tokens.sapisid.or(tokens.papisid_3p)
 }
 
 fn is_allowed_vault_header_name(name: &str) -> bool {
@@ -545,7 +530,7 @@ pub fn store_origin_credentials(
     headers: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let _guard = VAULT_LOCK.lock().map_err(|_| "session_store".to_owned())?;
-    let mut vault = read_vault_unlocked(base_dir, plugin_id)?;
+    let mut vault = read_vault_unlocked(base_dir, plugin_id).unwrap_or_default();
     for raw_origin in origins {
         let normalized = normalize_https_origin(raw_origin)?;
         if !cookies.is_empty() {
@@ -574,6 +559,81 @@ pub fn store_origin_credentials(
     }
     vault.cookies_by_origin.retain(|_, jar| !jar.is_empty());
     vault.headers_by_origin.retain(|_, hmap| !hmap.is_empty());
+    write_vault_unlocked(base_dir, plugin_id, &vault)
+}
+
+pub fn is_valid_setting_secret_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+pub fn list_setting_secret_keys(base_dir: &Path, plugin_id: &str) -> Result<Vec<String>, String> {
+    if !is_valid_plugin_id(plugin_id) {
+        return Err("invalid_plugin_id".into());
+    }
+    let _guard = VAULT_LOCK.lock().map_err(|_| "session_store".to_owned())?;
+    let vault = read_vault_unlocked(base_dir, plugin_id).unwrap_or_default();
+    Ok(vault
+        .settings_secrets
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, _)| k.clone())
+        .collect())
+}
+
+pub fn get_setting_secret(base_dir: &Path, plugin_id: &str, key: &str) -> Option<String> {
+    if !is_valid_plugin_id(plugin_id) || !crate::plugin_host::is_valid_setting_key(key) {
+        return None;
+    }
+    let Ok(_guard) = VAULT_LOCK.lock() else {
+        return None;
+    };
+    let vault = read_vault_unlocked(base_dir, plugin_id).ok()?;
+    vault
+        .settings_secrets
+        .get(key)
+        .filter(|v| is_valid_setting_secret_value(v))
+        .cloned()
+}
+
+pub fn set_setting_secret(
+    base_dir: &Path,
+    plugin_id: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    if !is_valid_plugin_id(plugin_id) {
+        return Err("invalid_plugin_id".into());
+    }
+    if !crate::plugin_host::is_valid_setting_key(key) {
+        return Err("invalid_setting_key".into());
+    }
+    let trimmed = value.trim();
+    if !is_valid_setting_secret_value(trimmed) {
+        return Err("invalid_setting_secret".into());
+    }
+    let _guard = VAULT_LOCK.lock().map_err(|_| "session_store".to_owned())?;
+    let mut vault = read_vault_for_write_unlocked(base_dir, plugin_id)?;
+    if !vault.settings_secrets.contains_key(key) && vault.settings_secrets.len() >= MAX_ENTRIES_PER_ORIGIN {
+        return Err("too_many_secrets".into());
+    }
+    vault.settings_secrets.insert(key.to_owned(), trimmed.to_owned());
+    write_vault_unlocked(base_dir, plugin_id, &vault)
+}
+
+pub fn remove_setting_secret(base_dir: &Path, plugin_id: &str, key: &str) -> Result<(), String> {
+    if !is_valid_plugin_id(plugin_id) {
+        return Err("invalid_plugin_id".into());
+    }
+    if !crate::plugin_host::is_valid_setting_key(key) {
+        return Err("invalid_setting_key".into());
+    }
+    let _guard = VAULT_LOCK.lock().map_err(|_| "session_store".to_owned())?;
+    let mut vault = read_vault_unlocked(base_dir, plugin_id).unwrap_or_default();
+    if vault.settings_secrets.remove(key).is_none() {
+        return Ok(());
+    }
     write_vault_unlocked(base_dir, plugin_id, &vault)
 }
 
@@ -680,7 +740,10 @@ pub fn prune_vault_origins(
     if !path.exists() {
         return Ok(());
     }
-    let mut vault = read_vault_unlocked(base_dir, plugin_id)?;
+    let Ok(mut vault) = read_vault_unlocked(base_dir, plugin_id) else {
+        let _ = fs::remove_file(&path);
+        return Ok(());
+    };
     let prev_cookies = vault.cookies_by_origin.len();
     let prev_headers = vault.headers_by_origin.len();
     vault
@@ -911,24 +974,153 @@ fn cookie_header_pairs(header: &str, cookie_domain: &str) -> Vec<(String, String
         .collect()
 }
 
-/// Run the native Android sign-in activity; resolves to its youtube.com cookie header.
-#[cfg(target_os = "android")]
-async fn native_youtube_sign_in(app: &AppHandle) -> Result<Option<String>, String> {
-    let header = app
-        .state::<tauri_plugin_plip_youtube::YoutubeSignIn<tauri::Wry>>()
-        .0
-        .run_mobile_plugin_async::<String>("signIn", ())
-        .await
-        .map_err(|error| format!("登录窗口没有返回结果：{error}"))?;
-    Ok(Some(header))
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[derive(Deserialize)]
+struct MobileCapturedCookie {
+    domain: String,
+    name: String,
+    value: String,
 }
 
-/// Run the native iOS sign-in window; `None` when the user cancelled.
+/// Parse mobile WebView login output: either a JSON array of `{ domain, name, value }`
+/// entries (generalized plugin login) or a legacy `name=value; ...` cookie header.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn parse_mobile_captured_cookies(
+    raw: &str,
+    fallback_domain: &str,
+) -> Vec<(String, String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[') {
+        let Ok(rows) = serde_json::from_str::<Vec<MobileCapturedCookie>>(trimmed) else {
+            return Vec::new();
+        };
+        return rows
+            .into_iter()
+            .filter_map(|row| {
+                let domain = row.domain.trim();
+                let name = row.name.trim();
+                let value = row.value.trim();
+                (!domain.is_empty() && !name.is_empty() && !value.is_empty())
+                    .then(|| (domain.to_owned(), name.to_owned(), value.to_owned()))
+            })
+            .collect();
+    }
+    if fallback_domain.trim().is_empty() {
+        return Vec::new();
+    }
+    cookie_header_pairs(trimmed, fallback_domain)
+}
+
+/// Build concrete HTTPS URLs for Android `CookieManager.getCookie(url)` probing so
+/// every declared host eligible for plugin cookies is captured.
+#[cfg(any(target_os = "android", test))]
+fn build_mobile_cookie_probe_urls(
+    cookie_domains: &[String],
+    manifest_domains: &[String],
+) -> Vec<String> {
+    const MAX_PROBE_URLS: usize = 16;
+    let mut urls: Vec<String> = Vec::new();
+    let mut push_host = |host: &str| {
+        if urls.len() >= MAX_PROBE_URLS {
+            return;
+        }
+        let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if clean.is_empty() || clean.starts_with("*.") || !is_safe_domain_pattern(&clean) {
+            return;
+        }
+        let url = format!("https://{clean}");
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    };
+
+    for declared in manifest_domains {
+        let lower = declared.trim().trim_end_matches('.').to_ascii_lowercase();
+        if lower.is_empty() || !is_safe_domain_pattern(&lower) {
+            continue;
+        }
+        if let Some(suffix) = lower.strip_prefix("*.") {
+            if cookie_domain_matches(suffix, cookie_domains)
+                || cookie_domain_matches(&format!("www.{suffix}"), cookie_domains)
+            {
+                push_host(&format!("www.{suffix}"));
+                push_host(suffix);
+            }
+        } else if cookie_domain_matches(&lower, cookie_domains) {
+            push_host(&lower);
+        }
+    }
+
+    for rule in cookie_domains {
+        let lower = rule.trim().trim_end_matches('.').to_ascii_lowercase();
+        if let Some(suffix) = lower.strip_prefix('.') {
+            if !suffix.is_empty() && is_safe_domain_pattern(suffix) {
+                push_host(&format!("www.{suffix}"));
+                if suffix == "youtube.com" {
+                    push_host("m.youtube.com");
+                }
+                push_host(suffix);
+            }
+        } else if !lower.is_empty() && is_safe_domain_pattern(&lower) {
+            push_host(&lower);
+        }
+    }
+
+    urls
+}
+
+/// Run the native Android WebView sign-in activity for any `webview-cookies` plugin.
+#[cfg(target_os = "android")]
+async fn native_webview_sign_in(
+    app: &AppHandle,
+    login_url: &str,
+    cookie_domains: &[String],
+    manifest_domains: &[String],
+    signed_in_cookies: &[String],
+    title: &str,
+) -> Result<Option<String>, String> {
+    let cookie_urls = build_mobile_cookie_probe_urls(cookie_domains, manifest_domains);
+    let payload = serde_json::json!({
+        "loginUrl": login_url,
+        "cookieUrls": cookie_urls,
+        "signedInCookies": signed_in_cookies,
+        "title": title,
+    });
+    match app
+        .state::<tauri_plugin_plip_youtube::YoutubeSignIn<tauri::Wry>>()
+        .0
+        .run_mobile_plugin_async::<String>("signIn", payload)
+        .await
+    {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.to_string().contains("已取消登录") => Ok(None),
+        Err(error) => Err(format!("登录窗口没有返回结果：{error}")),
+    }
+}
+
+/// Run the native iOS WebView sign-in sheet for any `webview-cookies` plugin; `None` when cancelled.
 #[cfg(target_os = "ios")]
-async fn native_youtube_sign_in(_app: &AppHandle) -> Result<Option<String>, String> {
-    match crate::ios_youtube_signin::sign_in().await? {
-        crate::ios_youtube_signin::SignIn::Session(header) => Ok(Some(header)),
+async fn native_webview_sign_in(
+    _app: &AppHandle,
+    login_url: &str,
+    cookie_domains: &[String],
+    _manifest_domains: &[String],
+    signed_in_cookies: &[String],
+    _title: &str,
+) -> Result<Option<String>, String> {
+    match crate::ios_youtube_signin::sign_in_webview(
+        login_url,
+        cookie_domains,
+        signed_in_cookies,
+    )
+    .await?
+    {
+        crate::ios_youtube_signin::SignIn::Session(payload) => Ok(Some(payload)),
         crate::ios_youtube_signin::SignIn::Cancelled => Ok(None),
+        crate::ios_youtube_signin::SignIn::NoSession => Err("signed_in_cookies_missing".into()),
         crate::ios_youtube_signin::SignIn::Failed => {
             Err("登录窗口没有返回结果，请再试一次。".into())
         }
@@ -1031,10 +1223,11 @@ pub fn store_origin_cookies_map(
     by_origin: BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let _guard = VAULT_LOCK.lock().map_err(|_| "session_store".to_owned())?;
-    let mut vault = read_vault_unlocked(base_dir, plugin_id)?;
+    let mut vault = read_vault_unlocked(base_dir, plugin_id).unwrap_or_default();
     for (origin, cookies) in by_origin {
         let normalized = normalize_https_origin(&origin)?;
         let jar = vault.cookies_by_origin.entry(normalized).or_default();
+        jar.clear();
         for (name, value) in cookies {
             if is_valid_cookie_name(&name) && is_valid_cookie_value(&value) {
                 if !jar.contains_key(&name) && jar.len() >= MAX_ENTRIES_PER_ORIGIN {
@@ -1071,6 +1264,56 @@ pub(crate) fn close_plugin_login_window(app: &AppHandle, plugin_id: &str) {
     {
         let _ = (app, plugin_id);
     }
+}
+
+#[tauri::command]
+pub fn plugin_settings_secret_keys(app: AppHandle, plugin_id: String) -> Result<Vec<String>, String> {
+    let manifest = read_installed_manifest(&app, &plugin_id)?;
+    let declared: std::collections::HashSet<&str> = manifest
+        .settings
+        .iter()
+        .filter(|field| field.field_type == "secret")
+        .map(|field| field.key.as_str())
+        .collect();
+    if declared.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = secrets_root(&app)?;
+    let keys = list_setting_secret_keys(&dir, &plugin_id)?;
+    Ok(keys
+        .into_iter()
+        .filter(|key| declared.contains(key.as_str()))
+        .collect())
+}
+
+#[tauri::command]
+pub fn plugin_settings_set_secret(
+    app: AppHandle,
+    plugin_id: String,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    let manifest = read_installed_manifest(&app, &plugin_id)?;
+    let is_declared_secret = manifest
+        .settings
+        .iter()
+        .any(|field| field.key == key && field.field_type == "secret");
+    if !is_declared_secret {
+        return Err("undeclared_setting_secret".into());
+    }
+    let dir = secrets_root(&app)?;
+    set_setting_secret(&dir, &plugin_id, &key, &value)
+}
+
+#[tauri::command]
+pub fn plugin_settings_remove_secret(
+    app: AppHandle,
+    plugin_id: String,
+    key: String,
+) -> Result<(), String> {
+    let _ = read_installed_manifest(&app, &plugin_id)?;
+    let dir = secrets_root(&app)?;
+    remove_setting_secret(&dir, &plugin_id, &key)
 }
 
 #[tauri::command]
@@ -1138,20 +1381,37 @@ pub async fn plugin_auth_open_webview_login(
     let manifest = read_installed_manifest(&app, &plugin_id)?;
     let (auth, login_url) = validate_webview_auth_spec(&manifest)?;
 
+    let display_name = manifest
+        .locales
+        .get("zh-CN")
+        .or_else(|| manifest.locales.get("zh"))
+        .and_then(|map| map.get("name"))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(manifest.name.trim());
+
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        // Phones have no host-managed embedded login window. They reuse the native
-        // Google sign-in window (android-youtube plugin / IOSYoutubeSignIn.swift), which
-        // returns the youtube.com cookie header; it is mapped through the same
-        // declared-domain filter as desktop logins and stored in the plugin vault.
-        let _ = login_url;
-        if !cookie_domain_matches(YOUTUBE_COOKIE_DOMAIN, &auth.cookie_domains) {
-            return Err("webview_login_desktop_only".into());
-        }
-        let Some(header) = native_youtube_sign_in(&app).await? else {
+        // Mobile builds launch the generalized native WebView sign-in sheet
+        // (Android YoutubeLoginActivity / iOS IOSYoutubeSignIn.swift) for any
+        // `webview-cookies` plugin, then map captured cookies through the exact
+        // same declared-domain filter as desktop logins before storing in the vault.
+        let title = format!("登录 {display_name}");
+        let Some(raw_payload) = native_webview_sign_in(
+            &app,
+            login_url.as_str(),
+            &auth.cookie_domains,
+            &manifest.domains,
+            &auth.signed_in_cookies,
+            &title,
+        )
+        .await?
+        else {
             return Ok(false);
         };
-        let captured = cookie_header_pairs(&header, YOUTUBE_COOKIE_DOMAIN);
+        let fallback_domain = auth.cookie_domains.first().map(String::as_str).unwrap_or("");
+        let captured = parse_mobile_captured_cookies(&raw_payload, fallback_domain);
         let Some(origin_map) = map_captured_cookies_to_origins(
             &captured,
             &auth.cookie_domains,
@@ -1170,7 +1430,7 @@ pub async fn plugin_auth_open_webview_login(
         use std::time::{Duration, Instant};
 
         let label = plugin_login_window_label(&plugin_id);
-        let title = format!("登录 {} — Plip", manifest.name.trim());
+        let title = format!("登录 {display_name} — Plip");
         let parsed_webview_url: tauri::Url = login_url
             .as_str()
             .parse()
@@ -1209,10 +1469,23 @@ pub async fn plugin_auth_open_webview_login(
         }
 
         let collect_cookies = |win: tauri::WebviewWindow| -> Result<Vec<(String, String, String)>, String> {
+            let now_unix = now_unix_secs();
             win.cookies()
                 .map(|list| {
                     list.into_iter()
                         .filter_map(|cookie| {
+                            if let Some(exp) = cookie.expires_datetime() {
+                                let ts = exp.unix_timestamp();
+                                if ts > 0 && ts <= now_unix {
+                                    return None;
+                                }
+                            }
+                            if let Some(path) = cookie.path() {
+                                let trimmed_path = path.trim();
+                                if !trimmed_path.is_empty() && trimmed_path != "/" {
+                                    return None;
+                                }
+                            }
                             let domain = cookie.domain()?.trim().to_owned();
                             let name = cookie.name().trim().to_owned();
                             let value = cookie.value().trim().to_owned();
@@ -1375,6 +1648,9 @@ pub async fn plugin_auth_import_browser_cookies(
                 "chrome".into(),
                 "edge".into(),
                 "brave".into(),
+                "chromium".into(),
+                "opera".into(),
+                "vivaldi".into(),
                 "firefox".into(),
                 "safari".into(),
             ],
@@ -1386,82 +1662,171 @@ pub async fn plugin_auth_import_browser_cookies(
         ensure_private_dir(&dir)?;
 
         let now_unix = now_unix_secs();
+        let mut saw_permission_denied = false;
+        let mut saw_running = false;
+        let mut saw_locked = false;
 
         for candidate in candidates {
-            if crate::browser_cookies::preflight_browser_failure(&candidate).is_some() {
+            if let Some(preflight) = crate::browser_cookies::preflight_browser_failure(&candidate) {
+                match preflight {
+                    crate::browser_cookies::BrowserCookieFailure::PermissionDenied => {
+                        saw_permission_denied = true;
+                    }
+                    crate::browser_cookies::BrowserCookieFailure::Running => {
+                        saw_running = true;
+                    }
+                    crate::browser_cookies::BrowserCookieFailure::Locked => {
+                        saw_locked = true;
+                    }
+                    _ => {}
+                }
                 continue;
             }
             let bin_clone = bin.clone();
             let candidate_clone = candidate.clone();
             let dir_clone = dir.clone();
             let quickjs_clone = quickjs.clone();
+            let cookie_domains = auth.cookie_domains.clone();
+            let manifest_domains = manifest.domains.clone();
+            let signed_in_cookies = auth.signed_in_cookies.clone();
 
-            let raw_cookies = tauri::async_runtime::spawn_blocking(move || {
-                let Ok(prepared) =
-                    crate::browser_cookies::prepare_browser_cookie_spec(&candidate_clone)
-                else {
-                    return None;
+            let outcome = tauri::async_runtime::spawn_blocking(move || {
+                let prepared_list = match crate::browser_cookies::prepare_browser_cookie_specs(
+                    &candidate_clone,
+                ) {
+                    Ok(list) => list,
+                    Err((failure, _)) => return Err(Some(failure)),
                 };
-                let temp_file = tempfile::Builder::new()
-                    .prefix(&format!(".browser-{candidate_clone}-"))
-                    .suffix(".tmp")
-                    .tempfile_in(&dir_clone)
-                    .ok()?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(
-                        temp_file.path(),
-                        fs::Permissions::from_mode(0o600),
-                    );
-                }
-                // `TempPath` closes the OS handle (so Windows yt-dlp can write freely)
-                // while retaining RAII automatic removal on drop.
-                let temp_path = temp_file.into_temp_path();
-                let mut args: Vec<String> = vec![
-                    "--cookies-from-browser".into(),
-                    prepared.spec.clone(),
-                    "--cookies".into(),
-                    temp_path.to_string_lossy().into_owned(),
-                    "--proxy".into(),
-                    String::new(),
-                    "--skip-download".into(),
-                    "--no-warnings".into(),
-                    "--playlist-items".into(),
-                    "0".into(),
-                ];
-                if let Some(qjs) = quickjs_clone {
-                    args.push("--js-runtimes".into());
-                    args.push(format!("quickjs:{qjs}"));
-                }
-                args.push("--".into());
-                args.push("http://127.0.0.1:1/".into());
+                let mut last_failure: Option<crate::browser_cookies::BrowserCookieFailure> = None;
+                for prepared in prepared_list {
+                    // Use a private 0700 temp directory with a NOT-YET-CREATED `cookies.txt`
+                    // path: yt-dlp tries to parse an existing `--cookies` file on startup and
+                    // aborts with `does not look like a Netscape format cookies file` if given
+                    // a pre-created 0-byte tempfile.
+                    let Ok(temp_dir) = tempfile::Builder::new()
+                        .prefix(&format!(".browser-{candidate_clone}-"))
+                        .tempdir_in(&dir_clone)
+                    else {
+                        continue;
+                    };
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(
+                            temp_dir.path(),
+                            fs::Permissions::from_mode(0o700),
+                        );
+                    }
+                    let temp_path = temp_dir.path().join("cookies.txt");
+                    let mut args: Vec<String> = vec![
+                        "--cookies-from-browser".into(),
+                        prepared.spec.clone(),
+                        "--cookies".into(),
+                        temp_path.to_string_lossy().into_owned(),
+                        "--proxy".into(),
+                        String::new(),
+                        "--skip-download".into(),
+                        "--no-warnings".into(),
+                        "--playlist-items".into(),
+                        "0".into(),
+                    ];
+                    if let Some(qjs) = &quickjs_clone {
+                        args.push("--js-runtimes".into());
+                        args.push(format!("quickjs:{qjs}"));
+                    }
+                    args.push("--".into());
+                    args.push("http://127.0.0.1:1/".into());
 
-                let output = crate::browser_cookies::run_ytdlp(&bin_clone, &args).ok()?;
-                drop(prepared);
-                if output.timed_out {
-                    return None;
+                    let output = match crate::browser_cookies::run_ytdlp(&bin_clone, &args) {
+                        Ok(out) => out,
+                        Err(_) => continue,
+                    };
+                    drop(prepared);
+                    if output.timed_out {
+                        last_failure = Some(crate::browser_cookies::BrowserCookieFailure::Timeout);
+                        continue;
+                    }
+                    let Ok(text) = fs::read_to_string(&temp_path) else {
+                        last_failure = Some(crate::browser_cookies::classify_failure(
+                            &output.stderr,
+                            output.timed_out,
+                        ));
+                        continue;
+                    };
+                    drop(temp_dir);
+                    let parsed = parse_netscape_cookies(&text, now_unix);
+                    if let Some(origin_map) = map_captured_cookies_to_origins(
+                        &parsed,
+                        &cookie_domains,
+                        &manifest_domains,
+                        &signed_in_cookies,
+                    ) {
+                        return Ok(origin_map);
+                    }
+                    let classified =
+                        crate::browser_cookies::classify_failure(&output.stderr, output.timed_out);
+                    if matches!(
+                        classified,
+                        crate::browser_cookies::BrowserCookieFailure::PermissionDenied
+                            | crate::browser_cookies::BrowserCookieFailure::Locked
+                            | crate::browser_cookies::BrowserCookieFailure::Running
+                    ) {
+                        last_failure = Some(classified);
+                    }
                 }
-                fs::read_to_string(&temp_path).ok()
+                Err(last_failure)
             })
             .await
             .map_err(|_| "browser_import_failed".to_owned())?;
 
-            let Some(text) = raw_cookies else {
-                continue;
-            };
-            let parsed = parse_netscape_cookies(&text, now_unix);
-            if let Some(origin_map) = map_captured_cookies_to_origins(
-                &parsed,
-                &auth.cookie_domains,
-                &manifest.domains,
-                &auth.signed_in_cookies,
-            ) {
-                store_origin_cookies_map(&dir, &plugin_id, origin_map)?;
-                return Ok(candidate);
+            match outcome {
+                Ok(origin_map) => {
+                    store_origin_cookies_map(&dir, &plugin_id, origin_map)?;
+                    return Ok(candidate);
+                }
+                Err(Some(crate::browser_cookies::BrowserCookieFailure::PermissionDenied)) => {
+                    saw_permission_denied = true;
+                }
+                Err(Some(crate::browser_cookies::BrowserCookieFailure::Running)) => {
+                    saw_running = true;
+                }
+                Err(Some(crate::browser_cookies::BrowserCookieFailure::Locked)) => {
+                    saw_locked = true;
+                }
+                Err(_) => {}
             }
         }
+        if saw_permission_denied {
+            return Err("browser_permission_denied".into());
+        }
+        if saw_running {
+            return Err("browser_running".into());
+        }
+        if saw_locked {
+            return Err("browser_locked".into());
+        }
         Err("browser_session_not_found".into())
+    }
+}
+
+/// Open macOS System Settings -> Privacy & Security -> Full Disk Access so the user can
+/// explicitly authorize Plip to read local browser sign-in status if desired.
+#[tauri::command]
+pub fn open_macos_privacy_settings(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+                None::<&str>,
+            )
+            .map_err(|_| "open_settings_failed".to_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("unsupported_platform".into())
     }
 }
 
@@ -1633,6 +1998,7 @@ mod tests {
         let make_manifest = |auth: Option<serde_json::Value>| crate::plugin_host::SourceManifest {
             id: "plip.youtube".into(),
             name: "YouTube".into(),
+            kind: None,
             version: "1.0.0".into(),
             min_app_version: "1.0.2".into(),
             platforms: vec!["desktop".into()],
@@ -1642,6 +2008,8 @@ mod tests {
             url_match_patterns: vec![],
             auth,
             entry: "index.js".into(),
+            icon: None,
+            settings: vec![],
             locales: std::collections::HashMap::new(),
         };
 
@@ -1956,6 +2324,7 @@ mod tests {
         let make_manifest = |auth: Option<serde_json::Value>| crate::plugin_host::SourceManifest {
             id: "plip.youtube".into(),
             name: "YouTube".into(),
+            kind: None,
             version: "1.0.0".into(),
             min_app_version: "1.0.0".into(),
             platforms: vec!["desktop".into()],
@@ -1966,6 +2335,8 @@ mod tests {
             auth,
             locales: Default::default(),
             entry: "index.js".into(),
+            icon: None,
+            settings: vec![],
         };
 
         let yt_manifest = make_manifest(Some(serde_json::json!({
@@ -2021,5 +2392,113 @@ mod tests {
         let form_manifest = make_manifest(Some(serde_json::json!({ "type": "form", "fields": [] })));
         assert!(!should_persist_response_set_cookies(dir.path(), "plip.none", &none_manifest));
         assert!(should_persist_response_set_cookies(dir.path(), "plip.form", &form_manifest));
+    }
+
+    #[test]
+    fn setting_secrets_are_encrypted_isolated_and_cleared_with_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(list_setting_secret_keys(dir.path(), "plip.notion").unwrap(), Vec::<String>::new());
+
+        // Reject CRLF / empty / invalid key.
+        assert_eq!(
+            set_setting_secret(dir.path(), "plip.notion", "apiToken", "bad\r\ntoken").unwrap_err(),
+            "invalid_setting_secret"
+        );
+        assert_eq!(
+            set_setting_secret(dir.path(), "plip.notion", "../bad", "secret").unwrap_err(),
+            "invalid_setting_key"
+        );
+
+        set_setting_secret(dir.path(), "plip.notion", "apiToken", "secret_abc_123").unwrap();
+        assert_eq!(
+            list_setting_secret_keys(dir.path(), "plip.notion").unwrap(),
+            vec!["apiToken".to_owned()]
+        );
+        assert_eq!(
+            get_setting_secret(dir.path(), "plip.notion", "apiToken").as_deref(),
+            Some("secret_abc_123")
+        );
+        // Strictly isolated per plugin_id.
+        assert_eq!(get_setting_secret(dir.path(), "plip.other", "apiToken"), None);
+
+        // Removing one key leaves empty list; clear_plugin_secrets wipes everything.
+        remove_setting_secret(dir.path(), "plip.notion", "apiToken").unwrap();
+        assert_eq!(list_setting_secret_keys(dir.path(), "plip.notion").unwrap(), Vec::<String>::new());
+        set_setting_secret(dir.path(), "plip.notion", "apiToken", "secret_xyz").unwrap();
+        clear_plugin_secrets(dir.path(), "plip.notion").unwrap();
+        assert_eq!(get_setting_secret(dir.path(), "plip.notion", "apiToken"), None);
+    }
+
+    #[test]
+    fn mobile_webview_login_probes_and_maps_general_third_party_plugin_cookies() {
+        let cookie_domains = vec![".bilibili.com".to_owned()];
+        let manifest_domains = vec![
+            "api.bilibili.com".to_owned(),
+            "www.bilibili.com".to_owned(),
+            "*.bilibili.com".to_owned(),
+            "evil.example.com".to_owned(),
+        ];
+        let probes = build_mobile_cookie_probe_urls(&cookie_domains, &manifest_domains);
+        assert!(probes.contains(&"https://api.bilibili.com".to_owned()));
+        assert!(probes.contains(&"https://www.bilibili.com".to_owned()));
+        assert!(probes.contains(&"https://bilibili.com".to_owned()));
+        assert!(!probes.contains(&"https://evil.example.com".to_owned()));
+
+        // Android / iOS JSON payload with both declared and foreign cookies.
+        let json_payload = serde_json::json!([
+            { "domain": "api.bilibili.com", "name": "SESSDATA", "value": "sess_123" },
+            { "domain": ".bilibili.com", "name": "bili_jct", "value": "csrf_456" },
+            { "domain": ".google.com", "name": "SID", "value": "should_not_leak" },
+        ])
+        .to_string();
+        let captured = parse_mobile_captured_cookies(&json_payload, ".bilibili.com");
+        assert_eq!(captured.len(), 3);
+
+        let signed_in = vec!["SESSDATA".to_owned()];
+        let mapped = map_captured_cookies_to_origins(
+            &captured,
+            &cookie_domains,
+            &manifest_domains,
+            &signed_in,
+        )
+        .expect("maps third-party mobile cookies");
+
+        // Foreign .google.com cookie is stripped; api.bilibili.com & www.bilibili.com receive allowed cookies.
+        assert!(!mapped.contains_key("https://google.com"));
+        assert!(!mapped.contains_key("https://evil.example.com"));
+        let api = mapped.get("https://api.bilibili.com").expect("api origin");
+        assert_eq!(api.get("SESSDATA").map(String::as_str), Some("sess_123"));
+        assert_eq!(api.get("bili_jct").map(String::as_str), Some("csrf_456"));
+        let www = mapped.get("https://www.bilibili.com").expect("www origin");
+        assert_eq!(www.get("bili_jct").map(String::as_str), Some("csrf_456"));
+
+        // Legacy cookie header fallback still works when a native side returns `k=v; k2=v2`.
+        let legacy = parse_mobile_captured_cookies("SESSDATA=legacy_1; bili_jct=csrf_2", ".bilibili.com");
+        assert_eq!(legacy.len(), 2);
+        let mapped_legacy = map_captured_cookies_to_origins(
+            &legacy,
+            &cookie_domains,
+            &manifest_domains,
+            &signed_in,
+        )
+        .expect("maps legacy header");
+        assert_eq!(
+            mapped_legacy
+                .get("https://api.bilibili.com")
+                .and_then(|jar| jar.get("SESSDATA"))
+                .map(String::as_str),
+            Some("legacy_1")
+        );
+
+        // Malformed JSON array returns empty rather than misparsing as cookie header.
+        assert!(parse_mobile_captured_cookies("[not-json", ".bilibili.com").is_empty());
+
+        // YouTube probe URLs include m.youtube.com for mobile WebView coverage.
+        let yt_probes = build_mobile_cookie_probe_urls(
+            &[".youtube.com".to_owned()],
+            &["www.youtube.com".to_owned()],
+        );
+        assert!(yt_probes.contains(&"https://www.youtube.com".to_owned()));
+        assert!(yt_probes.contains(&"https://m.youtube.com".to_owned()));
     }
 }

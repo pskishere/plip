@@ -383,6 +383,8 @@ pub fn run() {
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_list,
             #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_set_enabled,
+            #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_stage_zip,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_stage_url,
@@ -409,11 +411,27 @@ pub fn run() {
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_download_file,
             #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_download_to_temp,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_cancel_download,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_save_downloaded_file,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_read_downloaded_file,
+            #[cfg(not(feature = "app-store"))]
+            plugin_host::plugin_cleanup_download,
+            #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_storage_get,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_storage_set,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_storage_remove,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_settings_secret_keys,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_settings_set_secret,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_settings_remove_secret,
             #[cfg(not(feature = "app-store"))]
             plugin_secrets::plugin_auth_has_cookies,
             #[cfg(not(feature = "app-store"))]
@@ -428,6 +446,8 @@ pub fn run() {
             plugin_secrets::plugin_auth_import_browser_cookies,
             #[cfg(not(feature = "app-store"))]
             plugin_secrets::plugin_auth_open_external_login,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::open_macos_privacy_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Plip");

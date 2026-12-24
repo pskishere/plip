@@ -1,11 +1,23 @@
-import { formatDate, localizeLabel, translate, useLocale } from '../../../lib/i18n';
-import { chapterTitle } from '../../../lib/utils/chapterTitles.ts';
-import { DrawerCloseButton } from '../../../components/common/Drawer';
-import { ReaderSlideDrawer, readerDrawerHeaderPadding } from '../../../components/reader/ReaderSlideDrawer';
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Download, Highlighter, MessageSquare, Trash2 } from '../../../components/icons/IconfontIcons';
+import {
+  chapterTitle,
+  Check,
+  Copy,
+  Download,
+  DrawerCloseButton,
+  ExternalLink,
+  formatDate,
+  HIGHLIGHT_COLORS,
+  Highlighter,
+  Loader2,
+  MessageSquare,
+  readerDrawerHeaderPadding,
+  ReaderSlideDrawer,
+  Trash2,
+  useLocale,
+} from '../../../core/plugins/hostSdk';
+import { localizeLabel, translate } from '../i18n';
 import type { Annotation, BookMeta, HighlightColor } from '../../../types/book';
-import { HIGHLIGHT_COLORS } from '../../../lib/annotations/highlightMarks';
 
 /** Reader notes & highlights panel of the Notes plugin (`reader.drawer`, layer `panel`). */
 interface NotesDrawerProps {
@@ -17,6 +29,8 @@ interface NotesDrawerProps {
   onDeleteAnnotation: (id: string) => void;
   onExportMarkdown: () => void;
   onCopyMarkdown: () => Promise<boolean>;
+  exportTargets?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  onExportToPlugin?: (pluginId: string) => Promise<void>;
 }
 
 export function ReaderNotesDrawer({
@@ -28,12 +42,15 @@ export function ReaderNotesDrawer({
   onDeleteAnnotation,
   onExportMarkdown,
   onCopyMarkdown,
+  exportTargets,
+  onExportToPlugin,
 }: NotesDrawerProps) {
   const locale = useLocale();
   const [filterType, setFilterType] = useState<'all' | 'thoughts' | 'highlights'>('all');
   const [colorFilter, setColorFilter] = useState<HighlightColor | 'all'>('all');
   const [copied, setCopied] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [exportingTargetId, setExportingTargetId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!copied) return;
@@ -105,6 +122,33 @@ export function ReaderNotesDrawer({
         </div>
       </div>
 
+        {!book.isPrivate && exportTargets && exportTargets.length > 0 && onExportToPlugin && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--plip-border)] px-4 sm:px-5 py-2">
+            {exportTargets.map((target) => {
+              const busy = exportingTargetId === target.id;
+              return (
+                <button
+                  key={target.id}
+                  type="button"
+                  disabled={exportingTargetId !== null}
+                  onClick={() => {
+                    setExportingTargetId(target.id);
+                    void onExportToPlugin(target.id).finally(() => setExportingTargetId(null));
+                  }}
+                  className="inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-[var(--plip-surface-muted)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-accent-soft)] hover:text-[var(--plip-accent)] disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <ExternalLink className="size-3" aria-hidden="true" />
+                  )}
+                  <span>{translate('导出到 {name}', { name: target.name })}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--plip-border)] px-4 sm:px-5 py-2.5">
           <div className="flex items-center gap-1 text-xs">
             {(
@@ -129,18 +173,25 @@ export function ReaderNotesDrawer({
             ))}
           </div>
           <div className="flex items-center gap-1.5">
-            {HIGHLIGHT_COLORS.map((c) => (
-              <button
-                key={c.id}
-                onClick={() => setColorFilter(colorFilter === c.id ? 'all' : c.id)}
-                aria-label={translate("筛选{label}划线", { label: localizeLabel(c.label) })}
-                aria-pressed={colorFilter === c.id}
-                className={`h-3.5 w-3.5 rounded-full cursor-pointer ${
-                  colorFilter === c.id ? 'ring-2 ring-[var(--plip-ink)] ring-offset-1' : 'opacity-75'
-                }`}
-                style={{ backgroundColor: c.hex }}
-              />
-            ))}
+            {HIGHLIGHT_COLORS.map((c) => {
+              const active = colorFilter === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  title={localizeLabel(c.label)}
+                  onClick={() => setColorFilter(active ? 'all' : c.id)}
+                  aria-label={translate("筛选{label}划线", { label: localizeLabel(c.label) })}
+                  aria-pressed={active}
+                  className={`grid size-4 cursor-pointer place-items-center rounded-full transition ${
+                    active ? 'opacity-100' : 'opacity-75 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: c.hex }}
+                >
+                  {active && <Check className="size-2.5 text-white" aria-hidden="true" />}
+                </button>
+              );
+            })}
           </div>
         </div>
 

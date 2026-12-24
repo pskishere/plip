@@ -1,7 +1,13 @@
 import {
+  isFeaturePluginManifest,
+  isPrivateOrLocalHostname,
   matchUrlPattern,
   normalizeSourceError,
   type BookSourceAdapter,
+  type DictionaryLookupRequest,
+  type DictionaryLookupResult,
+  type ExportNotesRequest,
+  type ExportNotesResult,
   type HostRpcClient,
   type MediaSourceAdapter,
   type SourceBookItem,
@@ -9,10 +15,17 @@ import {
   type SourcePluginManifest,
 } from './sourceProtocol';
 import type { PluginSandbox } from './sandboxRunner';
+import type { PluginDiagnosticsStore } from './pluginDiagnostics';
 
 export interface ManagedPluginRecord {
   manifest: SourcePluginManifest;
   hasBackup: boolean;
+  enabled?: boolean;
+  iconDataUrl?: string;
+}
+
+function isRecordEnabled(record: Pick<ManagedPluginRecord, 'enabled'>): boolean {
+  return record.enabled !== false;
 }
 
 export type PluginHealthState = 'idle' | 'ready' | 'tripped';
@@ -27,6 +40,13 @@ export interface PluginRuntimeDependencies {
     options?: { onCrash?: (error: Error) => void },
   ) => Promise<PluginSandbox>;
   maxConsecutiveFailures?: number;
+  diagnostics?: PluginDiagnosticsStore;
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 /**
@@ -79,10 +99,11 @@ export class PluginRuntimeManager {
     const next = await this.deps.listPlugins();
     const prevVersions = new Map(this.installed.map((item) => [item.manifest.id, item.manifest.version]));
     const nextVersions = new Map(next.map((item) => [item.manifest.id, item.manifest.version]));
+    const nextEnabled = new Map(next.map((item) => [item.manifest.id, isRecordEnabled(item)]));
     const activeIds = new Set([...this.sandboxes.keys(), ...this.booting.keys()]);
     for (const activeId of activeIds) {
       const nextVer = nextVersions.get(activeId);
-      if (!nextVer || nextVer !== prevVersions.get(activeId)) {
+      if (!nextVer || nextVer !== prevVersions.get(activeId) || nextEnabled.get(activeId) === false) {
         this.invalidate(activeId);
       }
     }
@@ -95,12 +116,19 @@ export class PluginRuntimeManager {
     return this.installed;
   }
 
+  getEnabled(): ReadonlyArray<ManagedPluginRecord> {
+    return this.installed.filter(isRecordEnabled);
+  }
+
   getByCapability(capability: SourceCapability): ReadonlyArray<ManagedPluginRecord> {
-    return this.installed.filter((item) => item.manifest.capabilities.includes(capability));
+    return this.installed.filter(
+      (item) => isRecordEnabled(item) && item.manifest.capabilities.includes(capability),
+    );
   }
 
   findMediaPluginForUrl(rawUrl: string): ManagedPluginRecord | null {
     for (const item of this.installed) {
+      if (!isRecordEnabled(item)) continue;
       const caps = item.manifest.capabilities;
       if (!caps.includes('media-resolve') && !caps.includes('media-collection')) continue;
       const patterns = item.manifest.urlMatchPatterns ?? [];
@@ -117,6 +145,24 @@ export class PluginRuntimeManager {
     return 'idle';
   }
 
+  getConsecutiveFailures(pluginId: string): number {
+    return this.consecutiveFailures.get(pluginId) ?? 0;
+  }
+
+  getMaxFailures(): number {
+    return this.maxFailures;
+  }
+
+  getExportedMethods(pluginId: string): string[] {
+    const sandbox = this.sandboxes.get(pluginId);
+    if (!sandbox?.methods) return [];
+    return Array.from(sandbox.methods).sort();
+  }
+
+  getDiagnostics(): PluginDiagnosticsStore | null {
+    return this.deps.diagnostics ?? null;
+  }
+
   hasMethod(pluginId: string, method: string): boolean | undefined {
     const sandbox = this.sandboxes.get(pluginId);
     if (!sandbox) return undefined;
@@ -126,12 +172,22 @@ export class PluginRuntimeManager {
   }
 
   resetHealth(pluginId: string): void {
+    const wasTripped = this.tripped.has(pluginId) || this.consecutiveFailures.has(pluginId);
     this.tripped.delete(pluginId);
     this.consecutiveFailures.delete(pluginId);
+    if (wasTripped) {
+      this.deps.diagnostics?.record({
+        pluginId,
+        category: 'lifecycle',
+        level: 'info',
+        message: 'Circuit breaker reset',
+      });
+    }
     this.emit();
   }
 
   invalidate(pluginId: string): void {
+    const hadSandbox = this.sandboxes.has(pluginId) || this.booting.has(pluginId);
     this.bumpGeneration(pluginId);
     const sandbox = this.sandboxes.get(pluginId);
     if (sandbox) {
@@ -141,6 +197,14 @@ export class PluginRuntimeManager {
     this.booting.delete(pluginId);
     this.tripped.delete(pluginId);
     this.consecutiveFailures.delete(pluginId);
+    if (hadSandbox) {
+      this.deps.diagnostics?.record({
+        pluginId,
+        category: 'lifecycle',
+        level: 'info',
+        message: 'Sandbox disposed',
+      });
+    }
     this.emit();
   }
 
@@ -163,6 +227,13 @@ export class PluginRuntimeManager {
   }
 
   private async ensureSandbox(pluginId: string): Promise<PluginSandbox> {
+    const installedRecord = this.installed.find((item) => item.manifest.id === pluginId);
+    if (installedRecord && isFeaturePluginManifest(installedRecord.manifest)) {
+      throw new Error('not_source_plugin');
+    }
+    if (installedRecord && !isRecordEnabled(installedRecord)) {
+      throw new Error('plugin_disabled');
+    }
     if (this.tripped.has(pluginId)) {
       throw new Error('plugin_tripped');
     }
@@ -173,6 +244,7 @@ export class PluginRuntimeManager {
 
     const bootGen = this.getGeneration(pluginId);
     const bootGlobalGen = this.globalGeneration;
+    const bootStartedAt = nowMs();
 
     const boot = (async () => {
       const code = await this.deps.readEntry(pluginId);
@@ -183,8 +255,15 @@ export class PluginRuntimeManager {
       let sandboxRef: PluginSandbox | null = null;
       let crashedBeforeCache = false;
       const sandbox = await this.deps.createSandbox(code, rpc, {
-        onCrash: () => {
+        onCrash: (crashError) => {
           crashedBeforeCache = true;
+          this.deps.diagnostics?.record({
+            pluginId,
+            category: 'lifecycle',
+            level: 'error',
+            message: crashError?.message || 'Sandbox worker crashed',
+            meta: { errorCode: 'plugin_crashed' },
+          });
           if (sandboxRef && this.sandboxes.get(pluginId) === sandboxRef) {
             this.sandboxes.delete(pluginId);
             this.emit();
@@ -201,6 +280,15 @@ export class PluginRuntimeManager {
         throw new Error('plugin_crashed');
       }
       this.sandboxes.set(pluginId, sandbox);
+      const durationMs = Math.round(nowMs() - bootStartedAt);
+      const methodCount = sandbox.methods?.size ?? 0;
+      this.deps.diagnostics?.record({
+        pluginId,
+        category: 'lifecycle',
+        level: 'info',
+        message: `Sandbox ready (${methodCount} methods)`,
+        meta: { durationMs },
+      });
       this.emit();
       return sandbox;
     })();
@@ -209,6 +297,17 @@ export class PluginRuntimeManager {
       return await boot;
     } catch (err) {
       if (!this.isStaleGeneration(pluginId, bootGen, bootGlobalGen)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.deps.diagnostics?.record({
+          pluginId,
+          category: 'lifecycle',
+          level: 'error',
+          message: `Sandbox boot failed: ${msg}`,
+          meta: {
+            durationMs: Math.round(nowMs() - bootStartedAt),
+            errorCode: normalizeSourceError(err),
+          },
+        });
         this.recordFailure(pluginId);
       }
       throw err;
@@ -222,6 +321,13 @@ export class PluginRuntimeManager {
     this.consecutiveFailures.set(pluginId, count);
     if (count >= this.maxFailures) {
       this.tripped.add(pluginId);
+      this.deps.diagnostics?.record({
+        pluginId,
+        category: 'lifecycle',
+        level: 'error',
+        message: `Circuit breaker tripped after ${count} consecutive failures`,
+        meta: { errorCode: 'plugin_tripped' },
+      });
       const sandbox = this.sandboxes.get(pluginId);
       if (sandbox) {
         this.sandboxes.delete(pluginId);
@@ -241,13 +347,35 @@ export class PluginRuntimeManager {
     const sandbox = await this.ensureSandbox(pluginId);
     const callGen = this.getGeneration(pluginId);
     const callGlobalGen = this.globalGeneration;
+    const startedAt = nowMs();
     try {
       const result = await sandbox.call<T>(method, params, timeoutMs);
       this.recordSuccess(pluginId);
+      this.deps.diagnostics?.record({
+        pluginId,
+        category: 'call',
+        level: 'info',
+        message: `${method}() ok`,
+        meta: { method, durationMs: Math.round(nowMs() - startedAt) },
+      });
       return result;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
+      const durationMs = Math.round(nowMs() - startedAt);
       const intentionallyInvalidated = this.isStaleGeneration(pluginId, callGen, callGlobalGen);
+      this.deps.diagnostics?.record({
+        pluginId,
+        category: 'call',
+        level: 'error',
+        message: `${method}() failed: ${msg}`,
+        meta: {
+          method,
+          durationMs,
+          errorCode: msg === 'timeout' || msg === 'plugin_hung' || msg === 'plugin_crashed' || msg === 'method_not_found'
+            ? msg
+            : normalizeSourceError(error),
+        },
+      });
       if (msg === 'plugin_crashed' || (msg === 'plugin_disposed' && !intentionallyInvalidated)) {
         if (this.sandboxes.get(pluginId) === sandbox) {
           this.sandboxes.delete(pluginId);
@@ -271,18 +399,28 @@ export class PluginRuntimeManager {
     }
   }
 
-  searchBooks(pluginId: string, params: { query: string; page: number }): ReturnType<BookSourceAdapter['search']> {
+  searchBooks(pluginId: string, params: { query: string; page: number; site?: string }): ReturnType<BookSourceAdapter['search']> {
     return this.callPlugin(pluginId, 'search', params);
   }
 
   async resolveBookDownload(
     pluginId: string,
-    params: { externalId: string; item: SourceBookItem },
+    params: { externalId: string; item: SourceBookItem; site?: string },
   ): ReturnType<BookSourceAdapter['resolveDownload']> {
     try {
       return await this.callPlugin(pluginId, 'resolveDownload', params);
     } catch (error) {
       return { ok: false, errorCode: normalizeSourceError(error) };
+    }
+  }
+
+  async setPluginSite(pluginId: string, site: string): Promise<void> {
+    try {
+      await this.callPlugin(pluginId, 'setSite', site);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg === 'method_not_found') return;
+      throw error;
     }
   }
 
@@ -330,5 +468,92 @@ export class PluginRuntimeManager {
 
   getPluginAccount(pluginId: string): ReturnType<NonNullable<BookSourceAdapter['account']>> {
     return this.callPlugin(pluginId, 'account');
+  }
+
+  async lookupDictionary(
+    pluginId: string,
+    params: DictionaryLookupRequest,
+  ): Promise<DictionaryLookupResult | null> {
+    const raw = await this.callPlugin<unknown>(pluginId, 'lookup', params, 10_000);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const meaningsRaw = Array.isArray(obj.meanings) ? obj.meanings : [];
+    const meanings: DictionaryLookupResult['meanings'] = [];
+    for (const item of meaningsRaw.slice(0, 6)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const m = item as Record<string, unknown>;
+      const defsRaw = Array.isArray(m.definitions) ? m.definitions : [];
+      const definitions: Array<{ definition: string; example?: string }> = [];
+      for (const d of defsRaw.slice(0, 5)) {
+        if (!d || typeof d !== 'object' || Array.isArray(d)) continue;
+        const defObj = d as Record<string, unknown>;
+        const definition = typeof defObj.definition === 'string' ? defObj.definition.trim() : '';
+        if (!definition) continue;
+        const example = typeof defObj.example === 'string' ? defObj.example.trim() || undefined : undefined;
+        definitions.push({ definition, ...(example ? { example } : {}) });
+      }
+      if (definitions.length === 0) continue;
+      const partOfSpeech = typeof m.partOfSpeech === 'string' ? m.partOfSpeech.trim() || undefined : undefined;
+      meanings.push({ ...(partOfSpeech ? { partOfSpeech } : {}), definitions });
+    }
+    const safePublicHttps = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      try {
+        const parsed = new URL(value.trim());
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return undefined;
+        if (isPrivateOrLocalHostname(parsed.hostname)) return undefined;
+        return parsed.href;
+      } catch {
+        return undefined;
+      }
+    };
+    const phonetic = typeof obj.phonetic === 'string' ? obj.phonetic.trim() || undefined : undefined;
+    const audioUrl = safePublicHttps(obj.audioUrl);
+    const sourceUrl = safePublicHttps(obj.sourceUrl);
+    const attribution = typeof obj.attribution === 'string' ? obj.attribution.trim() || undefined : undefined;
+    if (meanings.length === 0 && !phonetic) return null;
+    return {
+      ...(phonetic ? { phonetic } : {}),
+      ...(audioUrl ? { audioUrl } : {}),
+      meanings,
+      ...(attribution ? { attribution } : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
+    };
+  }
+
+  async exportNotes(
+    pluginId: string,
+    params: ExportNotesRequest,
+  ): Promise<ExportNotesResult> {
+    try {
+      const raw = await this.callPlugin<unknown>(pluginId, 'exportNotes', params, 25_000);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, errorCode: 'invalid_response' };
+      }
+      const obj = raw as Record<string, unknown>;
+      const ok = Boolean(obj.ok);
+      const message = typeof obj.message === 'string' ? obj.message.trim() || undefined : undefined;
+      const safeUrl = (() => {
+        if (typeof obj.url !== 'string') return undefined;
+        try {
+          const parsed = new URL(obj.url.trim());
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return undefined;
+          if (isPrivateOrLocalHostname(parsed.hostname)) return undefined;
+          return parsed.href;
+        } catch {
+          return undefined;
+        }
+      })();
+      if (ok) {
+        return { ok: true, ...(message ? { message } : {}), ...(safeUrl ? { url: safeUrl } : {}) };
+      }
+      return {
+        ok: false,
+        errorCode: normalizeSourceError(obj.errorCode ?? message),
+        ...(message ? { message } : {}),
+      };
+    } catch (error) {
+      return { ok: false, errorCode: normalizeSourceError(error) };
+    }
   }
 }

@@ -1,8 +1,11 @@
-import type { ReaderDrawerContribution, ReaderDrawerSession } from '../../components/reader/readerDrawerSlot';
-import { translate } from '../../lib/i18n';
-import { saveNativeTextFile } from '../../lib/native/tauriBridge';
-import { formatNotesAsMarkdown } from '../../lib/storage/db';
-import { downloadTextFile } from '../../lib/utils';
+import {
+  downloadTextFile,
+  formatNotesAsMarkdown,
+  saveNativeTextFile,
+  type ReaderDrawerContribution,
+  type ReaderDrawerSession,
+} from '../../core/plugins/hostSdk';
+import { translate } from './i18n';
 import { ReaderNotesDrawer } from './components/ReaderNotesDrawer';
 import { ThoughtDrawer } from './components/ThoughtDrawer';
 
@@ -46,6 +49,8 @@ export const notesReaderDrawers: ReadonlyArray<ReaderDrawerContribution> = [
             .catch(() => session.toast(translate('笔记删除失败，请重试。')))}
           onExportMarkdown={() => void exportNotesMarkdown(session)}
           onCopyMarkdown={() => copyNotesMarkdown(session)}
+          exportTargets={session.noteExportTargets}
+          onExportToPlugin={session.onExportNotesToPlugin}
         />
       );
     },

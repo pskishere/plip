@@ -65,9 +65,6 @@ export function BuiltinPluginsSection({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs font-semibold text-[var(--plip-ink)]">{name}</span>
-                    <span className="rounded bg-[var(--plip-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--plip-ink-muted)]">
-                      {plugin.id}
-                    </span>
                   </div>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
                     {translate(plugin.description)}
