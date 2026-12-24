@@ -73,7 +73,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
     }
 
     /** Go back inside the embedded browser; returns true if it handled the press. */
-    fun goBack(): Boolean {
+    private fun navigateBack(): Boolean {
         val web = webView?.takeIf { it.visibility == View.VISIBLE } ?: return false
         if (!web.canGoBack()) return false
         web.goBack()
@@ -489,7 +489,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
 
         /** Back inside the embedded page, if one is showing. The activity calls this on back. */
         @JvmStatic
-        fun goBack(): Boolean = active?.goBack() == true
+        fun goBack(): Boolean = active?.navigateBack() == true
 
         private const val SNAPSHOT_CHUNK = 32000
         private const val MAX_PAYLOAD_CHARS = 4_000_000
