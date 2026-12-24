@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from '../lib/i18n';
+import { isEphemeralBookId } from '../lib/books/ephemeralBook';
 import { isIosRuntime, isAndroidRuntime } from '../lib/native/tauriBridge';
 import { useHasOnlineDesktop } from '../lib/media/deviceEventBus';
 import {
@@ -87,7 +88,7 @@ export function useBookTranslation(
     wholeBookAvailable: boolean;
     leavingReader: boolean;
   } = { panelOpen: false, wholeBookAvailable: canTranslate, leavingReader: false },
-  /** Turn the live translation on without the user asking for it (video and news). */
+  /** Turn the live translation on without the user asking for it (e.g. video subtitles). */
   defaultAutoTranslate = false,
 ) {
   const locale = useLocale();
@@ -180,8 +181,8 @@ export function useBookTranslation(
             : locale;
         setPreferences({
           language: defaultLang,
-          // Video and news open with translation on; the panel switch then only
-          // turns it off. A saved preference above already won.
+          // Videos open with translation on when defaultAutoTranslate is set;
+          // the panel switch then only turns it off. A saved preference above already won.
           visible: defaultAutoTranslate || Boolean(defaults?.autoShow),
         });
       }).catch(() => {});
@@ -225,7 +226,7 @@ export function useBookTranslation(
   // Notice a whole-book job the reader already asked for. Opening the book
   // does not create one.
   useEffect(() => {
-    if (!phoneRuntime || bookId.startsWith('news:')) {
+    if (!phoneRuntime || isEphemeralBookId(bookId)) {
       setDesktopJobActive(false);
       return;
     }
@@ -525,7 +526,7 @@ export function useBookTranslation(
     if (!ready || !wholeBookAvailable || !canRunEngine || leavingReader || !total || wholeBookRunning) return;
     // A phone with an online desktop hands the whole-book run to the desktop
     // instead of burning its own battery on it.
-    if (delegateWholeBook && !bookId.startsWith('news:')) {
+    if (delegateWholeBook && !isEphemeralBookId(bookId)) {
       setDesktopJobActive(true);
       sessionRef.current?.controller.abort();
       sessionRef.current = null;

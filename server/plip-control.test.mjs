@@ -41,7 +41,7 @@ test('the website links to the reader and serves its assets under /app without e
   assert.match(script.headers.get('cache-control'), /immutable/);
   assert.equal(await script.text(), 'export {};');
   assert.equal((await request('/app/.env')).status, 404);
-  assert.equal((await request('/app/api/zlib/account')).status, 405);
+  assert.equal((await request('/app/api/zlib/account')).status, 404);
 
   // Compressible assets >= 1 KiB negotiate Brotli/Gzip with Vary and ETag 304 support.
   const largeBundle = 'export const payload = ' + JSON.stringify('plip-reader-'.repeat(200)) + ';\n';

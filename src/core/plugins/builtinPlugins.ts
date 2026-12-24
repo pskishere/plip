@@ -45,8 +45,88 @@ export function writeBuiltinPluginPrefs(prefs: BuiltinPluginPrefs): void {
   }
 }
 
-export function isTabEnabledByBuiltinPlugins(tab: string, prefs: BuiltinPluginPrefs): boolean {
-  if (tab === 'notes') return prefs.notes;
-  if (tab === 'agent') return prefs.ai;
-  return true;
+export function isTabEnabledByBuiltinPlugins(
+  tab: string,
+  prefs: BuiltinPluginPrefs,
+  plugins: ReadonlyArray<Pick<BuiltinPluginDefinition, 'prefKey' | 'nav'>>,
+): boolean {
+  const owner = plugins.find((plugin) => plugin.nav?.some((item) => item.id === tab));
+  return owner ? prefs[owner.prefKey] : true;
+}
+
+/** Where a plugin command or nav entry leads. The host decides how to present it. */
+export interface BuiltinPluginTarget {
+  /** Workspace tab contributed by the plugin. */
+  readonly tab: string;
+  /** When a book is open, prefer the plugin's in-reader drawer over leaving the reader. */
+  readonly preferReaderDrawer?: boolean;
+}
+
+export interface BuiltinPluginNavItem<Msg = string, Icon = unknown> {
+  readonly id: string;
+  readonly label: Msg;
+  readonly icon: Icon;
+  readonly order: number;
+  readonly priority: 'primary' | 'secondary';
+}
+
+export interface BuiltinPluginCommand<Msg = string, Icon = unknown> {
+  readonly id: string;
+  readonly label: Msg;
+  readonly icon: Icon;
+  readonly order: number;
+  readonly accent?: boolean;
+  readonly iconClassName?: string;
+  readonly target: BuiltinPluginTarget;
+}
+
+/**
+ * Static contribution manifest of a first-party plugin. Layouts (desktop rail, phone tab
+ * bar, Duo rail, CommandPalette, settings) render these entries instead of hardcoding
+ * feature IDs; disabling a plugin removes every entry it contributes.
+ */
+export interface BuiltinPluginDefinition<Msg = string, Icon = unknown> {
+  readonly id: BuiltinPluginId;
+  readonly prefKey: keyof BuiltinPluginPrefs;
+  readonly version: string;
+  readonly author: string;
+  readonly capabilities: ReadonlyArray<string>;
+  readonly name: Msg;
+  readonly description: Msg;
+  readonly icon: Icon;
+  readonly nav?: ReadonlyArray<BuiltinPluginNavItem<Msg, Icon>>;
+  readonly commands?: ReadonlyArray<BuiltinPluginCommand<Msg, Icon>>;
+  /** One-time registration of runtime contributions (agent tools, …). */
+  readonly activate?: () => void | (() => void);
+}
+
+function enabledBuiltinPlugins<T extends Pick<BuiltinPluginDefinition, 'prefKey'>>(
+  plugins: ReadonlyArray<T>,
+  prefs: BuiltinPluginPrefs,
+): T[] {
+  return plugins.filter((plugin) => prefs[plugin.prefKey]);
+}
+
+/** Whether a plugin id is enabled; ids not owned by a built-in plugin are always enabled. */
+export function isBuiltinPluginEnabled(
+  pluginId: string,
+  prefs: BuiltinPluginPrefs,
+  plugins: ReadonlyArray<Pick<BuiltinPluginDefinition, 'id' | 'prefKey'>>,
+): boolean {
+  const plugin = plugins.find((item) => item.id === pluginId);
+  return plugin ? prefs[plugin.prefKey] : true;
+}
+
+export function collectBuiltinNavItems<Msg, Icon>(
+  plugins: ReadonlyArray<BuiltinPluginDefinition<Msg, Icon>>,
+  prefs: BuiltinPluginPrefs,
+): Array<BuiltinPluginNavItem<Msg, Icon>> {
+  return enabledBuiltinPlugins(plugins, prefs).flatMap((plugin) => plugin.nav ?? []);
+}
+
+export function collectBuiltinCommands<Msg, Icon>(
+  plugins: ReadonlyArray<BuiltinPluginDefinition<Msg, Icon>>,
+  prefs: BuiltinPluginPrefs,
+): Array<BuiltinPluginCommand<Msg, Icon>> {
+  return enabledBuiltinPlugins(plugins, prefs).flatMap((plugin) => plugin.commands ?? []);
 }

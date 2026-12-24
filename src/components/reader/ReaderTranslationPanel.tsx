@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatNumber, translate, useLocale } from '../../lib/i18n';
+import { isEphemeralBookId } from '../../lib/books/ephemeralBook';
 import { translationLanguages, type TranslationLanguage } from '../../lib/ai/bookTranslation';
 import type { useBookTranslation } from '../../hooks/useBookTranslation';
 import { isTauriApp } from '../../lib/native/tauriBridge';
@@ -96,7 +97,7 @@ export function ReaderTranslationPanel({
   const [desktopJob, setDesktopJob] = useState<DesktopComputeJob | null>(null);
   const [desktopResultLocal, setDesktopResultLocal] = useState(false);
   const [desktopBusy, setDesktopBusy] = useState(false);
-  const newsBook = Boolean(bookId?.startsWith('news:'));
+  const ephemeralBook = isEphemeralBookId(bookId);
 
   useEffect(() => {
     if (!bookId) {
@@ -392,12 +393,12 @@ export function ReaderTranslationPanel({
                   className="plip-setting-switch shrink-0" />
               </label>
             )}
-            {canDelegateToDesktop && newsBook && (
+            {canDelegateToDesktop && ephemeralBook && (
               <p className="border-t border-[var(--plip-border)]/70 pt-3 text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
-                {translate('新闻在这台设备上翻译，不会交给桌面')}
+                {translate('网页内容在这台设备上翻译，不会交给桌面')}
               </p>
             )}
-            {canDelegateToDesktop && !newsBook && (
+            {canDelegateToDesktop && !ephemeralBook && (
               <div className="space-y-2.5 border-t border-[var(--plip-border)]/70 pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[13px] font-medium leading-5 text-[var(--plip-ink)]">

@@ -6,16 +6,26 @@
  *   node --import ./scripts/ts-resolve-register.mjs scripts/pack-plipx.mjs <source-dir> [out-dir]
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 import { zipSync } from 'fflate';
 import { validateSourceManifest } from '../src/core/plugins/sourceProtocol.ts';
+import { findForbiddenPluginSyntax } from '../src/core/plugins/sandboxRunner.ts';
+
+// Mirrors Rust host limits in `src-tauri/src/plugin_host.rs`.
+const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 16 * 1024 * 1024;
+const MAX_FILE_COUNT = 128;
+const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const FIXED_ARCHIVE_MTIME = new Date('2025-01-01T00:00:00Z');
 
 function collectFiles(rootDir, currentDir = rootDir, entries = {}) {
-  for (const name of readdirSync(currentDir)) {
+  for (const name of readdirSync(currentDir).sort()) {
     if (name.startsWith('.') || name.endsWith('.test.mjs')) continue;
     const full = join(currentDir, name);
-    const info = statSync(full);
+    const info = lstatSync(full);
     if (info.isSymbolicLink()) continue;
     if (info.isDirectory()) {
       collectFiles(rootDir, full, entries);
@@ -35,11 +45,47 @@ export function packPluginDirectory(sourceDir, outDir) {
     throw new Error(`Invalid manifest.json: ${validated.error}`);
   }
   const { manifest } = validated;
-  const files = collectFiles(absSource);
-  if (!files[manifest.entry]) {
+  const collected = collectFiles(absSource);
+  const sortedNames = Object.keys(collected).sort();
+  if (sortedNames.length > MAX_FILE_COUNT) {
+    throw new Error(`Too many files in plugin package: ${sortedNames.length} (max ${MAX_FILE_COUNT})`);
+  }
+
+  const files = {};
+  let totalUnpackedBytes = 0;
+  for (const name of sortedNames) {
+    const bytes = collected[name];
+    totalUnpackedBytes += bytes.byteLength;
+    if (totalUnpackedBytes > MAX_UNPACKED_BYTES) {
+      throw new Error(`Unpacked plugin exceeds max size (${MAX_UNPACKED_BYTES} bytes)`);
+    }
+    files[name] = bytes;
+  }
+
+  const entryBytes = files[manifest.entry];
+  if (!entryBytes) {
     throw new Error(`Missing declared entry file: ${manifest.entry}`);
   }
-  const archiveBytes = zipSync(files, { level: 6 });
+  if (entryBytes.byteLength > MAX_ENTRY_BYTES) {
+    throw new Error(`Entry file ${manifest.entry} exceeds max size (${MAX_ENTRY_BYTES} bytes)`);
+  }
+  const entrySource = Buffer.from(entryBytes).toString('utf8');
+  try {
+    new vm.Script(entrySource, { filename: manifest.entry });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Entry file ${manifest.entry} contains invalid JavaScript: ${message}`);
+  }
+  if (findForbiddenPluginSyntax(entrySource)) {
+    throw new Error(
+      `Entry file ${manifest.entry} uses import() / import.meta, which the plugin sandbox rejects`,
+    );
+  }
+
+  const archiveBytes = zipSync(files, { level: 6, mtime: FIXED_ARCHIVE_MTIME });
+  if (archiveBytes.byteLength > MAX_ARCHIVE_BYTES) {
+    throw new Error(`Packed archive exceeds max size (${MAX_ARCHIVE_BYTES} bytes)`);
+  }
   const sha256 = createHash('sha256').update(archiveBytes).digest('hex');
   const fileName = `${manifest.id}-${manifest.version}.plipx`;
   if (outDir) {
@@ -47,10 +93,10 @@ export function packPluginDirectory(sourceDir, outDir) {
     mkdirSync(absOut, { recursive: true });
     writeFileSync(join(absOut, fileName), archiveBytes);
   }
-  return { manifest, fileName, bytes: archiveBytes, sha256, fileCount: Object.keys(files).length };
+  return { manifest, fileName, bytes: archiveBytes, sha256, fileCount: sortedNames.length };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [, , sourceDir, outDir = 'packages/plugins'] = process.argv;
   if (!sourceDir) {
     console.error('Usage: node --import ./scripts/ts-resolve-register.mjs scripts/pack-plipx.mjs <source-dir> [out-dir]');

@@ -24,21 +24,36 @@ export async function hasMissingVideoSubtitles(bookId: string): Promise<boolean>
   return isPlaceholderSubtitleChapters(chapters);
 }
 
+export interface FetchMediaCaptionsOptions {
+  bookId: string;
+  pluginId?: string;
+  sourceUrl?: string;
+  onProgress?: (message: string, percent: number | null) => void;
+}
+
 /**
- * Try fetching online YouTube captions and saving them as the book's subtitle
- * chapters. Returns the saved cue count, or 0 when no online captions exist.
+ * Try fetching online captions via the book's owning `.plipx` media plugin and
+ * save them as subtitle chapters. Returns the saved cue count, or 0 when the
+ * plugin is absent or provides no online captions.
  */
-export async function tryFetchYoutubeCaptionsAndSave(
-  bookId: string,
-  videoId: string,
-  onProgress?: (message: string, percent: number | null) => void,
-): Promise<number> {
-  const { fetchYoutubeInfo, fetchYoutubeCues, pickYoutubeCaptionTrack } =
-    await import('../native/youtube');
+export async function tryFetchMediaCaptionsAndSave({
+  bookId,
+  pluginId,
+  sourceUrl,
+  onProgress,
+}: FetchMediaCaptionsOptions): Promise<number> {
+  if (!pluginId || !sourceUrl || import.meta.env.MODE === 'app-store') return 0;
   onProgress?.(translate('正在获取字幕…'), null);
-  const info = await fetchYoutubeInfo(`https://www.youtube.com/watch?v=${videoId}`);
-  const track = pickYoutubeCaptionTrack(info.captionTracks);
-  const cues = track ? await fetchYoutubeCues(track) : [];
+  let cues: { start: number; end: number; text: string }[] = [];
+  try {
+    const { tryFetchPluginCaptions } = await import('../native/pluginMediaImport');
+    const pluginCues = await tryFetchPluginCaptions(pluginId, sourceUrl);
+    if (pluginCues && pluginCues.length > 0) {
+      cues = pluginCues;
+    }
+  } catch {
+    return 0;
+  }
   if (!cues.length) return 0;
   onProgress?.(translate('正在生成字幕…'), 90);
   const { saveMediaSubtitleChapters } = await import('../storage/db');
@@ -60,6 +75,10 @@ export interface PrepareVideoOptions {
   bookId: string;
   /** The YouTube video id, needed when the video is not yet downloaded locally. */
   videoId?: string;
+  /** External `.plipx` media plugin id, when trying plugin captions before local ASR. */
+  pluginId?: string;
+  /** Canonical media URL for the external `.plipx` plugin. */
+  sourceUrl?: string;
   /** Report what is happening; the number is a percentage when known. */
   onProgress: (message: string, percent: number | null) => void;
 }
@@ -82,8 +101,25 @@ export interface PrepareVideoResult {
 export async function prepareVideoTranscript({
   bookId,
   videoId,
+  pluginId,
+  sourceUrl,
   onProgress,
 }: PrepareVideoOptions): Promise<PrepareVideoResult> {
+  if (pluginId && sourceUrl && import.meta.env.MODE !== 'app-store') {
+    try {
+      const cueCount = await tryFetchMediaCaptionsAndSave({
+        bookId,
+        pluginId,
+        sourceUrl,
+        onProgress,
+      });
+      if (cueCount > 0) {
+        return { cueCount, recognisedLocally: false };
+      }
+    } catch {
+      // Fall through to local transcription.
+    }
+  }
   const { isAndroidRuntime, isIosRuntime } = await import('../native/tauriBridge');
   if (isAndroidRuntime() || isIosRuntime()) {
     throw new Error(translate('当前平台不支持下载 YouTube 视频，请改用字幕导入。'));
@@ -93,21 +129,21 @@ export async function prepareVideoTranscript({
   const { hasLocalMediaCopy } = await import('../native/mediaArchive');
   const { saveMediaSubtitleChapters } = await import('../storage/db');
 
+  // The recogniser works on the local copy. Verify that we either have a local
+  // copy or a downloadable video id BEFORE downloading a large offline ASR model.
+  const alreadyLocal = await hasLocalMediaCopy(bookId).catch(() => false);
+  if (!alreadyLocal && !videoId) {
+    throw new Error(translate('本地没有视频文件，无法转写。'));
+  }
+
   if (!(await asrModelReady())) {
     onProgress(translate('正在下载离线识别模型…'), null);
     await installAsrModel();
   }
 
-  // The recogniser works on the local copy. Skip downloading when the file is
-  // already cached on disk (e.g. right after restricted video download or for
-  // locally imported video files).
-  const alreadyLocal = await hasLocalMediaCopy(bookId).catch(() => false);
   let asrBase = 0;
   let asrSpan = 99;
-  if (!alreadyLocal) {
-    if (!videoId) {
-      throw new Error(translate('本地没有视频文件，无法转写。'));
-    }
+  if (!alreadyLocal && videoId) {
     await downloadWithProgress(videoId, bookId, onProgress);
     asrBase = 50;
     asrSpan = 49;
@@ -135,6 +171,9 @@ function downloadWithProgress(
   bookId: string,
   onProgress: (message: string, percent: number | null) => void,
 ): Promise<void> {
+  if (import.meta.env.MODE === 'app-store') {
+    return Promise.reject(new Error(translate('当前平台不支持下载 YouTube 视频，请改用字幕导入。')));
+  }
   return new Promise((resolve, reject) => {
     let unsubscribe: () => void = () => undefined;
     let settled = false;

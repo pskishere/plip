@@ -1,8 +1,10 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { translate, useLocale } from '../../lib/i18n';
+import { normalizeExternalMediaUrl } from '../../core/plugins/mediaBookBuilder';
 import {
+  matchUrlPattern,
   normalizeSourceError,
-  resolvePluginText,
+  resolvePluginDisplayName,
   type MediaChannelPlaylistItem,
   type MediaSubscriptionItem,
 } from '../../core/plugins/sourceProtocol';
@@ -15,18 +17,22 @@ import { Download, Layers, Loader2, RefreshCw, RotateCcw, UserRound } from '../i
 
 export function ExternalMediaSourceDrawer({
   plugin,
+  authVersion,
   onClose,
   onImportMediaUrl,
   onOpenAuth,
 }: {
   plugin: InstalledPluginInfo;
+  authVersion?: number;
   onClose: () => void;
   onImportMediaUrl?: (url: string, openAfterImport?: boolean) => Promise<unknown>;
   onOpenAuth?: () => void;
 }) {
   const locale = useLocale();
   const { manifest } = plugin;
-  const displayName = resolvePluginText(manifest.name, locale, manifest.locales);
+  const displayName = resolvePluginDisplayName(manifest, locale);
+  const supportsCollections = manifest.capabilities.includes('media-collection');
+  const [followingSupported, setFollowingSupported] = useState(true);
   const [tab, setTab] = useState<'link' | 'following'>('link');
   const [urlInput, setUrlInput] = useState('');
   const [busyUrl, setBusyUrl] = useState<string | null>(null);
@@ -40,71 +46,160 @@ export function ExternalMediaSourceDrawer({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const subsSeqRef = useRef(0);
+  const channelReqRef = useRef(0);
+  const prevAuthVersionRef = useRef(authVersion);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const followingSupportedRef = useRef(followingSupported);
+  followingSupportedRef.current = followingSupported;
+
+  useEffect(() => {
+    const runtime = getNativePluginRuntime();
+    const syncHealth = () => setTripped(runtime.getHealth(manifest.id) === 'tripped');
+    syncHealth();
+    return runtime.subscribe(syncHealth);
+  }, [manifest.id]);
+
+  useEffect(() => {
+    return () => {
+      subsSeqRef.current += 1;
+      channelReqRef.current += 1;
+    };
+  }, []);
+
   const handleImportUrl = async (targetUrl: string) => {
     const trimmed = targetUrl.trim();
     if (!trimmed || !onImportMediaUrl || busyUrl !== null) return;
+    const normalizedUrl = normalizeExternalMediaUrl(trimmed);
+    const patterns = manifest.urlMatchPatterns ?? [];
+    if (!normalizedUrl || !patterns.some((pattern) => matchUrlPattern(pattern, normalizedUrl))) {
+      setAuthNeeded(false);
+      setNotice('');
+      setError(translate('该链接不符合当前插件的匹配规则。'));
+      return;
+    }
     setBusyUrl(trimmed);
     setError('');
     setNotice('');
     setAuthNeeded(false);
     try {
-      await onImportMediaUrl(trimmed, false);
+      await onImportMediaUrl(normalizedUrl, false);
       setNotice(translate('已通过插件导入到书架。'));
       if (trimmed === urlInput.trim()) setUrlInput('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const isAuthRequired =
+        (err as { code?: string } | null)?.code === 'auth_required'
+        || normalizeSourceError(err) === 'auth_required';
       setTripped(getNativePluginRuntime().getHealth(manifest.id) === 'tripped');
-      setError(msg || translate('媒体源暂时无法访问，请稍后重试。'));
+      setAuthNeeded(isAuthRequired);
+      setError(
+        msg === 'plugin_tripped'
+          ? translate('该插件多次超时或异常已自动暂停，可点击下方重置后再试。')
+          : msg || translate('媒体源暂时无法访问，请稍后重试。'),
+      );
     } finally {
       setBusyUrl(null);
     }
   };
 
   const loadSubscriptions = useCallback(async () => {
-    if (subsLoading) return;
+    const seq = ++subsSeqRef.current;
     setSubsLoading(true);
     setError('');
     setNotice('');
     setAuthNeeded(false);
+    setPlaylistsByChannel({});
+    setExpandedChannelId(null);
+    channelReqRef.current += 1;
+    setChannelLoadingId(null);
     try {
       const runtime = getNativePluginRuntime();
       await runtime.refresh();
       const list = await runtime.listMediaSubscriptions(manifest.id);
+      if (subsSeqRef.current !== seq) return;
       setSubs(list);
       setTripped(false);
     } catch (err) {
+      if (subsSeqRef.current !== seq) return;
       const raw = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: string } | null)?.code;
       setTripped(getNativePluginRuntime().getHealth(manifest.id) === 'tripped');
+      if (raw === 'method_not_found' || code === 'method_not_found') {
+        setFollowingSupported(false);
+        setTab('link');
+        setSubs(null);
+        setError('');
+        return;
+      }
       if (raw === 'plugin_tripped') {
         setError(translate('该插件多次超时或异常已自动暂停，可点击下方重置后再试。'));
-      } else if (normalizeSourceError(err) === 'auth_required') {
+      } else if (code === 'auth_required' || normalizeSourceError(err) === 'auth_required') {
         setAuthNeeded(true);
         setError(translate('该媒体源需要登录后才能读取关注频道。'));
       } else {
         setError(translate('读取关注频道失败，请稍后重试。'));
       }
     } finally {
-      setSubsLoading(false);
+      if (subsSeqRef.current === seq) setSubsLoading(false);
     }
-  }, [manifest.id, subsLoading]);
+  }, [manifest.id]);
+
+  useEffect(() => {
+    if (authVersion === undefined || authVersion === prevAuthVersionRef.current) return;
+    prevAuthVersionRef.current = authVersion;
+    setAuthNeeded(false);
+    setError('');
+    setPlaylistsByChannel({});
+    setExpandedChannelId(null);
+    channelReqRef.current += 1;
+    setChannelLoadingId(null);
+    setSubs(null);
+    if (tabRef.current === 'following' && followingSupportedRef.current) {
+      void loadSubscriptions();
+    }
+  }, [authVersion, loadSubscriptions]);
 
   const loadChannelPlaylists = async (channel: MediaSubscriptionItem) => {
     if (expandedChannelId === channel.externalId) {
+      channelReqRef.current += 1;
+      setChannelLoadingId(null);
       setExpandedChannelId(null);
       return;
     }
     setExpandedChannelId(channel.externalId);
-    if (playlistsByChannel[channel.externalId]) return;
+    if (playlistsByChannel[channel.externalId]) {
+      channelReqRef.current += 1;
+      setChannelLoadingId(null);
+      return;
+    }
+    const reqId = ++channelReqRef.current;
     setChannelLoadingId(channel.externalId);
     setError('');
+    setAuthNeeded(false);
     try {
       const runtime = getNativePluginRuntime();
       const list = await runtime.listMediaChannelPlaylists(manifest.id, channel.url);
+      if (channelReqRef.current !== reqId) return;
       setPlaylistsByChannel((prev) => ({ ...prev, [channel.externalId]: list }));
-    } catch {
-      setError(translate('读取该频道播放列表失败，请稍后重试。'));
+      setTripped(false);
+    } catch (err) {
+      if (channelReqRef.current !== reqId) return;
+      const raw = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: string } | null)?.code;
+      setExpandedChannelId((current) => (current === channel.externalId ? null : current));
+      setTripped(getNativePluginRuntime().getHealth(manifest.id) === 'tripped');
+      if (raw === 'plugin_tripped') {
+        setError(translate('该插件多次超时或异常已自动暂停，可点击下方重置后再试。'));
+      } else if (code === 'auth_required' || normalizeSourceError(err) === 'auth_required') {
+        setAuthNeeded(true);
+        setError(translate('该媒体源需要登录后才能读取关注频道。'));
+      } else {
+        setError(translate('读取该频道播放列表失败，请稍后重试。'));
+      }
     } finally {
-      setChannelLoadingId(null);
+      if (channelReqRef.current === reqId) setChannelLoadingId(null);
     }
   };
 
@@ -129,20 +224,22 @@ export function ExternalMediaSourceDrawer({
           >
             {translate('链接导入')}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('following');
-              if (subs === null) void loadSubscriptions();
-            }}
-            className={`h-6 flex-1 cursor-pointer rounded-md text-xs font-medium transition ${
-              tab === 'following'
-                ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-2xs'
-                : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
-            }`}
-          >
-            {translate('关注频道')}
-          </button>
+          {supportsCollections && followingSupported && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab('following');
+                if (subs === null) void loadSubscriptions();
+              }}
+              className={`h-6 flex-1 cursor-pointer rounded-md text-xs font-medium transition ${
+                tab === 'following'
+                  ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-2xs'
+                  : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
+              }`}
+            >
+              {translate('关注频道')}
+            </button>
+          )}
         </div>
         {onOpenAuth && (
           <button
@@ -205,7 +302,8 @@ export function ExternalMediaSourceDrawer({
           >
             <input
               data-drawer-autofocus
-              type="url"
+              type="text"
+              inputMode="url"
               value={urlInput}
               onChange={(event) => setUrlInput(event.target.value)}
               placeholder={translate('输入该插件支持的媒体或合集 HTTPS 链接…')}
@@ -266,17 +364,28 @@ export function ExternalMediaSourceDrawer({
                             <p className="truncate text-[10.5px] text-[var(--plip-ink-muted)]">{channel.handle}</p>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void loadChannelPlaylists(channel)}
-                          className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
-                        >
-                          {loadingPlaylists
-                            ? translate('正在加载…')
-                            : expanded
-                              ? translate('收起播放列表')
-                              : translate('查看播放列表')}
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyUrl !== null || !onImportMediaUrl}
+                            onClick={() => void handleImportUrl(channel.url)}
+                            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white disabled:opacity-50"
+                          >
+                            {busyUrl === channel.url && <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden="true" />}
+                            <span>{busyUrl === channel.url ? translate('导入中…') : translate('导入频道')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void loadChannelPlaylists(channel)}
+                            className="h-7 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface)] px-2.5 text-[11px] font-medium text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]"
+                          >
+                            {loadingPlaylists
+                              ? translate('正在加载…')
+                              : expanded
+                                ? translate('收起播放列表')
+                                : translate('查看播放列表')}
+                          </button>
+                        </div>
                       </div>
 
                       {expanded && playlists && (

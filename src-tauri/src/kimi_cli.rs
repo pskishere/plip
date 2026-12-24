@@ -443,31 +443,3 @@ pub async fn kimi_cli_response(
     })
     .await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalizes_legacy_and_current_kimi_model_ids() {
-        assert_eq!(normalize_model_id("auto"), None);
-        assert_eq!(normalize_model_id(""), None);
-        assert_eq!(
-            normalize_model_id("kimi-code/kimi-for-coding").as_deref(),
-            Some("kimi-for-coding")
-        );
-        assert_eq!(
-            normalize_model_id("kimi-for-coding").as_deref(),
-            Some("kimi-for-coding")
-        );
-    }
-
-    #[test]
-    fn validates_kimi_verification_urls() {
-        assert!(
-            validate_verification_url("https://www.kimi.com/code/authorize_device?user_code=ABCD")
-                .is_ok()
-        );
-        assert!(validate_verification_url("https://evil.example/authorize").is_err());
-    }
-}

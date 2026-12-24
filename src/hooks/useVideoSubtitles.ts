@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRe
 import { translate } from '../lib/i18n';
 import { localizeNativeError } from '../lib/native/localizedErrors';
 import { isAndroidRuntime, isIosRuntime } from '../lib/native/tauriBridge';
-import { fetchYoutubeCues, fetchYoutubeInfo, pickYoutubeCaptionTrack } from '../lib/native/youtube';
 import { formatClock } from '../lib/utils/clock';
 import type { BookBlock, BookMeta, BookMetaUpdate, ChapterData } from '../types/book';
 
@@ -37,6 +36,7 @@ export function useVideoSubtitles({
   const headerSubtitleInputRef = useRef<HTMLInputElement | null>(null);
 
   const downloadForTranscription = useCallback(async (bookId: string, videoId: string) => {
+    if (import.meta.env.MODE === 'app-store') return;
     const { downloadYoutubeVideo, onYoutubeDownloadProgress } =
       await import('../lib/native/youtube');
     let lastPercent = -1;
@@ -125,23 +125,27 @@ export function useVideoSubtitles({
     }
   }, [book.id, book.downloadedVideo, book.youtubeVideoId, downloadForTranscription, onToast, persistCueChapters]);
 
-  const refetchYoutubeSubtitles = useCallback(async (videoId: string): Promise<number> => {
-    try {
-      const info = await fetchYoutubeInfo(videoId);
-      const track = pickYoutubeCaptionTrack(info.captionTracks);
-      const cues = track ? await fetchYoutubeCues(track) : [];
-      if (cues.length > 0) return persistCueChapters(cues);
-    } catch (error) {
-      console.warn('the YouTube captions could not be read', error);
+  // Captions come from the media's source plugin; without them the video is transcribed locally.
+  const refetchMediaSubtitles = useCallback(async (): Promise<number> => {
+    if (import.meta.env.MODE !== 'app-store' && book.mediaPluginId && book.sourceUrl) {
+      try {
+        const { tryFetchPluginCaptions } = await import('../lib/native/pluginMediaImport');
+        const pluginCues = await tryFetchPluginCaptions(book.mediaPluginId, book.sourceUrl);
+        if (pluginCues && pluginCues.length > 0) return persistCueChapters(pluginCues);
+      } catch {
+        // Fall through to local ASR.
+      }
     }
     return transcribeLocally();
-  }, [persistCueChapters, transcribeLocally]);
+  }, [book.mediaPluginId, book.sourceUrl, persistCueChapters, transcribeLocally]);
 
   const subtitleRefetchAttempted = useRef<string | null>(null);
   useEffect(() => {
     if (!inTauri || isIosRuntime() || isAndroidRuntime()) return;
     if (subtitleRefetchAttempted.current === book.id) return;
-    if (book.format !== 'video' || !book.youtubeVideoId) return;
+    if (book.format !== 'video') return;
+    const canRefetch = Boolean(book.mediaPluginId && book.sourceUrl);
+    if (!canRefetch) return;
     if (allChapters.length !== 1 || allChapters[0]!.blocks.length !== 1) return;
     const only = allChapters[0]!.blocks[0]!;
     const isPlaceholder =
@@ -151,18 +155,27 @@ export function useVideoSubtitles({
     subtitleRefetchAttempted.current = book.id;
     void (async () => {
       try {
-        const count = await refetchYoutubeSubtitles(book.youtubeVideoId!);
+        const count = await refetchMediaSubtitles();
         if (count === 0) {
           onToast(translate('该视频暂无字幕文本，可直接播放。'));
           return;
         }
         onToast(translate('字幕已更新：{count} 句', { count }));
       } catch (error) {
-        console.warn('legacy YouTube subtitle refetch failed', error);
+        console.warn('media subtitle refetch failed', error);
         onToast(translate('该视频暂无字幕文本，可直接播放。'));
       }
     })();
-  }, [allChapters, book.format, book.id, book.youtubeVideoId, inTauri, onToast, refetchYoutubeSubtitles]);
+  }, [
+    allChapters,
+    book.format,
+    book.id,
+    book.mediaPluginId,
+    book.sourceUrl,
+    inTauri,
+    onToast,
+    refetchMediaSubtitles,
+  ]);
 
   const handleAddSubtitleFile = useCallback(async (file: File) => {
     const { parseSubtitleFile } = await import('../lib/parsers/subtitleParser');
@@ -188,7 +201,7 @@ export function useVideoSubtitles({
   return {
     headerSubtitleParsing,
     headerSubtitleInputRef,
-    refetchYoutubeSubtitles,
+    refetchMediaSubtitles,
     handleAddSubtitleFile,
     handleHeaderSubtitlePicked,
   };

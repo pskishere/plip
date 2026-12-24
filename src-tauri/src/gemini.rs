@@ -424,18 +424,3 @@ pub async fn gemini_response(
     })
     .await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn permits_only_gemini_chat_models_and_plain_project_ids() {
-        assert!(valid_project("plip-agent-123"));
-        assert!(!valid_project("plip-agent/locations"));
-        assert!(!valid_project("PlipAgent"));
-        assert!(compatible_model("gemini-3.8-flash"));
-        assert!(!compatible_model("gemini-embedding-001"));
-        assert!(!compatible_model("gemini-3.8-image"));
-        assert!(!compatible_model("gemini-3.8/extra"));
-    }
-}

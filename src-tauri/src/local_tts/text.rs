@@ -478,7 +478,7 @@ pub(super) fn split_for_zipvoice(text: &str) -> Vec<(String, usize)> {
     split_for_zipvoice_with_budget(text, 1_400, 560)
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) fn split_for_zipvoice_mobile(text: &str) -> Vec<(String, usize)> {
     split_for_zipvoice_with_budget(text, 740, 320)
 }

@@ -675,7 +675,7 @@ function applyDesktop(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideo
 }
 
 /** The lock screen must name the video. A blank title falls back to the chapter. */
-export function playbackTitle(title: string, subtitle: string): string {
+function playbackTitle(title: string, subtitle: string): string {
   const name = title.trim();
   if (name) return name;
   return subtitle.trim();
@@ -1079,7 +1079,7 @@ export function releaseDesktopVideoForBook(nextBookId: string) {
   }
 }
 
-export async function refreshDetachedVideo() {
+async function refreshDetachedVideo() {
   const current = detached;
   if (!current) return;
   if (!usesNativeVideoBackground()) {

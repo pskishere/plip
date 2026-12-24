@@ -58,13 +58,8 @@ export function candidatePaths(assetName: string): string[] {
   return legacy ? [assetPath(assetName), legacy] : [assetPath(assetName)];
 }
 
-/** The folder of a book on the drive. */
-export async function bookFolder(bookId: string): Promise<string> {
-  return `${BOOKS_FOLDER}/${await bookHash(bookId)}`;
-}
-
 /** The path of one file inside a folder; an empty folder means the root. */
-export function folderPath(folder: string, fileName: string): string {
+function folderPath(folder: string, fileName: string): string {
   const trimmed = folder.replace(/^\/+|\/+$/g, '');
   return trimmed ? `${trimmed}/${fileName}` : fileName;
 }

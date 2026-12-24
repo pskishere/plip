@@ -7,9 +7,8 @@ mod comic_archive;
 mod download_progress;
 mod media_archive;
 mod youtube;
-mod youtube_collections;
-mod youtube_innertube;
-mod youtube_login;
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(feature = "app-store")))]
+mod browser_cookies;
 mod chatgpt;
 mod claude;
 mod gemini;
@@ -22,10 +21,11 @@ mod cloud_library;
 mod cloud_paths;
 mod db;
 mod http_client;
-mod news;
+mod webpage;
 mod dropbox_oauth;
 #[cfg(desktop)]
 mod google_oauth;
+#[cfg(desktop)]
 mod loopback;
 #[cfg(all(desktop, not(feature = "app-store")))]
 mod desktop_update;
@@ -44,7 +44,7 @@ mod video_background;
 #[cfg(target_os = "ios")]
 mod ios_model_downloads;
 mod ios_back_gesture;
-#[cfg(target_os = "ios")]
+#[cfg(all(target_os = "ios", not(feature = "app-store")))]
 mod ios_youtube_signin;
 mod ios_bars;
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
@@ -60,12 +60,6 @@ mod plugin_host;
 #[cfg(not(feature = "app-store"))]
 mod plugin_secrets;
 mod rag;
-#[cfg(not(feature = "app-store"))]
-mod zlib_account;
-#[cfg(not(feature = "app-store"))]
-mod zlib_search;
-#[cfg(not(feature = "app-store"))]
-mod zlib_sites;
 
 use db::{init_db, DbState};
 use edge_tts::EdgeTtsState;
@@ -145,10 +139,11 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_plip_google::init())
-        .plugin(tauri_plugin_plip_youtube::init())
         .plugin(tauri_plugin_plip_reader_browser::init());
     #[cfg(all(target_os = "android", not(feature = "app-store")))]
-    let builder = builder.plugin(tauri_plugin_plip_android_update::init());
+    let builder = builder
+        .plugin(tauri_plugin_plip_youtube::init())
+        .plugin(tauri_plugin_plip_android_update::init());
     #[cfg(not(feature = "app-store"))]
     let builder = builder.manage(plugin_host::PluginStagingState::default());
     #[cfg(all(desktop, not(feature = "app-store")))]
@@ -178,14 +173,14 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|e| format!("无法获取应用数据目录: {e}"))?;
-            #[cfg(not(feature = "app-store"))]
-            let zlib_account = zlib_account::Account::new(&app.config().identifier, app_dir.clone());
             let conn = init_db(app_dir)?;
             if let Err(error) = comic_archive::prune_orphan_archives(app.handle(), &conn) {
                 eprintln!("Could not clean incomplete comic imports: {error}");
             }
             #[cfg(not(feature = "app-store"))]
-            app.manage(zlib_account);
+            if let Err(error) = plugin_host::prune_orphan_plugin_temp_files(app.handle()) {
+                eprintln!("Could not clean leftover plugin temp files: {error}");
+            }
             app.manage(DbState(Arc::new(Mutex::new(conn))));
             rag::recover_pending_indexes(app.handle());
             if let Some(main_win) = app.get_webview_window("main") {
@@ -230,12 +225,19 @@ pub fn run() {
             cloud_library::cloud_library_sync,
             cloud_library::download_book_page_pack,
             cloud_library::download_book_media,
-            news::fetch_news_article,
-            news::scrape_webpage_webview,
-            news::show_reader_webview,
-            news::update_reader_webview_bounds,
-            news::hide_reader_webview,
-            news::capture_reader_webview_html,
+            webpage::fetch_webpage_html,
+            webpage::fetch_webpage_resource,
+            webpage::localize_web_book_assets,
+            webpage::scrape_webpage_webview,
+            webpage::show_reader_webview,
+            webpage::update_reader_webview_bounds,
+            webpage::hide_reader_webview,
+            webpage::capture_reader_webview_html,
+            webpage::reader_webview_nav_state,
+            webpage::reader_webview_go_back,
+            webpage::reader_webview_go_forward,
+            webpage::reader_webview_set_desktop_ua,
+            webpage::reader_webview_set_picker,
             chatgpt::chatgpt_account,
             chatgpt::chatgpt_models,
             chatgpt::chatgpt_response,
@@ -264,24 +266,10 @@ pub fn run() {
             db::db_abort_book_import,
             db::db_get_all_books,
             db::db_update_book,
-            youtube_login::youtube_open_login,
-            youtube_login::youtube_open_in_app_login,
-            youtube_login::youtube_logout,
-            youtube_login::youtube_probe_browsers,
-            youtube_login::youtube_set_browser_encryption,
-            youtube_login::youtube_set_browser_encryption_elevated,
-            youtube_login::youtube_import_browser_cookies,
-            youtube_login::youtube_import_browser_cookies_from,
-            youtube_login::youtube_import_cookies_file,
             local_asr::asr_transcribe_media,
             local_asr::asr_cancel_transcribe,
             local_asr::asr_model_ready,
             local_asr::asr_install_model,
-            youtube_collections::youtube_playlist_info,
-            youtube_collections::youtube_subscriptions,
-            youtube_innertube::youtube_playlist_info_http,
-            youtube_innertube::youtube_channel_playlists_http,
-            youtube_innertube::youtube_subscriptions_http,
             db::db_get_all_collections,
             db::db_save_collection,
             db::db_delete_collection,
@@ -383,37 +371,13 @@ pub fn run() {
             comic_archive::discard_comic_archive,
             youtube::youtube_download_video,
             youtube::youtube_cancel_download,
-            youtube::youtube_has_cookies,
             media_archive::prepare_media_archive,
             media_archive::media_archive_has_media,
             media_archive::discard_media_archive,
             #[cfg(target_os = "macos")]
             media_archive::video_now_playing_frame,
-            youtube::youtube_video_info,
-            youtube::youtube_playback_restricted,
-            youtube::youtube_caption_cues,
-            youtube::youtube_transcript_with_fallback,
-            youtube::youtube_transcript_chunk,
             fs_bridge::write_text_path,
             fs_bridge::write_base64_path,
-            #[cfg(not(feature = "app-store"))]
-            zlib_search::search_zlib_books,
-            #[cfg(not(feature = "app-store"))]
-            zlib_search::zlib_cover,
-            #[cfg(not(feature = "app-store"))]
-            zlib_account::zlib_account,
-            #[cfg(not(feature = "app-store"))]
-            zlib_account::zlib_login,
-            #[cfg(not(feature = "app-store"))]
-            zlib_account::zlib_remembered_email,
-            #[cfg(not(feature = "app-store"))]
-            zlib_account::zlib_forget_login,
-            #[cfg(not(feature = "app-store"))]
-            zlib_sites::zlib_open_registration,
-            #[cfg(not(feature = "app-store"))]
-            zlib_account::zlib_logout,
-            #[cfg(not(feature = "app-store"))]
-            zlib_account::zlib_download,
             ios_bars::sync_ios_system_bars,
             macos_menu::sync_macos_menu,
             #[cfg(not(feature = "app-store"))]
@@ -424,12 +388,14 @@ pub fn run() {
             plugin_host::plugin_stage_url,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_fetch_registry,
+            #[cfg(all(debug_assertions, not(feature = "app-store")))]
+            plugin_host::plugin_read_dev_registry,
+            #[cfg(all(debug_assertions, not(feature = "app-store")))]
+            plugin_host::plugin_stage_dev_package,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_commit_staged,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_discard_staged,
-            #[cfg(not(feature = "app-store"))]
-            plugin_host::plugin_install_zip,
             #[cfg(not(feature = "app-store"))]
             plugin_host::plugin_rollback,
             #[cfg(not(feature = "app-store"))]
@@ -453,11 +419,15 @@ pub fn run() {
             #[cfg(not(feature = "app-store"))]
             plugin_secrets::plugin_auth_clear_cookies,
             #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_save_credentials,
+            #[cfg(not(feature = "app-store"))]
             plugin_secrets::plugin_auth_open_webview_login,
             #[cfg(not(feature = "app-store"))]
             plugin_secrets::plugin_auth_import_cookies_txt,
             #[cfg(not(feature = "app-store"))]
             plugin_secrets::plugin_auth_import_browser_cookies,
+            #[cfg(not(feature = "app-store"))]
+            plugin_secrets::plugin_auth_open_external_login,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Plip");

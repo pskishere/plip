@@ -100,7 +100,7 @@ const PRESENCE_INTERVAL_MS = 45_000;
 const PRESENCE_STALE_MS = 110_000;
 const JOB_PROGRESS_STALE_MS = 120_000;
 
-export function resolveDeviceBusOrigin(): string {
+function resolveDeviceBusOrigin(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
     if (host === 'plip.ycheung.cn') return window.location.origin;
@@ -186,7 +186,7 @@ function storeDeviceName(name: string): void {
  * A phone uses its model. Anything else keeps the name from the first launch,
  * so two computers of the same person stay apart.
  */
-export function getOrCreateDeviceName(): string {
+function getOrCreateDeviceName(): string {
   const existing = readStoredDeviceName();
   const model = typeof navigator === 'undefined' ? '' : phoneModelFromUserAgent(navigator.userAgent);
   if (model && (!existing || isGeneratedDeviceName(existing))) {
@@ -204,7 +204,7 @@ export function getOrCreateDeviceName(): string {
  *
  * Returns whether the stored name changed, so presence can be sent again.
  */
-export async function preferDeviceModelName(): Promise<boolean> {
+async function preferDeviceModelName(): Promise<boolean> {
   const model = await clientHintModel();
   if (!model) return false;
   const existing = readStoredDeviceName();
@@ -216,7 +216,7 @@ export async function preferDeviceModelName(): Promise<boolean> {
 }
 
 /** The name this device announces, with a fallback when it has none. */
-export function activeDeviceName(): string {
+function activeDeviceName(): string {
   return getOrCreateDeviceName();
 }
 

@@ -102,7 +102,7 @@ html[data-android-native] #root {
   height: 100%;
 }
 
-html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] textarea, [data-app-drawer] input:not([type="checkbox"]), .plip-zlib-login-page input:not([type="checkbox"])) {
+html[data-ios] :where([data-keyboard-composer] textarea, [data-app-drawer] textarea, [data-app-drawer] input:not([type="checkbox"])) {
   font-size: 13.5px;
 }
 
@@ -298,10 +298,6 @@ html[data-ios-keyboard] body {
 
 [data-ios] [data-keyboard-chat]:not([data-keyboard-chat-active], [data-keyboard-chat-native]) .plip-agent-composer-resize {
   display: none;
-}
-
-[data-ios-keyboard] .plip-zlib-login-page {
-  max-height: calc(var(--plip-keyboard-height) - env(safe-area-inset-top, 0px));
 }
 
 .plip-drawer-overlay {
@@ -1241,15 +1237,6 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 
 .plip-voice-option:not(:has(button[aria-pressed="true"])):hover {
   background: var(--plip-surface-hover);
-}
-
-.plip-zlib-discovery-topic {
-  background: var(--plip-surface);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
-}
-
-:root[data-theme="dark"] .plip-zlib-discovery-topic {
-  box-shadow: 0 1px 4px rgb(0 0 0 / 30%);
 }
 
 @container page (min-width: 720px) {

@@ -30,12 +30,12 @@ flowchart TB
 
     subgraph Builtin["一方内置插件 (src/plugins/)"]
         B1["feature.notes (笔记中心 / 想法 / 导出 / Agent 工具)"]
-        B2["feature.ai.* (core / agent / rag / companion / translate)"]
+        B2["feature.ai (Agent 对话 / 伴读抽屉 / 知识库入口)"]
     end
 
-    subgraph External["可下载外部内容源包 (.plipx · Worker / QuickJS 沙箱)"]
-        E1["source.zlib (镜像 / 搜书 / 登录协议 / 下载链接解析)"]
-        E2["source.youtube (URL 匹配 / 登录声明 / 元数据 / 合集 / 字幕解析)"]
+    subgraph External["可下载外部内容源包 (.plipx · Web Worker 沙箱)"]
+        E1["plip.zlib (镜像 / 搜书 / 登录协议 / 下载链接解析)"]
+        E2["plip.youtube (URL 匹配 / 登录声明 / 元数据 / 合集 / 字幕解析)"]
     end
 
     Builtin --> Host
@@ -50,13 +50,11 @@ flowchart TB
 4. **阅读器渐进解耦**：结合笔记与 AI 迁移动作，按需抽离 `DismissStack`、不可变选区快照、`reader.selection.action` 与 `reader.drawer`。
 5. **双运行时同构与未知数据无损透传**：云同步与跨设备任务同时涉及 TS 与 Rust，在写入新插件字段前必须先完成透传、变更检测与删除/转私密清理验证。
 
-## 推荐渐进路线
+## 渐进路线与实施状态
 
-| 阶段 | 目标 | 风险 |
+| 阶段 | 目标 | 状态 |
 | :--- | :--- | :--- |
-| **Phase 1** | 修复 `useDesktopComputeWorker.ts` 的 `else` 兜底；清理已移除新闻模块的 `news:` / `newsClient` 残留；拆分 `IOSReaderSelection.swift` 与 WebView | 低 |
-| **Phase 2** | 建立静态发行清单与最小 `routes` / `menus` / `commands` 注册表（驱动桌面侧栏、手机底栏、`DuoNavRail`、`CommandPalette`）；验证 `app-store` 下 Zlib 模块彻底裁剪 | 低 |
-| **Phase 3** | 搭建 `.plipx` 沙箱与 4 个受控宿主 RPC（`http` / `auth` / `storage` / `log`）；先用 **Zlib** 跑通安装/搜索/下载/卸载，再迁 **YouTube** 并收编 `BookshelfView` 的 YouTube props | 中 |
-| **Phase 4** | 迁移一方内置插件 **笔记**（数据留宿主）与 **AI**（反转 `agentEngine` 工具注册表），借机落地 `DismissStack` 与 `reader.selection.action` | 中 |
-
-> **实施前历史待确认项**：如未来需支持插件单书跨设备同步，请同步推进 `cloudSync.ts`（TS）与 `library_sync.rs`（Rust）的 `plugins` 无损透传验证（见 [06-design-review.md](./06-design-review.md#四同步协议要单独上线)）。
+| **Phase 1** | 修复 `useDesktopComputeWorker.ts` 兜底；清理已移除新闻残留（`newsClient` / `fetch_news_feed` / `book.group === 'news'`）；补齐 `BookSidecar` TS+Rust `plugins` 无损透传与删除/私密清理 | ✅ 已完成 |
+| **Phase 2** | 建立静态发行清单、`routes` / `menus` / `commands` 与书架/命令面板入口收敛（`sourceEntries`）；验证 `app-store` 下 Zlib 与外部插件模块零泄漏 | ✅ 已完成 |
+| **Phase 3** | 落地 `.plipx` Web Worker 沙箱、Rust 宿主代理/隔离凭据/代签/版本平台兼容拦截、权限升级 diff、完整镜像故障切换 `plip.zlib` 与 InnerTube 全量解析 `plip.youtube`、外部书源/媒体源抽屉、插件合集生命周期（刷新/单条目导入）、`ShelfMediaSourceHost` 与 `VideoPlaybackActionBridge`、确定性 `.plipx` 打包与两阶段原子发布（CI `plugins-latest` & 静态源），并**彻底移除旧内置 Zlib / YouTube 站点协议、服务端 Zlib 代理（`zlib-api.mjs` / `shared/zlib-sites.json`）、旧 `youtube_login.rs` / `youtube-cookies.txt` 与全部旧模式兼容兜底**（宿主仅保留视频播放 / `yt-dlp` 下载引擎 / ASR / 通用浏览器 Cookie 读取，移动原生登录窗口直接写入插件加密凭据库） | ✅ 已完成 |
+| **Phase 4** | 一方内置插件 **笔记**（`src/plugins/notes/`）与 **AI**（`src/plugins/ai/`）组件归位并经插件入口接入；声明式 `nav` / `commands` 贡献清单（`src/plugins/builtin.ts`）；Agent 工具提供者注册表；`reader.drawer` 扩展点（笔记面板 / 想法编辑器 / 伴读抽屉）；开关上下文取代 props 透传；`HIGHLIGHT_COLORS` 下沉与 `reader.selection.action` 声明式划词注册表；AI 保持单一插件（模型 Provider 与翻译归宿主） | ✅ 已完成 |

@@ -30,7 +30,7 @@ on:
         default: ''
         type: string
       app_store:
-        description: 'Build App Store compliant variant (strips external plugins & Zlib)'
+        description: 'Build App Store compliant variant (strips external plugins)'
         required: false
         default: false
         type: boolean

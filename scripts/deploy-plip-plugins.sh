@@ -35,6 +35,13 @@ test -s "$stage/registry.json"
 test -s "$stage/index.html"
 install -d -m 755 "$target"
 
+# Record .plipx files referenced by the previous registry so superseded archives
+# stay valid past the 60s cache window before being pruned.
+prev_registry_plipx=""
+if [[ -f "$target/registry.json" ]]; then
+  prev_registry_plipx=$(grep -oE '[^/"'\'' ]+\.plipx' "$target/registry.json" || true)
+fi
+
 # Install all .plipx packages first so registry.json never references an unuploaded archive.
 shopt -s nullglob
 staged_plipx=()
@@ -52,7 +59,8 @@ mv -f "$target/.index.html.tmp" "$target/index.html"
 install -m 644 "$stage/registry.json" "$target/.registry.json.tmp"
 mv -f "$target/.registry.json.tmp" "$target/registry.json"
 
-# Prune stale .plipx archives that are no longer in this bundle.
+# Retain previous .plipx archives past the 60s cache window; only prune stale
+# archives not in this bundle whose mtime is older than 10 minutes.
 for existing in "$target"/*.plipx; do
   name=${existing##*/}
   keep=0
@@ -63,10 +71,13 @@ for existing in "$target"/*.plipx; do
     fi
   done
   if [[ "$keep" -eq 0 ]]; then
-    rm -f -- "$existing"
+    if [[ -n "$prev_registry_plipx" ]] && grep -Fxq "$name" <<<"$prev_registry_plipx"; then
+      touch "$existing"
+    fi
+    find "$existing" -maxdepth 0 -type f -mmin +10 -delete
   fi
 done
 REMOTE
 
-curl -fsS "${BASE_URL%/}/registry.json" | cmp - "$OUT_DIR/registry.json"
+curl -fsS -H 'Cache-Control: no-cache' "${BASE_URL%/}/registry.json" | cmp - "$OUT_DIR/registry.json"
 echo "Deployed plugin source to ${BASE_URL%/}/registry.json"

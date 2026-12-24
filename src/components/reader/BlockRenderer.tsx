@@ -413,6 +413,65 @@ export const BlockRenderer = React.memo(function BlockRenderer({
     );
   }
 
+  if (block.type === 'table') {
+    const headers = block.headers.map((h) => convertZhText(h, settings.zhConvert));
+    const rows = block.rows.map((r) => r.map((cell) => convertZhText(cell, settings.zhConvert)));
+    const caption = block.caption ? convertZhText(block.caption, settings.zhConvert) : undefined;
+    const plainSummary = [
+      ...headers,
+      ...rows.flatMap((row) => row),
+    ].join(' ');
+    return (
+      <figure
+        data-block-idx={blockIndex}
+        data-plain-text={plainSummary}
+        style={spacingStyle}
+        className={`my-5 w-full min-w-0 max-w-full ${extraStateClasses}`}
+      >
+        <div className="w-full overflow-x-auto rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)]/40">
+          <table className="w-full border-collapse text-left text-[0.88em] leading-relaxed">
+            {headers.length > 0 && (
+              <thead>
+                <tr className="border-b border-[var(--plip-border)] bg-[var(--plip-surface-muted)]/70">
+                  {headers.map((cell, cIdx) => (
+                    <th
+                      key={`h-${cIdx}`}
+                      className="px-3 py-2 font-semibold text-[var(--plip-ink)] align-top"
+                    >
+                      {renderSearchHighlights(cell, 0, searchHighlight ? Array.from(findSearchRanges(cell, cachedFoldSearchQuery(searchHighlight))) : NO_SEARCH_RANGES)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {rows.map((row, rIdx) => (
+                <tr
+                  key={`r-${rIdx}`}
+                  className="border-b border-[var(--plip-border)]/60 last:border-b-0 odd:bg-transparent even:bg-[var(--plip-surface-muted)]/25"
+                >
+                  {row.map((cell, cIdx) => (
+                    <td
+                      key={`c-${rIdx}-${cIdx}`}
+                      className="px-3 py-2 text-[var(--plip-ink-soft)] align-top break-words"
+                    >
+                      {renderSearchHighlights(cell, 0, searchHighlight ? Array.from(findSearchRanges(cell, cachedFoldSearchQuery(searchHighlight))) : NO_SEARCH_RANGES)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {caption && (
+          <figcaption className="mt-2 text-center text-xs text-[var(--plip-ink-muted)]">
+            {caption}
+          </figcaption>
+        )}
+      </figure>
+    );
+  }
+
   if (block.type === 'heading') {
     const headingClass =
       block.level === 1

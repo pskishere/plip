@@ -23,6 +23,10 @@ import {
   jobCountsAsInProgress,
   type QueueBook,
 } from '../../lib/media/desktopWorkerPolicy';
+import {
+  getInstalledExternalPluginIdsSync,
+  useInstalledExternalPlugins,
+} from '../../lib/native/externalPluginBridge';
 import { getAllBooks } from '../../lib/storage/db';
 import { peerDisplayName, useDeviceBusState } from '../../lib/media/deviceEventBus';
 import {
@@ -51,6 +55,11 @@ export function DesktopTasksAndOfflineSection({
   const isDesktop = canRunDesktopComputeJobs();
   const isNative = isTauriApp();
   const deviceBus = useDeviceBusState();
+  const externalPlugins = useInstalledExternalPlugins();
+  const installedPluginIds =
+    externalPlugins.length > 0
+      ? new Set(externalPlugins.map((p) => p.id))
+      : getInstalledExternalPluginIdsSync();
   // Every device that is on the bus right now, this one included.
   const onlineDevices = deviceBus.peers;
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
@@ -70,12 +79,16 @@ export function DesktopTasksAndOfflineSection({
     const refresh = () => {
       void getAllBooks()
         .then((books) => {
-          if (active) setLibraryBooks(books.map((book) => ({
+          if (!active) return;
+          const mapped = books.map((book) => ({
             id: book.id,
             title: book.title,
             format: book.format,
             localComicArchive: book.localComicArchive,
-          })));
+            mediaPluginId: book.mediaPluginId,
+            youtubeVideoId: book.youtubeVideoId,
+          }));
+          setLibraryBooks(mapped);
         })
         .catch(() => { if (active) setLibraryBooks([]); });
     };
@@ -189,7 +202,7 @@ export function DesktopTasksAndOfflineSection({
   const shelf = isDesktop ? libraryBooks : null;
   const taskJobs = jobs.filter((job) => isListedDesktopTask(job));
   const visibleJobs = (jobFilter === 'active'
-    ? taskJobs.filter((job) => jobCountsAsInProgress(job, shelf))
+    ? taskJobs.filter((job) => jobCountsAsInProgress(job, shelf, installedPluginIds))
     : jobFilter === 'finished'
       ? taskJobs.filter((job) => job.status !== 'pending' && job.status !== 'running')
       : taskJobs

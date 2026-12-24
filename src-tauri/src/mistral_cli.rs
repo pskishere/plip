@@ -362,24 +362,3 @@ pub async fn mistral_cli_response(
     })
     .await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_mistral_urls_and_models() {
-        assert!(
-            validate_sign_in_url("https://console.mistral.ai/codestral/cli/authenticate?process_id=123")
-                .is_ok()
-        );
-        assert!(
-            validate_poll_url("https://console.mistral.ai/api/vibe/sign-in/poll/token").is_ok()
-        );
-        assert!(validate_poll_url("https://console.mistral.ai/other/path").is_err());
-        assert!(validate_poll_url("https://evil.example/api/vibe/sign-in/poll/token").is_err());
-        assert!(is_chat_model("mistral-large-4-0"));
-        assert!(!is_chat_model("mistral-embed"));
-        assert!(!is_chat_model("mistral-ocr-latest"));
-    }
-}

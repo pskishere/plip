@@ -36,7 +36,9 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSGoogleSignIn.swift");
         sources.push("apple-account/IOSDropboxSignIn.swift");
         sources.push("apple-account/IOSChatGptSignIn.swift");
-        sources.push("apple-account/IOSYoutubeSignIn.swift");
+        if env::var_os("CARGO_FEATURE_APP_STORE").is_none() {
+            sources.push("apple-account/IOSYoutubeSignIn.swift");
+        }
         sources.push("apple-account/IOSMemory.swift");
         sources.push("apple-account/IOSMicRecorder.swift");
     } else if target_os == "macos" {
@@ -44,6 +46,7 @@ fn build_apple_bridges() {
         sources.push("apple-account/MacPrivateShelf.swift");
         sources.push("apple-account/MacMicRecorder.swift");
         sources.push("apple-account/MacVideoFrame.swift");
+        sources.push("apple-account/MacReaderWebView.swift");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build output"));
     let sdk_path = Command::new("xcrun")

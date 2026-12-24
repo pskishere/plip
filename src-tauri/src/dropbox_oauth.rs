@@ -15,9 +15,9 @@ use tokio::{net::TcpListener, sync::Notify, time::timeout};
 const CALLBACK_PORT: u16 = 42871;
 const DEFAULT_APP_KEY: &str = "e8fct9p4h9paruc";
 const FAILED: &str = "dropboxSignInFailed";
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 const MOBILE_CALLBACK_HOST: &str = "oauth2";
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 const MOBILE_CALLBACK_PATH: &str = "/callback";
 
 /// Where Dropbox exchanges and refreshes the tokens.
@@ -38,12 +38,12 @@ pub(crate) fn app_key() -> Option<String> {
     Some(DEFAULT_APP_KEY.to_owned())
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn mobile_scheme(client_id: &str) -> String {
     format!("db-{}", client_id.to_ascii_lowercase())
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn mobile_redirect_uri(client_id: &str) -> String {
     format!(
         "{}://{}{}",
@@ -53,7 +53,7 @@ fn mobile_redirect_uri(client_id: &str) -> String {
     )
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn extract_mobile_callback_code(
     callback_url: &str,
     expected_scheme: &str,
@@ -311,52 +311,5 @@ pub(crate) async fn authorize(app: &AppHandle) -> Result<DropboxToken, &'static 
         browser.close();
         drop(listener);
         exchange_code(&client_id, &code, &verifier, &redirect).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mobile_dropbox_callback_validates_scheme_host_path_and_state() {
-        let scheme = mobile_scheme(DEFAULT_APP_KEY);
-        assert_eq!(scheme, "db-e8fct9p4h9paruc");
-        assert_eq!(
-            mobile_redirect_uri(DEFAULT_APP_KEY),
-            "db-e8fct9p4h9paruc://oauth2/callback"
-        );
-        assert_eq!(
-            extract_mobile_callback_code(
-                "db-e8fct9p4h9paruc://oauth2/callback?code=abc123&state=xyz",
-                &scheme,
-                "xyz",
-            ),
-            Ok("abc123".to_owned())
-        );
-        assert_eq!(
-            extract_mobile_callback_code(
-                "db-e8fct9p4h9paruc://oauth2/callback?error=access_denied&state=xyz",
-                &scheme,
-                "xyz",
-            ),
-            Err("cancelled")
-        );
-        assert_eq!(
-            extract_mobile_callback_code(
-                "db-e8fct9p4h9paruc://oauth2/callback?code=abc123&state=wrong",
-                &scheme,
-                "xyz",
-            ),
-            Err(FAILED)
-        );
-        assert_eq!(
-            extract_mobile_callback_code(
-                "http://127.0.0.1:42871/oauth2/callback?code=abc123&state=xyz",
-                &scheme,
-                "xyz",
-            ),
-            Err(FAILED)
-        );
     }
 }

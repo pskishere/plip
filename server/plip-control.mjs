@@ -11,11 +11,10 @@ import { createClaudeLinkedBilling } from './plip-claude-linked-billing.mjs';
 import { form, json, reply } from './plip-oauth.mjs';
 import { createReleaseStore, updateFor } from './plip-releases.mjs';
 import { serveWebReader } from './plip-web-reader.mjs';
-import { zlibApi } from './zlib-api.mjs';
 import { modelRelay } from './model-relay.mjs';
 import { edgeTtsApi } from './edge-tts.mjs';
 import { translationModelsApi } from './translation-models.mjs';
-import { newsArticleApi } from './news-article-api.mjs';
+import { webPageApi } from './webpage-api.mjs';
 import { createDeviceEventBus } from './device-events.mjs';
 import {
   resolveSiteLocale, SITE_LANGUAGE_COOKIE, SITE_LOCALES, siteCopy,
@@ -227,11 +226,8 @@ export function createPlipControl({
         origin,
       });
     }
-    if (readerDirectory && route.startsWith('/app/api/zlib/')) {
-      return zlibApi(req, res, () => reply(res, 404, 'Not found'), { basePath: '/app' });
-    }
-    if (readerDirectory && route === '/app/api/news-article') {
-      return newsArticleApi(req, res, () => reply(res, 404, 'Not found'), {
+    if (readerDirectory && route === '/app/api/web-page') {
+      return webPageApi(req, res, () => reply(res, 404, 'Not found'), {
         basePath: '/app',
         origin,
       });

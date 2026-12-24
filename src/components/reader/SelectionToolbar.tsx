@@ -13,7 +13,11 @@ import type { HighlightColor, HighlightStyle } from '../../types/book';
 import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from '../../lib/annotations/highlightMarks';
 import { readSafeAreaInsets } from '../../lib/foldable';
 import { useMotionClosing } from '../common/MotionPresence';
-import { resolveSelectionActions, type ReaderSelectionAction } from '../../core/plugins/selectionActions';
+import {
+  resolveSelectionActions,
+  type ReaderSelectionAction,
+  type SelectionActionContext,
+} from '../../core/plugins/selectionActions';
 
 export { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES };
 
@@ -32,6 +36,8 @@ interface SelectionToolbarProps {
   onSpeakHere?: () => void;
   onSnapToSentence?: () => void;
   onDelete?: () => void;
+  /** Feature/privacy gate context forwarded to declarative plugin selection actions. */
+  context?: SelectionActionContext;
   /** Optional extra selection actions contributed by plugins. */
   extraActions?: ReadonlyArray<ReaderSelectionAction<typeof Copy>>;
 }
@@ -73,6 +79,7 @@ export function SelectionToolbar({
   onSpeakHere,
   onSnapToSentence,
   onDelete,
+  context,
   extraActions,
 }: SelectionToolbarProps) {
   const closing = useMotionClosing();
@@ -184,7 +191,7 @@ export function SelectionToolbar({
         }
       : null,
     ...(extraActions ?? []),
-  ]);
+  ], context);
 
   const actionCount = actions.length;
   const gridColsClass =
@@ -233,7 +240,7 @@ export function SelectionToolbar({
       </div>
 
       {/* Row 2: Unified Highlight Styles + Snap-to-Sentence + Colors + Delete */}
-      {onApplyMark && (
+      {onApplyMark && context?.notesEnabled !== false && (
       <div className="plip-selection-format mt-1.5 flex flex-wrap items-center justify-between gap-y-1.5 border-t border-white/10 pt-2 px-1">
         <div className="plip-selection-styles flex items-center gap-1">
           {HIGHLIGHT_STYLES.map((st) => {

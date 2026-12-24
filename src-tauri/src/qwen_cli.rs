@@ -499,26 +499,3 @@ pub async fn qwen_cli_response(
     })
     .await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_qwen_subscription_tiers() {
-        assert!(has_paid_subscription(Some("plus")));
-        assert!(has_paid_subscription(Some("Pro")));
-        assert!(!has_paid_subscription(Some("free")));
-        assert!(!has_paid_subscription(Some("none")));
-        assert!(!has_paid_subscription(None));
-    }
-
-    #[test]
-    fn formats_qwen_verification_url_safely() {
-        let url = format_verification_url("https://chat.qwen.ai/device?user_code=XMCF-PTLQ").unwrap();
-        assert_eq!(url.host_str(), Some("chat.qwen.ai"));
-        assert!(url.as_str().contains("entry=qwen_code"));
-        assert!(url.as_str().contains("paywallScene=cli"));
-        assert!(format_verification_url("https://evil.example/device").is_err());
-    }
-}

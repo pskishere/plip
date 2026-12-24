@@ -2,6 +2,7 @@ package com.pskishere.plip.reader
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
@@ -27,7 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The embedded "original web page" browser for the reader.
+ * The embedded "original web page" browser & offscreen collector for the reader.
  *
  * Tauri's Android runtime does not expose a child WebView API, so the browser
  * lives in a FrameLayout added to the activity's content view. Its frame is
@@ -41,6 +42,7 @@ internal class ShowArgs {
     var width: Double = 0.0
     var height: Double = 0.0
     var reload: Boolean = false
+    var desktopMode: Boolean = false
 }
 
 @InvokeArg
@@ -57,7 +59,29 @@ internal class HideArgs {
 }
 
 @InvokeArg
+internal class CaptureArgs {
+    var script: String = ""
+}
+
+@InvokeArg
 internal class ScrapeArgs {
+    var url: String = ""
+    var script: String = ""
+    var desktopMode: Boolean = false
+}
+
+@InvokeArg
+internal class DesktopModeArgs {
+    var desktopMode: Boolean = false
+}
+
+@InvokeArg
+internal class EvalArgs {
+    var script: String = ""
+}
+
+@InvokeArg
+internal class CookieArgs {
     var url: String = ""
 }
 
@@ -66,6 +90,8 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
     private var overlay: FrameLayout? = null
     private var webView: WebView? = null
     private var currentUrl: String? = null
+    private var currentLoading: Boolean = false
+    private var desktopUaEnabled: Boolean = false
     private val scrapeWebViews = mutableListOf<WebView>()
 
     init {
@@ -87,6 +113,10 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         host.runOnUiThread {
             try {
                 val web = ensureWebView()
+                if (args.desktopMode != desktopUaEnabled) {
+                    desktopUaEnabled = args.desktopMode
+                    web.settings.userAgentString = if (desktopUaEnabled) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                }
                 applyBounds(args.x, args.y, args.width, args.height)
                 overlay?.visibility = View.VISIBLE
                 web.visibility = View.VISIBLE
@@ -124,14 +154,100 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
     }
 
     @Command
-    fun capture(invoke: Invoke) {
+    fun goBackNav(invoke: Invoke) {
+        host.runOnUiThread {
+            val web = webView
+            if (web != null && web.canGoBack()) {
+                web.goBack()
+            }
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun goForwardNav(invoke: Invoke) {
+        host.runOnUiThread {
+            val web = webView
+            if (web != null && web.canGoForward()) {
+                web.goForward()
+            }
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun getNavState(invoke: Invoke) {
         host.runOnUiThread {
             val web = webView
             if (web == null) {
                 invoke.reject("Embedded browser is not open")
                 return@runOnUiThread
             }
-            snapshot(web, CAPTURE_TIMEOUT_MS) { result ->
+            invoke.resolve(
+                JSObject()
+                    .put("url", web.url ?: currentUrl ?: "")
+                    .put("title", web.title ?: "")
+                    .put("loading", currentLoading)
+                    .put("canGoBack", web.canGoBack())
+                    .put("canGoForward", web.canGoForward()),
+            )
+        }
+    }
+
+    @Command
+    fun setDesktopMode(invoke: Invoke) {
+        val args = invoke.parseArgs(DesktopModeArgs::class.java)
+        host.runOnUiThread {
+            desktopUaEnabled = args.desktopMode
+            webView?.let { web ->
+                web.settings.userAgentString = if (desktopUaEnabled) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                web.reload()
+            }
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun evalScript(invoke: Invoke) {
+        val args = invoke.parseArgs(EvalArgs::class.java)
+        host.runOnUiThread {
+            val web = webView
+            if (web == null) {
+                invoke.reject("Embedded browser is not open")
+                return@runOnUiThread
+            }
+            if (!eval(web, args.script) { raw ->
+                invoke.resolve(JSObject().put("result", jsResult(raw) ?: ""))
+            }) {
+                invoke.reject("Embedded browser eval failed")
+            }
+        }
+    }
+
+    @Command
+    fun getCookies(invoke: Invoke) {
+        val args = invoke.parseArgs(CookieArgs::class.java)
+        val url = try {
+            validateUrl(args.url)
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Invalid URL")
+            return
+        }
+        val cookie = CookieManager.getInstance().getCookie(url) ?: ""
+        invoke.resolve(JSObject().put("cookie", cookie))
+    }
+
+    @Command
+    fun capture(invoke: Invoke) {
+        val args = invoke.parseArgs(CaptureArgs::class.java)
+        val prepJs = buildSnapshotPrepScript(args.script)
+        host.runOnUiThread {
+            val web = webView
+            if (web == null) {
+                invoke.reject("Embedded browser is not open")
+                return@runOnUiThread
+            }
+            snapshot(web, prepJs, CAPTURE_TIMEOUT_MS) { result ->
                 deliver(invoke, result, "Embedded browser capture failed")
             }
         }
@@ -139,48 +255,105 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun scrape(invoke: Invoke) {
+        val args = invoke.parseArgs(ScrapeArgs::class.java)
         val url = try {
-            validateUrl(invoke.parseArgs(ScrapeArgs::class.java).url)
+            validateUrl(args.url)
         } catch (error: Exception) {
             invoke.reject(error.message ?: "Invalid article URL")
             return
         }
+        val prepJs = buildSnapshotPrepScript(args.script)
         host.runOnUiThread {
             val content = host.findViewById<ViewGroup>(android.R.id.content)
             if (content == null) {
                 invoke.reject("Activity content view is unavailable")
                 return@runOnUiThread
             }
-            val web = createScrapeWebView()
+            val web = createScrapeWebView(args.desktopMode)
             content.addView(web)
             scrapeWebViews.add(web)
             val handler = Handler(Looper.getMainLooper())
             var settled = false
             var snapshotStarted = false
-            var finishGeneration = 0
-            var settle: Runnable? = null
+            var didFinish = false
+            var lastTextLen = -1
+            var quietTicks = 0
+            lateinit var pollRunnable: Runnable
             lateinit var fallback: Runnable
             lateinit var timeout: Runnable
+
             fun finish(block: () -> Unit) {
                 if (settled) return
                 settled = true
+                handler.removeCallbacks(pollRunnable)
                 handler.removeCallbacks(fallback)
                 handler.removeCallbacks(timeout)
-                settle?.let { handler.removeCallbacks(it) }
                 destroyScrapeWebView(web)
                 block()
             }
-            fun beginSnapshot() {
-                if (settled || snapshotStarted) return
-                snapshotStarted = true
-                snapshot(web, CAPTURE_TIMEOUT_MS) { result ->
+
+            fun runSnapshot() {
+                if (settled) return
+                snapshot(web, prepJs, CAPTURE_TIMEOUT_MS) { result ->
                     finish { deliver(invoke, result, "WebView scraper failed") }
                 }
             }
-            fallback = Runnable { beginSnapshot() }
+
+            fun beginSnapshot(hasLazy: Boolean) {
+                if (settled || snapshotStarted) return
+                snapshotStarted = true
+                handler.removeCallbacks(pollRunnable)
+                if (!hasLazy) {
+                    runSnapshot()
+                    return
+                }
+                eval(web, SCROLL_HYDRATE_JS) { _ ->
+                    handler.postDelayed({ runSnapshot() }, 520L)
+                }
+            }
+
+            pollRunnable = object : Runnable {
+                override fun run() {
+                    if (settled || snapshotStarted) return
+                    eval(web, READINESS_PROBE_JS) { raw ->
+                        if (settled || snapshotStarted) return@eval
+                        val jsonStr = jsResult(raw)
+                        if (jsonStr != null) {
+                            try {
+                                val obj = JSONObject(jsonStr)
+                                val rs = obj.optString("rs")
+                                val textLen = obj.optInt("textLen", 0)
+                                val busy = obj.optBoolean("busy", false)
+                                val hasLazy = obj.optBoolean("hasLazy", false)
+                                if (textLen == lastTextLen) {
+                                    quietTicks += 1
+                                } else {
+                                    lastTextLen = textLen
+                                    quietTicks = 0
+                                }
+                                val readyRich = textLen >= 300 && !busy && quietTicks >= 2
+                                val readyComplete = (didFinish || rs == "complete") && !busy && quietTicks >= 2
+                                if (readyRich || readyComplete) {
+                                    beginSnapshot(hasLazy)
+                                    return@eval
+                                }
+                            } catch (_: Exception) {
+                                // Ignore probe parse error and retry on next tick.
+                            }
+                        }
+                        if (!settled && !snapshotStarted) {
+                            handler.postDelayed(this, 260L)
+                        }
+                    }
+                }
+            }
+
+            fallback = Runnable { beginSnapshot(false) }
             timeout = Runnable { finish { invoke.reject("WebView scraper timed out") } }
+            handler.postDelayed(pollRunnable, 300L)
             handler.postDelayed(fallback, SCRAPE_FALLBACK_MS)
             handler.postDelayed(timeout, SCRAPE_TIMEOUT_MS)
+
             web.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                     val scheme = try {
@@ -192,14 +365,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    if (settled || snapshotStarted) return
-                    val generation = ++finishGeneration
-                    settle?.let { handler.removeCallbacks(it) }
-                    val next = Runnable {
-                        if (generation == finishGeneration) beginSnapshot()
-                    }
-                    settle = next
-                    handler.postDelayed(next, PAGE_SETTLE_MS)
+                    didFinish = true
                 }
             }
             web.loadUrl(url)
@@ -220,7 +386,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         scrapeWebViews.toList().forEach { destroyScrapeWebView(it) }
     }
 
-    private fun configureBrowser(web: WebView) {
+    private fun configureBrowser(web: WebView, desktopMode: Boolean) {
         val settings = web.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -233,25 +399,22 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         settings.builtInZoomControls = false
         settings.displayZoomControls = false
         settings.mediaPlaybackRequiresUserGesture = true
-        // A plain mobile browser's UA keeps sites from blocking the in-app browser
-        // for having the "; wv" WebView marker.
-        settings.userAgentString = USER_AGENT
+        settings.userAgentString = if (desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
     }
 
-    private fun createScrapeWebView(): WebView {
+    private fun createScrapeWebView(desktopMode: Boolean): WebView {
         val density = host.resources.displayMetrics.density.coerceAtLeast(1f)
         val width = (1280 * density).toInt()
         val height = (900 * density).toInt()
         return WebView(host).apply {
             layoutParams = FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.START)
-            // Laid out, but parked offscreen so scripts run without covering the reader.
             translationX = -(width + 100).toFloat()
             isFocusable = false
             isClickable = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            configureBrowser(this)
+            configureBrowser(this, desktopMode)
             webChromeClient = WebChromeClient()
         }
     }
@@ -264,14 +427,28 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         web.destroy()
     }
 
+    private fun buildSnapshotPrepScript(collectorScript: String): String {
+        val expr = collectorScript.trim()
+        if (expr.isEmpty()) return FALLBACK_SNAPSHOT_PREP_JS
+        return """
+            (function(){
+              try {
+                var raw = ($expr);
+                if (typeof raw !== 'string' || !raw) return 'ERR:Empty snapshot';
+                if (raw.indexOf('ERR:') === 0) return raw;
+                window.__plipSnap = raw;
+                return String(raw.length);
+              } catch (err) {
+                return 'ERR:' + String(err && err.message ? err.message : err);
+              }
+            })()
+        """
+    }
+
     /**
-     * Read the rendered page back in slices.
-     *
-     * `evaluateJavascript` returns its result across a Binder call, which
-     * rejects a payload around a megabyte, so the page is stored on
-     * `window.__plipSnap` and read back a few dozen kilobytes at a time.
+     * Read the rendered page back in slices to stay safely under Binder's 1MB transaction limit.
      */
-    private fun snapshot(web: WebView, timeoutMs: Long, done: (Result<String>) -> Unit) {
+    private fun snapshot(web: WebView, prepJs: String, timeoutMs: Long, done: (Result<String>) -> Unit) {
         var settled = false
         val handler = Handler(Looper.getMainLooper())
         val timeout = Runnable {
@@ -289,7 +466,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         }
         handler.postDelayed(timeout, timeoutMs)
         val failed = Result.failure<String>(IllegalStateException("Embedded browser capture failed"))
-        if (!eval(web, SNAPSHOT_PREP_JS) { raw ->
+        if (!eval(web, prepJs) { raw ->
             val value = jsResult(raw)
             if (value == null) {
                 finish(failed)
@@ -359,12 +536,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
                         invoke.reject("Embedded browser captured an empty page")
                         return@fold
                     }
-                    invoke.resolve(
-                        JSObject()
-                            .put("url", json.optString("url"))
-                            .put("title", json.optString("title"))
-                            .put("html", html),
-                    )
+                    invoke.resolve(JSObject().put("payload", payload))
                 } catch (error: Exception) {
                     invoke.reject(error.message ?: fallback)
                 }
@@ -392,7 +564,6 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             visibility = View.GONE
-            // The reader's placeholder is white while the native browser loads.
             setBackgroundColor(Color.WHITE)
             isFocusable = false
             isClickable = false
@@ -407,7 +578,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
             setBackgroundColor(Color.WHITE)
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        configureBrowser(web)
+        configureBrowser(web, desktopUaEnabled)
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 if (url == null) return true
@@ -416,7 +587,6 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
                     if (scheme == "http" || scheme == "https") {
                         false
                     } else {
-                        // Hand off non-web schemes (mailto:, app links, ...) to Android.
                         try {
                             host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         } catch (_: Exception) {
@@ -427,6 +597,20 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
                 } catch (_: Exception) {
                     true
                 }
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                currentLoading = true
+                if (!url.isNullOrBlank()) currentUrl = url
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                currentLoading = false
+                if (!url.isNullOrBlank()) currentUrl = url
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                if (!url.isNullOrBlank()) currentUrl = url
             }
         }
         web.webChromeClient = WebChromeClient()
@@ -443,10 +627,6 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
 
     private fun applyBounds(x: Double, y: Double, width: Double, height: Double) {
         val density = host.resources.displayMetrics.density.coerceAtLeast(1f)
-        // The main WebView sits inside android.R.id.content, which is inset by
-        // the status bar and display cutout; getBoundingClientRect() is relative
-        // to that WebView, so add the content view's padding to arrive at
-        // activity coordinates.
         val content = host.findViewById<ViewGroup>(android.R.id.content)
         val left = (x * density).toInt().coerceAtLeast(0) + (content?.paddingLeft ?: 0)
         val top = (y * density).toInt().coerceAtLeast(0) + (content?.paddingTop ?: 0)
@@ -471,6 +651,7 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         webView = null
         overlay = null
         currentUrl = null
+        currentLoading = false
     }
 
     private fun validateUrl(raw: String): String {
@@ -494,19 +675,44 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
         private const val SNAPSHOT_CHUNK = 32000
         private const val MAX_PAYLOAD_CHARS = 4_000_000
         private const val CAPTURE_TIMEOUT_MS = 6_000L
-        private const val PAGE_SETTLE_MS = 900L
-        private const val SCRAPE_FALLBACK_MS = 4_500L
+        private const val SCRAPE_FALLBACK_MS = 6_000L
         private const val SCRAPE_TIMEOUT_MS = 12_000L
-        private const val SNAPSHOT_PREP_JS = """
+
+        private const val READINESS_PROBE_JS = """
             (function(){
               try {
-                var imgs = document.querySelectorAll('img');
-                for (var i = 0; i < imgs.length; i++) {
-                  var img = imgs[i];
-                  var lazy = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('data-original');
-                  var src = img.getAttribute('src') || '';
-                  if (lazy && (!src || src.indexOf('data:') === 0)) img.setAttribute('src', lazy);
-                }
+                var rs = document.readyState || '';
+                var body = document.body;
+                var textLen = body ? (body.innerText || '').replace(/\s+/g, ' ').trim().length : 0;
+                var busy = !!document.querySelector('[aria-busy="true"], .skeleton, .loading-spinner, [data-testid="loading"]');
+                var imgs = document.querySelectorAll('img[data-src], img[data-lazy-src], img[data-original], img[data-actualsrc], img[loading="lazy"]');
+                var scrollH = Math.max(body ? body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0);
+                return JSON.stringify({
+                  rs: rs,
+                  textLen: textLen,
+                  busy: busy,
+                  hasLazy: imgs.length > 0 && scrollH > (window.innerHeight || 800) * 1.15
+                });
+              } catch (_) {
+                return '{"rs":"complete","textLen":0,"busy":false,"hasLazy":false}';
+              }
+            })()
+        """
+
+        private const val SCROLL_HYDRATE_JS = """
+            (function(){
+              var h = Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0);
+              window.scrollTo(0, Math.round(h * 0.35));
+              setTimeout(function(){ window.scrollTo(0, Math.round(h * 0.72)); }, 110);
+              setTimeout(function(){ window.scrollTo(0, Math.max(0, h - (window.innerHeight || 844))); }, 220);
+              setTimeout(function(){ window.scrollTo(0, 0); }, 340);
+              return 'ok';
+            })()
+        """
+
+        private const val FALLBACK_SNAPSHOT_PREP_JS = """
+            (function(){
+              try {
                 var raw = (document.documentElement ? document.documentElement.outerHTML : '').slice(0, 1500000);
                 window.__plipSnap = JSON.stringify({url: location.href, title: document.title || '', html: raw});
                 return String(window.__plipSnap.length);
@@ -515,8 +721,12 @@ class ReaderBrowserPlugin(private val host: Activity) : Plugin(host) {
               }
             })()
         """
-        private const val USER_AGENT =
+
+        private const val MOBILE_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        private const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }

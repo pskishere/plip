@@ -54,12 +54,7 @@ pub(super) fn optimal_cpu_threads() -> i32 {
 pub(super) const MEMORY_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The size of the vocoder that every model needs.
-#[cfg(any(
-    plip_ios_sherpa_static,
-    target_os = "windows",
-    target_os = "android",
-    test
-))]
+#[cfg(any(plip_ios_sherpa_static, target_os = "windows", target_os = "android"))]
 pub(super) const VOCODER_SIZE_BYTES: u64 = 54_157_409;
 
 /// Weights from this size on belong to the HD model.

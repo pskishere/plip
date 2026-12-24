@@ -49,7 +49,7 @@ export const CollectionPendingList = memo(function CollectionPendingList({
       return (
         <div className="rounded-xl bg-[var(--plip-surface-muted)]/60 px-3 py-4 text-center">
           <p className="text-[11px] text-[var(--plip-ink-muted)]">
-            {translate('这个合集还没有视频，可以先去 YouTube 读取一次。')}
+            {translate('这个合集还没有条目，可以刷新媒体源读取一次。')}
           </p>
           <button
             type="button"

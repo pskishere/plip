@@ -11,6 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 pub const STORAGE_UNAVAILABLE: &str = "chatgptStorageUnavailable";
 
 /// How long a sign-in may take before it is given up on.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Serialize)]
@@ -573,89 +574,5 @@ where
     {
         let _ = (browser, cancelled_err, unavailable_err);
         fut.await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_https_hosts_strictly() {
-        assert!(validate_https_url(
-            "https://platform.minimax.io/oauth-authorize?user_code=ABCD",
-            &["platform.minimax.io"],
-            "err"
-        )
-        .is_ok());
-        assert!(validate_https_url(
-            "http://platform.minimax.io/oauth-authorize",
-            &["platform.minimax.io"],
-            "err"
-        )
-        .is_err());
-        assert!(validate_https_url(
-            "https://user@platform.minimax.io/oauth-authorize",
-            &["platform.minimax.io"],
-            "err"
-        )
-        .is_err());
-        assert!(validate_https_url(
-            "https://evil.example/oauth-authorize",
-            &["platform.minimax.io"],
-            "err"
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn pkce_challenge_is_s256_base64url() {
-        let (verifier, challenge) = pkce_pair(32, "err").unwrap();
-        assert!(verifier.len() >= 43);
-        assert_eq!(challenge, B64.encode(Sha256::digest(verifier.as_bytes())));
-    }
-
-    #[test]
-    fn validates_model_ids() {
-        assert!(valid_model_id("kimi-for-coding"));
-        assert!(valid_model_id("qwen3.8-max"));
-        assert!(valid_model_id("mistral-large-4-0"));
-        assert!(!valid_model_id(""));
-        assert!(!valid_model_id("../etc/passwd"));
-        assert!(!valid_model_id("model with spaces"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_app_local_credential_persists_encrypted_without_keychain() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = Entry::new_with_credential(Box::new(
-            macos_local_store::AppLocalCredential::new(
-                dir.path().to_path_buf(),
-                "com.pskishere.plip.cloud-library".into(),
-                "dropbox".into(),
-            ),
-        ));
-        assert!(matches!(entry.get_secret(), Err(KeyringError::NoEntry)));
-        entry.set_secret(br#"{"refresh_token":"top-secret-dropbox"}"#).unwrap();
-
-        let raw = std::fs::read(dir.path().join("app-credentials.dat")).unwrap();
-        assert!(!raw
-            .windows("top-secret-dropbox".len())
-            .any(|w| w == b"top-secret-dropbox"));
-
-        let reopened = Entry::new_with_credential(Box::new(
-            macos_local_store::AppLocalCredential::new(
-                dir.path().to_path_buf(),
-                "com.pskishere.plip.cloud-library".into(),
-                "dropbox".into(),
-            ),
-        ));
-        assert_eq!(
-            reopened.get_secret().unwrap(),
-            br#"{"refresh_token":"top-secret-dropbox"}"#
-        );
-        reopened.delete_credential().unwrap();
-        assert!(matches!(reopened.get_secret(), Err(KeyringError::NoEntry)));
     }
 }

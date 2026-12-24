@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   compareSemver,
+  derivePluginSourceLabel,
   normalizePublicHttpsUrl,
   parsePluginRegistryIndex,
+  resolvePluginSourceInput,
   resolveRegistryEntryText,
 } from './pluginRegistry.ts';
 
@@ -17,15 +19,43 @@ test('normalizePublicHttpsUrl enforces public HTTPS URLs and blocks private host
   assert.equal(normalizePublicHttpsUrl('https://[::1]/registry.json'), null);
   assert.equal(normalizePublicHttpsUrl('https://localhost/registry.json'), null);
   assert.equal(normalizePublicHttpsUrl('https://printer.local/registry.json'), null);
+  assert.equal(normalizePublicHttpsUrl('https://metadata.google.internal/registry.json'), null);
+  assert.equal(normalizePublicHttpsUrl('https://router.home.arpa/registry.json'), null);
   assert.equal(normalizePublicHttpsUrl('https://user:pass@plugins.example.com/registry.json'), null);
 });
 
-test('compareSemver orders releases and prereleases accurately', () => {
+test('compareSemver orders releases and prereleases accurately per SemVer 2.0.0', () => {
   assert.ok(compareSemver('1.1.0', '1.0.9') > 0);
   assert.ok(compareSemver('2.0.0', '1.9.9') > 0);
   assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('1.0.0-beta.10', '1.0.0-beta.10'), 0);
   assert.ok(compareSemver('1.0.0', '1.0.0-beta.1') > 0);
   assert.ok(compareSemver('1.0.0-alpha.1', '1.0.0-beta.1') < 0);
+  assert.ok(compareSemver('1.0.0-beta.10', '1.0.0-beta.2') > 0);
+  assert.ok(compareSemver('1.0.0-beta.2', '1.0.0-beta.10') < 0);
+
+  // Official SemVer 2.0.0 §11 precedence chain.
+  const chain = [
+    '1.0.0-alpha',
+    '1.0.0-alpha.1',
+    '1.0.0-alpha.beta',
+    '1.0.0-beta',
+    '1.0.0-beta.2',
+    '1.0.0-beta.10',
+    '1.0.0-beta.11',
+    '1.0.0-rc.1',
+    '1.0.0',
+  ];
+  for (let i = 0; i < chain.length - 1; i++) {
+    assert.ok(
+      compareSemver(chain[i], chain[i + 1]) < 0,
+      `expected ${chain[i]} < ${chain[i + 1]}`,
+    );
+    assert.ok(
+      compareSemver(chain[i + 1], chain[i]) > 0,
+      `expected ${chain[i + 1]} > ${chain[i]}`,
+    );
+  }
 });
 
 test('parsePluginRegistryIndex validates entries, keeps highest semver regardless of order, and drops unsafe entries', () => {
@@ -71,6 +101,23 @@ test('parsePluginRegistryIndex validates entries, keeps highest semver regardles
         downloadUrl: 'https://cdn.example.com/bad.plipx',
         sha256: 'not-a-sha',
       },
+      {
+        // Reserved `.bak` / path-like plugin IDs must be dropped to match host validation.
+        id: 'plip.evil.bak',
+        name: 'Backup Id',
+        version: '1.0.0',
+        capabilities: ['book-search'],
+        downloadUrl: 'https://cdn.example.com/bak.plipx',
+        sha256: VALID_SHA,
+      },
+      {
+        id: 'plip..evil',
+        name: 'Double Dot Id',
+        version: '1.0.0',
+        capabilities: ['book-search'],
+        downloadUrl: 'https://cdn.example.com/dd.plipx',
+        sha256: VALID_SHA,
+      },
     ],
   });
 
@@ -99,4 +146,38 @@ test('parsePluginRegistryIndex rejects malformed payloads and unsupported schema
     ok: false,
     error: 'invalid_registry_plugins',
   });
+});
+
+test('resolvePluginSourceInput normalizes GitHub repositories, tags, blob URLs, and direct HTTPS registries', () => {
+  assert.equal(
+    resolvePluginSourceInput('github:pskishere/plip'),
+    'https://github.com/pskishere/plip/releases/download/plugins-latest/registry.json',
+  );
+  assert.equal(
+    resolvePluginSourceInput('github:pskishere/plip@plugins-v2'),
+    'https://github.com/pskishere/plip/releases/download/plugins-v2/registry.json',
+  );
+  assert.equal(
+    resolvePluginSourceInput('https://github.com/pskishere/plip'),
+    'https://github.com/pskishere/plip/releases/download/plugins-latest/registry.json',
+  );
+  assert.equal(
+    resolvePluginSourceInput('https://github.com/pskishere/plip/releases/tag/plugins-v1'),
+    'https://github.com/pskishere/plip/releases/download/plugins-v1/registry.json',
+  );
+  assert.equal(
+    resolvePluginSourceInput('https://github.com/pskishere/plip/blob/main/packages/plugins/registry.json'),
+    'https://raw.githubusercontent.com/pskishere/plip/main/packages/plugins/registry.json',
+  );
+  assert.equal(
+    resolvePluginSourceInput('https://plip.ycheung.cn/plugins/registry.json'),
+    'https://plip.ycheung.cn/plugins/registry.json',
+  );
+  assert.equal(resolvePluginSourceInput('http://github.com/pskishere/plip'), null);
+  assert.equal(resolvePluginSourceInput('https://127.0.0.1/registry.json'), null);
+  assert.equal(resolvePluginSourceInput('github:../evil'), null);
+  assert.equal(
+    derivePluginSourceLabel('https://github.com/pskishere/plip/releases/download/plugins-latest/registry.json'),
+    'GitHub · pskishere/plip',
+  );
 });

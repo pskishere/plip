@@ -1,4 +1,11 @@
-import type { SourceCapability, SourcePlatform } from './sourceProtocol';
+import {
+  isPrivateOrLocalHostname,
+  isValidPluginId,
+  VALID_SOURCE_CAPABILITIES,
+  VALID_SOURCE_PLATFORMS,
+  type SourceCapability,
+  type SourcePlatform,
+} from './sourceProtocol';
 
 export interface PluginRegistryEntry {
   id: string;
@@ -30,32 +37,101 @@ export interface SavedPluginSource {
   addedAt: number;
 }
 
-const VALID_ID = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+export const GITHUB_OFFICIAL_PLUGIN_SOURCE_URL =
+  'https://github.com/pskishere/plip/releases/download/plugins-latest/registry.json';
+export const OFFICIAL_PLUGIN_SOURCE_URL = 'https://plip.ycheung.cn/plugins/registry.json';
+
+export const DEFAULT_PLUGIN_MARKETPLACE_SOURCES: ReadonlyArray<Omit<SavedPluginSource, 'addedAt'>> = [
+  { url: GITHUB_OFFICIAL_PLUGIN_SOURCE_URL, name: 'GitHub · pskishere/plip' },
+  { url: OFFICIAL_PLUGIN_SOURCE_URL, name: 'Plip Official' },
+];
+
+const GITHUB_OWNER_REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
+const GITHUB_TAG_SEGMENT = /^[A-Za-z0-9._/-]+$/;
+
+/**
+ * Resolve a user-entered plugin marketplace address into a validated public HTTPS `registry.json` URL.
+ * Supports:
+ * - Full `https://…/registry.json` URLs
+ * - `github:owner/repo` or `github:owner/repo@tag`
+ * - `https://github.com/owner/repo` (defaults to the `plugins-latest` release)
+ * - `https://github.com/owner/repo/releases/tag/<tag>`
+ * - `https://github.com/owner/repo/blob/<ref>/<path>` (rewritten to `raw.githubusercontent.com`)
+ */
+export function resolvePluginSourceInput(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const ghShort = /^github:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:@([A-Za-z0-9._-]+))?$/i.exec(trimmed);
+  if (ghShort) {
+    const [, owner, repo, tag = 'plugins-latest'] = ghShort;
+    if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+    return `https://github.com/${owner}/${repo}/releases/download/${encodeURIComponent(tag)}/registry.json`;
+  }
+
+  const normalized = normalizePublicHttpsUrl(trimmed);
+  if (!normalized) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+
+  if (parsed.hostname.toLowerCase() === 'github.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    const owner = parts[0];
+    const rawRepo = parts[1]?.replace(/\.git$/i, '');
+    if (
+      owner
+      && rawRepo
+      && owner !== '.'
+      && owner !== '..'
+      && rawRepo !== '.'
+      && rawRepo !== '..'
+      && GITHUB_OWNER_REPO_SEGMENT.test(owner)
+      && GITHUB_OWNER_REPO_SEGMENT.test(rawRepo)
+    ) {
+      if (parts.length === 2 || (parts.length === 3 && parts[2] === 'releases')) {
+        return `https://github.com/${owner}/${rawRepo}/releases/download/plugins-latest/registry.json`;
+      }
+      if (parts.length === 5 && parts[2] === 'releases' && parts[3] === 'tag' && GITHUB_OWNER_REPO_SEGMENT.test(parts[4]!)) {
+        return `https://github.com/${owner}/${rawRepo}/releases/download/${encodeURIComponent(parts[4]!)}/registry.json`;
+      }
+      if (parts.length >= 5 && parts[2] === 'blob') {
+        const rest = parts.slice(3).join('/');
+        if (GITHUB_TAG_SEGMENT.test(rest) && !rest.includes('..')) {
+          return `https://raw.githubusercontent.com/${owner}/${rawRepo}/${rest}`;
+        }
+      }
+    }
+  }
+
+  return normalized;
+}
+
+/** Friendly display label derived from a plugin source URL when no feed title is cached yet. */
+export function derivePluginSourceLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (host === 'github.com' && parts.length >= 2) {
+      return `GitHub · ${parts[0]}/${parts[1]}`;
+    }
+    if (host === 'raw.githubusercontent.com' && parts.length >= 2) {
+      return `GitHub · ${parts[0]}/${parts[1]}`;
+    }
+    return parsed.hostname;
+  } catch {
+    return url;
+  }
+}
+
 const VALID_SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const VALID_SHA256 = /^[0-9a-f]{64}$/i;
-const VALID_CAPABILITIES: ReadonlySet<string> = new Set<SourceCapability>([
-  'book-search',
-  'book-download',
-  'media-resolve',
-  'media-collection',
-  'media-subtitles',
-]);
-const VALID_PLATFORMS: ReadonlySet<string> = new Set<SourcePlatform>([
-  'desktop',
-  'android',
-  'ios',
-  'web',
-]);
-
-function isPrivateOrLocalHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/\.+$/, '');
-  if (!lower || lower === 'localhost' || lower.endsWith('.local') || lower.endsWith('.localhost')) {
-    return true;
-  }
-  if (lower.startsWith('[') || lower.includes(':')) return true;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return true;
-  return false;
-}
 
 /** Validate a public HTTPS URL suitable for plugin sources or `.plipx` package downloads. */
 export function normalizePublicHttpsUrl(raw: string): string | null {
@@ -69,12 +145,13 @@ export function normalizePublicHttpsUrl(raw: string): string | null {
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (isPrivateOrLocalHost(parsed.hostname)) return null;
+  if (isPrivateOrLocalHostname(parsed.hostname)) return null;
   return parsed.href;
 }
 
 /**
- * Compare two semver strings (`major.minor.patch[-prerelease]`).
+ * Compare two semver strings (`major.minor.patch[-prerelease]`) using SemVer 2.0.0
+ * precedence rules (dot-separated numeric/alphanumeric prerelease identifiers).
  * Returns >0 if `a > b`, <0 if `a < b`, 0 if equal.
  */
 export function compareSemver(a: string, b: string): number {
@@ -90,7 +167,28 @@ export function compareSemver(a: string, b: string): number {
   if (!preA && !preB) return 0;
   if (!preA) return 1;
   if (!preB) return -1;
-  return preA.localeCompare(preB);
+
+  const partsA = preA.split('.');
+  const partsB = preB.split('.');
+  const len = Math.min(partsA.length, partsB.length);
+  for (let i = 0; i < len; i++) {
+    const idA = partsA[i]!;
+    const idB = partsB[i]!;
+    if (idA === idB) continue;
+    const isNumA = /^\d+$/.test(idA);
+    const isNumB = /^\d+$/.test(idB);
+    if (isNumA && isNumB) {
+      const numA = BigInt(idA);
+      const numB = BigInt(idB);
+      return numA < numB ? -1 : 1;
+    }
+    if (isNumA !== isNumB) {
+      // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence than non-numeric.
+      return isNumA ? -1 : 1;
+    }
+    return idA < idB ? -1 : 1;
+  }
+  return partsA.length - partsB.length;
 }
 
 export function resolveRegistryEntryText(
@@ -116,12 +214,12 @@ export function resolveRegistryEntryText(
 function parseEntry(raw: unknown): PluginRegistryEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const item = raw as Record<string, unknown>;
-  if (typeof item.id !== 'string' || !VALID_ID.test(item.id)) return null;
+  if (typeof item.id !== 'string' || !isValidPluginId(item.id)) return null;
   if (typeof item.name !== 'string' || !item.name.trim()) return null;
   if (typeof item.version !== 'string' || !VALID_SEMVER.test(item.version)) return null;
   if (!Array.isArray(item.capabilities) || item.capabilities.length === 0) return null;
   const capabilities = item.capabilities.filter(
-    (c): c is SourceCapability => typeof c === 'string' && VALID_CAPABILITIES.has(c),
+    (c): c is SourceCapability => typeof c === 'string' && VALID_SOURCE_CAPABILITIES.has(c),
   );
   if (capabilities.length !== item.capabilities.length) return null;
 
@@ -135,7 +233,7 @@ function parseEntry(raw: unknown): PluginRegistryEntry | null {
     : undefined;
   const homepage = typeof item.homepage === 'string' ? normalizePublicHttpsUrl(item.homepage) ?? undefined : undefined;
   const platforms = Array.isArray(item.platforms)
-    ? item.platforms.filter((p): p is SourcePlatform => typeof p === 'string' && VALID_PLATFORMS.has(p))
+    ? item.platforms.filter((p): p is SourcePlatform => typeof p === 'string' && VALID_SOURCE_PLATFORMS.has(p))
     : undefined;
   const sizeBytes = typeof item.sizeBytes === 'number' && Number.isFinite(item.sizeBytes) && item.sizeBytes > 0
     ? Math.round(item.sizeBytes)

@@ -6,10 +6,11 @@ import { CloudSyncSettings } from './CloudSyncSettings';
 import { DesktopTasksAndOfflineSection } from './DesktopTasksAndOfflineSection';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
 import { AgentSettingsFields, ExternalAiSettings } from './AgentSettingsFields';
-import { KnowledgeBaseSettings } from './KnowledgeBaseSettings';
+import { KnowledgeBaseSettings } from '../../plugins/ai/entry';
 import { BuiltinPluginsSection } from './BuiltinPluginsSection';
 import { SettingsModule } from './SettingsModule';
 import type { BuiltinPluginPrefs } from '../../core/plugins/builtinPlugins';
+import { useBuiltinPlugins } from '../../core/plugins/builtinPluginsContext';
 import { OfflineModelsSettings } from './OfflineModelsSettings';
 import type { SettingsChange } from '../../hooks/usePersistedSettings';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
@@ -28,6 +29,7 @@ import {
   ExternalLink,
   FileText,
   Flame,
+  Grid2x2,
   Headphones,
   Layers,
   MessageSquare,
@@ -110,7 +112,6 @@ interface ProfileStatsViewProps {
   importSupport?: BookConversionSupport;
   onImportCloudBook: (file: File, meta?: { title?: string; author?: string; coverDataUrl?: string }) => Promise<void>;
   onImportWebUrl?: (url: string, openAfterImport?: boolean) => Promise<BookMeta | undefined>;
-  builtinPlugins: BuiltinPluginPrefs;
   onUpdateBuiltinPlugins: (patch: Partial<BuiltinPluginPrefs>) => void;
   /** Opens a desktop task's book on its saved reading page. */
   onOpenBook?: (book: BookMeta) => void;
@@ -143,13 +144,14 @@ function displayedVoices<T extends { id: string }>(voices: readonly T[], selecte
   return selected < limit ? voices.slice(0, limit) : [...voices.slice(0, limit - 1), voices[selected]];
 }
 
-type SettingsPage = 'tasks' | 'ai' | 'voice' | 'library';
+type SettingsPage = 'tasks' | 'ai' | 'voice' | 'library' | 'plugins';
 
 const SETTINGS_PAGES: { id: SettingsPage; icon: IconComponent; label: Message; description: Message }[] = [
   { id: 'tasks', icon: Layers, label: '任务管理', description: '桌面任务、离线内容' },
   { id: 'ai', icon: Bot, label: 'AI 与翻译', description: '对话模型、阅读翻译、外部 AI' },
   { id: 'voice', icon: Headphones, label: '语音与离线', description: '朗读方式、离线资源' },
   { id: 'library', icon: BookOpen, label: '知识库', description: '书库内容的整理' },
+  { id: 'plugins', icon: Grid2x2, label: '插件', description: '内置功能、扩展插件' },
 ];
 
 function readSettingsPageFromHash(): SettingsPage | null {
@@ -188,7 +190,6 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   onPreviewLocalVoice,
   onImportCloudBook,
   onImportWebUrl,
-  builtinPlugins,
   onUpdateBuiltinPlugins,
   onOpenBook,
   accent,
@@ -197,6 +198,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   onSettingsSubpageChange,
   closeSettingsSubpageRef,
 }: ProfileStatsViewProps) {
+  const { prefs: builtinPlugins } = useBuiltinPlugins();
   const section = READING_STATS_ENABLED ? requestedSection : 'settings';
   const locale = useLocale();
   const languagePreference = useLanguagePreference();
@@ -432,9 +434,14 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   const translationAllowed = true;
   const audiobookAllowed = true;
   const cloudSignedIn = Boolean(cloudSync.connected);
-  const visibleSettingsPages = cloudSignedIn
-    ? SETTINGS_PAGES
-    : SETTINGS_PAGES.filter((page) => page.id !== 'tasks');
+  const externalPluginsAvailable = native && LazyPluginManagerSection !== null;
+  const visibleSettingsPages = SETTINGS_PAGES
+    .filter((page) => (page.id !== 'tasks' || cloudSignedIn) && (page.id !== 'library' || builtinPlugins.ai))
+    .map((page) => (
+      page.id === 'plugins' && !externalPluginsAvailable
+        ? { ...page, description: '笔记、AI 内置功能' as Message }
+        : page
+    ));
   const retainStats = READING_STATS_ENABLED && native && iosDevice && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const knowledgeModuleRef = useRef<HTMLElement>(null);
@@ -442,7 +449,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   // The settings list stays mounted once a subpage has been opened, so it can
   // slide back in when the reader leaves the subpage.
   const [settingsIndexVisited, setSettingsIndexVisited] = useState(false);
-  const shownSettingsPage = settingsPage === 'tasks' && !cloudSignedIn ? null : settingsPage;
+  const shownSettingsPage =
+    (settingsPage === 'tasks' && !cloudSignedIn) || (settingsPage === 'library' && !builtinPlugins.ai)
+      ? null
+      : settingsPage;
   const retainSettingsIndex = native && iosDevice && section === 'settings' && shownSettingsPage !== null;
   useEffect(() => {
     if (shownSettingsPage !== null) setSettingsIndexVisited(true);
@@ -620,11 +630,13 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                       <BookOpen aria-hidden="true" />
                       {translate("藏书与沉淀")}
                     </h2>
-                    <dl className="mt-3 grid grid-cols-3 gap-2">
+                    <dl className={`mt-3 grid gap-2 ${builtinPlugins.notes ? 'grid-cols-3' : 'grid-cols-2'}`}>
                       {[
                         { label: translate("书架藏书"), count: books.length },
                         { label: translate("已读完"), count: finishedCount },
-                        { label: translate("划线想法"), count: annotations.length },
+                        ...(builtinPlugins.notes
+                          ? [{ label: translate("划线想法"), count: annotations.length }]
+                          : []),
                       ].map(({ label, count }) => (
                         <div key={label} className="flex min-w-0 flex-col gap-1">
                           <dt className="plip-stat-caption">{label}</dt>
@@ -1595,19 +1607,23 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </>
                   )}
 
-                  {shownSettingsPage === 'library' && (
-                    <>
-                <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
-                <BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />
-                {native && LazyPluginManagerSection && (
-                  <Suspense fallback={null}>
-                    <LazyPluginManagerSection
-                      onImportExternalBook={onImportCloudBook}
-                      onImportExternalMediaUrl={onImportWebUrl}
-                    />
-                  </Suspense>
-                )}
-                    </>
+                  {shownSettingsPage === 'library' && builtinPlugins.ai && (
+                    <KnowledgeBaseSettings books={books} ref={knowledgeModuleRef} />
+                  )}
+
+                  {shownSettingsPage === 'plugins' && (
+                    native && LazyPluginManagerSection ? (
+                      <Suspense fallback={<BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />}>
+                        <LazyPluginManagerSection
+                          builtinPrefs={builtinPlugins}
+                          onUpdateBuiltinPlugins={onUpdateBuiltinPlugins}
+                          onImportExternalBook={onImportCloudBook}
+                          onImportExternalMediaUrl={onImportWebUrl}
+                        />
+                      </Suspense>
+                    ) : (
+                      <BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />
+                    )
                   )}
                   </div>
                 </div>

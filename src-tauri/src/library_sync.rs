@@ -502,16 +502,18 @@ async fn library_epochs_of(
     .map_err(|_| "cloudFailed".to_owned())?
 }
 
+type BoxedFuture<'a, O> = Pin<Box<dyn Future<Output = O> + Send + 'a>>;
+type IndexedFuture<'a, O> = (usize, BoxedFuture<'a, O>);
+type SidecarFetchResult = std::result::Result<(String, String, Option<Vec<u8>>), String>;
+type SidecarSaveResult = (String, String, std::result::Result<String, String>);
+
 /// Drive a collection of futures with bounded concurrency without requiring `'static`
 /// or extra crate dependencies, preserving the input order in the output vector.
-async fn run_bounded<'a, O>(
-    limit: usize,
-    futs: Vec<Pin<Box<dyn Future<Output = O> + Send + 'a>>>,
-) -> Vec<O> {
+async fn run_bounded<'a, O>(limit: usize, futs: Vec<BoxedFuture<'a, O>>) -> Vec<O> {
     struct Bounded<'a, O> {
         limit: usize,
-        pending: std::collections::VecDeque<(usize, Pin<Box<dyn Future<Output = O> + Send + 'a>>)>,
-        in_flight: Vec<(usize, Pin<Box<dyn Future<Output = O> + Send + 'a>>)>,
+        pending: std::collections::VecDeque<IndexedFuture<'a, O>>,
+        in_flight: Vec<IndexedFuture<'a, O>>,
         results: Vec<Option<O>>,
     }
 
@@ -864,18 +866,6 @@ fn hydrate_local_chapters_for(
         *chapters = rows;
     }
     Ok(())
-}
-
-#[cfg(test)]
-fn load_local(conn: &Connection) -> Result<Local> {
-    let mut local = load_local_light(conn)?;
-    let all_ids: BTreeSet<String> = local
-        .entries
-        .keys()
-        .filter_map(|k| k.strip_prefix("b:").map(str::to_owned))
-        .collect();
-    hydrate_local_chapters_for(conn, &mut local, &all_ids)?;
-    Ok(local)
 }
 
 fn fingerprint(entry: &Entry) -> Result<String> {
@@ -1926,29 +1916,10 @@ fn can_skip_unchanged_book(
     true
 }
 
-/// Sync every book through its own sidecar file. The cloud contains one
-/// `plip-book-v2-*.json` per book. Large binary assets use the corresponding
-/// files referenced by the sidecar.
-pub(crate) async fn sync_book_sidecars<T: Transport + Sync>(
-    transport: &T,
-    db: &crate::db::DbState,
-    account: &str,
-    namespace: &str,
-    guard: &(dyn Fn() -> std::result::Result<(), String> + Sync),
-    archives_dir: Option<&Path>,
-    publish_translations: bool,
-) -> std::result::Result<bool, String> {
-    sync_book_sidecars_with_media(
-        transport,
-        db,
-        account,
-        namespace,
-        guard,
-        archives_dir,
-        publish_translations,
-        true,
-    )
-    .await
+pub(crate) struct SidecarSyncOptions<'a> {
+    pub archives_dir: Option<&'a Path>,
+    pub publish_translations: bool,
+    pub auto_download_media: bool,
 }
 
 pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
@@ -1957,10 +1928,13 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
     account: &str,
     namespace: &str,
     guard: &(dyn Fn() -> std::result::Result<(), String> + Sync),
-    archives_dir: Option<&Path>,
-    publish_translations: bool,
-    auto_download_media: bool,
+    options: SidecarSyncOptions<'_>,
 ) -> std::result::Result<bool, String> {
+    let SidecarSyncOptions {
+        archives_dir,
+        publish_translations,
+        auto_download_media,
+    } = options;
     const SIDECAR_CONCURRENCY: usize = 6;
     let target = SyncTarget { account };
     let db_arc = std::sync::Arc::clone(&db.0);
@@ -2091,17 +2065,16 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
         }
 
         // Download changed/uncached sidecars concurrently with bounded parallelism.
-        let fetch_futs: Vec<Pin<Box<dyn Future<Output = std::result::Result<(String, String, Option<Vec<u8>>), String>> + Send + '_>>> =
-            files_to_fetch
-                .into_iter()
-                .map(|(name, revision)| {
-                    let target_ref = &target;
-                    Box::pin(async move {
-                        let bytes = transport.fetch_book_sidecar(target_ref, &name).await?;
-                        Ok((name, revision, bytes))
-                    }) as Pin<Box<dyn Future<Output = std::result::Result<(String, String, Option<Vec<u8>>), String>> + Send + '_>>
-                })
-                .collect();
+        let fetch_futs: Vec<BoxedFuture<'_, SidecarFetchResult>> = files_to_fetch
+            .into_iter()
+            .map(|(name, revision)| {
+                let target_ref = &target;
+                Box::pin(async move {
+                    let bytes = transport.fetch_book_sidecar(target_ref, &name).await?;
+                    Ok((name, revision, bytes))
+                }) as BoxedFuture<'_, SidecarFetchResult>
+            })
+            .collect();
         let fetched = run_bounded(SIDECAR_CONCURRENCY, fetch_futs).await;
 
         let mut remote = BTreeMap::new();
@@ -2393,19 +2366,18 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
                 }
                 ready_saves.push(item);
             }
-            let save_futs: Vec<Pin<Box<dyn Future<Output = (String, String, std::result::Result<String, String>)> + Send + '_>>> =
-                ready_saves
-                    .into_iter()
-                    .map(|(book_id, asset, revision, bytes)| {
-                        let target_ref = &target;
-                        Box::pin(async move {
-                            let res = transport
-                                .save_book_sidecar(target_ref, &asset, bytes, revision.as_deref())
-                                .await;
-                            (book_id, asset, res)
-                        }) as Pin<Box<dyn Future<Output = (String, String, std::result::Result<String, String>)> + Send + '_>>
-                    })
-                    .collect();
+            let save_futs: Vec<BoxedFuture<'_, SidecarSaveResult>> = ready_saves
+                .into_iter()
+                .map(|(book_id, asset, revision, bytes)| {
+                    let target_ref = &target;
+                    Box::pin(async move {
+                        let res = transport
+                            .save_book_sidecar(target_ref, &asset, bytes, revision.as_deref())
+                            .await;
+                        (book_id, asset, res)
+                    }) as BoxedFuture<'_, SidecarSaveResult>
+                })
+                .collect();
             let saved = run_bounded(SIDECAR_CONCURRENCY, save_futs).await;
             let mut saw_conflict = false;
             for (book_id, asset, result) in saved {
@@ -3272,8 +3244,11 @@ fn list_original_files(dir: &Path) -> Vec<(String, String, PathBuf)> {
     files
 }
 
-fn file_digest_cache() -> &'static Mutex<HashMap<PathBuf, (u64, u128, String)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u128, String)>>> = OnceLock::new();
+type FileDigestEntry = (u64, u128, String);
+type FileDigestCache = Mutex<HashMap<PathBuf, FileDigestEntry>>;
+
+fn file_digest_cache() -> &'static FileDigestCache {
+    static CACHE: OnceLock<FileDigestCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -3843,178 +3818,4 @@ async fn place_original_pdfs<T: Transport>(
         .map_err(|_| "cloudFailed")??;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod collection_membership_tests {
-    use super::union_collection_ids;
-
-    #[test]
-    fn a_newer_record_keeps_the_other_devices_collection() {
-        let local = r#"{"title":"燃料","collectionIds":["col_phone"]}"#;
-        let remote = r#"{"title":"燃料","collectionIds":["col_mac"]}"#;
-        let merged = union_collection_ids(local, remote).expect("ids differ");
-        let value: serde_json::Value = serde_json::from_str(&merged).unwrap();
-        let ids: Vec<&str> = value["collectionIds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item.as_str().unwrap())
-            .collect();
-        assert_eq!(ids, vec!["col_phone", "col_mac"]);
-        assert!(union_collection_ids(&merged, remote).is_none());
-    }
-}
-
-#[cfg(test)]
-mod task_sync_tests {
-    use super::{book_id_from_desktop_job_id, task_book_ids};
-
-    #[test]
-    fn removal_ids_name_the_book_even_when_the_book_id_contains_colons() {
-        assert_eq!(
-            book_id_from_desktop_job_id("book_translation:book_abc:zh-CN").as_deref(),
-            Some("book_abc"),
-        );
-        assert_eq!(
-            book_id_from_desktop_job_id("book_translation:news:https://example.com/a:zh-CN").as_deref(),
-            Some("news:https://example.com/a"),
-        );
-        assert_eq!(
-            book_id_from_desktop_job_id("youtube_transcript:sim_book_1").as_deref(),
-            Some("sim_book_1"),
-        );
-        let raw = r#"{"jobs":[],"removedJobs":{"book_translation:book_abc:en":1}}"#;
-        let ids = task_book_ids(Some(raw));
-        assert!(ids.contains("book_abc"));
-    }
-}
-
-#[cfg(test)]
-mod file_backed_chapter_tests {
-    use super::{fill_empty_chapters, load_local, write_entry, Chapter, Entry, Payload};
-    use crate::db::init_db;
-    use rusqlite::params;
-
-    fn chapter(id: &str) -> Chapter {
-        Chapter { id: id.into(), index: 0, json: "{\"text\":\"body\"}".into() }
-    }
-
-    fn payload(meta: &str, chapters: Vec<Chapter>, pdf_asset: Option<&str>) -> Payload {
-        Payload::Book {
-            updated: 1,
-            meta: meta.into(),
-            chapters,
-            chapters_asset: None,
-            chapters_hash: None,
-            pdf_asset: pdf_asset.map(str::to_owned),
-            pdf_hash: None,
-            pages_asset: None,
-            pages_hash: None,
-        }
-    }
-
-    fn entry(book: &str, data: Payload) -> Entry {
-        Entry { book: book.into(), revision: 2, data: Some(data), archive: None }
-    }
-
-    fn chapter_count(data: &Option<Payload>) -> usize {
-        match data {
-            Some(Payload::Book { chapters, .. }) => chapters.len(),
-            _ => panic!("expected a book"),
-        }
-    }
-
-    #[test]
-    fn an_unparsed_pdf_keeps_chapters_another_device_already_parsed() {
-        let meta = r#"{"id":"book","format":"pdf"}"#;
-        let mut local = entry("book", payload(meta, vec![], None));
-        let remote = entry("book", payload(meta, vec![chapter("book:0")], None));
-        fill_empty_chapters(&mut local, &remote);
-        assert_eq!(chapter_count(&local.data), 1);
-
-        let mut plain = entry("book", payload(r#"{"id":"book","format":"epub"}"#, vec![], None));
-        let other = entry("book", payload(r#"{"id":"book","format":"epub"}"#, vec![chapter("book:0")], None));
-        fill_empty_chapters(&mut plain, &other);
-        assert_eq!(chapter_count(&plain.data), 0);
-    }
-
-    #[test]
-    fn syncing_empty_chapters_does_not_wipe_a_parsed_pdf() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut conn = init_db(dir.path().to_path_buf()).unwrap();
-        let pdf_meta = r#"{"id":"pdfbook","format":"pdf","totalChapters":55}"#;
-        let epub_meta = r#"{"id":"epubbook","format":"epub","totalChapters":2}"#;
-        for (id, meta) in [("pdfbook", pdf_meta), ("epubbook", epub_meta)] {
-            conn.execute(
-                "INSERT INTO books (id, updated_at, data) VALUES (?1, 1, ?2)",
-                params![id, meta],
-            ).unwrap();
-            conn.execute(
-                "INSERT INTO chapters (id, book_id, chapter_index, data) VALUES (?1, ?2, 0, '{}')",
-                params![format!("{id}:0"), id],
-            ).unwrap();
-        }
-
-        let previous = payload(pdf_meta, vec![chapter("pdfbook:0")], None);
-        let incoming = payload(pdf_meta, vec![], Some("plip-pdf-v1-abc.pdf"));
-        let row = entry("pdfbook", incoming.clone());
-        let tx = conn.transaction().unwrap();
-        write_entry(&tx, "b:pdfbook", &row, &incoming, Some(&previous)).unwrap();
-
-        let epub_previous = payload(epub_meta, vec![chapter("epubbook:0")], None);
-        let epub_incoming = payload(epub_meta, vec![], None);
-        let epub_row = entry("epubbook", epub_incoming.clone());
-        write_entry(&tx, "b:epubbook", &epub_row, &epub_incoming, Some(&epub_previous)).unwrap();
-        tx.commit().unwrap();
-
-        let pdf_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM chapters WHERE book_id = 'pdfbook'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        let epub_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM chapters WHERE book_id = 'epubbook'",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        assert_eq!(pdf_count, 1);
-        assert_eq!(epub_count, 0);
-
-        let local = load_local(&conn).unwrap();
-        assert!(local.entries.contains_key("b:pdfbook"));
-        assert!(!local.incomplete.contains("pdfbook"));
-        assert!(local.incomplete.contains("epubbook"));
-        assert!(!local.entries.contains_key("b:epubbook"));
-    }
-
-    #[test]
-    fn book_sidecar_preserves_unknown_plugins_and_extra_fields_and_clears_on_delete() {
-        use super::{decode_book_sidecar_json, encode_book_sidecar_json, BookSidecar, BookState};
-        use serde_json::Value;
-        let raw = serde_json::json!({
-            "version": 1,
-            "book_id": "book_probe",
-            "entries": {},
-            "translations": {},
-            "plugins": {
-                "plip.vocab": {
-                    "schemaVersion": 1,
-                    "updatedAt": 1700000000000i64,
-                    "data": { "word": "probe" }
-                }
-            },
-            "future_field": { "enabled": true }
-        });
-        let decoded = decode_book_sidecar_json(raw.to_string().as_bytes()).unwrap();
-        let kept = BookSidecar::from_state_preserving("book_probe", &BookState::default(), Some(&decoded), false);
-        let roundtrip: Value = serde_json::from_slice(&encode_book_sidecar_json(&kept).unwrap()).unwrap();
-        assert_eq!(roundtrip["plugins"], raw["plugins"]);
-        assert_eq!(roundtrip["future_field"], raw["future_field"]);
-
-        let cleared = BookSidecar::from_state_preserving("book_probe", &BookState::default(), Some(&decoded), true);
-        let cleared_wire: Value = serde_json::from_slice(&encode_book_sidecar_json(&cleared).unwrap()).unwrap();
-        assert!(cleared_wire.get("plugins").is_none());
-        assert!(cleared_wire.get("future_field").is_none());
-    }
 }

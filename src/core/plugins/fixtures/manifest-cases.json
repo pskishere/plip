@@ -1,0 +1,815 @@
+{
+  "$comment": "Shared .plipx manifest validation cases. Consumed by sourceProtocol.test.mjs (TS validator) and plugin_host.rs tests (Rust install-time validator) so the two can never drift. `patch` is shallow-merged into `base`; a null value deletes the key.",
+  "base": {
+    "id": "plip.example",
+    "name": "Example Source",
+    "version": "1.0.0",
+    "minAppVersion": "1.0.2",
+    "platforms": [
+      "desktop",
+      "android"
+    ],
+    "capabilities": [
+      "book-search",
+      "book-download"
+    ],
+    "domains": [
+      "api.example.com",
+      "*.cdn-example.com"
+    ],
+    "assetDomains": [
+      "img.example.com"
+    ],
+    "urlMatchPatterns": [
+      "https://*.example.com/*"
+    ],
+    "entry": "index.js"
+  },
+  "cases": [
+    {
+      "name": "minimal valid manifest",
+      "patch": {},
+      "valid": true
+    },
+    {
+      "name": "form auth (zlib-style)",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "email",
+              "type": "email",
+              "label": "email"
+            },
+            {
+              "name": "password",
+              "type": "password",
+              "label": "password"
+            }
+          ]
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "webview-cookies auth (youtube-style)",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://accounts.example.com/login",
+          "cookieDomains": [
+            ".example.com"
+          ],
+          "signedInCookies": [
+            "SAPISID",
+            "__Secure-3PAPISID"
+          ],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "auth none",
+      "patch": {
+        "auth": {
+          "type": "none"
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "nested entry path",
+      "patch": {
+        "entry": "lib/index.js"
+      },
+      "valid": true
+    },
+    {
+      "name": "prerelease version",
+      "patch": {
+        "version": "1.2.0-beta.1"
+      },
+      "valid": true
+    },
+    {
+      "name": "id with double dots",
+      "patch": {
+        "id": "plip..example"
+      },
+      "valid": false
+    },
+    {
+      "name": "id ending with dot",
+      "patch": {
+        "id": "plip.example."
+      },
+      "valid": false
+    },
+    {
+      "name": "id ending with dash",
+      "patch": {
+        "id": "plip-"
+      },
+      "valid": false
+    },
+    {
+      "name": "id reserved .bak suffix",
+      "patch": {
+        "id": "plip.example.bak"
+      },
+      "valid": false
+    },
+    {
+      "name": "id uppercase",
+      "patch": {
+        "id": "Plip.Example"
+      },
+      "valid": false
+    },
+    {
+      "name": "id too short",
+      "patch": {
+        "id": "p"
+      },
+      "valid": false
+    },
+    {
+      "name": "empty name",
+      "patch": {
+        "name": "   "
+      },
+      "valid": false
+    },
+    {
+      "name": "two-part version",
+      "patch": {
+        "version": "1.0"
+      },
+      "valid": false
+    },
+    {
+      "name": "empty prerelease version",
+      "patch": {
+        "version": "1.0.0-"
+      },
+      "valid": false
+    },
+    {
+      "name": "invalid prerelease characters",
+      "patch": {
+        "version": "1.0.0-beta bad"
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown platform",
+      "patch": {
+        "platforms": [
+          "desktop",
+          "tv"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "empty capabilities",
+      "patch": {
+        "capabilities": []
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown capability",
+      "patch": {
+        "capabilities": [
+          "fs-access"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "empty domains",
+      "patch": {
+        "domains": []
+      },
+      "valid": false
+    },
+    {
+      "name": "IPv4 literal domain",
+      "patch": {
+        "domains": [
+          "10.0.0.1"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "mDNS .local domain",
+      "patch": {
+        "domains": [
+          "printer.local"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": ".internal domain",
+      "patch": {
+        "domains": [
+          "api.internal"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "localhost domain",
+      "patch": {
+        "domains": [
+          "localhost"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "home.arpa domain",
+      "patch": {
+        "domains": [
+          "box.home.arpa"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "wildcard numeric domain",
+      "patch": {
+        "domains": [
+          "*.0.0.1"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "label with leading dash",
+      "patch": {
+        "domains": [
+          "-bad.example.com"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "numeric TLD",
+      "patch": {
+        "domains": [
+          "example.123"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "bad asset domain",
+      "patch": {
+        "assetDomains": [
+          "localhost"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "http url pattern",
+      "patch": {
+        "urlMatchPatterns": [
+          "http://example.com/*"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "url pattern with whitespace",
+      "patch": {
+        "urlMatchPatterns": [
+          "https://example.com/a b"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "url pattern without path",
+      "patch": {
+        "urlMatchPatterns": [
+          "https://example.com"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "33 url patterns",
+      "patch": {
+        "urlMatchPatterns": [
+          "https://example.com/p0/*",
+          "https://example.com/p1/*",
+          "https://example.com/p2/*",
+          "https://example.com/p3/*",
+          "https://example.com/p4/*",
+          "https://example.com/p5/*",
+          "https://example.com/p6/*",
+          "https://example.com/p7/*",
+          "https://example.com/p8/*",
+          "https://example.com/p9/*",
+          "https://example.com/p10/*",
+          "https://example.com/p11/*",
+          "https://example.com/p12/*",
+          "https://example.com/p13/*",
+          "https://example.com/p14/*",
+          "https://example.com/p15/*",
+          "https://example.com/p16/*",
+          "https://example.com/p17/*",
+          "https://example.com/p18/*",
+          "https://example.com/p19/*",
+          "https://example.com/p20/*",
+          "https://example.com/p21/*",
+          "https://example.com/p22/*",
+          "https://example.com/p23/*",
+          "https://example.com/p24/*",
+          "https://example.com/p25/*",
+          "https://example.com/p26/*",
+          "https://example.com/p27/*",
+          "https://example.com/p28/*",
+          "https://example.com/p29/*",
+          "https://example.com/p30/*",
+          "https://example.com/p31/*",
+          "https://example.com/p32/*"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "32 url patterns",
+      "patch": {
+        "urlMatchPatterns": [
+          "https://example.com/p0/*",
+          "https://example.com/p1/*",
+          "https://example.com/p2/*",
+          "https://example.com/p3/*",
+          "https://example.com/p4/*",
+          "https://example.com/p5/*",
+          "https://example.com/p6/*",
+          "https://example.com/p7/*",
+          "https://example.com/p8/*",
+          "https://example.com/p9/*",
+          "https://example.com/p10/*",
+          "https://example.com/p11/*",
+          "https://example.com/p12/*",
+          "https://example.com/p13/*",
+          "https://example.com/p14/*",
+          "https://example.com/p15/*",
+          "https://example.com/p16/*",
+          "https://example.com/p17/*",
+          "https://example.com/p18/*",
+          "https://example.com/p19/*",
+          "https://example.com/p20/*",
+          "https://example.com/p21/*",
+          "https://example.com/p22/*",
+          "https://example.com/p23/*",
+          "https://example.com/p24/*",
+          "https://example.com/p25/*",
+          "https://example.com/p26/*",
+          "https://example.com/p27/*",
+          "https://example.com/p28/*",
+          "https://example.com/p29/*",
+          "https://example.com/p30/*",
+          "https://example.com/p31/*"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "name": "unknown auth type",
+      "patch": {
+        "auth": {
+          "type": "oauth"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "form auth without fields",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": []
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "form auth with 17 fields",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "f0",
+              "type": "text",
+              "label": "Field 0"
+            },
+            {
+              "name": "f1",
+              "type": "text",
+              "label": "Field 1"
+            },
+            {
+              "name": "f2",
+              "type": "text",
+              "label": "Field 2"
+            },
+            {
+              "name": "f3",
+              "type": "text",
+              "label": "Field 3"
+            },
+            {
+              "name": "f4",
+              "type": "text",
+              "label": "Field 4"
+            },
+            {
+              "name": "f5",
+              "type": "text",
+              "label": "Field 5"
+            },
+            {
+              "name": "f6",
+              "type": "text",
+              "label": "Field 6"
+            },
+            {
+              "name": "f7",
+              "type": "text",
+              "label": "Field 7"
+            },
+            {
+              "name": "f8",
+              "type": "text",
+              "label": "Field 8"
+            },
+            {
+              "name": "f9",
+              "type": "text",
+              "label": "Field 9"
+            },
+            {
+              "name": "f10",
+              "type": "text",
+              "label": "Field 10"
+            },
+            {
+              "name": "f11",
+              "type": "text",
+              "label": "Field 11"
+            },
+            {
+              "name": "f12",
+              "type": "text",
+              "label": "Field 12"
+            },
+            {
+              "name": "f13",
+              "type": "text",
+              "label": "Field 13"
+            },
+            {
+              "name": "f14",
+              "type": "text",
+              "label": "Field 14"
+            },
+            {
+              "name": "f15",
+              "type": "text",
+              "label": "Field 15"
+            },
+            {
+              "name": "f16",
+              "type": "text",
+              "label": "Field 16"
+            }
+          ]
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "form auth with 16 fields",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "f0",
+              "type": "text",
+              "label": "Field 0"
+            },
+            {
+              "name": "f1",
+              "type": "text",
+              "label": "Field 1"
+            },
+            {
+              "name": "f2",
+              "type": "text",
+              "label": "Field 2"
+            },
+            {
+              "name": "f3",
+              "type": "text",
+              "label": "Field 3"
+            },
+            {
+              "name": "f4",
+              "type": "text",
+              "label": "Field 4"
+            },
+            {
+              "name": "f5",
+              "type": "text",
+              "label": "Field 5"
+            },
+            {
+              "name": "f6",
+              "type": "text",
+              "label": "Field 6"
+            },
+            {
+              "name": "f7",
+              "type": "text",
+              "label": "Field 7"
+            },
+            {
+              "name": "f8",
+              "type": "text",
+              "label": "Field 8"
+            },
+            {
+              "name": "f9",
+              "type": "text",
+              "label": "Field 9"
+            },
+            {
+              "name": "f10",
+              "type": "text",
+              "label": "Field 10"
+            },
+            {
+              "name": "f11",
+              "type": "text",
+              "label": "Field 11"
+            },
+            {
+              "name": "f12",
+              "type": "text",
+              "label": "Field 12"
+            },
+            {
+              "name": "f13",
+              "type": "text",
+              "label": "Field 13"
+            },
+            {
+              "name": "f14",
+              "type": "text",
+              "label": "Field 14"
+            },
+            {
+              "name": "f15",
+              "type": "text",
+              "label": "Field 15"
+            }
+          ]
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "form field name over 64 chars",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+              "type": "text",
+              "label": "x"
+            }
+          ]
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "form field label over 128 chars",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "n",
+              "type": "text",
+              "label": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+            }
+          ]
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "form field unknown type",
+      "patch": {
+        "auth": {
+          "type": "form",
+          "fields": [
+            {
+              "name": "n",
+              "type": "file",
+              "label": "x"
+            }
+          ]
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview http login url",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "http://accounts.example.com/login",
+          "cookieDomains": [
+            ".example.com"
+          ],
+          "signedInCookies": [
+            "SAPISID",
+            "__Secure-3PAPISID"
+          ],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview IP login url",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://127.0.0.1/login",
+          "cookieDomains": [
+            ".example.com"
+          ],
+          "signedInCookies": [
+            "SAPISID",
+            "__Secure-3PAPISID"
+          ],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview cookie name with $",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://accounts.example.com/login",
+          "cookieDomains": [
+            ".example.com"
+          ],
+          "signedInCookies": [
+            "SAPISID$"
+          ],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview 33 cookie domains",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://accounts.example.com/login",
+          "cookieDomains": [
+            ".d0.example.com",
+            ".d1.example.com",
+            ".d2.example.com",
+            ".d3.example.com",
+            ".d4.example.com",
+            ".d5.example.com",
+            ".d6.example.com",
+            ".d7.example.com",
+            ".d8.example.com",
+            ".d9.example.com",
+            ".d10.example.com",
+            ".d11.example.com",
+            ".d12.example.com",
+            ".d13.example.com",
+            ".d14.example.com",
+            ".d15.example.com",
+            ".d16.example.com",
+            ".d17.example.com",
+            ".d18.example.com",
+            ".d19.example.com",
+            ".d20.example.com",
+            ".d21.example.com",
+            ".d22.example.com",
+            ".d23.example.com",
+            ".d24.example.com",
+            ".d25.example.com",
+            ".d26.example.com",
+            ".d27.example.com",
+            ".d28.example.com",
+            ".d29.example.com",
+            ".d30.example.com",
+            ".d31.example.com",
+            ".d32.example.com"
+          ],
+          "signedInCookies": [
+            "SAPISID",
+            "__Secure-3PAPISID"
+          ],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview non-boolean import flag",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://accounts.example.com/login",
+          "cookieDomains": [
+            ".example.com"
+          ],
+          "signedInCookies": [
+            "SAPISID",
+            "__Secure-3PAPISID"
+          ],
+          "allowBrowserCookieImport": "yes"
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview without cookie domains",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://accounts.example.com/login",
+          "cookieDomains": [],
+          "signedInCookies": [
+            "SAPISID"
+          ],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "webview without signed-in cookies",
+      "patch": {
+        "auth": {
+          "type": "webview-cookies",
+          "loginUrl": "https://accounts.example.com/login",
+          "cookieDomains": [
+            ".example.com"
+          ],
+          "signedInCookies": [],
+          "allowBrowserCookieImport": true
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "entry path traversal",
+      "patch": {
+        "entry": "../index.js"
+      },
+      "valid": false
+    },
+    {
+      "name": "absolute entry",
+      "patch": {
+        "entry": "/index.js"
+      },
+      "valid": false
+    },
+    {
+      "name": "missing entry",
+      "patch": {
+        "entry": null
+      },
+      "valid": false
+    }
+  ]
+}

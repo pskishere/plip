@@ -3402,6 +3402,7 @@ dependencies = [
  "block2",
  "bzip2",
  "edge-tts-rust",
+ "encoding_rs",
  "flate2",
  "getrandom 0.3.4",
  "imagesize",

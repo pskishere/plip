@@ -14,10 +14,7 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "paths": {
-      "@plip-zlib-entry": ["./src/plugins/zlib/entry.tsx"]
-    }
+    "noFallthroughCasesInSwitch": true
   },
   "include": ["src"]
 }

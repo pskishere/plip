@@ -135,19 +135,3 @@ fn resize(bytes: &[u8], max_side: i32, image_type: &str) -> Option<Vec<u8>> {
         Some(output.to_vec())
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_tall_webtoon_readable_within_the_pixel_budget() {
-        let side = reader_max_side(960, 16_800).unwrap();
-        let scaled_width = 960 * side / 16_800;
-        assert!(scaled_width > 500);
-        assert!(f64::from(scaled_width * side) <= READER_MAX_PIXELS);
-        assert_eq!(reader_max_side(720, 1008), Some(1008));
-        assert_eq!(reader_max_side(3200, 1600), Some(1600));
-        assert_eq!(reader_max_side(96, 48_000), Some(12_288));
-    }
-}

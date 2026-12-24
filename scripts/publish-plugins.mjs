@@ -14,6 +14,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { packPluginDirectory } from './pack-plipx.mjs';
 import { buildPluginRegistry } from './build-plugin-registry.mjs';
 import { normalizePublicHttpsUrl } from '../src/core/plugins/pluginRegistry.ts';
@@ -29,6 +30,13 @@ const CAPABILITY_LABELS = {
   'media-resolve': '媒体解析 / Media',
   'media-collection': '合集订阅 / Collection',
   'media-subtitles': '字幕 / Subtitles',
+};
+
+const PLATFORM_LABELS = {
+  desktop: 'Desktop',
+  android: 'Android',
+  ios: 'iOS',
+  web: 'Web',
 };
 
 function escapeHtml(value) {
@@ -72,7 +80,7 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
   const title = escapeHtml(index.name || DEFAULT_NAME);
   const description = index.description
     ? `<p class="lead">${escapeHtml(index.description)}</p>`
-    : '<p class="lead">复制下方插件源地址粘贴到 Plip「设置 → 知识库 → 扩展插件 → 插件源」，或直接下载 <code>.plipx</code> 安装包。</p>';
+    : '<p class="lead">复制下方插件源地址粘贴到 Plip「设置 → 插件 → 插件源」，或直接下载 <code>.plipx</code> 安装包。</p>';
   const updatedText = index.updatedAt ? escapeHtml(index.updatedAt) : '';
   const escapedRegistryUrl = escapeHtml(registryUrl);
 
@@ -84,6 +92,9 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
       const caps = plugin.capabilities
         .map((cap) => `<span class="badge">${escapeHtml(CAPABILITY_LABELS[cap] ?? cap)}</span>`)
         .join('');
+      const platforms = (plugin.platforms ?? [])
+        .map((platform) => `<span class="badge badge-platform">${escapeHtml(PLATFORM_LABELS[platform] ?? platform)}</span>`)
+        .join('');
       const fileName = `${plugin.id}-${plugin.version}.plipx`;
       return `      <article class="card">
         <div class="card-head">
@@ -94,7 +105,7 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
           <a class="btn primary" href="${escapeHtml(plugin.downloadUrl)}" download="${escapeHtml(fileName)}">下载 .plipx</a>
         </div>
         ${desc ? `<p class="desc">${escapeHtml(desc)}</p>` : ''}
-        <div class="badges">${caps}</div>
+        <div class="badges">${caps}${platforms}</div>
         <div class="checksum">
           <span class="label">SHA-256</span>
           <code>${escapeHtml(plugin.sha256)}</code>
@@ -186,6 +197,10 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
       font-size: 12px;
       color: var(--muted);
     }
+    .badge-platform {
+      color: var(--text);
+      font-weight: 500;
+    }
     .checksum {
       display: flex;
       align-items: center;
@@ -239,7 +254,7 @@ export function renderPluginDirectoryHtml(index, registryUrl) {
         <a class="btn" href="./registry.json">查看 JSON</a>
       </div>
       <ol class="steps">
-        <li>打开 Plip → <strong>设置 → 知识库 → 扩展插件</strong></li>
+        <li>打开 Plip → <strong>设置 → 插件</strong></li>
         <li>在「插件源（registry.json）」中粘贴上方地址并添加</li>
         <li>选择需要的插件，核对权限与 SHA-256 后确认安装</li>
       </ol>
@@ -368,7 +383,7 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {

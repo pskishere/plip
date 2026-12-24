@@ -5,6 +5,10 @@ import './index.css';
 import { App } from './App';
 import { ensureLocaleLoaded, isLocaleLoaded } from './lib/i18n';
 import { isTauriApp } from './lib/native/tauriBridge';
+import { activateBuiltinPlugins } from './plugins/builtin';
+
+// Register first-party plugin runtime contributions (agent tools, …) before first render.
+activateBuiltinPlugins();
 
 if (!('CSSStartingStyleRule' in window)) {
   document.documentElement.dataset.motionEntryFallback = '';

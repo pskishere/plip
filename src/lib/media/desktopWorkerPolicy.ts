@@ -9,11 +9,10 @@
 // translation and speech engines, and forwarding events.
 
 import { IMAGE_SPREAD_FORMATS, type BookFormat } from '../parsers/bookFormats';
-import {
-  canRunDesktopComputeJobs,
-  updateDesktopComputeJobStatus,
-} from './desktopComputeJobs';
+import { updateDesktopComputeJobStatus } from './desktopComputeJobs';
+import { isEphemeralBookId } from '../books/ephemeralBook';
 import type { DesktopComputeJob } from './desktopComputeJobsCore';
+import { bookMediaPluginId } from './mediaSourceIdentity';
 
 export interface QueueBook {
   id: string;
@@ -48,8 +47,8 @@ export function isImageBookTranslation(
  * Tasks the list shows.
  *
  * Book translation, offline audiobook, subtitles, and video download,
- * including news and comics. The worker still refuses those: news stays
- * on the phone, and a comic has no prose to translate.
+ * including ephemeral items and comics. The worker still refuses those:
+ * ephemeral items stay on the phone, and a comic has no prose to translate.
  */
 export function isListedDesktopTask(job: { kind: string; bookId: string }): boolean {
   return job.kind === 'book_translation'
@@ -70,31 +69,32 @@ export function compareDesktopTaskOrder(
   return b.updatedAt - a.updatedAt;
 }
 
-export type JobBlockReason = 'news' | 'missing-book' | 'plugin-missing';
+export type JobBlockReason = 'ephemeral' | 'missing-book' | 'plugin-missing';
 
 /**
  * Why a pending job should not look like work in progress.
  *
- * News stays on the phone. On a desktop, pass the local shelf as `books`: a
- * job whose book is not on this machine cannot be claimed, and a source-media
- * job whose originating `.plipx` plugin was uninstalled stays paused until the
- * plugin is reinstalled. Pass `null` on a phone, which does not know the
- * desktop's shelf and only hides news.
+ * Ephemeral items stay on the phone. On a desktop, pass
+ * the local shelf as `books`: a job whose book is not on this machine cannot
+ * be claimed, and a source-media job whose originating `.plipx` plugin was
+ * uninstalled stays paused until the plugin is reinstalled. Pass `null` on a
+ * phone, which does not know the desktop's shelf and only hides ephemeral jobs.
  */
 export function jobBlockReason(
   job: { bookId: string; kind?: string },
   books: QueueBook[] | null,
   installedPluginIds?: ReadonlySet<string>,
 ): JobBlockReason | null {
-  if (job.bookId.startsWith('news:')) return 'news';
+  if (isEphemeralBookId(job.bookId)) return 'ephemeral';
   if (books) {
     const book = books.find((item) => item.id === job.bookId);
     if (!book) return 'missing-book';
+    const requiredPluginId = bookMediaPluginId(book);
     if (
       installedPluginIds
-      && book.mediaPluginId
+      && requiredPluginId
       && (job.kind === 'youtube_transcript' || job.kind === 'youtube_download')
-      && !installedPluginIds.has(book.mediaPluginId)
+      && !installedPluginIds.has(requiredPluginId)
     ) {
       return 'plugin-missing';
     }
@@ -106,7 +106,7 @@ export function jobBlockReason(
  * Whether a row should pulse as "in progress".
  *
  * Running work counts. A pending job counts only when this device expects
- * the desktop to claim it. News, books missing from a desktop shelf, and
+ * the desktop to claim it. Ephemeral items, books missing from a desktop shelf, and
  * source jobs whose plugin was uninstalled stay in the list but do not count.
  */
 export function jobCountsAsInProgress(
@@ -124,7 +124,7 @@ export function jobCountsAsInProgress(
  * Pending jobs this desktop would run if the book were already on the shelf.
  *
  * The shelf may simply be stale: the book can still be in the cloud. Callers
- * sync once, then ask again. News, comics, and plugin-missing jobs are not in
+ * sync once, then ask again. Ephemeral items, comics, and plugin-missing jobs are not in
  * this list — syncing will not make them runnable.
  */
 export function jobsWaitingForShelf<T extends { status: string; kind: string; bookId: string }>(
@@ -182,21 +182,6 @@ export function selectNextJobForLane(
     && !excludeJobIds?.has(job.id)
     && !excludeBookIds?.has(job.bookId));
   return selectNextJob(filtered, books, installedPluginIds);
-}
-
-/**
- * Whether the queue should keep going after a job finished.
- *
- * A job that arrives while another one runs is picked up by the next round
- * rather than in parallel: the desktop runs one job at a time so that a
- * long translation does not starve the machine.
- */
-export function shouldContinueQueue(options: {
-  rerunRequested: boolean;
-  disposed: boolean;
-}): boolean {
-  if (options.disposed) return false;
-  return options.rerunRequested;
 }
 
 /**
@@ -292,16 +277,6 @@ export async function applyJobOutcome(options: {
     bookId: job.bookId,
     error: outcome.error,
   });
-}
-
-/**
- * Whether the desktop is allowed to work at all.
- *
- * Only a desktop runs the queue: a phone has neither the video downloader
- * nor the speech engine, and the web build has no local compute.
- */
-export function isDesktopWorkerAllowed(): boolean {
-  return canRunDesktopComputeJobs();
 }
 
 export type { DesktopComputeJob };

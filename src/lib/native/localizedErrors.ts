@@ -1,7 +1,21 @@
 import { getLocale, localizeLabel, translate } from '../i18n';
 
+const NATIVE_ERROR_CODES: Record<string, () => string> = {
+  plugin_missing: () =>
+    import.meta.env?.MODE === 'app-store'
+      ? translate('暂不支持直接导入该链接，请改用本地视频或字幕文件。')
+      : translate('缺少对应插件，请先在设置中安装对应的媒体源插件。'),
+  signed_in_cookies_missing: () => translate('登录窗口已关闭，未检测到有效登录态。'),
+  webview_login_desktop_only: () => translate('桌面端才支持应用内 WebView 登录窗口。'),
+  browser_cookie_import_desktop_only: () => translate('桌面端才支持从本地浏览器导入登录。'),
+  browser_cookie_import_disallowed: () => translate('该插件未允许导入浏览器或 cookies.txt 登录态。'),
+  browser_session_not_found: () => translate('未在本地浏览器中检测到已登录会话。'),
+};
+
 export function localizeNativeError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
+  const byCode = NATIVE_ERROR_CODES[message];
+  if (byCode) return byCode();
   if (getLocale() === 'zh-CN') return message;
 
   const exact = localizeLabel(message);

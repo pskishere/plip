@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { validateSourceManifest } from '../src/core/plugins/sourceProtocol.ts';
 import { normalizePublicHttpsUrl, parsePluginRegistryIndex } from '../src/core/plugins/pluginRegistry.ts';
@@ -34,6 +35,7 @@ export function buildPluginRegistry(
     .sort();
 
   const rawEntries = [];
+  const seenIdVersions = new Set();
   for (const fileName of files) {
     const bytes = new Uint8Array(readFileSync(join(absDir, fileName)));
     const unpacked = unzipSync(bytes);
@@ -47,6 +49,14 @@ export function buildPluginRegistry(
       throw new Error(`Archive ${fileName} has invalid manifest.json: ${validated.error}`);
     }
     const { manifest } = validated;
+    if (!unpacked[manifest.entry]) {
+      throw new Error(`Archive ${fileName} is missing declared entry file: ${manifest.entry}`);
+    }
+    const idVersionKey = `${manifest.id}@${manifest.version}`;
+    if (seenIdVersions.has(idVersionKey)) {
+      throw new Error(`Duplicate plugin archive for ${idVersionKey} (${fileName})`);
+    }
+    seenIdVersions.add(idVersionKey);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
 
     let locales;
@@ -84,6 +94,17 @@ export function buildPluginRegistry(
       ? options.description.trim()
       : undefined;
 
+  for (const entry of rawEntries) {
+    const singleCheck = parsePluginRegistryIndex({
+      schemaVersion: 1,
+      name: registryName,
+      plugins: [entry],
+    });
+    if (!singleCheck.ok || singleCheck.index.plugins.length !== 1) {
+      throw new Error(`Generated registry entry failed validation for ${entry.id}@${entry.version}`);
+    }
+  }
+
   const parsed = parsePluginRegistryIndex({
     schemaVersion: 1,
     name: registryName,
@@ -94,11 +115,17 @@ export function buildPluginRegistry(
   if (!parsed.ok) {
     throw new Error(`Generated registry failed validation: ${parsed.error}`);
   }
+  const expectedUniqueIds = new Set(rawEntries.map((entry) => entry.id)).size;
+  if (parsed.index.plugins.length !== expectedUniqueIds) {
+    throw new Error(
+      `Generated registry dropped invalid entries (${parsed.index.plugins.length}/${expectedUniqueIds} kept)`,
+    );
+  }
   writeFileSync(join(absDir, 'registry.json'), `${JSON.stringify(parsed.index, null, 2)}\n`, 'utf8');
   return parsed.index;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [, , packagesDir, baseUrl, registryName] = process.argv;
   if (!packagesDir || !baseUrl) {
     console.error(

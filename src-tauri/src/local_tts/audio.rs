@@ -93,11 +93,6 @@ pub(super) fn trim_silence_margins(
     }
 }
 
-#[cfg(test)]
-pub(super) fn clean_chunk_samples(samples: &[f32], sample_rate: u32) -> Vec<f32> {
-    clean_chunk_samples_with_profile(samples, sample_rate, false)
-}
-
 pub(super) fn clean_chunk_samples_with_profile(
     samples: &[f32],
     sample_rate: u32,

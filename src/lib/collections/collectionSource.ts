@@ -1,4 +1,5 @@
 import type { CollectionMeta } from '../../types/book';
+import { bookMediaKey, collectionSourcePluginId } from '../media/mediaSourceIdentity';
 
 /**
  * The collection that already holds a given YouTube source, if any.
@@ -76,14 +77,26 @@ export interface SharedVideoCollectionPlan {
   bookCollections: { bookId: string; collectionIds: string[] }[];
 }
 
+const collectionMediaScope = collectionSourcePluginId;
+const bookMediaScopeKey = bookMediaKey;
+
 /**
- * Make phone and Mac agree on which videos belong to a YouTube collection.
+ * Make phone and Mac agree on which videos belong to a YouTube or plugin collection.
  *
  * Random collection ids are rewritten to the shared YouTube id, and a video
  * that is already on the shelf (imported on either device) joins the local
- * collection that lists it.
+ * collection that lists it. Matching is scoped by `${pluginId}:${externalId}`
+ * so multiple third-party media plugins never collide on identical item IDs.
  */
-export function planSharedVideoCollections<T extends { id: string; youtubeVideoId?: string; collectionIds?: string[] }>(
+export function planSharedVideoCollections<
+  T extends {
+    id: string;
+    youtubeVideoId?: string;
+    mediaPluginId?: string;
+    mediaExternalId?: string;
+    collectionIds?: string[];
+  },
+>(
   collections: CollectionMeta[],
   books: T[],
 ): SharedVideoCollectionPlan {
@@ -135,11 +148,13 @@ export function planSharedVideoCollections<T extends { id: string; youtubeVideoI
 
   const videoCollections = new Map<string, string[]>();
   for (const collection of rewritten.values()) {
-    if (collection.source !== 'youtube-channel' && collection.source !== 'youtube-playlist') continue;
+    const scope = collectionMediaScope(collection);
+    if (!scope) continue;
     for (const item of collection.pendingItems ?? []) {
-      const list = videoCollections.get(item.videoId) ?? [];
+      const scopedKey = `${scope}:${item.videoId}`;
+      const list = videoCollections.get(scopedKey) ?? [];
       if (!list.includes(collection.id)) list.push(collection.id);
-      videoCollections.set(item.videoId, list);
+      videoCollections.set(scopedKey, list);
     }
   }
 
@@ -147,7 +162,8 @@ export function planSharedVideoCollections<T extends { id: string; youtubeVideoI
   for (const book of books) {
     const current = book.collectionIds ?? [];
     const remapped = current.map((id) => remap.get(id) ?? id);
-    const adopted = book.youtubeVideoId ? videoCollections.get(book.youtubeVideoId) ?? [] : [];
+    const mediaKey = bookMediaScopeKey(book);
+    const adopted = mediaKey ? videoCollections.get(mediaKey) ?? [] : [];
     const next: string[] = [];
     for (const id of [...remapped, ...adopted]) {
       if (id && !next.includes(id)) next.push(id);

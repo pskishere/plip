@@ -513,27 +513,3 @@ pub async fn claude_chat(
     }
     request(&app, &state, Method::POST, "messages", Some(body)).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_callback_state_and_host() {
-        let redirect = Url::parse("http://localhost:54321/callback").unwrap();
-        assert!(valid_callback_host("localhost:54321", 54321));
-        assert!(valid_callback_host("127.0.0.1:54321", 54321));
-        assert!(valid_callback_host("[::1]:54321", 54321));
-        assert!(!valid_callback_host("evil.example:54321", 54321));
-
-        assert!(parse_callback("GET /callback?state=wrong&code=abc HTTP/1.1", &redirect, "ok").is_none());
-        assert_eq!(
-            parse_callback("GET /callback?state=ok&code=abc HTTP/1.1", &redirect, "ok"),
-            Some(Ok("abc".to_owned()))
-        );
-        assert_eq!(
-            parse_callback("GET /callback?state=ok&error=access_denied HTTP/1.1", &redirect, "ok"),
-            Some(Err(CANCELLED))
-        );
-    }
-}

@@ -46,6 +46,8 @@ export interface MediaPlaybackController {
   restricted: boolean;
   retry: () => void;
   youtubeVideoId?: string;
+  /** Generic third-party HTTPS embed URL returned by external `.plipx` media plugins. */
+  mediaEmbedUrl?: string;
   register: (element: HTMLMediaElement | null) => void;
   toggle: () => void;
   play: () => void;
@@ -210,10 +212,21 @@ export function useMediaPlayback({
   );
 
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
-  // A YouTube book whose video was downloaded into the media archive plays
-  // from the local file, so it is no longer bound by the embed restriction.
-  const localVideoMode = Boolean(book.youtubeVideoId) && Boolean(book.downloadedVideo);
+  // A YouTube or external-plugin video whose copy was downloaded into the media archive plays
+  // from the local file, so it is no longer bound by embed restrictions.
+  const localVideoMode =
+    Boolean(book.downloadedVideo)
+    && (Boolean(book.youtubeVideoId) || Boolean(book.mediaEmbedUrl) || Boolean(book.mediaPluginId));
   const youtubeMode = Boolean(book.youtubeVideoId) && !localVideoMode;
+  const mediaEmbedUrl =
+    !youtubeMode
+    && !localVideoMode
+    && !book.mediaStreamUrl
+    && typeof book.mediaEmbedUrl === 'string'
+    && book.mediaEmbedUrl.startsWith('https://')
+      ? book.mediaEmbedUrl
+      : undefined;
+  const embedMode = Boolean(mediaEmbedUrl);
   // The actual YT.Player instance: toggle/seek must call the player API,
   // not the host div (an HTMLElement has no playVideo).
   const ytPlayerInstanceRef = useRef<YouTubePlayer | null>(null);
@@ -289,6 +302,11 @@ export function useMediaPlayback({
   // Resolve the playable source once per book (Tauri protocol URL, HTTPS stream, or web blob).
   useEffect(() => {
     if (!enabled || youtubeMode) return;
+    if (embedMode) {
+      setLoadFailed(false);
+      setSourceUrl(null);
+      return;
+    }
     let cancelled = false;
     setLoadFailed(false);
     if (book.mediaStreamUrl && !localVideoMode && !book.mediaAsset && book.mediaStreamUrl.startsWith('https://')) {
@@ -326,7 +344,7 @@ export function useMediaPlayback({
     return () => {
       cancelled = true;
     };
-  }, [book.id, book.fileName, book.mediaAsset, book.mediaStreamUrl, enabled, localVideoMode, retryVersion]);
+  }, [book.id, book.fileName, book.mediaAsset, book.mediaStreamUrl, embedMode, enabled, localVideoMode, retryVersion, youtubeMode]);
 
   useEffect(() => () => {
     if (objectUrlRef.current && objectUrlRef.current !== retainedMediaUrl()) {
@@ -583,9 +601,8 @@ export function useMediaPlayback({
     // would be handled twice.
     mediaCleanupRef.current?.();
     mediaCleanupRef.current = null;
-    if (youtubeMode) {
-      // The player instance lives in ytPlayerInstanceRef; the host element
-      // is tracked by the hook via document.getElementById. Nothing to do.
+    if (youtubeMode || embedMode) {
+      // Embedded players do not expose an HTMLMediaElement.
       return;
     }
     mediaRef.current = element;
@@ -637,7 +654,7 @@ export function useMediaPlayback({
       element.removeEventListener('pause', onPlayState);
       element.removeEventListener('ended', onEnded);
     };
-  }, [rateIndex, youtubeMode]);
+  }, [embedMode, rateIndex, youtubeMode]);
 
   const saveProgress = useCallback(() => {
     const { chapterIndex: chapter, blockIndex, time } = latestPosition.current;
@@ -783,7 +800,7 @@ export function useMediaPlayback({
   const registerRef = useRef(register);
   registerRef.current = register;
   useLayoutEffect(() => {
-    if (!enabled || youtubeMode || canBackgroundLocalVideo() || !sourceUrl) return;
+    if (!enabled || youtubeMode || embedMode || canBackgroundLocalVideo() || !sourceUrl) return;
     const slot = document.getElementById('plip-video-slot');
     if (!slot) return;
     const { video, handoffTime } = placeReadingVideo(slot, sourceUrl, book.id);
@@ -849,7 +866,7 @@ export function useMediaPlayback({
         playing: !video.paused || wantsPlayRef.current,
       });
     };
-  }, [book.id, enabled, sourceUrl, youtubeMode]);
+  }, [book.id, embedMode, enabled, sourceUrl, youtubeMode]);
 
   // The WebView is suspended in the background, so a playing local file is
   // handed to the native player (lock screen and Dynamic Island) before that
@@ -862,7 +879,7 @@ export function useMediaPlayback({
   playRef.current = play;
   pauseRef.current = pause;
   useEffect(() => {
-    if (!enabled || youtubeMode || !canBackgroundLocalVideo()) return;
+    if (!enabled || youtubeMode || embedMode || !canBackgroundLocalVideo()) return;
     const element = mediaRef.current;
     if (!element) return;
     return bindLocalVideoBackground({
@@ -884,7 +901,7 @@ export function useMediaPlayback({
         saveProgressRef.current();
       },
     });
-  }, [book.author, book.coverDataUrl, book.id, book.isPrivate, book.title, enabled, sourceUrl, youtubeMode]);
+  }, [book.author, book.coverDataUrl, book.id, book.isPrivate, book.title, embedMode, enabled, sourceUrl, youtubeMode]);
 
   const setRate = useCallback((rate: number) => {
     const next = Math.max(0, RATES.indexOf(rate) >= 0 ? RATES.indexOf(rate) : 1);
@@ -950,6 +967,7 @@ export function useMediaPlayback({
       // Undefined once the video is downloaded: the surface then plays the local
       // file and must not mount the YouTube host alongside it.
       youtubeVideoId: youtubeMode ? book.youtubeVideoId : undefined,
+      mediaEmbedUrl,
       unavailable: loadFailed,
       embedBlocked: loadFailed && failureKind === 'embed-blocked',
       restricted: Boolean(book.youtubeRestricted),
@@ -970,7 +988,7 @@ export function useMediaPlayback({
   }, [
     abLoop, activeCueIndex, book.mediaDuration, book.youtubeRestricted, book.youtubeVideoId,
     chapterIndex, chapters, clearAbLoop, currentTime, duration, enabled, failureKind, starting,
-    getPosition, loadFailed, pause, play, playing, rateIndex, register, retry, seek,
+    getPosition, loadFailed, mediaEmbedUrl, pause, play, playing, rateIndex, register, retry, seek,
     seekToCue, setRate, skip, sourceUrl, toggle, toggleAbPoint, youtubeMode,
   ]);
 

@@ -1,4 +1,26 @@
+import type { z } from 'zod';
+import type { Annotation, BookMeta, ChapterData } from '../../types/book';
+
 export type ToolPrivacy = 'public-only' | 'all';
+
+/**
+ * Host services the AI agent exposes to plugin-contributed tools. Core data (books,
+ * `Annotation` rows, chapter content) stays in the host; plugins only receive the
+ * privacy-filtered views below.
+ */
+export interface AgentPluginToolHost<TTool> {
+  readonly visibleBooks: readonly BookMeta[];
+  readonly visibleNotes: Annotation[];
+  readonly resolveBook: (bookIdOrQuery?: string) => BookMeta | undefined;
+  readonly getBookChapter: (bookId: string, chapterIndex: number) => Promise<ChapterData | undefined>;
+  readonly saveAnnotation: (annotation: Annotation) => Promise<void>;
+  readonly onAnnotationsMutated: () => Promise<void>;
+  readonly recordAction: (summary: string) => void;
+  readonly createTool: <T extends z.ZodType>(
+    fn: (args: z.infer<T>) => Promise<string>,
+    spec: { name: string; description: string; schema: T },
+  ) => TTool;
+}
 
 export interface AgentToolContribution<TContext, TTool> {
   /** Globally unique tool name exposed to the model. */
@@ -45,4 +67,40 @@ export function composeAgentTools<TContext, TTool>(
   }
 
   return { tools, labels };
+}
+
+/**
+ * A plugin's agent tool provider. Plugins register themselves (inversion of control),
+ * so the agent engine never imports plugin modules directly. `load` may lazy-import the
+ * plugin's tool implementation to keep it out of the startup bundle.
+ */
+export interface AgentToolProvider {
+  readonly pluginId: string;
+  readonly load: <TTool>() =>
+    | ReadonlyArray<AgentToolContribution<AgentPluginToolHost<TTool>, TTool>>
+    | Promise<ReadonlyArray<AgentToolContribution<AgentPluginToolHost<TTool>, TTool>>>;
+}
+
+const agentToolProviders = new Map<string, AgentToolProvider>();
+
+/** Register (or replace, e.g. on HMR) a plugin's agent tools. Returns an unregister function. */
+export function registerAgentToolProvider(provider: AgentToolProvider): () => void {
+  if (!provider.pluginId) throw new Error('Agent tool provider is missing a pluginId');
+  agentToolProviders.set(provider.pluginId, provider);
+  return () => {
+    if (agentToolProviders.get(provider.pluginId) === provider) {
+      agentToolProviders.delete(provider.pluginId);
+    }
+  };
+}
+
+/** Load contributions from every registered provider whose plugin is currently enabled. */
+export async function loadAgentToolContributions<TTool>(
+  isPluginEnabled: (pluginId: string) => boolean = () => true,
+): Promise<Array<AgentToolContribution<AgentPluginToolHost<TTool>, TTool>>> {
+  const providers = [...agentToolProviders.values()]
+    .filter((provider) => isPluginEnabled(provider.pluginId))
+    .sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+  const loaded = await Promise.all(providers.map((provider) => provider.load<TTool>()));
+  return loaded.flat();
 }

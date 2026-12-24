@@ -1,7 +1,29 @@
 // Reference `.plipx` book-source adapter running strictly against the host RPC bridge.
 // No DOM, no Tauri invoke, no plaintext cookie access.
 
-const DEFAULT_SITE = 'z-library.sk';
+const MIRROR_SITES = [
+  'z-library.sk',
+  'z-lib.by',
+  'z-library.ec',
+  'z-library.website',
+  'z-lib.gd',
+  'z-lib.gl',
+  'z-library.qa',
+  'zlib.bz',
+  'z-lib.sk',
+  '1lib.sk',
+  'article.sk',
+  'articles.sk',
+  'z-library.im',
+  'z-lib.fm',
+];
+
+const EAPI_HEADERS = {
+  source: 'android',
+  accept: 'application/json',
+};
+
+const MAX_MIRROR_FAILOVER = 4;
 
 function allowedCover(url) {
   if (typeof url !== 'string') return undefined;
@@ -29,8 +51,92 @@ function safeFileName(title, ext) {
   return `${stem}.${safeExt}`;
 }
 
-async function resolveSite(host) {
-  return (await host.storage.get('preferred_site')) || DEFAULT_SITE;
+async function candidateSites(host) {
+  const preferred = (await host.storage.get('preferred_site')) || '';
+  const clean = String(preferred).trim().toLowerCase();
+  const ordered = [];
+  if (clean && MIRROR_SITES.includes(clean)) ordered.push(clean);
+  for (const site of MIRROR_SITES) {
+    if (!ordered.includes(site)) ordered.push(site);
+  }
+  return ordered;
+}
+
+async function rememberSite(host, site) {
+  if (host && host.storage && typeof host.storage.set === 'function') {
+    try {
+      await host.storage.set('preferred_site', site);
+    } catch {
+      // Best-effort mirror caching.
+    }
+  }
+}
+
+function classifyPayloadError(json, fallbackCode) {
+  const raw = String((json && (json.error || json.message)) || '').trim();
+  if (/daily\s*limit|download\s*limit|limit\s*reached|quota|每日.*上限|额度/i.test(raw)) {
+    return 'quota';
+  }
+  if (/login|sign\s*in|unauthoriz|forbidden|credentials|登录/i.test(raw)) {
+    return 'auth_required';
+  }
+  if (/too\s*many|rate\s*limit|频繁/i.test(raw)) {
+    return 'rate_limited';
+  }
+  return fallbackCode;
+}
+
+function extractDownloadLink(json) {
+  const candidates = [
+    json && json.file && json.file.downloadLink,
+    json && json.downloadLink,
+    json && json.url,
+    json && json.link,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return '';
+}
+
+async function fetchJsonWithFailover(host, buildRequest, allowFailover) {
+  const sites = await candidateSites(host);
+  const attempts = allowFailover ? sites.slice(0, MAX_MIRROR_FAILOVER) : [sites[0]];
+  let lastError = 'unavailable';
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const site = attempts[i];
+    let res;
+    try {
+      res = await host.http.fetch(buildRequest(site));
+    } catch {
+      lastError = 'network';
+      continue;
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('auth_required');
+    }
+    if (res.status === 429) {
+      throw new Error('rate_limited');
+    }
+    if (res.status < 200 || res.status >= 300) {
+      lastError = 'unavailable';
+      continue;
+    }
+    let json;
+    try {
+      json = JSON.parse(res.bodyText);
+    } catch {
+      lastError = 'invalid_response';
+      continue;
+    }
+    if (i > 0) {
+      await rememberSite(host, site);
+    }
+    return { site, json };
+  }
+
+  throw new Error(lastError);
 }
 
 module.exports = {
@@ -38,25 +144,23 @@ module.exports = {
     const query = String(params.query || '').trim();
     const page = Math.max(1, Number(params.page) || 1);
     if (!query) return { items: [], hasNext: false };
-    const site = await resolveSite(host);
     const body = new URLSearchParams({ message: query, page: String(page), limit: '20' }).toString();
-    const res = await host.http.fetch({
-      url: `https://${site}/eapi/book/search`,
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body,
-      redirect: 'deny',
-    });
-    if (res.status === 429) throw new Error('rate_limited');
-    if (res.status < 200 || res.status >= 300) throw new Error('unavailable');
-    let json;
-    try {
-      json = JSON.parse(res.bodyText);
-    } catch {
-      throw new Error('invalid_response');
-    }
+    const { json } = await fetchJsonWithFailover(
+      host,
+      (site) => ({
+        url: `https://${site}/eapi/book/search`,
+        method: 'POST',
+        headers: {
+          ...EAPI_HEADERS,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body,
+        redirect: 'deny',
+      }),
+      true,
+    );
     if (!json || json.success !== 1 || !Array.isArray(json.books)) {
-      throw new Error('invalid_response');
+      throw new Error(classifyPayloadError(json, 'invalid_response'));
     }
     const items = json.books.map((book) => ({
       externalId: `${book.id}:${book.hash || ''}`,
@@ -81,25 +185,34 @@ module.exports = {
   async resolveDownload(params = {}) {
     const item = params.item || {};
     const raw = item.raw || {};
-    if (!raw.id || !raw.hash) return { ok: false, errorCode: 'file_unavailable' };
-    const site = await resolveSite(host);
-    const res = await host.http.fetch({
-      url: `https://${site}/eapi/book/${encodeURIComponent(String(raw.id))}/${encodeURIComponent(String(raw.hash))}/file`,
-      method: 'GET',
-      redirect: 'deny',
-    });
-    if (res.status === 401 || res.status === 403) return { ok: false, errorCode: 'auth_required' };
-    if (res.status === 429) return { ok: false, errorCode: 'rate_limited' };
-    if (res.status < 200 || res.status >= 300) return { ok: false, errorCode: 'unavailable' };
+    const id = String(raw.id || '').trim();
+    const hash = String(raw.hash || '').trim();
+    if (!id || !hash) return { ok: false, errorCode: 'file_unavailable' };
+    let site;
     let json;
     try {
-      json = JSON.parse(res.bodyText);
-    } catch {
-      return { ok: false, errorCode: 'invalid_response' };
+      const result = await fetchJsonWithFailover(
+        host,
+        (candidate) => ({
+          url: `https://${candidate}/eapi/book/${encodeURIComponent(id)}/${encodeURIComponent(hash)}/file`,
+          method: 'GET',
+          headers: { ...EAPI_HEADERS },
+          redirect: 'deny',
+        }),
+        true,
+      );
+      site = result.site;
+      json = result.json;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'unavailable';
+      return { ok: false, errorCode: code };
     }
-    const link = json && json.file && json.file.downloadLink;
-    if (!link) return { ok: false, errorCode: 'file_unavailable' };
-    const absoluteUrl = new URL(String(link), `https://${site}`).href;
+    if (!json || json.success !== 1) {
+      return { ok: false, errorCode: classifyPayloadError(json, 'file_unavailable') };
+    }
+    const link = extractDownloadLink(json);
+    if (!link) return { ok: false, errorCode: classifyPayloadError(json, 'file_unavailable') };
+    const absoluteUrl = new URL(link, `https://${site}`).href;
     return {
       ok: true,
       url: absoluteUrl,
@@ -112,27 +225,40 @@ module.exports = {
     const email = String(form.email || '').trim();
     const password = String(form.password || '');
     if (!email || !password) throw new Error('auth_required');
-    const site = await resolveSite(host);
     const body = new URLSearchParams({ email, password }).toString();
-    const res = await host.http.fetch({
-      url: `https://${site}/eapi/user/login`,
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body,
-      redirect: 'deny',
-    });
-    if (res.status === 401 || res.status === 403) throw new Error('auth_required');
-    if (res.status === 429) throw new Error('rate_limited');
-    if (res.status < 200 || res.status >= 300) throw new Error('unavailable');
-    let json;
-    try {
-      json = JSON.parse(res.bodyText);
-    } catch {
-      throw new Error('invalid_response');
+    const { site, json } = await fetchJsonWithFailover(
+      host,
+      (candidate) => ({
+        url: `https://${candidate}/eapi/user/login`,
+        method: 'POST',
+        headers: {
+          ...EAPI_HEADERS,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body,
+        redirect: 'deny',
+      }),
+      true,
+    );
+    if (!json || json.success !== 1) {
+      throw new Error(classifyPayloadError(json, 'auth_required'));
     }
-    if (!json || json.success !== 1) throw new Error('auth_required');
-    const label = String((json.user && (json.user.email || json.user.name)) || email);
-    await host.auth.saveSession({ label });
+    await rememberSite(host, site);
+    const user = json.user || {};
+    const label = String(user.email || user.name || email);
+    const userId = user.id != null ? String(user.id).trim() : '';
+    const userKey = String(user.remix_userkey || user.remix_user_key || '').trim();
+    const hasTokenCreds = /^\d+$/.test(userId) && userKey.length > 0;
+    await host.auth.saveSession({
+      label,
+      ...(hasTokenCreds
+        ? {
+            origins: MIRROR_SITES.map((mirror) => `https://${mirror}`),
+            cookies: { remix_userid: userId, remix_userkey: userKey },
+            headers: { 'remix-userid': userId, 'remix-userkey': userKey },
+          }
+        : {}),
+    });
     return { signedIn: true, label };
   },
 

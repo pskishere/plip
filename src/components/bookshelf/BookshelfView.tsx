@@ -2,7 +2,7 @@ import { MotionPresence, PopoverPresence } from '../common/MotionPresence';
 import { formatBookAuthor, formatShelfGroup } from '../../lib/i18n/libraryLabels';
 import { useLocale, translate } from '../../lib/i18n';
 import { Drawer, DrawerCloseButton, DrawerHeader } from '../common/Drawer';
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   Headphones,
   ImagePlus,
   Info,
+  Layers,
   List,
   LoaderCircle,
   Lock,
@@ -38,22 +39,19 @@ import { CollectionCard } from './CollectionCard';
 import { CollectionPendingList } from './CollectionPendingList';
 import {
   resolveCollectionProvider,
-  resolvePluginText,
+  resolvePluginDisplayName,
   type CollectionSourceProvider,
 } from '../../core/plugins/sourceProtocol';
-import type { ShelfMediaSourceHost } from '../../core/plugins/mediaSourceHost';
+import type { ShelfMediaSourceHost } from '../../lib/media/shelfMediaSourceHost';
 import { resolveShelfSourceEntries } from '../../core/plugins/sourceEntries';
 import type { ExternalPluginSummary } from '../../lib/native/externalPluginBridge';
-import { youtubeCollectionProvider } from '../../plugins/youtube/collectionProvider';
+import { youtubeCollectionProvider } from '../../lib/media/youtube/collectionProvider';
 import { useListTransition } from '../../hooks/useListTransition';
 import { useExitTransition } from '../../hooks/useExitTransition';
 import { cancelIosBackGesture } from '../../hooks/useIosBackGesture';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 
-const YoutubeImportDrawer = lazy(() =>
-  import('./YoutubeImportDrawer').then((m) => ({ default: m.YoutubeImportDrawer })),
-);
 const DEFAULT_COLLECTION_PROVIDERS: ReadonlyArray<CollectionSourceProvider<typeof YoutubeIcon>> = [
   youtubeCollectionProvider,
 ];
@@ -61,6 +59,7 @@ import {
   formatCharCount,
   formatFileSize,
 } from '../../lib/utils';
+import { bookMediaKeys, collectionSourcePluginId, mediaItemKey } from '../../lib/media/mediaSourceIdentity';
 
 interface BookshelfViewProps {
   books: BookMeta[];
@@ -78,7 +77,6 @@ interface BookshelfViewProps {
    * arrived, from 0 to 100. Null means the download has not reported a size yet.
    */
   downloadProgress?: ReadonlyMap<string, number | null>;
-  onOpenOnlineSearch?: (initialQuery: string) => void;
   onTriggerImport: () => void;
   onImportWebUrl: (url: string, openAfterImport?: boolean) => Promise<BookMeta | undefined>;
   onOpenBook: (book: BookMeta, destination?: ReaderDestination) => void;
@@ -86,7 +84,7 @@ interface BookshelfViewProps {
   onListenBook: (book: BookMeta) => void;
   onDeleteBooks: (bookIds: string[]) => void;
   onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
-  onExportBookNotes: (book: BookMeta) => void;
+  onExportBookNotes?: (book: BookMeta) => void;
   onOpenStatsProfile: () => void;
   /** Collections group books and videos together; the shelf shows them as cards. */
   collections: CollectionMeta[];
@@ -104,7 +102,7 @@ interface BookshelfViewProps {
   closeCollectionRef?: MutableRefObject<(() => void) | null>;
   /** Installed external `.plipx` source plugins exposed as shelf quick entries. */
   externalPlugins?: ReadonlyArray<ExternalPluginSummary>;
-  onOpenExternalPlugin?: (plugin: ExternalPluginSummary) => void;
+  onOpenExternalPlugin?: (plugin: ExternalPluginSummary, initialQuery?: string) => void;
 }
 
 type ShelfTab = 'all' | 'reading' | 'finished';
@@ -169,7 +167,6 @@ export const BookshelfView = memo(function BookshelfView({
   importing,
   pendingImports,
   downloadProgress,
-  onOpenOnlineSearch,
   onTriggerImport,
   onImportWebUrl,
   onOpenBook,
@@ -183,7 +180,6 @@ export const BookshelfView = memo(function BookshelfView({
   onToggleBookInCollection,
   mediaSourceHost,
   collectionProviders = DEFAULT_COLLECTION_PROVIDERS,
-  onToast,
   onCollectionOpenChange,
   closeCollectionRef,
   externalPlugins,
@@ -273,13 +269,6 @@ export const BookshelfView = memo(function BookshelfView({
   const [editCoverDataUrl, setEditCoverDataUrl] = useState<string | undefined>(undefined);
   const coverUploadRef = useRef<HTMLInputElement>(null);
 
-  // YouTube import drawer state (mounted lazily on first open so its chunk stays out of initial startup).
-  const [youtubeDrawerOpen, setYoutubeDrawerOpen] = useState(false);
-  const [youtubeDrawerMounted, setYoutubeDrawerMounted] = useState(false);
-  useEffect(() => {
-    if (youtubeDrawerOpen) setYoutubeDrawerMounted(true);
-  }, [youtubeDrawerOpen]);
-
   // Webpage URL import drawer state.
   const [webImportOpen, setWebImportOpen] = useState(false);
   const [webImportUrl, setWebImportUrl] = useState('');
@@ -367,11 +356,12 @@ export const BookshelfView = memo(function BookshelfView({
     [collections, activeCollectionId],
   );
 
-  // Which of the collection's known videos already made it onto the shelf.
+  // Which of the collection's known videos already made it onto the shelf,
+  // scoped by `${pluginId}:${externalId}` to avoid cross-plugin ID collisions.
   const importedVideoIds = useMemo(() => {
     const ids = new Set<string>();
     visiblePool.forEach((book) => {
-      if (book.youtubeVideoId) ids.add(book.youtubeVideoId);
+      for (const key of bookMediaKeys(book)) ids.add(key);
     });
     return ids;
   }, [visiblePool]);
@@ -381,10 +371,22 @@ export const BookshelfView = memo(function BookshelfView({
   const [collectionError, setCollectionError] = useState('');
   const collectionAutoTried = useRef<string | null>(null);
 
+  useEffect(() => {
+    setCollectionError('');
+  }, [activeCollectionId]);
+
+  const formatCollectionError = useCallback((error: unknown): string => {
+    const raw = error instanceof Error ? error.message : String(error);
+    return raw.replace(/^Error:\s*/i, '');
+  }, []);
+
   // The videos of the open collection that are not on the shelf yet.
   const collectionPending = useMemo(() => {
     if (!activeCollection) return [];
-    return (activeCollection.pendingItems ?? []).filter(item => !importedVideoIds.has(item.videoId));
+    const collectionPluginId = collectionSourcePluginId(activeCollection) ?? '';
+    return (activeCollection.pendingItems ?? []).filter(
+      (item) => !importedVideoIds.has(mediaItemKey(collectionPluginId, item.videoId)),
+    );
   }, [activeCollection, importedVideoIds]);
 
   const refreshCollectionVideos = useCallback(async () => {
@@ -394,11 +396,11 @@ export const BookshelfView = memo(function BookshelfView({
     try {
       await mediaSourceHost.refreshCollection(activeCollection.id);
     } catch (error) {
-      setCollectionError(String(error));
+      setCollectionError(formatCollectionError(error));
     } finally {
       setCollectionBusy(null);
     }
-  }, [activeCollection, mediaSourceHost]);
+  }, [activeCollection, formatCollectionError, mediaSourceHost]);
 
   const importCollectionVideo = useCallback(async (videoId: string) => {
     if (!activeCollection) return;
@@ -407,42 +409,67 @@ export const BookshelfView = memo(function BookshelfView({
     try {
       await mediaSourceHost.importCollectionVideo(videoId, activeCollection.id);
     } catch (error) {
-      setCollectionError(String(error));
+      setCollectionError(formatCollectionError(error));
     } finally {
       setCollectionBusy(null);
     }
-  }, [activeCollection, mediaSourceHost]);
+  }, [activeCollection, formatCollectionError, mediaSourceHost]);
 
   const importAllCollectionVideos = useCallback(async () => {
     if (!activeCollection || !collectionPending.length) return;
     setCollectionBusy('__all__');
     setCollectionError('');
     try {
-      await mediaSourceHost.importCollectionItems(collectionPending.map(item => item.videoId), activeCollection.id);
+      const videoIds = collectionPending.map((item) => item.videoId);
+      const outcome = (await mediaSourceHost.importCollectionItems(
+        videoIds,
+        activeCollection.id,
+      )) as unknown;
+      if (outcome && typeof outcome === 'object') {
+        const record = outcome as {
+          failed?: number | readonly unknown[];
+          failures?: readonly unknown[];
+          total?: number;
+        };
+        const failedCount =
+          typeof record.failed === 'number'
+            ? record.failed
+            : Array.isArray(record.failed)
+              ? record.failed.length
+              : Array.isArray(record.failures)
+                ? record.failures.length
+                : 0;
+        const totalCount =
+          typeof record.total === 'number' && record.total > 0
+            ? record.total
+            : videoIds.length;
+        if (failedCount > 0) {
+          setCollectionError(
+            translate('部分条目导入失败（{failed}/{total}）', {
+              failed: failedCount,
+              total: totalCount,
+            }),
+          );
+        }
+      }
     } catch (error) {
-      setCollectionError(String(error));
+      setCollectionError(formatCollectionError(error));
     } finally {
       setCollectionBusy(null);
     }
-  }, [activeCollection, collectionPending, mediaSourceHost]);
+  }, [activeCollection, collectionPending, formatCollectionError, mediaSourceHost]);
 
   const sourceEntries = useMemo(
     () => (
       import.meta.env.MODE === 'app-store'
         ? {
-            showBuiltinYoutubeButton: isTauriApp(),
             externalYoutubePlugin: null,
             extraShelfPlugins: [],
-            showBuiltinZlibCommand: false,
             commandPlugins: [],
           }
-        : resolveShelfSourceEntries({
-            externalPlugins,
-            builtinZlibEnabled: Boolean(onOpenOnlineSearch),
-            builtinYoutubeEnabled: isTauriApp(),
-          })
+        : resolveShelfSourceEntries(externalPlugins)
     ),
-    [externalPlugins, onOpenOnlineSearch],
+    [externalPlugins],
   );
 
   // An empty collection should fill itself: the source is often known even
@@ -756,31 +783,20 @@ export const BookshelfView = memo(function BookshelfView({
                     <path d="M12 2.75a14.5 14.5 0 0 1 0 18.5 14.5 14.5 0 0 1 0-18.5Z" />
                   </svg>
                 </button>
-                {/* The online sources live in one drawer: they are peers, and a
-                    row of three loud buttons would out-shout the shelf. */}
-                {sourceEntries.externalYoutubePlugin && onOpenExternalPlugin ? (
+                {/* External `.plipx` source plugin quick entries */}
+                {sourceEntries.externalYoutubePlugin && onOpenExternalPlugin && (
                   <button
                     type="button"
                     onClick={() => onOpenExternalPlugin(sourceEntries.externalYoutubePlugin!)}
-                    aria-label={resolvePluginText(sourceEntries.externalYoutubePlugin.name, locale, sourceEntries.externalYoutubePlugin.locales)}
-                    title={resolvePluginText(sourceEntries.externalYoutubePlugin.name, locale, sourceEntries.externalYoutubePlugin.locales)}
+                    aria-label={resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}
+                    title={resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}
                     className="flex size-8 items-center justify-center rounded-md text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface)] hover:text-[var(--plip-ink)] cursor-pointer"
                   >
                     <YoutubeIcon className="h-4.5 w-4.5" />
                   </button>
-                ) : sourceEntries.showBuiltinYoutubeButton ? (
-                  <button
-                    type="button"
-                    onClick={() => setYoutubeDrawerOpen(true)}
-                    aria-label={translate('导入 YouTube')}
-                    title={translate('导入 YouTube')}
-                    className="flex size-8 items-center justify-center rounded-md text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface)] hover:text-[var(--plip-ink)] cursor-pointer"
-                  >
-                    <YoutubeIcon className="h-4.5 w-4.5" />
-                  </button>
-                ) : null}
+                )}
                 {onOpenExternalPlugin && sourceEntries.extraShelfPlugins.map((plugin) => {
-                  const label = resolvePluginText(plugin.name, locale, plugin.locales);
+                  const label = resolvePluginDisplayName(plugin, locale);
                   return (
                     <button
                       key={plugin.id}
@@ -790,7 +806,9 @@ export const BookshelfView = memo(function BookshelfView({
                       aria-label={label}
                       className="inline-flex h-8 max-w-28 items-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-2 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] cursor-pointer"
                     >
-                      <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                      {plugin.hasBookSearch
+                        ? <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                        : <Layers className="size-3.5 shrink-0" aria-hidden="true" />}
                       <span className="truncate">{label}</span>
                     </button>
                   );
@@ -852,31 +870,20 @@ export const BookshelfView = memo(function BookshelfView({
                     <path d="M12 2.75a14.5 14.5 0 0 1 0 18.5 14.5 14.5 0 0 1 0-18.5Z" />
                   </svg>
                 </button>
-                {/* The online sources live in one drawer: they are peers, and a
-                    row of three loud buttons would out-shout the shelf. */}
-                {sourceEntries.externalYoutubePlugin && onOpenExternalPlugin ? (
+                {/* External `.plipx` source plugin quick entries */}
+                {sourceEntries.externalYoutubePlugin && onOpenExternalPlugin && (
                   <button
                     type="button"
                     onClick={() => onOpenExternalPlugin(sourceEntries.externalYoutubePlugin!)}
-                    aria-label={resolvePluginText(sourceEntries.externalYoutubePlugin.name, locale, sourceEntries.externalYoutubePlugin.locales)}
-                    title={resolvePluginText(sourceEntries.externalYoutubePlugin.name, locale, sourceEntries.externalYoutubePlugin.locales)}
+                    aria-label={resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}
+                    title={resolvePluginDisplayName(sourceEntries.externalYoutubePlugin, locale)}
                     className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
                   >
                     <YoutubeIcon className="size-5 w-5" />
                   </button>
-                ) : sourceEntries.showBuiltinYoutubeButton ? (
-                  <button
-                    type="button"
-                    onClick={() => setYoutubeDrawerOpen(true)}
-                    aria-label={translate('导入 YouTube')}
-                    title={translate('导入 YouTube')}
-                    className="inline-flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition active:bg-[var(--plip-surface-hover)] cursor-pointer"
-                  >
-                    <YoutubeIcon className="size-5 w-5" />
-                  </button>
-                ) : null}
+                )}
                 {onOpenExternalPlugin && sourceEntries.extraShelfPlugins.map((plugin) => {
-                  const label = resolvePluginText(plugin.name, locale, plugin.locales);
+                  const label = resolvePluginDisplayName(plugin, locale);
                   return (
                     <button
                       key={plugin.id}
@@ -886,7 +893,9 @@ export const BookshelfView = memo(function BookshelfView({
                       aria-label={label}
                       className="inline-flex h-8 max-w-24 shrink-0 items-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-2 text-[12px] font-medium text-[var(--plip-ink-soft)] active:bg-[var(--plip-surface-hover)] cursor-pointer"
                     >
-                      <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                      {plugin.hasBookSearch
+                        ? <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                        : <Layers className="size-3.5 shrink-0" aria-hidden="true" />}
                       <span className="truncate">{label}</span>
                     </button>
                   );
@@ -1188,16 +1197,28 @@ export const BookshelfView = memo(function BookshelfView({
                                 ? translate("私密书架暂无书籍，可在任意书籍的「···」菜单中移入私密书架")
                                 : translate("没有找到匹配的书籍")}
                             </p>
-                            {import.meta.env.MODE !== 'app-store' && onOpenOnlineSearch && !showPrivateShelf && searchQuery.trim() && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenOnlineSearch(searchQuery.trim())}
-                                className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[var(--plip-accent-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
-                              >
-                                <Search className="h-3.5 w-3.5" />
-                                <span>{translate("去「z-library 搜书」查找「{query}」", { query: searchQuery.trim() })}</span>
-                              </button>
-                            )}
+                            {import.meta.env.MODE !== 'app-store' && !showPrivateShelf && searchQuery.trim() && onOpenExternalPlugin && (() => {
+                              const bookSearchPlugins = sourceEntries.commandPlugins.filter((plugin) => plugin.hasBookSearch);
+                              if (bookSearchPlugins.length === 0) return null;
+                              return (
+                                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                                  {bookSearchPlugins.map((plugin) => {
+                                    const pluginLabel = resolvePluginDisplayName(plugin, locale);
+                                    return (
+                                      <button
+                                        key={plugin.id}
+                                        type="button"
+                                        onClick={() => onOpenExternalPlugin(plugin, searchQuery.trim())}
+                                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--plip-accent-soft)] px-3.5 py-1.5 text-xs font-semibold text-[var(--plip-accent)] hover:bg-[var(--plip-accent)] hover:text-white transition cursor-pointer"
+                                      >
+                                        <Search className="h-3.5 w-3.5" />
+                                        <span>{translate("去「{name}」查找「{query}」", { name: pluginLabel, query: searchQuery.trim() })}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()}
                           </div>
                         ) : (
                           <div
@@ -1481,16 +1502,18 @@ export const BookshelfView = memo(function BookshelfView({
               </div>
             </div>
           )}
-          <button
-            onClick={() => {
-              onExportBookNotes(menuBook);
-              setBookMenu(null);
-            }}
-            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-[var(--plip-surface-hover)] cursor-pointer"
-          >
-            <FileText className="h-3.5 w-3.5 text-[var(--plip-ink-soft)]" />
-            <span>{translate("导出本书笔记")}</span>
-          </button>
+          {onExportBookNotes && (
+            <button
+              onClick={() => {
+                onExportBookNotes(menuBook);
+                setBookMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-[var(--plip-surface-hover)] cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--plip-ink-soft)]" />
+              <span>{translate("导出本书笔记")}</span>
+            </button>
+          )}
           <div className="my-1 h-px bg-[var(--plip-border)]" />
           <button
             onClick={() => {
@@ -1813,22 +1836,6 @@ export const BookshelfView = memo(function BookshelfView({
           </form>
         </Drawer>
       )}</MotionPresence>
-
-      {/* One drawer for every YouTube source: video, collection, following.
-          The web reader has no desktop bridge for it, so the entry stays hidden. */}
-      {sourceEntries.showBuiltinYoutubeButton && youtubeDrawerMounted && (
-        <Suspense fallback={null}>
-          <YoutubeImportDrawer
-            open={youtubeDrawerOpen}
-            onClose={() => setYoutubeDrawerOpen(false)}
-            onImportYoutube={mediaSourceHost.importVideo}
-            onCreateCollection={mediaSourceHost.createCollection}
-            onImportCollectionItems={mediaSourceHost.importCollectionItems}
-            onCreateChannelCollection={mediaSourceHost.createChannelCollection}
-            onToast={onToast}
-          />
-        </Suspense>
-      )}
     </div>
   );
 });

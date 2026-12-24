@@ -4,7 +4,7 @@ import {
   translationLanguages, type TranslationEngine, type TranslationLanguage,
 } from '../../lib/ai/bookTranslation';
 import { translate } from '../../lib/i18n';
-import type { ReaderSearchHit, SelectionSnapshot } from '../../core/plugins/selection';
+import type { ReaderSearchHit, SelectionSnapshot } from '../../lib/reader/selectionSnapshot';
 import type { StudyLanguage } from '../../lib/text/selectionLanguage';
 import type { AiSettings } from '../../types/book';
 import { useMotionClosing } from '../common/MotionPresence';

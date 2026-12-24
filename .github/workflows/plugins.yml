@@ -4,6 +4,13 @@ name: Publish Plugin Source
 # with SHA-256 checksums, and publishes them as static assets on a dedicated
 # GitHub Release (`--latest=false`, so it never replaces the main app release).
 on:
+  push:
+    branches: ['main']
+    paths:
+      - 'src/plugins/**/source-package/**'
+      - 'scripts/pack-plipx.mjs'
+      - 'scripts/build-plugin-registry.mjs'
+      - 'scripts/publish-plugins.mjs'
   workflow_dispatch:
     inputs:
       tag:
@@ -14,7 +21,7 @@ on:
       source_name:
         description: 'Display name in registry.json'
         type: string
-        default: 'Plip Plugins'
+        default: 'GitHub · pskishere/plip'
         required: true
 
 permissions:
@@ -39,8 +46,8 @@ jobs:
 
       - name: Build .plipx packages and registry.json
         env:
-          TAG: ${{ inputs.tag }}
-          SOURCE_NAME: ${{ inputs.source_name }}
+          TAG: ${{ inputs.tag || 'plugins-latest' }}
+          SOURCE_NAME: ${{ inputs.source_name || format('GitHub · {0}', github.repository) }}
         run: |
           if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "Invalid release tag: $TAG" >&2
@@ -53,18 +60,26 @@ jobs:
             --out packages/plugins \
             --no-html
 
-      - name: Publish to GitHub Release
+      - name: Upload .plipx packages to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          SOURCE_NAME: ${{ inputs.source_name }}
+          TAG: ${{ inputs.tag || 'plugins-latest' }}
+          SOURCE_NAME: ${{ inputs.source_name || format('GitHub · {0}', github.repository) }}
         run: |
           REGISTRY_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/registry.json"
-          NOTES="Static Plip plugin source.\n\nRegistry URL:\n\`${REGISTRY_URL}\`\n\nIn Plip: Settings -> Knowledge -> External Plugins -> Plugin Sources (\`registry.json\`)."
+          NOTES="Static Plip plugin marketplace.\n\nRegistry URL:\n\`${REGISTRY_URL}\`\n\nOr add directly in Plip -> Settings -> Plugins -> Sources:\n\`github:${{ github.repository }}\`"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --latest=false --title "${SOURCE_NAME} (${TAG})" --notes "$(printf '%b' "$NOTES")"
           fi
-          gh release upload "$TAG" packages/plugins/*.plipx packages/plugins/registry.json --clobber
+          gh release upload "$TAG" packages/plugins/*.plipx --clobber
+
+      - name: Upload registry.json to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'plugins-latest' }}
+        run: |
+          REGISTRY_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/registry.json"
+          gh release upload "$TAG" packages/plugins/registry.json --clobber
           {
             echo "## Published Plip Plugin Source"
             echo ""

@@ -1,11 +1,11 @@
 import { FloatingPlayerSlot } from '../audiobook/FloatingPlayerContext';
-import { DismissStack } from '../../core/plugins/dismissStack';
+import { DismissStack } from '../../lib/reader/dismissStack';
 import { MotionPresence, useMotionClosing } from '../common/MotionPresence';
 import { translate, useLocale } from '../../lib/i18n';
 import { chapterTitle } from '../../lib/utils/chapterTitles.ts';
 import { COMIC_FORMATS, IMAGE_SPREAD_FORMATS } from '../../lib/parsers/bookFormats';
 import { imagePagesOfChapter, previousScanSpreadStart, scanChapterSpread } from '../../lib/parsers/scannedPages';
-import React, { lazy, startTransition, Suspense, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Fragment, lazy, startTransition, Suspense, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AutoPageTurn,
   Bookmark as BookmarkIcon,
@@ -53,14 +53,13 @@ import { resolveTranslationTextColor } from '../../types/book';
 import {
   deleteAnnotation,
   deleteBookmark,
-  formatNotesAsMarkdown,
   getAllChaptersForBook,
   getBookChapter,
   saveAiChat,
   saveAnnotation,
   saveBookmark,
 } from '../../lib/storage/db';
-import { hasMacOverlayTitlebar, isTauriApp, saveNativeTextFile, setIosReaderSelection } from '../../lib/native/tauriBridge';
+import { hasMacOverlayTitlebar, isTauriApp, setIosReaderSelection } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { isMobilePerfProfile, selectChaptersToEvict, toChapterStub } from '../../lib/mobilePerf';
 import { useFoldableViewport } from '../../lib/foldable';
@@ -74,7 +73,7 @@ import {
   snapOffsetsToSentence,
   type SelectionExtraction,
 } from '../../lib/text/annotatedText';
-import { downloadTextFile, formatDuration, uid } from '../../lib/utils';
+import { formatDuration, uid } from '../../lib/utils';
 import { convertZhText } from '../../lib/text/zhConvert';
 import { stripSpeakerMarker } from '../../lib/text/cueGroups';
 import { BlockRenderer, ReaderImage, ReaderVideo, TranslatedParagraph, type BlockFormatting, type ReaderBlockLabels } from './BlockRenderer';
@@ -84,7 +83,16 @@ import { ImagePageSpread } from './ImagePageSpread';
 import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import { ComicReadingSurface } from './ComicReadingSurface';
 import { VideoReadingSurface } from './VideoReadingSurface';
-import { ReaderOriginalWebSurface, ReaderWebUrlBar, type WebReaderMode } from './ReaderWebUrlBar';
+import {
+  destroyEmbeddedReaderWebView,
+  ReaderOriginalWebSurface,
+  ReaderWebUrlBar,
+  setReaderWebViewDesktopUa,
+  setReaderWebViewPicker,
+  type WebReaderMode,
+} from './ReaderWebUrlBar';
+import { isEphemeralBookId } from '../../lib/books/ephemeralBook';
+import type { ReaderWebViewNavState, WebParseOptions } from '../../lib/web/webPageExtractor';
 import { useBookTranslation } from '../../hooks/useBookTranslation';
 import { ChapterSegments, type ChapterSegmentsHandle } from './ChapterSegments';
 import { useComicReading, type ComicPosition } from '../../hooks/useComicReading';
@@ -102,10 +110,11 @@ import {
   captureSelectionSnapshot,
   type SelectionSnapshot,
   type SelectionSource,
-} from '../../core/plugins/selection';
+} from '../../lib/reader/selectionSnapshot';
 import type { TranslationLanguage } from '../../lib/ai/bookTranslation';
-import { ThoughtDrawer } from './ThoughtDrawer';
 import { WordLookupDrawer } from './WordLookupDrawer';
+import { useReaderDrawers, type ReaderDrawerSession } from './readerDrawerSlot';
+import { useBuiltinPlugins } from '../../core/plugins/builtinPluginsContext';
 import { captureVisiblePdfCanvasDataUrl } from '../../lib/ai/imageCapture';
 import { publishLiveProgress } from '../../lib/reader/liveProgress';
 import {
@@ -119,12 +128,10 @@ import { findTtsSentenceRange } from '../../lib/text/ttsHighlightRange';
 import { studyLanguages, suggestStudyLanguage, type StudyLanguage } from '../../lib/text/selectionLanguage';
 import {
   AppearancePanel,
-  NotesDrawer,
   SearchDrawer,
   ShortcutsDrawer,
   TocDrawer,
 } from './ReaderDrawers';
-import { AiCompanionDrawer } from './AiCompanionDrawer';
 import { loadPdfOriginalView, type prepareOriginalPdf } from './originalPdfPrep';
 import {
   AdjacentChapterSection,
@@ -285,9 +292,6 @@ interface ReaderViewProps {
   onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
   onReadingActivity: (seconds: number) => void;
   onUpdateSettings: (patch: Partial<ReaderSettings>) => void;
-  /** Built-in plugin flags: disabling Notes/AI hides reader entry points without touching stored data. */
-  notesEnabled?: boolean;
-  aiEnabled?: boolean;
   onOpenAgentDrawer?: (opts?: {
     prompt?: string;
     quote?: string;
@@ -295,7 +299,9 @@ interface ReaderViewProps {
     bookId?: string;
     autoSend?: boolean;
   }) => void;
-  onOpenSourceUrl?: (url: string, force?: boolean) => Promise<void>;
+  onOpenSourceUrl?: (url: string, force?: boolean, options?: WebParseOptions) => Promise<void>;
+  onSaveSourceAsNewBook?: (url: string, options?: WebParseOptions) => Promise<void>;
+  onAppendSourceChapter?: (url: string, options?: WebParseOptions) => Promise<void>;
   onToast: (message: string) => void;
 }
 
@@ -349,15 +355,38 @@ export const ReaderView = React.memo(function ReaderView({
   onUpdateBook,
   onReadingActivity,
   onUpdateSettings,
-  notesEnabled = true,
-  aiEnabled = true,
   onOpenAgentDrawer,
   onOpenSourceUrl,
+  onSaveSourceAsNewBook,
+  onAppendSourceChapter,
   onToast,
 }: ReaderViewProps) {
+  // Built-in plugin flags: disabling Notes/AI hides reader entry points without touching stored data.
+  const { prefs: builtinPluginPrefs, isPluginEnabled } = useBuiltinPlugins();
+  const notesEnabled = builtinPluginPrefs.notes;
+  const aiEnabled = builtinPluginPrefs.ai;
+  // `reader.drawer` extension point: drawers contributed by enabled plugins.
+  const pluginDrawers = useReaderDrawers(isPluginEnabled);
   const [webMode, setWebMode] = useState<WebReaderMode>('reader');
   const [webReloadRevision, setWebReloadRevision] = useState(0);
+  const [webNavState, setWebNavState] = useState<ReaderWebViewNavState | null>(null);
+  const [webPickerActive, setWebPickerActive] = useState(false);
+  const [webDesktopMode, setWebDesktopMode] = useState(() => !/\b(?:iPhone|iPad|Android)\b/i.test(navigator.userAgent));
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
   const sourceWebOpen = Boolean(book.sourceUrl) && webMode === 'source';
+  useEffect(() => {
+    if (!sourceWebOpen) return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [sourceWebOpen]);
+  // Tear down the native child WebView completely when leaving the reader or switching books.
+  useEffect(() => {
+    if (!book.sourceUrl) return;
+    return () => {
+      void destroyEmbeddedReaderWebView();
+    };
+  }, [book.id, book.sourceUrl]);
   const leavingScreen = useMotionClosing();
   const comicEnabled = COMIC_FORMATS.has(book.format) || Boolean(initialData.comicPageBlocks);
   const [comicOptions, setComicOptions] = useState(() =>
@@ -379,6 +408,15 @@ export const ReaderView = React.memo(function ReaderView({
   const { chapterIndex: initialChapterIndex, blockIndex: initialBlockIndex, textOffset: initialTextOffset } = destination ?? {};
   const lastDestination = useRef(destination);
   const [allChapters, setAllChapters] = useState<ChapterData[]>(() => initialData.chapters);
+  const prevInitialChaptersRef = useRef(initialData.chapters);
+  useEffect(() => {
+    if (prevInitialChaptersRef.current === initialData.chapters) return;
+    prevInitialChaptersRef.current = initialData.chapters;
+    setAllChapters(initialData.chapters);
+    setLoadedChapters(new Set(initialData.loadedChapterIndices ?? initialData.chapters.map((_, idx) => idx)));
+    chaptersFullyLoadedRef.current = initialData.chaptersFullyLoaded ?? true;
+    setChaptersFullyLoaded(initialData.chaptersFullyLoaded ?? true);
+  }, [initialData.chapters, initialData.loadedChapterIndices, initialData.chaptersFullyLoaded]);
   const [loadedChapters, setLoadedChapters] = useState<Set<number>>(
     () => new Set(initialData.loadedChapterIndices ?? initialData.chapters.map((_, idx) => idx))
   );
@@ -466,10 +504,16 @@ export const ReaderView = React.memo(function ReaderView({
   const [bookmarks, setBookmarks] = useState(initialData.bookmarks);
   const [aiMessages, setAiMessages] = useState(initialData.chat);
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
+  const canUseAi = aiEnabled && !book.isPrivate;
   useEffect(() => {
-    if (!notesEnabled && activePanel === 'notes') setActivePanel('none');
-    if (!aiEnabled && activePanel === 'ai') setActivePanel('none');
-  }, [activePanel, aiEnabled, notesEnabled]);
+    if (!notesEnabled) {
+      if (activePanel === 'notes') setActivePanel('none');
+      setEditingAnnotation(null);
+      setThoughtDrawerAnnoId(null);
+      setThoughtDraft(null);
+    }
+    if (!canUseAi && activePanel === 'ai') setActivePanel('none');
+  }, [activePanel, canUseAi, notesEnabled]);
   const tocTab = activePanel === 'toc' || activePanel === 'bookmarks' || activePanel === 'mindmap' ? activePanel : null;
 
   const [selectionState, setSelectionState] = useState<(SelectionExtraction & { chapterIndex?: number }) | null>(null);
@@ -877,10 +921,10 @@ export const ReaderView = React.memo(function ReaderView({
       bookTitle: book.title,
       bookAuthor: book.author,
     }, { panelOpen: activePanel === 'translation', wholeBookAvailable: canTranslateBook, leavingReader: leavingScreen },
-    // Video transcripts and news articles are foreign-language reading, so
-    // the translation is useful right away without turning it on first.
-    // A saved preference for this article still wins.
-    MEDIA_FORMATS.has(book.format) || book.group === 'news');
+    // Video transcripts and imported web articles are often foreign-language reading,
+    // so translation is useful right away without turning it on first.
+    // A saved preference for this book still wins.
+    MEDIA_FORMATS.has(book.format) || Boolean(book.sourceUrl));
   // A scanned PDF that was split one bookmark per page is a sequence of
   // single pictures. Show the facing page beside this one instead of a
   // chapter heading that fills the left page and a counter stuck at 1/1.
@@ -918,6 +962,7 @@ export const ReaderView = React.memo(function ReaderView({
 
   const chapterAnnotationsByBlock = useMemo(() => {
     const map = new Map<string | number, Annotation[]>();
+    if (!notesEnabled) return map;
     for (const a of annotations) {
       if (a.chapterIndex !== chapterIndex) continue;
       const key = annotationBlockKey(a.blockIndex, a.translationLanguage);
@@ -926,10 +971,10 @@ export const ReaderView = React.memo(function ReaderView({
       map.set(key, list);
     }
     return map;
-  }, [annotations, chapterIndex]);
-  const originalPdfAnnotations = useMemo(() => pdfOriginalOpen
+  }, [annotations, chapterIndex, notesEnabled]);
+  const originalPdfAnnotations = useMemo(() => (notesEnabled && pdfOriginalOpen)
     ? annotations.filter(annotation => !annotation.translationLanguage)
-    : EMPTY_ANNOTATIONS, [annotations, pdfOriginalOpen]);
+    : EMPTY_ANNOTATIONS, [annotations, notesEnabled, pdfOriginalOpen]);
 
   const thoughtDrawerAnno = useMemo(
     () => thoughtDraft ?? annotations.find((a) => a.id === thoughtDrawerAnnoId) ?? null,
@@ -1040,7 +1085,7 @@ export const ReaderView = React.memo(function ReaderView({
   const {
     headerSubtitleParsing,
     headerSubtitleInputRef,
-    refetchYoutubeSubtitles,
+    refetchMediaSubtitles,
     handleHeaderSubtitlePicked,
   } = useVideoSubtitles({
     book,
@@ -2819,7 +2864,7 @@ export const ReaderView = React.memo(function ReaderView({
           break;
         case 'n':
         case 'N':
-          setActivePanel((p) => (p === 'notes' ? 'none' : 'notes'));
+          if (notesEnabled) setActivePanel((p) => (p === 'notes' ? 'none' : 'notes'));
           break;
         case 'a':
         case 'A':
@@ -2839,6 +2884,7 @@ export const ReaderView = React.memo(function ReaderView({
           break;
         case 'i':
         case 'I':
+          if (!canUseAi) break;
           if (onOpenAgentDrawer) {
             onOpenAgentDrawer({ bookId: book.id });
           } else {
@@ -2868,8 +2914,12 @@ export const ReaderView = React.memo(function ReaderView({
   }, [
     activeFootnote,
     activePanel,
+    aiEnabled,
     allChapters.length,
     autoScrollActive,
+    book.id,
+    book.isPrivate,
+    canUseAi,
     chapterIndex,
     comicOptions?.direction,
     hasOriginalPdfText,
@@ -2881,6 +2931,8 @@ export const ReaderView = React.memo(function ReaderView({
     isPaginatedMode,
     leavingScreen,
     nextPageOrChapter,
+    notesEnabled,
+    onOpenAgentDrawer,
     returnToBookshelf,
     startAtReadingPosition,
     onUpdateSettings,
@@ -3069,14 +3121,6 @@ export const ReaderView = React.memo(function ReaderView({
     await saveAnnotation(created);
     setAnnotations((prev) => [...prev, created]);
     onToast(translate("已将 AI 伴读内容存为本书想法"));
-  };
-
-  const handleExportBookMarkdown = async () => {
-    const md = formatNotesAsMarkdown(book, annotations, bookmarks);
-    const result = await saveNativeTextFile(translate("{title}-读书笔记.md", { title: book.title }), md, ['md']);
-    if (result === 'cancelled') return;
-    if (result === 'unavailable') downloadTextFile(translate("{title}-读书笔记.md", { title: book.title }), md, 'text/markdown;charset=utf-8');
-    onToast(translate("已导出 Markdown 读书笔记"));
   };
 
   const pendingScrollChapterRef = useRef(chapterIndex);
@@ -3584,16 +3628,18 @@ export const ReaderView = React.memo(function ReaderView({
   }, [editingAnnotation, selectionState]);
 
   const handleClickAnnotation = useCallback((anno: Annotation, rect: DOMRect) => {
+    if (!notesEnabled) return;
     setSelectionState(null);
     setActiveFootnote(null);
     setEditingAnnotation({ annotation: anno, rect });
-  }, []);
+  }, [notesEnabled]);
 
   const handleOpenThought = useCallback((anno: Annotation) => {
+    if (!notesEnabled) return;
     setSelectionState(null);
     setEditingAnnotation(null);
     setThoughtDrawerAnnoId(anno.id);
-  }, []);
+  }, [notesEnabled]);
 
   const handleClickFootnote = useCallback((note: InlineFootnote, rect: DOMRect) => {
     setSelectionState(null);
@@ -3603,8 +3649,8 @@ export const ReaderView = React.memo(function ReaderView({
 
   const { zhConvert, showInlineThoughts, paragraphSpacing, letterSpacing, textIndent, justify } = settings;
   const blockFormatting = useMemo<BlockFormatting>(() => ({
-    zhConvert, showInlineThoughts, paragraphSpacing, letterSpacing, textIndent, justify,
-  }), [zhConvert, showInlineThoughts, paragraphSpacing, letterSpacing, textIndent, justify]);
+    zhConvert, showInlineThoughts: notesEnabled && showInlineThoughts, paragraphSpacing, letterSpacing, textIndent, justify,
+  }), [zhConvert, notesEnabled, showInlineThoughts, paragraphSpacing, letterSpacing, textIndent, justify]);
   const locale = useLocale();
   const blockLabels = useMemo<ReaderBlockLabels>(() => ({
     previewImage: translate('双击查看或保存图片'),
@@ -3934,7 +3980,7 @@ export const ReaderView = React.memo(function ReaderView({
       active: isAudioPlayingForThisBook,
       onClick: handleListenButton,
     },
-    ...(aiEnabled
+    ...(canUseAi
       ? [{
           id: 'ai',
           label: translate("AI 问书"),
@@ -4092,6 +4138,66 @@ export const ReaderView = React.memo(function ReaderView({
     [resolvedTranslationColor],
   );
 
+  const askAiAboutQuote = (quote: string, blockIndex: number) => {
+    if (onOpenAgentDrawer) {
+      onOpenAgentDrawer({
+        bookId: book.id,
+        quote,
+        prompt: translate("请结合前后文和全书内容，帮我理解这句话的含义与启发。"),
+        autoSend: true,
+      });
+    } else {
+      setPendingAiQuote({ text: quote, blockIndex, autoTrigger: true });
+      setActivePanel('ai');
+    }
+  };
+  const drawerSession: ReaderDrawerSession = {
+    book,
+    currentChapter,
+    activePanel,
+    canUseAi,
+    notesEnabled,
+    aiSettings,
+    onOpenAiSettings,
+    closePanel: () => setActivePanel('none'),
+    jumpTo: (chIdx, bIdx) => jumpToReaderPosition(chIdx, { jumpBlock: bIdx, recordUndo: true }),
+    toast: onToast,
+    annotations,
+    bookmarks,
+    jumpToAnnotation: (anno) =>
+      jumpToReaderPosition(anno.chapterIndex, {
+        jumpBlock: anno.blockIndex, jumpTextOffset: anno.startOffset,
+        jumpTranslationLanguage: anno.translationLanguage, recordUndo: true,
+      }),
+    openThought: (anno) => {
+      setActivePanel('none');
+      setThoughtDrawerAnnoId(anno.id);
+    },
+    aiMessages,
+    updateAiMessages: (next) => {
+      setAiMessages(next);
+      saveAiChat(book.id, next);
+    },
+    pendingAiQuote,
+    clearPendingAiQuote: () => setPendingAiQuote(null),
+    saveAiAsThought: notesEnabled ? handleSaveAiAsThought : undefined,
+    thoughtAnnotation: thoughtDrawerAnno,
+    thoughtIsDraft: Boolean(thoughtDraft),
+    closeThought: () => {
+      setThoughtDrawerAnnoId(null);
+      setThoughtDraft(null);
+    },
+    updateThoughtAnnotation: async (updated) => {
+      await handleUpdateAnnotation(updated);
+      if (thoughtDraft?.id === updated.id) {
+        setThoughtDrawerAnnoId(updated.id);
+        setThoughtDraft(null);
+      }
+    },
+    deleteAnnotation: handleDeleteAnnotation,
+    askAiAboutQuote: canUseAi ? askAiAboutQuote : undefined,
+  };
+
   return (
     <div
       ref={readerSurfaceRef}
@@ -4229,13 +4335,30 @@ export const ReaderView = React.memo(function ReaderView({
       {book.sourceUrl && (
         <ReaderWebUrlBar
           sourceUrl={book.sourceUrl}
+          liveNavState={webNavState}
           mode={webMode}
           visible={showHud}
+          canPersist={!isEphemeralBookId(book.id)}
+          pickerActive={webPickerActive}
+          desktopMode={webDesktopMode}
           onModeChange={(nextMode) => {
             const wasSource = webMode === 'source';
-            if (wasSource && nextMode === 'reader' && book.sourceUrl && book.totalChars < 600 && onOpenSourceUrl) {
-              // Capture the live DOM from the embedded browser before hiding it so Reader mode gets the full article.
-              void onOpenSourceUrl(book.sourceUrl, true).finally(() => {
+            if (wasSource && webPickerActive) {
+              setWebPickerActive(false);
+              void setReaderWebViewPicker(false).catch(() => {});
+            }
+            const navigatedUrl = webNavState?.url && webNavState.url !== book.sourceUrl ? webNavState.url : book.sourceUrl;
+            const shouldAutoCapture =
+              wasSource &&
+              nextMode === 'reader' &&
+              Boolean(navigatedUrl) &&
+              Boolean(onOpenSourceUrl) &&
+              (book.totalChars < 1200 || webPickerActive);
+            if (shouldAutoCapture && navigatedUrl && onOpenSourceUrl) {
+              void onOpenSourceUrl(navigatedUrl, true, {
+                preferLiveWebView: true,
+                allowCrossHostLiveCapture: true,
+              }).finally(() => {
                 setWebMode('reader');
               });
               return;
@@ -4246,18 +4369,71 @@ export const ReaderView = React.memo(function ReaderView({
               setShowHud(true);
             }
           }}
-          onNavigateUrl={async (url, force) => {
+          onNavigateUrl={async (url, force, options) => {
             setWebReloadRevision((r) => r + 1);
             if (onOpenSourceUrl) {
-              await onOpenSourceUrl(url, force);
+              await onOpenSourceUrl(url, force, options);
+            }
+          }}
+          onParseCurrentPage={async (options) => {
+            const targetUrl = webNavState?.url || book.sourceUrl;
+            if (!targetUrl || !onOpenSourceUrl) return;
+            setWebPickerActive(false);
+            await onOpenSourceUrl(targetUrl, true, options);
+            setWebMode('reader');
+          }}
+          onSaveAsNewBook={onSaveSourceAsNewBook}
+          onAppendChapter={onAppendSourceChapter}
+          onTogglePicker={async (active) => {
+            setWebPickerActive(active);
+            try {
+              await setReaderWebViewPicker(active);
+            } catch {
+              setWebPickerActive(false);
+            }
+          }}
+          onToggleDesktopMode={async (desktop) => {
+            setWebDesktopMode(desktop);
+            try {
+              await setReaderWebViewDesktopUa(desktop);
+            } catch {
+              // ignore UA toggle error
             }
           }}
         />
       )}
 
-      {sourceWebOpen && book.sourceUrl && (
-        <ReaderOriginalWebSurface sourceUrl={book.sourceUrl} revision={webReloadRevision} />
-      )}
+      {sourceWebOpen && book.sourceUrl && (() => {
+        const wideDesktopSplit = viewportWidth >= 1024;
+        const hasModalOverlay = Boolean(
+          previewImage ||
+          lookup ||
+          activeFootnote ||
+          thoughtDrawerAnnoId ||
+          thoughtDraft ||
+          activePanel === 'mindmap' ||
+          activePanel === 'shortcuts',
+        );
+        const isRightDrawer =
+          activePanel === 'ai' ||
+          activePanel === 'notes' ||
+          activePanel === 'search' ||
+          activePanel === 'appearance' ||
+          activePanel === 'translation';
+        const isLeftDrawer = activePanel === 'toc' || activePanel === 'bookmarks';
+        const suspended = hasModalOverlay || (!wideDesktopSplit && activePanel !== 'none');
+        return (
+          <ReaderOriginalWebSurface
+            sourceUrl={book.sourceUrl}
+            revision={webReloadRevision}
+            suspended={suspended}
+            leftInsetPx={wideDesktopSplit && isLeftDrawer && !suspended ? 452 : 0}
+            rightInsetPx={wideDesktopSplit && isRightDrawer && !suspended ? 452 : 0}
+            desktopMode={webDesktopMode}
+            onNavStateChange={setWebNavState}
+          />
+        );
+      })()}
 
       {pdfOriginalOpen && (
         <Suspense fallback={null}>
@@ -4302,6 +4478,8 @@ export const ReaderView = React.memo(function ReaderView({
         <VideoReadingSurface
           controller={media}
           bookTitle={book.title}
+          mediaPluginId={book.mediaPluginId}
+          sourceUrl={book.sourceUrl}
           onToggleControls={() => setShowHud(value => !value)}
           controlsVisible={showHud || activePanel !== 'none'}
           collapsed={false}
@@ -4311,9 +4489,9 @@ export const ReaderView = React.memo(function ReaderView({
             onUpdateBook(book.id, { downloadedVideo: true });
             // The imported transcript is often incomplete; the downloaded
             // video gives us a stable source, so refresh the captions now.
-            if (!book.youtubeVideoId) return;
+            if (!book.mediaPluginId || !book.sourceUrl) return;
             try {
-              const count = await refetchYoutubeSubtitles(book.youtubeVideoId);
+              const count = await refetchMediaSubtitles();
               if (count > 0) onToast(translate('字幕已更新：{count} 句', { count }));
             } catch (error) {
               console.warn('post-download subtitle refresh failed', error);
@@ -5119,7 +5297,7 @@ export const ReaderView = React.memo(function ReaderView({
             )}
             {!foldable.isDuoRightRail && (
             <div className={`plip-reader-tool-actions grid ${
-              notesEnabled && aiEnabled ? 'grid-cols-5' : notesEnabled || aiEnabled ? 'grid-cols-4' : 'grid-cols-3'
+              notesEnabled && canUseAi ? 'grid-cols-5' : notesEnabled || canUseAi ? 'grid-cols-4' : 'grid-cols-3'
             } px-1 pb-0.5 text-[10px] font-medium text-[var(--plip-ink-soft)]`}>
               <button
                 onClick={() => setActivePanel('toc')}
@@ -5152,7 +5330,7 @@ export const ReaderView = React.memo(function ReaderView({
                 <Headphones className="size-5" />
                 <span>{translate("听书")}</span>
               </button>
-              {aiEnabled && (
+              {canUseAi && (
               <button
                 onClick={() => {
                   if (onOpenAgentDrawer) {
@@ -5225,7 +5403,7 @@ export const ReaderView = React.memo(function ReaderView({
               <Headphones className="size-[18px]" />
               <span>{translate("听书")}</span>
             </button>
-            {aiEnabled && (
+            {canUseAi && (
             <button
               onClick={() => {
                 if (onOpenAgentDrawer) onOpenAgentDrawer({ bookId: book.id });
@@ -5248,7 +5426,7 @@ export const ReaderView = React.memo(function ReaderView({
         previewImage={previewImage}
         onCloseFootnote={() => setActiveFootnote(null)}
         onClosePreviewImage={() => setPreviewImage(null)}
-        onOpenAgentDrawer={onOpenAgentDrawer}
+        onOpenAgentDrawer={canUseAi ? onOpenAgentDrawer : undefined}
         onToast={onToast}
       />
 
@@ -5261,6 +5439,7 @@ export const ReaderView = React.memo(function ReaderView({
           activeColor={editingAnnotation?.annotation.color ?? preferredColor}
           isEditingExisting={Boolean(editingAnnotation)}
           canSnapSentence={Boolean(selectionState && !selectionState.spansBlocks)}
+          context={{ notesEnabled, aiEnabled, isPrivate: Boolean(book.isPrivate) }}
           onSnapToSentence={handleSnapToSentence}
           onCopy={async () => {
             const snapshot = captureActiveSelectionSnapshot();
@@ -5292,7 +5471,7 @@ export const ReaderView = React.memo(function ReaderView({
               annotation,
             });
           }}
-          onAskAi={aiEnabled ? () => {
+          onAskAi={canUseAi ? () => {
             const snapshot = captureActiveSelectionSnapshot();
             const translatedQuotePrompt = activeTranslationLanguage ? translate("请结合上下文解释这段译文。") : undefined;
             setSelectionState(null);
@@ -5366,42 +5545,11 @@ export const ReaderView = React.memo(function ReaderView({
         />
       )}
 
-      {notesEnabled && activePanel === 'notes' && (
-        <NotesDrawer
-          book={book}
-          annotations={annotations}
-          onClose={() => setActivePanel('none')}
-          onJumpToAnnotation={(anno) =>
-            jumpToReaderPosition(anno.chapterIndex, {
-              jumpBlock: anno.blockIndex, jumpTextOffset: anno.startOffset,
-              jumpTranslationLanguage: anno.translationLanguage, recordUndo: true,
-            })
-          }
-          onOpenThoughtDrawer={(anno) => {
-            setActivePanel('none');
-            setThoughtDrawerAnnoId(anno.id);
-          }}
-          onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)
-            .catch(() => onToast(translate("笔记删除失败，请重试。")))}
-          onExportMarkdown={handleExportBookMarkdown}
-          onCopyMarkdown={async () => {
-            const md = formatNotesAsMarkdown(book, annotations, bookmarks);
-            try {
-              await navigator.clipboard.writeText(md);
-              onToast(translate("已复制全部 Markdown 笔记"));
-              return true;
-            } catch {
-              onToast(translate("复制失败"));
-              return false;
-            }
-          }}
-        />
-      )}
-
       {activePanel === 'appearance' && (
         <AppearancePanel
           settings={settings}
           fixedLayout={pdfOriginalOpen}
+          notesEnabled={notesEnabled}
           comicDirection={comicOptions?.direction}
           onComicDirectionChange={(direction) => updateComicOptions({ direction })}
           toggleKey="a"
@@ -5459,28 +5607,20 @@ export const ReaderView = React.memo(function ReaderView({
         />
       )}
 
-      {aiEnabled && activePanel === 'ai' && currentChapter && (
-        <AiCompanionDrawer
-          book={book}
-          currentChapter={currentChapter}
-          messages={aiMessages}
-          aiSettings={aiSettings}
-          onOpenAiSettings={onOpenAiSettings}
-          pendingQuote={pendingAiQuote}
-          onClearPendingQuote={() => setPendingAiQuote(null)}
-          onUpdateMessages={(next) => {
-            setAiMessages(next);
-            saveAiChat(book.id, next);
-          }}
-          onJumpToReference={(chIdx, bIdx) =>
-            jumpToReaderPosition(chIdx, { jumpBlock: bIdx, recordUndo: true })
-          }
-          onSaveAsThought={handleSaveAiAsThought}
+      {pluginDrawers
+        .filter((drawer) => drawer.layer === 'panel')
+        .map((drawer) => {
+          const element = drawer.render(drawerSession);
+          return element && <Fragment key={drawer.id}>{element}</Fragment>;
+        })}
+
+      {activePanel === 'shortcuts' && (
+        <ShortcutsDrawer
+          notesEnabled={notesEnabled}
+          aiEnabled={canUseAi}
           onClose={() => setActivePanel('none')}
         />
       )}
-
-      {activePanel === 'shortcuts' && <ShortcutsDrawer onClose={() => setActivePanel('none')} />}
       </>}</MotionPresence>
 
       <MotionPresence>{!leavingScreen && lookup && (
@@ -5532,38 +5672,11 @@ export const ReaderView = React.memo(function ReaderView({
         />
       )}</MotionPresence>
 
-      <MotionPresence>{!leavingScreen && thoughtDrawerAnno && (
-        <ThoughtDrawer
-          key={thoughtDrawerAnno.id}
-          annotation={thoughtDrawerAnno}
-          isDraft={Boolean(thoughtDraft)}
-          onClose={() => {
-            setThoughtDrawerAnnoId(null);
-            setThoughtDraft(null);
-          }}
-          onUpdateAnnotation={async (updated) => {
-            await handleUpdateAnnotation(updated);
-            if (thoughtDraft?.id === updated.id) {
-              setThoughtDrawerAnnoId(updated.id);
-              setThoughtDraft(null);
-            }
-          }}
-          onDeleteAnnotation={handleDeleteAnnotation}
-          onAskAiAboutQuote={aiEnabled ? (quote, bIdx) => {
-            if (onOpenAgentDrawer) {
-              onOpenAgentDrawer({
-                bookId: book.id,
-                quote,
-                prompt: translate("请结合前后文和全书内容，帮我理解这句话的含义与启发。"),
-                autoSend: true,
-              });
-            } else {
-              setPendingAiQuote({ text: quote, blockIndex: bIdx, autoTrigger: true });
-              setActivePanel('ai');
-            }
-          } : undefined}
-        />
-      )}</MotionPresence>
+      {pluginDrawers
+        .filter((drawer) => drawer.layer === 'overlay')
+        .map((drawer) => (
+          <MotionPresence key={drawer.id}>{!leavingScreen && drawer.render(drawerSession)}</MotionPresence>
+        ))}
     </div>
   );
 });

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
+  DEFAULT_PLUGIN_MARKETPLACE_SOURCES,
   normalizePublicHttpsUrl,
   parsePluginRegistryIndex,
   type PluginRegistryIndex,
@@ -59,14 +60,24 @@ export function discardStagedPlugin(stageId: string): Promise<void> {
 }
 
 const PLUGIN_SOURCES_STORAGE_KEY = 'plip.plugin.sources.v1';
+export const DEV_WORKSPACE_SOURCE_URL = 'dev://workspace/packages/plugins';
+
+function createDefaultSources(): SavedPluginSource[] {
+  const now = Date.now();
+  return DEFAULT_PLUGIN_MARKETPLACE_SOURCES.map((source, index) => ({
+    url: source.url,
+    ...(source.name ? { name: source.name } : {}),
+    addedAt: now + index,
+  }));
+}
 
 export function loadSavedPluginSources(): SavedPluginSource[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof window === 'undefined') return createDefaultSources();
   try {
     const raw = window.localStorage.getItem(PLUGIN_SOURCES_STORAGE_KEY);
-    if (!raw) return [];
+    if (raw === null) return createDefaultSources();
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return createDefaultSources();
     const seen = new Set<string>();
     const valid: SavedPluginSource[] = [];
     for (const item of parsed) {
@@ -84,8 +95,14 @@ export function loadSavedPluginSources(): SavedPluginSource[] {
     }
     return valid;
   } catch {
-    return [];
+    return createDefaultSources();
   }
+}
+
+export function resetDefaultPluginSources(): SavedPluginSource[] {
+  const defaults = createDefaultSources();
+  saveSavedPluginSources(defaults);
+  return defaults;
 }
 
 export function saveSavedPluginSources(sources: SavedPluginSource[]): void {
@@ -95,6 +112,28 @@ export function saveSavedPluginSources(sources: SavedPluginSource[]): void {
   } catch {
     // Ignore storage quota errors in restricted webviews.
   }
+}
+
+export async function fetchDevWorkspaceRegistry(): Promise<PluginRegistryIndex | null> {
+  if (!import.meta.env.DEV) return null;
+  try {
+    const rawText = await invoke<string | null>('plugin_read_dev_registry');
+    if (!rawText) return null;
+    const parsed = parsePluginRegistryIndex(JSON.parse(rawText));
+    return parsed.ok ? parsed.index : null;
+  } catch {
+    return null;
+  }
+}
+
+export function stageDevWorkspacePackage(
+  fileName: string,
+  expectedSha256?: string,
+): Promise<StagedPluginPreview> {
+  return invoke<StagedPluginPreview>('plugin_stage_dev_package', {
+    fileName,
+    ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
+  });
 }
 
 export async function fetchPluginRegistry(url: string): Promise<PluginRegistryIndex> {
@@ -112,8 +151,8 @@ export async function fetchPluginRegistry(url: string): Promise<PluginRegistryIn
   return parsed.index;
 }
 
-export function installPluginArchive(bytes: Uint8Array): Promise<SourcePluginManifest> {
-  return invoke<SourcePluginManifest>('plugin_install_zip', { bytes: Array.from(bytes) });
+export function clearPluginSession(pluginId: string): Promise<void> {
+  return invoke('plugin_storage_remove', { pluginId, key: '__session' });
 }
 
 export function rollbackPlugin(pluginId: string): Promise<SourcePluginManifest> {
@@ -130,7 +169,7 @@ export function uninstallPlugin(
   });
 }
 
-export function readPluginEntry(pluginId: string): Promise<string> {
+function readPluginEntry(pluginId: string): Promise<string> {
   return invoke<string>('plugin_read_entry', { pluginId });
 }
 
@@ -144,6 +183,11 @@ export function clearPluginAuthCookies(pluginId: string): Promise<void> {
 
 export function openPluginWebviewLogin(pluginId: string): Promise<boolean> {
   return invoke<boolean>('plugin_auth_open_webview_login', { pluginId });
+}
+
+/** Open the plugin's declared login page in the system browser (desktop only). */
+export function openPluginExternalLogin(pluginId: string): Promise<void> {
+  return invoke<void>('plugin_auth_open_external_login', { pluginId });
 }
 
 export function importPluginCookiesText(pluginId: string, contents: string): Promise<boolean> {
@@ -181,7 +225,7 @@ export async function downloadPluginFile(
  * Create a Tauri-backed HostRpcClient strictly scoped to one installed plugin id.
  * Requests, storage keys, and logs are isolated per plugin on the Rust host side.
  */
-export function createNativePluginRpc(pluginId: string): HostRpcClient {
+function createNativePluginRpc(pluginId: string): HostRpcClient {
   return {
     http: {
       fetch: (request: HostHttpRequest) =>
@@ -205,6 +249,14 @@ export function createNativePluginRpc(pluginId: string): HostRpcClient {
         }
       },
       saveSession: async (meta) => {
+        if (meta.origins?.length && (meta.cookies || meta.headers)) {
+          await invoke('plugin_auth_save_credentials', {
+            pluginId,
+            origins: meta.origins,
+            ...(meta.cookies ? { cookies: meta.cookies } : {}),
+            ...(meta.headers ? { headers: meta.headers } : {}),
+          });
+        }
         await invoke('plugin_storage_set', {
           pluginId,
           key: '__session',
@@ -212,8 +264,9 @@ export function createNativePluginRpc(pluginId: string): HostRpcClient {
         });
       },
       clearSession: async () => {
-        await invoke('plugin_storage_remove', { pluginId, key: '__session' });
+        await clearPluginSession(pluginId);
       },
+      openLogin: () => invoke<boolean>('plugin_auth_open_webview_login', { pluginId }),
       hasCookies: () => invoke<boolean>('plugin_auth_has_cookies', { pluginId }),
       clearCookies: () => invoke('plugin_auth_clear_cookies', { pluginId }),
     },

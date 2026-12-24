@@ -1,25 +1,14 @@
 import { z } from 'zod';
 import { translate } from '../../lib/i18n';
 import { uid } from '../../lib/utils';
-import type { AgentToolContribution } from '../../core/plugins/agentTools';
-import type { Annotation, BookMeta, ChapterData } from '../../types/book';
+import type { AgentPluginToolHost, AgentToolContribution } from '../../core/plugins/agentTools';
+import type { Annotation } from '../../types/book';
 
-export interface NotesAgentToolHost<TTool> {
-  readonly visibleBooks: readonly BookMeta[];
-  readonly visibleNotes: Annotation[];
-  readonly resolveBook: (bookIdOrQuery?: string) => BookMeta | undefined;
-  readonly getBookChapter: (bookId: string, chapterIndex: number) => Promise<ChapterData | undefined>;
-  readonly saveAnnotation: (annotation: Annotation) => Promise<void>;
-  readonly onAnnotationsMutated: () => Promise<void>;
-  readonly recordAction: (summary: string) => void;
-  readonly createTool: <T extends z.ZodType>(
-    fn: (args: z.infer<T>) => Promise<string>,
-    spec: { name: string; description: string; schema: T },
-  ) => TTool;
-}
+export type NotesAgentToolHost<TTool> = AgentPluginToolHost<TTool>;
 
 /**
- * Notes plugin contributions registered into the AI Agent via `composeAgentTools`.
+ * Notes plugin contributions, registered into the AI Agent through
+ * `registerAgentToolProvider` (see `./register.ts`) and composed via `composeAgentTools`.
  * Both tools are `public-only` so private books never expose notes or accept AI writes.
  */
 export function createNotesAgentToolContributions<TTool>(): ReadonlyArray<

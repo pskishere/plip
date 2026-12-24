@@ -36,11 +36,23 @@
       "email": "邮箱",
       "password": "密码"
     },
+    "zh-TW": {
+      "name": "Zlib 書源",
+      "description": "搜尋並匯入 Z-Library 電子書",
+      "email": "電子郵件",
+      "password": "密碼"
+    },
     "en": {
       "name": "Zlib Source",
       "description": "Search and import ebooks from Z-Library",
       "email": "Email",
       "password": "Password"
+    },
+    "ja": {
+      "name": "Zlib ソース",
+      "description": "Z-Library の電子書籍を検索してインポートします",
+      "email": "メールアドレス",
+      "password": "パスワード"
     }
   },
   "entry": "index.js"

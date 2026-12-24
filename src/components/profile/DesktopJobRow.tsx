@@ -90,7 +90,7 @@ export function jobStatusLabel(
   if (live?.message) return live.message;
   switch (job.status) {
     case 'pending':
-      if (block === 'news') return translate('新闻在这台设备上翻译，不会交给桌面');
+      if (block === 'ephemeral') return translate('网页内容在这台设备上翻译，不会交给桌面');
       if (block === 'missing-book') return translate('这本书不在电脑，不会处理');
       if (block === 'plugin-missing') return translate('缺少对应插件，重装后自动恢复');
       if (!onDesktop) return translate('等待处理');
@@ -162,7 +162,7 @@ interface DesktopJobRowProps {
   job: DesktopComputeJob;
   isDesktop: boolean;
   isNative: boolean;
-  /** Desktop shelf. Null on a phone, which only knows that news will not be sent. */
+  /** Desktop shelf. Null on a phone, which only knows that ephemeral items will not be sent. */
   libraryBooks?: QueueBook[] | null;
   localPack?: LocalAudiobookPackSummary;
   downloadingPackId?: string | null;
@@ -535,7 +535,7 @@ export function setDesktopTasksTrayEnabled(enabled: boolean): void {
 }
 
 const TRAY_SEEN_STORAGE_KEY = 'plip:desktop-tasks-tray-seen';
-export const DESKTOP_TRAY_SEEN_EVENT = 'plip:desktop-tray-seen';
+const DESKTOP_TRAY_SEEN_EVENT = 'plip:desktop-tray-seen';
 
 function readTraySeenFinishedAt(): number {
   if (typeof window === 'undefined' || !window.localStorage) return 0;
@@ -581,6 +581,7 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
   const trayRef = useRef<HTMLDivElement | null>(null);
   const suppressClickRef = useRef(false);
   const deviceBus = useDeviceBusState();
+  const trayPlugins = useInstalledExternalPlugins();
   useTrayJobs(setJobs);
 
   useEffect(() => {
@@ -603,12 +604,16 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
     const refresh = () => {
       void getAllBooks()
         .then((books) => {
-          if (active) setLibraryBooks(books.map((book) => ({
+          if (!active) return;
+          const mapped = books.map((book) => ({
             id: book.id,
             title: book.title,
             format: book.format,
             localComicArchive: book.localComicArchive,
-          })));
+            mediaPluginId: book.mediaPluginId,
+            youtubeVideoId: book.youtubeVideoId,
+          }));
+          setLibraryBooks(mapped);
         })
         .catch(() => { if (active) setLibraryBooks([]); });
     };
@@ -709,7 +714,6 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
 
   // A missing book is not "won't run" until this computer has pulled the shelf
   // once. Until then the row stays quiet instead of refusing the job.
-  const trayPlugins = useInstalledExternalPlugins();
   const trayPluginIds = trayPlugins.length > 0 ? new Set(trayPlugins.map((p) => p.id)) : getInstalledExternalPluginIdsSync();
   const shelfStillStale = Boolean(
     cloudConnected

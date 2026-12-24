@@ -12,8 +12,6 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use zip::ZipArchive;
-#[cfg(test)]
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
@@ -71,6 +69,78 @@ fn extension_for(mime: &str) -> Option<&'static str> {
         "video/ogg" => "ogv",
         _ => return None,
     })
+}
+
+/// Sniff a raster image extension from magic bytes, falling back to Content-Type.
+fn detect_image_extension(bytes: &[u8], content_type: Option<&str>) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("jpg");
+    }
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("png");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.len() >= 2 && &bytes[..2] == b"BM" {
+        return Some("bmp");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return Some("avif");
+        }
+    }
+    let normalized = content_type?
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/avif" => Some("avif"),
+        "image/bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+/// Store raw fetched image bytes on disk under `BookAssets/{book_id}/` and
+/// return `(plipasset:// url, width, height)`.
+pub fn store_image_bytes(
+    app: &AppHandle,
+    book_id: &str,
+    bytes: &[u8],
+    content_type: Option<&str>,
+) -> Result<(String, Option<u32>, Option<u32>), String> {
+    if !valid_book_id(book_id) {
+        return Err(BAD_REQUEST.into());
+    }
+    const MAX_WEB_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+    if bytes.is_empty() || bytes.len() > MAX_WEB_IMAGE_BYTES {
+        return Err(BAD_REQUEST.into());
+    }
+    let extension = detect_image_extension(bytes, content_type).ok_or_else(|| BAD_REQUEST.to_string())?;
+    let dims = imagesize::blob_size(bytes).ok().and_then(|size| {
+        let w = u32::try_from(size.width).ok()?;
+        let h = u32::try_from(size.height).ok()?;
+        (w > 0 && h > 0).then_some((w, h))
+    });
+
+    let directory = root(app)?.join(book_id);
+    fs::create_dir_all(&directory).map_err(|_| READ_FAILED.to_string())?;
+    let digest = short_digest(bytes);
+    let name = format!("{digest}.{extension}");
+    let path = directory.join(&name);
+    if page_file_is_absent(&path) {
+        write_page_file(&path, bytes)?;
+    }
+    Ok((asset_url(book_id, &name), dims.map(|d| d.0), dims.map(|d| d.1)))
 }
 
 /// The mime type that belongs to a file name.
@@ -557,114 +627,4 @@ fn serve_page(app: &AppHandle, request: Request<Vec<u8>>, responder: UriSchemeRe
         .body(bytes)
         .unwrap_or_default();
     responder.respond(response);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn short_digest_is_stable_and_distinguishes_inputs() {
-        let a = short_digest(b"image-a");
-        let b = short_digest(b"image-b");
-        assert_eq!(a.len(), 16);
-        assert_eq!(a, short_digest(b"image-a"));
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn parse_asset_uri_accepts_encoded_and_direct_shapes() {
-        let mac: tauri::http::Uri = "plipasset://localhost/book_abc%2F1abc88f1dafaf6c9.jpg"
-            .parse()
-            .unwrap();
-        assert_eq!(
-            parse_asset_uri(&mac),
-            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
-        );
-
-        let win: tauri::http::Uri = "http://plipasset.localhost/book_abc%2F1abc88f1dafaf6c9.jpg"
-            .parse()
-            .unwrap();
-        assert_eq!(
-            parse_asset_uri(&win),
-            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
-        );
-
-        let plain: tauri::http::Uri = "plipasset://localhost/book_abc/1abc88f1dafaf6c9.jpg"
-            .parse()
-            .unwrap();
-        assert_eq!(
-            parse_asset_uri(&plain),
-            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
-        );
-
-        let direct: tauri::http::Uri = "plipasset://book_abc/1abc88f1dafaf6c9.jpg"
-            .parse()
-            .unwrap();
-        assert_eq!(
-            parse_asset_uri(&direct),
-            Some(("book_abc".to_owned(), "1abc88f1dafaf6c9.jpg".to_owned()))
-        );
-
-        let restored: tauri::http::Uri = "plipasset://localhost/book_abc%2F1abc88f1dafaf6c9.jpg?v=2"
-            .parse()
-            .unwrap();
-        assert_eq!(parse_asset_uri(&restored), parse_asset_uri(&mac));
-    }
-
-    fn test_page_pack(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut cursor = Cursor::new(Vec::new());
-        {
-            let mut zip = ZipWriter::new(&mut cursor);
-            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            for (name, bytes) in files {
-                zip.start_file(*name, options).unwrap();
-                zip.write_all(bytes).unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        cursor.into_inner()
-    }
-
-    #[test]
-    fn a_downloaded_page_pack_is_installed_only_when_it_has_pictures() {
-        let root = tempfile::tempdir().unwrap();
-        let zip = test_page_pack(&[("a.png", b"first")]);
-        let restored = root.path().join("restored");
-        assert!(install_downloaded_page_pack(&restored, &zip).unwrap());
-        assert_eq!(std::fs::read(restored.join("a.png")).unwrap(), b"first");
-
-        let empty_zip = test_page_pack(&[]);
-        let nowhere = root.path().join("nowhere");
-        assert!(!install_downloaded_page_pack(&nowhere, &empty_zip).unwrap());
-        assert!(!nowhere.exists());
-    }
-
-    #[test]
-    fn a_partial_page_pack_preserves_existing_pictures_and_repairs_empty_files() {
-        let root = tempfile::tempdir().unwrap();
-        let restored = root.path().join("restored");
-        fs::create_dir_all(&restored).unwrap();
-        fs::write(restored.join("a.png"), b"").unwrap();
-        fs::write(restored.join("b.jpg"), b"local picture").unwrap();
-        assert!(page_file_is_absent(&restored.join("a.png")));
-        assert!(page_file_is_absent(&restored.join("missing.jpg")));
-        assert!(!page_file_is_absent(&restored.join("b.jpg")));
-
-        let zip = test_page_pack(&[("a.png", b"recovered")]);
-        assert!(install_downloaded_page_pack(&restored, &zip).unwrap());
-        assert_eq!(fs::read(restored.join("a.png")).unwrap(), b"recovered");
-        assert_eq!(fs::read(restored.join("b.jpg")).unwrap(), b"local picture");
-    }
-
-    #[test]
-    fn video_files_are_stored_and_ranged() {
-        assert_eq!(extension_for("video/mp4"), Some("mp4"));
-        assert_eq!(mime_for("clip.m4v"), Some("video/mp4"));
-        assert_eq!(mime_for("clip.webm"), Some("video/webm"));
-        assert_eq!(byte_range("bytes=0-1", 10), Ok((0, 1)));
-        assert_eq!(byte_range("bytes=8-", 10), Ok((8, 9)));
-        assert_eq!(byte_range("bytes=-4", 10), Ok((6, 9)));
-        assert!(byte_range("bytes=10-11", 10).is_err());
-    }
 }

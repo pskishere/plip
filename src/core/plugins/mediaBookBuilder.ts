@@ -1,10 +1,11 @@
-import type { BookBlock, ParsedBookResult } from '../../types/book';
+import type { BookBlock, CollectionMeta, ParsedBookResult } from '../../types/book';
 import { createBookId, parseTitleAndAuthorFromFilename } from '../../lib/parsers/coverGenerator';
 import { buildImportedBook } from '../../lib/parsers/importedBook';
 import { cueSections, type SubtitleCue } from '../../lib/parsers/subtitleParser';
 import { formatClock } from '../../lib/utils/clock';
-import type { MediaSourceAdapter } from './sourceProtocol';
+import { isPrivateOrLocalHostname, type MediaSourceAdapter } from './sourceProtocol';
 import type { ManagedPluginRecord } from './pluginRuntime';
+import { collectionSourcePluginId, YOUTUBE_SOURCE_PLUGIN_ID } from '../../lib/media/mediaSourceIdentity';
 
 export type ResolvedPluginMedia = Awaited<ReturnType<MediaSourceAdapter['resolveMedia']>>;
 export type ResolvedPluginCollection = Awaited<ReturnType<NonNullable<MediaSourceAdapter['resolveCollection']>>>;
@@ -17,6 +18,7 @@ export interface PluginMediaBookLabels {
 
 export interface PluginMediaRuntimeLike {
   refresh: () => Promise<ReadonlyArray<ManagedPluginRecord>>;
+  getInstalled?: () => ReadonlyArray<ManagedPluginRecord>;
   findMediaPluginForUrl: (rawUrl: string) => ManagedPluginRecord | null;
   resolveMedia: (pluginId: string, url: string) => Promise<ResolvedPluginMedia>;
   resolveCollection?: (pluginId: string, url: string) => Promise<ResolvedPluginCollection>;
@@ -36,22 +38,43 @@ export type PluginMediaImportOutcome =
       matched: true;
       kind: 'collection';
       pluginId: string;
+      sourceUrl: string;
       collection: ResolvedPluginCollection;
       coverDataUrl?: string;
     };
 
-const YOUTUBE_VIDEO_ID_RE = /^[\w-]{11}$/;
+export type PluginCollectionRefreshOutcome =
+  | { handled: false }
+  | {
+      handled: true;
+      pluginId: string;
+      sourceUrl: string;
+      collection: ResolvedPluginCollection;
+      coverDataUrl?: string;
+    };
 
-function isPrivateOrLocalHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/\.+$/, '');
-  if (!lower || lower === 'localhost' || lower.endsWith('.local') || lower.endsWith('.localhost')) {
-    return true;
-  }
-  // Reject IPv6 literals and bare IPv4 literals so stream URLs must use public DNS hostnames.
-  if (lower.startsWith('[') || lower.includes(':')) return true;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return true;
-  return false;
+export type PluginCollectionItemImportOutcome =
+  | { handled: false }
+  | { handled: true; error: 'invalid_item_url' }
+  | {
+      handled: true;
+      error?: undefined;
+      pluginId: string;
+      parsed: ParsedBookResult;
+      cuesCount: number;
+    };
+
+/**
+ * Deterministic collection id shared across devices for external `.plipx` media plugins:
+ * `col_<pluginId>_<externalId>` with safe identifier normalization.
+ */
+export function canonicalPluginCollectionId(pluginId: string, externalId: string): string {
+  const safePlugin = pluginId.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeExternal = externalId.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `col_${safePlugin}_${safeExternal}`;
 }
+
+const YOUTUBE_VIDEO_ID_RE = /^[\w-]{11}$/;
 
 /**
  * Normalize a user-pasted URL into a safe `https://` URL for plugin matching.
@@ -103,11 +126,18 @@ export function pickPreferredCaptionTrack(
   tracks: ReadonlyArray<PluginCaptionTrack> | undefined,
 ): PluginCaptionTrack | undefined {
   if (!tracks || tracks.length === 0) return undefined;
-  const english = tracks.find((track) => track.language.toLowerCase().startsWith('en'));
+  const usable = tracks.filter(
+    (track): track is PluginCaptionTrack =>
+      Boolean(track && typeof track.id === 'string' && track.id.trim()),
+  );
+  if (usable.length === 0) return undefined;
+  const langOf = (track: PluginCaptionTrack) =>
+    typeof track.language === 'string' ? track.language.toLowerCase() : '';
+  const english = usable.find((track) => langOf(track).startsWith('en'));
   if (english) return english;
-  const chinese = tracks.find((track) => track.language.toLowerCase().startsWith('zh'));
+  const chinese = usable.find((track) => langOf(track).startsWith('zh'));
   if (chinese) return chinese;
-  return tracks[0];
+  return usable[0];
 }
 
 function sanitizeCues(cues: ReadonlyArray<SubtitleCue> | undefined): SubtitleCue[] {
@@ -171,14 +201,27 @@ export function buildPluginMediaBook(input: {
 
   const youtubeVideoId =
     (media.playable.kind === 'embed' ? extractYoutubeEmbedVideoId(media.playable.url) : null)
-    ?? (pluginId === 'plip.youtube' && YOUTUBE_VIDEO_ID_RE.test(media.externalId) ? media.externalId : null);
+    ?? (pluginId === YOUTUBE_SOURCE_PLUGIN_ID && YOUTUBE_VIDEO_ID_RE.test(media.externalId) ? media.externalId : null);
 
   const directStreamUrl =
-    !youtubeVideoId && media.playable.kind === 'stream' && isSafeHttpsStreamUrl(media.playable.url)
-      ? media.playable.url
+    !youtubeVideoId
+    && media.playable.kind === 'stream'
+    && /^https:\/\//i.test(media.playable.url.trim())
+    && isSafeHttpsStreamUrl(media.playable.url)
+      ? media.playable.url.trim()
       : undefined;
 
-  const isPlayableVideo = Boolean(youtubeVideoId || directStreamUrl);
+  const safeEmbedUrl =
+    !youtubeVideoId
+    && media.playable.kind === 'embed'
+    && /^https:\/\//i.test(media.playable.url.trim())
+    && isSafeHttpsStreamUrl(media.playable.url)
+      ? media.playable.url.trim()
+      : undefined;
+
+  const downloadRequired = !youtubeVideoId && media.playable.kind === 'download-required';
+
+  const isPlayableVideo = Boolean(youtubeVideoId || directStreamUrl || safeEmbedUrl || downloadRequired);
   const bookId = youtubeVideoId
     ? createBookId(youtubeVideoId, 0)
     : createBookId(`${pluginId}:${media.externalId}`, 0);
@@ -196,26 +239,54 @@ export function buildPluginMediaBook(input: {
   );
 
   parsed.meta.mediaPluginId = pluginId;
+  parsed.meta.mediaExternalId = media.externalId;
+  if (sourceUrl) {
+    parsed.meta.sourceUrl = sourceUrl;
+  }
   if (durationSeconds > 0) {
     parsed.meta.mediaDuration = durationSeconds;
   }
   if (youtubeVideoId) {
     parsed.meta.youtubeVideoId = youtubeVideoId;
     parsed.meta.youtubeRestricted = Boolean(media.restricted || media.playable.kind === 'download-required') || undefined;
+    if (media.playable.kind === 'download-required') {
+      parsed.meta.mediaDownloadRequired = true;
+    }
     parsed.meta.mediaHasVideo = true;
   } else if (directStreamUrl) {
     parsed.meta.mediaStreamUrl = directStreamUrl;
     parsed.meta.mediaHasVideo = true;
-  } else {
-    parsed.meta.sourceUrl = sourceUrl;
+  } else if (safeEmbedUrl) {
+    parsed.meta.mediaEmbedUrl = safeEmbedUrl;
+    parsed.meta.mediaHasVideo = true;
+  } else if (downloadRequired) {
+    parsed.meta.mediaDownloadRequired = true;
+    parsed.meta.mediaHasVideo = true;
   }
 
   return parsed;
 }
 
+const SKIP_COLLECTION_FALLBACK_ERRORS: ReadonlySet<string> = new Set([
+  'auth_required',
+  'network',
+  'rate_limited',
+  'timeout',
+  'plugin_tripped',
+]);
+
+const REAL_COLLECTION_ERRORS: ReadonlySet<string> = new Set([
+  'auth_required',
+  'rate_limited',
+  'timeout',
+  'network',
+  'plugin_tripped',
+]);
+
 /**
  * Route a pasted URL through any installed `.plipx` plugin declaring `media-resolve`
- * and a matching `urlMatchPatterns` entry. Returns `{ matched: false }` when no plugin claims it.
+ * or `media-collection` and a matching `urlMatchPatterns` entry. Returns `{ matched: false }`
+ * when no plugin claims it.
  */
 export async function resolvePluginMediaUrl(options: {
   rawUrl: string;
@@ -235,34 +306,50 @@ export async function resolvePluginMediaUrl(options: {
   if (!plugin) return { matched: false };
 
   const pluginId = plugin.manifest.id;
+  const canResolveMedia = plugin.manifest.capabilities.includes('media-resolve');
+  const canResolveCollection =
+    plugin.manifest.capabilities.includes('media-collection')
+    && typeof options.runtime.resolveCollection === 'function';
+
   options.onStatus?.(options.labels.resolvingStatus);
+
+  const resolveAsCollection = async (): Promise<PluginMediaImportOutcome> => {
+    const collection = await options.runtime.resolveCollection!(pluginId, normalizedUrl);
+    let coverDataUrl: string | undefined;
+    if (collection.coverUrl) {
+      try {
+        coverDataUrl = await options.fetchAsset(pluginId, collection.coverUrl);
+      } catch {
+        // Optional cover fetch.
+      }
+    }
+    return {
+      matched: true,
+      kind: 'collection',
+      pluginId,
+      sourceUrl: normalizedUrl,
+      collection,
+      coverDataUrl,
+    };
+  };
+
+  if (!canResolveMedia && canResolveCollection) {
+    return resolveAsCollection();
+  }
+
   let media: ResolvedPluginMedia;
   try {
     media = await options.runtime.resolveMedia(pluginId, normalizedUrl);
   } catch (mediaError) {
-    const canResolveCollection =
-      plugin.manifest.capabilities.includes('media-collection')
-      && typeof options.runtime.resolveCollection === 'function';
     const msg = mediaError instanceof Error ? mediaError.message : String(mediaError);
-    if (canResolveCollection && msg === 'invalid_response') {
+    if (canResolveCollection && !SKIP_COLLECTION_FALLBACK_ERRORS.has(msg)) {
       try {
-        const collection = await options.runtime.resolveCollection!(pluginId, normalizedUrl);
-        let coverDataUrl: string | undefined;
-        if (collection.coverUrl) {
-          try {
-            coverDataUrl = await options.fetchAsset(pluginId, collection.coverUrl);
-          } catch {
-            // Optional cover fetch.
-          }
+        return await resolveAsCollection();
+      } catch (collectionError) {
+        const colMsg = collectionError instanceof Error ? collectionError.message : String(collectionError);
+        if (REAL_COLLECTION_ERRORS.has(colMsg)) {
+          throw collectionError;
         }
-        return {
-          matched: true,
-          kind: 'collection',
-          pluginId,
-          collection,
-          coverDataUrl,
-        };
-      } catch {
         // Fall through and report the original media error when neither matched.
       }
     }
@@ -303,6 +390,158 @@ export async function resolvePluginMediaUrl(options: {
   return {
     matched: true,
     kind: 'book',
+    pluginId,
+    parsed,
+    cuesCount: cues.length,
+  };
+}
+
+function defaultCollectionRefreshUrl(collection: CollectionMeta): string | null {
+  if (collection.sourceUrl) return normalizeExternalMediaUrl(collection.sourceUrl);
+  if (collection.source === 'youtube-channel') {
+    const id = collection.youtubeChannelId ?? collection.youtubePlaylistId;
+    if (!id) return null;
+    return id.startsWith('UC')
+      ? `https://www.youtube.com/channel/${id}`
+      : `https://www.youtube.com/@${id}`;
+  }
+  if (collection.source === 'youtube-playlist') {
+    const id = collection.youtubePlaylistId;
+    return id ? `https://www.youtube.com/playlist?list=${id}` : null;
+  }
+  return null;
+}
+
+function resolvePluginForCollection(
+  installed: ReadonlyArray<ManagedPluginRecord>,
+  collection: CollectionMeta,
+  capability: 'media-resolve' | 'media-collection',
+): ManagedPluginRecord | null {
+  const targetId = collectionSourcePluginId(collection);
+  if (!targetId) return null;
+  return (
+    installed.find(
+      (record) =>
+        record.manifest.id === targetId
+        && record.manifest.capabilities.includes(capability),
+    ) ?? null
+  );
+}
+
+/**
+ * Refresh an existing shelf collection through its owning `.plipx` media plugin
+ * (or installed `plip.youtube` for YouTube collections). Returns `{ handled: false }`
+ * when no installed plugin claims the collection so callers can fall back cleanly.
+ */
+export async function refreshPluginCollection(options: {
+  collection: CollectionMeta;
+  runtime: PluginMediaRuntimeLike;
+  fetchAsset: (pluginId: string, url: string) => Promise<string>;
+}): Promise<PluginCollectionRefreshOutcome> {
+  const sourceUrl = defaultCollectionRefreshUrl(options.collection);
+  if (!sourceUrl || typeof options.runtime.resolveCollection !== 'function') {
+    return { handled: false };
+  }
+  const installed = await options.runtime.refresh();
+  const plugin = resolvePluginForCollection(installed, options.collection, 'media-collection');
+  if (!plugin) return { handled: false };
+
+  const pluginId = plugin.manifest.id;
+  const collection = await options.runtime.resolveCollection(pluginId, sourceUrl);
+  let coverDataUrl: string | undefined;
+  if (collection.coverUrl) {
+    try {
+      coverDataUrl = await options.fetchAsset(pluginId, collection.coverUrl);
+    } catch {
+      // Optional cover fetch.
+    }
+  }
+  return {
+    handled: true,
+    pluginId,
+    sourceUrl,
+    collection,
+    coverDataUrl,
+  };
+}
+
+/**
+ * Import one pending entry from a plugin-owned (or `plip.youtube`-handled) collection
+ * through the installed `.plipx` media plugin runtime.
+ */
+export async function importPluginCollectionItem(options: {
+  collection: CollectionMeta;
+  itemId: string;
+  itemUrl?: string;
+  runtime: PluginMediaRuntimeLike;
+  fetchAsset: (pluginId: string, url: string) => Promise<string>;
+  labels: PluginMediaBookLabels & {
+    resolvingStatus: string;
+    captionsStatus: string;
+  };
+  onStatus?: (status: string) => void;
+}): Promise<PluginCollectionItemImportOutcome> {
+  const installed = await options.runtime.refresh();
+  const plugin = resolvePluginForCollection(installed, options.collection, 'media-resolve');
+  if (!plugin) return { handled: false };
+
+  const pluginId = plugin.manifest.id;
+  const trimmedItemUrl = options.itemUrl?.trim() ?? '';
+  let resolveTarget: string;
+  let bookSourceUrl: string;
+  if (trimmedItemUrl) {
+    const normalizedUrl = normalizeExternalMediaUrl(trimmedItemUrl);
+    if (!normalizedUrl) return { handled: true, error: 'invalid_item_url' };
+    resolveTarget = normalizedUrl;
+    bookSourceUrl = normalizedUrl;
+  } else if (pluginId === YOUTUBE_SOURCE_PLUGIN_ID) {
+    const normalizedUrl = normalizeExternalMediaUrl(`https://www.youtube.com/watch?v=${options.itemId}`);
+    if (!normalizedUrl) return { handled: true, error: 'invalid_item_url' };
+    resolveTarget = normalizedUrl;
+    bookSourceUrl = normalizedUrl;
+  } else {
+    const trimmedId = options.itemId.trim();
+    if (!trimmedId) return { handled: true, error: 'invalid_item_url' };
+    resolveTarget = trimmedId;
+    bookSourceUrl = normalizeExternalMediaUrl(options.collection.sourceUrl ?? '') ?? '';
+  }
+
+  options.onStatus?.(options.labels.resolvingStatus);
+  const media = await options.runtime.resolveMedia(pluginId, resolveTarget);
+
+  let cues: SubtitleCue[] = [];
+  if (plugin.manifest.capabilities.includes('media-subtitles')) {
+    const track = pickPreferredCaptionTrack(media.captionTracks);
+    if (track) {
+      options.onStatus?.(options.labels.captionsStatus);
+      try {
+        cues = await options.runtime.fetchCaptions(pluginId, track.id);
+      } catch {
+        // Proceed without subtitles when captions fail.
+      }
+    }
+  }
+
+  let coverDataUrl: string | undefined;
+  if (media.coverUrl) {
+    try {
+      coverDataUrl = await options.fetchAsset(pluginId, media.coverUrl);
+    } catch {
+      // Optional cover fetch.
+    }
+  }
+
+  const parsed = buildPluginMediaBook({
+    pluginId,
+    sourceUrl: bookSourceUrl,
+    media,
+    cues,
+    coverDataUrl,
+    labels: options.labels,
+  });
+
+  return {
+    handled: true,
     pluginId,
     parsed,
     cuesCount: cues.length,

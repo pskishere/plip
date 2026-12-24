@@ -3,17 +3,15 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 
 import { MAGPIE_CHAT_DEFAULTS } from './src/types/book.ts';
-import { zlibApi } from './server/zlib-api.mjs';
 import { edgeTtsApi } from './server/edge-tts.mjs';
 import { translationModelsApi } from './server/translation-models.mjs';
-import { newsFeedApi } from './server/news-feed.mjs';
+import { webPageDevProxy } from './server/webpage-dev-proxy.mjs';
 
 const offlineModules = [
-  '/src/components/agent/PlipAgentDrawer.tsx',
-  '/src/components/notes/NotesCenterView.tsx',
+  '/src/plugins/ai/components/PlipAgentDrawer.tsx',
+  '/src/plugins/notes/components/NotesCenterView.tsx',
   '/src/components/profile/ProfileStatsView.tsx',
   '/src/components/reader/ReaderView.tsx',
   '/src/lib/parsers/epubParser.ts',
@@ -25,18 +23,8 @@ const translationAssets = Object.fromEntries([
   'translator-worker.js', 'bergamot-translator-worker.js', 'bergamot-translator-worker.wasm',
 ].map(name => [`translation-engine/0.4.9/${name}`, new URL(`./node_modules/@browsermt/bergamot-translator/worker/${name}`, import.meta.url)]));
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(() => ({
   base: './',
-  resolve: {
-    alias: {
-      '@plip-zlib-entry': fileURLToPath(new URL(
-        mode === 'app-store'
-          ? './src/plugins/zlib/entry.disabled.ts'
-          : './src/plugins/zlib/entry.tsx',
-        import.meta.url,
-      )),
-    },
-  },
   plugins: [react(), tailwindcss(), {
     // Mermaid bundles a ~1.4 MB elkjs layout engine only used when diagrams explicitly request
     // `layout: elk`; omitting its loader lets Mermaid's own fallback use Dagre while shrinking dist/.
@@ -130,18 +118,16 @@ export default defineConfig(({ mode }) => ({
       });
     },
   }, {
-    name: 'zlib-api',
+    name: 'plip-dev-api',
     configureServer(server) {
-      server.middlewares.use(zlibApi);
       server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
       server.middlewares.use((req, res, next) => translationModelsApi(req, res, next, { basePath: '' }));
     },
     configurePreviewServer(server) {
-      server.middlewares.use(zlibApi);
       server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
       server.middlewares.use((req, res, next) => translationModelsApi(req, res, next, { basePath: '' }));
     },
-  }, newsFeedApi()],
+  }, webPageDevProxy()],
   server: {
     port: 5173,
     host: true,

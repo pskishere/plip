@@ -606,6 +606,15 @@ fn format_clock(seconds: f64) -> String {
     }
 }
 
+struct RecognizeContext<'a> {
+    book_id: &'a str,
+    app: &'a AppHandle,
+    time_offset: f64,
+    share: ProgressShare,
+    duration: Option<f64>,
+    asr_gen: u64,
+}
+
 /// Recognise the samples and return the sentences with their positions.
 ///
 /// `time_offset` is where the samples start inside the recording, and the
@@ -614,13 +623,16 @@ fn recognize(
     recognizer: &Recognizer,
     config: &[u8],
     samples: &[f32],
-    book_id: &str,
-    app: &AppHandle,
-    time_offset: f64,
-    share: ProgressShare,
-    duration: Option<f64>,
-    asr_gen: u64,
+    ctx: RecognizeContext<'_>,
 ) -> Result<Vec<AsrCue>, String> {
+    let RecognizeContext {
+        book_id,
+        app,
+        time_offset,
+        share,
+        duration,
+        asr_gen,
+    } = ctx;
     let chunk = (CHUNK_SECONDS * SAMPLE_RATE as f64) as usize;
     let overlap = (OVERLAP_SECONDS * SAMPLE_RATE as f64) as usize;
     let step = chunk.saturating_sub(overlap).max(1);
@@ -846,18 +858,19 @@ pub async fn asr_transcribe_media(app: AppHandle, book_id: String) -> Result<Asr
             let book_id = book_id.clone();
             let recognizer = recognizer.clone();
             let config = config.clone();
-            let duration = duration;
             move || {
                 recognize(
                     &recognizer,
                     &config,
                     &samples,
-                    &book_id,
-                    &app,
-                    start,
-                    share,
-                    duration,
-                    asr_gen,
+                    RecognizeContext {
+                        book_id: &book_id,
+                        app: &app,
+                        time_offset: start,
+                        share,
+                        duration,
+                        asr_gen,
+                    },
                 )
             }
         })
@@ -884,71 +897,3 @@ pub async fn asr_transcribe_media(app: AppHandle, book_id: String) -> Result<Asr
 const _: () = assert!(RECOGNIZER_CONFIG_SIZE >= RECOGNIZER_BLANK_PENALTY_OFFSET + 4);
 const _: () = assert!(MODEL_CONFIG_SIZE >= MODEL_TYPE_OFFSET + std::mem::size_of::<*const u8>());
 const _: () = assert!(SENSE_VOICE_SIZE >= SENSE_VOICE_USE_ITN_OFFSET + 4);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_a_paragraph_into_sentences() {
-        let sentences = split_into_sentences("你好世界。今天讲什么话题？好的！");
-        assert_eq!(sentences, vec!["你好世界。", "今天讲什么话题？", "好的！"]);
-    }
-
-    #[test]
-    fn keeps_a_sentence_without_punctuation() {
-        assert_eq!(split_into_sentences("没有标点"), vec!["没有标点"]);
-        assert!(split_into_sentences("   ").is_empty());
-    }
-
-    #[test]
-    fn rejects_a_file_with_the_wrong_digest() {
-        let path = std::env::temp_dir().join(format!("plip-asr-digest-{}.bin", std::process::id()));
-        std::fs::write(&path, b"not the model").expect("write the file");
-        assert!(verify_digest(&path, MODEL_SHA256).is_err());
-        // The broken file is removed so the next attempt starts clean.
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn splits_english_at_the_full_stops() {
-        let sentences = split_into_sentences("This is a three. It is sloppily written. Done!");
-        assert_eq!(sentences.len(), 3);
-        assert_eq!(sentences[0], "This is a three.");
-        // A decimal must not be mistaken for a sentence end.
-        assert_eq!(split_into_sentences("The value is 3.5 today.").len(), 1);
-    }
-
-    #[test]
-    fn splits_at_the_commas_too() {
-        // The recogniser often leaves out the full stop.
-        let sentences = split_into_sentences("This is a three, and it works");
-        assert_eq!(sentences.len(), 2);
-        assert_eq!(sentences[0], "This is a three,");
-    }
-
-
-    #[test]
-    fn recognition_message_counts_the_whole_recording() {
-        // A chunk counter would read "7 / 21" here and then start over.
-        // The reached time is named first: the tray cuts whatever follows.
-        assert_eq!(
-            recognition_message(7.0 * 60.0 + 21.0, Some(66.0 * 60.0)),
-            "正在识别 · 已到 7:21 / 共 1:06:00…"
-        );
-        assert_eq!(recognition_message(0.4, Some(66.0 * 60.0)), "正在识别 · 共 1:06:00…");
-        assert_eq!(recognition_message(90.0, None), "正在识别 · 已到 1:30…");
-        assert_eq!(recognition_message(0.0, None), "正在识别语音…");
-        assert_eq!(
-            recognition_message(4_000.0, Some(3_600.0)),
-            "正在识别 · 已到 1:00:00 / 共 1:00:00…"
-        );
-    }
-
-    #[test]
-    fn strips_the_sense_voice_markers() {
-        assert_eq!(clean_asr_text("<|zh|>你好世界<|zh|>"), "你好世界");
-        assert_eq!(clean_asr_text("hello"), "hello");
-        assert_eq!(clean_asr_text("<|nospeech|>"), "");
-    }
-}

@@ -25,10 +25,22 @@ export function buildImportedBook(
   const title = metadata.title || guessed.title;
   const author = metadata.author || guessed.author;
   const chapters: ChapterData[] = sections.filter(({ blocks }) =>
-    blocks.some((block) => block.type === 'image' || block.type === 'video' || ('text' in block && block.text.trim()))
+    blocks.some((block) =>
+      block.type === 'image' ||
+      block.type === 'video' ||
+      (block.type === 'table' && (block.headers.length > 0 || block.rows.length > 0)) ||
+      ('text' in block && block.text.trim())
+    )
   ).map(({ blocks, title }, index) => ({
     id: `${id}:${index}`, bookId: id, index, title, level: 0, blocks,
-    charCount: blocks.reduce((sum, block) => sum + ('text' in block ? block.text.length : block.type === 'image' || block.type === 'video' ? IMAGE_PAGE_WEIGHT : 0), 0),
+    charCount: blocks.reduce((sum, block) => {
+      if ('text' in block) return sum + block.text.length;
+      if (block.type === 'table') {
+        return sum + block.headers.reduce((a, b) => a + b.length, 0) +
+          block.rows.reduce((a, row) => a + row.reduce((x, cell) => x + cell.length, 0), 0);
+      }
+      return sum + (block.type === 'image' || block.type === 'video' ? IMAGE_PAGE_WEIGHT : 0);
+    }, 0),
   }));
   if (chapters.length === 0) throw new Error(translate("没有找到可导入的正文或书页"));
   return {

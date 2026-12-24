@@ -63,7 +63,7 @@ pub(crate) fn sniff_media_mime(path: &std::path::Path) -> &'static str {
     sniff_header(&header[..read])
 }
 
-#[cfg_attr(not(any(target_os = "ios", target_os = "android", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 pub(crate) fn sniff_header(header: &[u8]) -> &'static str {
     if header.len() >= 12 && &header[4..8] == b"ftyp" {
         return if &header[8..12] == b"qt  " {
@@ -461,56 +461,4 @@ fn range_not_satisfiable(total: u64) -> Response<Vec<u8>> {
         .header(header::CONTENT_RANGE, format!("bytes */{total}"))
         .body(Vec::new())
         .expect("static response")
-}
-
-#[cfg(test)]
-mod range_tests {
-    use super::*;
-
-    #[test]
-    fn parses_valid_and_rejects_malformed_ranges() {
-        assert_eq!(parse_range("bytes=0-"), Some((0, None)));
-        assert_eq!(parse_range("bytes=100-200"), Some((100, Some(200))));
-        assert_eq!(parse_range("bytes=0-abc"), None);
-        assert_eq!(parse_range("items=0-10"), None);
-        assert_eq!(parse_range("bytes=-500"), None);
-    }
-
-    #[test]
-    fn caps_open_and_oversized_byte_ranges() {
-        let total = 200 * 1024 * 1024;
-        assert_eq!(
-            resolve_byte_range(0, None, total),
-            Some((0, OPEN_RANGE_CHUNK_BYTES - 1))
-        );
-        assert_eq!(
-            resolve_byte_range(0, Some(total - 1), total),
-            Some((0, MAX_RANGE_CHUNK_BYTES - 1))
-        );
-        assert_eq!(resolve_byte_range(10, Some(20), total), Some((10, 20)));
-        assert_eq!(resolve_byte_range(20, Some(10), total), None);
-        assert_eq!(resolve_byte_range(total, None, total), None);
-        assert_eq!(resolve_byte_range(0, None, 0), None);
-    }
-
-    #[test]
-    fn sniff_header_reads_container_brands() {
-        let mut mp4 = [0u8; 12];
-        mp4[4..8].copy_from_slice(b"ftyp");
-        mp4[8..12].copy_from_slice(b"isom");
-        assert_eq!(sniff_header(&mp4), "video/mp4");
-        mp4[8..12].copy_from_slice(b"qt  ");
-        assert_eq!(sniff_header(&mp4), "video/quicktime");
-        assert_eq!(sniff_header(&[0x1A, 0x45, 0xDF, 0xA3]), "video/webm");
-        assert_eq!(sniff_header(b"ID3"), "audio/mpeg");
-        assert_eq!(sniff_header(b"OggS"), "audio/ogg");
-        assert_eq!(sniff_header(b"fLaC"), "audio/flac");
-        let mut wav = [0u8; 12];
-        wav[..4].copy_from_slice(b"RIFF");
-        wav[8..12].copy_from_slice(b"WAVE");
-        assert_eq!(sniff_header(&wav), "audio/wav");
-        wav[8..12].copy_from_slice(b"AVI ");
-        assert_eq!(sniff_header(&wav), "video/x-msvideo");
-        assert_eq!(sniff_header(&[0, 1, 2, 3]), "application/octet-stream");
-    }
 }

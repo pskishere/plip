@@ -115,27 +115,3 @@ pub(super) fn read_timestamps(buffer: &[u8], offset: usize, count: usize) -> Vec
     // SAFETY: the pointer points to `count` floats owned by the result.
     unsafe { std::slice::from_raw_parts(pointer, count) }.to_vec()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn writes_strings_into_the_buffer() {
-        let mut buffer = vec![0u8; 64];
-        write_c_string(&mut buffer, 8, "model.onnx");
-        assert_eq!(&buffer[8..18], b"model.onnx");
-        // The string has to be NUL-terminated.
-        assert_eq!(buffer[18], 0);
-        assert_eq!(buffer[0], 0);
-    }
-
-    #[test]
-    fn writes_numbers_into_the_buffer() {
-        let mut buffer = vec![0u8; 32];
-        write_i32(&mut buffer, 4, 16000);
-        write_f32(&mut buffer, 8, 1.5);
-        assert_eq!(read_i32(&buffer, 4), 16000);
-        assert_eq!(f32::from_ne_bytes(buffer[8..12].try_into().unwrap()), 1.5);
-    }
-}

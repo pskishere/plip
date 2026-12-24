@@ -62,6 +62,7 @@ import {
   endNativeBackgroundActivity,
   getLocalMtStatus,
   getLocalTtsStatus,
+  isTauriApp,
 } from '../lib/native/tauriBridge';
 import { localTtsQualitySteps, type BookMeta } from '../types/book';
 import {
@@ -880,7 +881,16 @@ export function useDesktopComputeWorker({
           }
 
           let launchedAny = false;
-          const installedPluginIds = getInstalledExternalPluginIdsSync();
+          const rawInstalledPluginIds = getInstalledExternalPluginIdsSync();
+          // Prior to initial external-plugin hydration on non-App-Store desktop builds,
+          // hold back claiming plugin/YouTube media jobs until `subscribeInstalledExternalPlugins`
+          // triggers `kick()` once the installed plugin list is ready.
+          const installedPluginIds =
+            rawInstalledPluginIds === undefined
+            && isTauriApp()
+            && import.meta.env.MODE !== 'app-store'
+              ? new Set<string>()
+              : rawInstalledPluginIds;
           for (const lane of ['cpu', 'io'] as const) {
             if (busyLanes.has(lane)) continue;
             const next = selectNextJobForLane(claimable, shelf, lane, activeJobIds, activeBookIds, installedPluginIds);

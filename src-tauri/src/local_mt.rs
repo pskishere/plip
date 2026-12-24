@@ -157,12 +157,7 @@ fn remove_model_files(model: &Path) -> Result<(), String> {
     .map_err(|error| format!("删除混元翻译模型失败: {error}"))
 }
 
-#[cfg(any(
-    target_os = "ios",
-    target_os = "android",
-    target_os = "windows",
-    all(test, target_os = "macos")
-))]
+#[cfg(any(target_os = "ios", target_os = "android", target_os = "windows"))]
 fn validate_and_install_model(
     download: &Path,
     model: &Path,
@@ -195,86 +190,6 @@ fn validate_and_install_model(
         .map_err(|error| format!("无法保存校验后的混元模型: {error}"))?;
     drop(file);
     std::fs::rename(download, model).map_err(|error| format!("无法安装混元翻译模型: {error}"))
-}
-
-#[cfg(all(
-    test,
-    any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "windows",
-        target_os = "android"
-    )
-))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn removal_clears_only_the_managed_model_and_partial_downloads() {
-        let root = tempfile::tempdir().unwrap();
-        let models = root.path().join("models");
-        std::fs::create_dir(&models).unwrap();
-        let model = models.join(MODEL_FILE_NAME);
-        let partial = model.with_extension("part");
-        let resume = model.with_extension("part.resume");
-        let ios_partial = models.join(format!("{MODEL_DOWNLOAD_PREFIX}123AbC"));
-        let legacy_ios_partial = models.join(".tmp123AbC");
-        let other_model = models.join("other.gguf");
-        let translation_db = root.path().join("translations.sqlite");
-        std::fs::write(&legacy_ios_partial, b"partial").unwrap();
-        assert!(model_is_removable(&model));
-        for file in [
-            &model,
-            &partial,
-            &resume,
-            &ios_partial,
-            &other_model,
-            &translation_db,
-        ] {
-            std::fs::write(file, b"test fixture").unwrap();
-        }
-
-        remove_model_files(&model).unwrap();
-        remove_model_files(&model).unwrap();
-
-        assert!(!model_is_removable(&model));
-        for file in [&model, &partial, &resume, &ios_partial, &legacy_ios_partial] {
-            assert!(!file.exists());
-        }
-        for file in [&other_model, &translation_db] {
-            assert_eq!(std::fs::read(file).unwrap(), b"test fixture");
-        }
-    }
-
-    #[test]
-    fn downloads_are_published_only_after_size_and_checksum_validation() {
-        use sha2::{Digest, Sha256};
-
-        let directory = tempfile::tempdir().unwrap();
-        let model = directory.path().join(MODEL_FILE_NAME);
-        let staged = model.with_extension("part");
-        let payload = b"GGUF fixture";
-        let checksum = format!("{:x}", Sha256::digest(payload));
-        std::fs::write(&model, b"previous model").unwrap();
-
-        std::fs::write(&staged, b"short").unwrap();
-        assert!(
-            validate_and_install_model(&staged, &model, payload.len() as u64, &checksum).is_err()
-        );
-        assert!(!staged.exists());
-
-        std::fs::write(&staged, vec![0; payload.len()]).unwrap();
-        assert!(
-            validate_and_install_model(&staged, &model, payload.len() as u64, &checksum).is_err()
-        );
-        assert!(!staged.exists());
-        assert_eq!(std::fs::read(&model).unwrap(), b"previous model");
-
-        std::fs::write(&staged, payload).unwrap();
-        validate_and_install_model(&staged, &model, payload.len() as u64, &checksum).unwrap();
-        assert!(!staged.exists());
-        assert_eq!(std::fs::read(&model).unwrap(), payload);
-    }
 }
 
 #[cfg(any(

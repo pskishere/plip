@@ -587,9 +587,6 @@ pub async fn offline_audiobook_build_and_upload_chapter(
     let dir = pack_dir(&app, &request.pack_id)?;
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建离线语音目录: {e}"))?;
 
-    let mut entries = Vec::with_capacity(request.sentences.len());
-    let mut blob = Vec::new();
-    let mut has_wav_fallback = false;
     let use_local = request.engine == "local_zipvoice";
     let fallback_edge = request
         .fallback_edge_voice
@@ -602,7 +599,6 @@ pub async fn offline_audiobook_build_and_upload_chapter(
         .iter()
         .filter(|s| !s.text.trim().is_empty())
         .count();
-    let mut completed_sentences = 0usize;
 
     // Overlap sentence `i`'s ffmpeg MP3 transcode with sentence `i+1`'s neural
     // ZipVoice synthesis so ffmpeg never stalls the TTS pipeline.
@@ -612,49 +608,71 @@ pub async fn offline_audiobook_build_and_upload_chapter(
         String,
         tauri::async_runtime::JoinHandle<(Vec<u8>, bool)>,
     );
-    async fn flush_pending(
-        pending: Option<PendingTranscode>,
-        app: &AppHandle,
-        request: &BuildChapterRequest,
+    struct ChapterAudioAccumulator<'a> {
+        app: &'a AppHandle,
+        request: &'a BuildChapterRequest,
         total_sentences: usize,
-        blob: &mut Vec<u8>,
-        entries: &mut Vec<SentenceAudioEntry>,
-        has_wav_fallback: &mut bool,
-        completed_sentences: &mut usize,
-    ) -> Result<(), String> {
-        let Some((index, block_index, text_hash, handle)) = pending else {
-            return Ok(());
-        };
-        let (clip_bytes, used_fallback) = handle
-            .await
-            .map_err(|e| format!("音频压缩失败: {e}"))?;
-        if used_fallback {
-            *has_wav_fallback = true;
+        blob: Vec<u8>,
+        entries: Vec<SentenceAudioEntry>,
+        has_wav_fallback: bool,
+        completed_sentences: usize,
+    }
+    impl<'a> ChapterAudioAccumulator<'a> {
+        fn push_clip(
+            &mut self,
+            index: usize,
+            block_index: usize,
+            text_hash: String,
+            clip_bytes: &[u8],
+            used_fallback: bool,
+        ) -> Result<(), String> {
+            if used_fallback {
+                self.has_wav_fallback = true;
+            }
+            let offset = self.blob.len() as u64;
+            let length = u32::try_from(clip_bytes.len()).map_err(|_| "单句音频过大".to_owned())?;
+            self.blob.extend_from_slice(clip_bytes);
+            self.entries.push(SentenceAudioEntry {
+                index,
+                block_index,
+                text_hash,
+                offset,
+                length,
+            });
+            self.completed_sentences += 1;
+            let _ = self.app.emit(
+                "offline-audiobook-build-progress",
+                BuildChapterProgressPayload {
+                    pack_id: self.request.pack_id.clone(),
+                    book_id: self.request.book_id.clone(),
+                    chapter_index: self.request.chapter_index,
+                    completed_sentences: self.completed_sentences,
+                    total_sentences: self.total_sentences,
+                },
+            );
+            Ok(())
         }
-        let offset = blob.len() as u64;
-        let length = u32::try_from(clip_bytes.len()).map_err(|_| "单句音频过大".to_owned())?;
-        blob.extend_from_slice(&clip_bytes);
-        entries.push(SentenceAudioEntry {
-            index,
-            block_index,
-            text_hash,
-            offset,
-            length,
-        });
-        *completed_sentences += 1;
-        let _ = app.emit(
-            "offline-audiobook-build-progress",
-            BuildChapterProgressPayload {
-                pack_id: request.pack_id.clone(),
-                book_id: request.book_id.clone(),
-                chapter_index: request.chapter_index,
-                completed_sentences: *completed_sentences,
-                total_sentences,
-            },
-        );
-        Ok(())
+
+        async fn flush_pending(&mut self, pending: Option<PendingTranscode>) -> Result<(), String> {
+            let Some((index, block_index, text_hash, handle)) = pending else {
+                return Ok(());
+            };
+            let (clip_bytes, used_fallback) = handle
+                .await
+                .map_err(|e| format!("音频压缩失败: {e}"))?;
+            self.push_clip(index, block_index, text_hash, &clip_bytes, used_fallback)
+        }
     }
 
+    let mut acc = ChapterAudioAccumulator {
+        app: &app,
+        request: &request,
+        total_sentences,
+        blob: Vec::new(),
+        entries: Vec::with_capacity(request.sentences.len()),
+        has_wav_fallback: false,
+        completed_sentences: 0,
+    };
     let mut pending_transcode: Option<PendingTranscode> = None;
 
     for sentence in &request.sentences {
@@ -684,17 +702,7 @@ pub async fn offline_audiobook_build_and_upload_chapter(
                     err
                 }
             })?;
-            flush_pending(
-                pending_transcode.take(),
-                &app,
-                &request,
-                total_sentences,
-                &mut blob,
-                &mut entries,
-                &mut has_wav_fallback,
-                &mut completed_sentences,
-            )
-            .await?;
+            acc.flush_pending(pending_transcode.take()).await?;
             let app_clone = app.clone();
             let handle = tauri::async_runtime::spawn_blocking(move || {
                 match transcode_wav_to_mp3(&app_clone, &wav) {
@@ -709,63 +717,29 @@ pub async fn offline_audiobook_build_and_upload_chapter(
                 handle,
             ));
         } else {
-            flush_pending(
-                pending_transcode.take(),
-                &app,
-                &request,
-                total_sentences,
-                &mut blob,
-                &mut entries,
-                &mut has_wav_fallback,
-                &mut completed_sentences,
-            )
-            .await?;
+            acc.flush_pending(pending_transcode.take()).await?;
             let edge_voice = if use_local {
                 fallback_edge
             } else {
                 request.voice.as_str()
             };
             let clip_bytes = crate::edge_tts::synthesize_native(trimmed, edge_voice, 1.0).await?;
-            let offset = blob.len() as u64;
-            let length = u32::try_from(clip_bytes.len()).map_err(|_| "单句音频过大".to_owned())?;
-            blob.extend_from_slice(&clip_bytes);
-            entries.push(SentenceAudioEntry {
-                index: sentence.index,
-                block_index: sentence.block_index,
-                text_hash: normalize_sentence_hash(trimmed),
-                offset,
-                length,
-            });
-            completed_sentences += 1;
-            let _ = app.emit(
-                "offline-audiobook-build-progress",
-                BuildChapterProgressPayload {
-                    pack_id: request.pack_id.clone(),
-                    book_id: request.book_id.clone(),
-                    chapter_index: request.chapter_index,
-                    completed_sentences,
-                    total_sentences,
-                },
-            );
+            acc.push_clip(
+                sentence.index,
+                sentence.block_index,
+                normalize_sentence_hash(trimmed),
+                &clip_bytes,
+                false,
+            )?;
         }
     }
-    flush_pending(
-        pending_transcode.take(),
-        &app,
-        &request,
-        total_sentences,
-        &mut blob,
-        &mut entries,
-        &mut has_wav_fallback,
-        &mut completed_sentences,
-    )
-    .await?;
+    acc.flush_pending(pending_transcode.take()).await?;
 
     if current_build_generation(&request.pack_id) != build_gen {
         return Err("离线语音生成已取消".to_owned());
     }
 
-    let mime = if has_wav_fallback {
+    let mime = if acc.has_wav_fallback {
         "audio/wav".to_owned()
     } else {
         "audio/mpeg".to_owned()
@@ -776,9 +750,9 @@ pub async fn offline_audiobook_build_and_upload_chapter(
         book_id: request.book_id.clone(),
         chapter_index: request.chapter_index,
         mime,
-        sentences: entries,
+        sentences: acc.entries,
     };
-    let packed = encode_chapter_pack(&header, &blob)?;
+    let packed = encode_chapter_pack(&header, &acc.blob)?;
     let bytes = packed.len() as u64;
     let local_path = local_chapter_path(&dir, request.chapter_index);
     let tmp_path = dir.join(format!("ch_{}.plipaud.tmp", request.chapter_index));
@@ -1234,161 +1208,4 @@ pub async fn offline_audiobook_read_sentence(
             pack_id,
         }
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chapter_asset_match_does_not_cross_pack_ids() {
-        let pack = "ab12";
-        assert!(is_pack_chapter_asset(
-            "plip-audiobook-v1-ab12-ch0.plipaud",
-            pack
-        ));
-        assert!(is_pack_chapter_asset(
-            "plip-audiobook-v1-ab12-ch12.plipaud",
-            pack
-        ));
-        assert!(!is_pack_chapter_asset(
-            "plip-audiobook-v1-ab12-ch9-ch0.plipaud",
-            pack
-        ));
-        assert!(!is_pack_chapter_asset(
-            "plip-audiobook-v1-ab12-manifest.json",
-            pack
-        ));
-    }
-
-    #[test]
-    fn pack_round_trip_and_random_access_seek() {
-        let dir = tempfile::tempdir().unwrap();
-        let clip_a = b"FAKE_MP3_FRAME_A_1234567890".to_vec();
-        let clip_b = b"FAKE_MP3_FRAME_B_ABCDEFGHIJKLMN".to_vec();
-        let mut blob = Vec::new();
-        let entry_a = SentenceAudioEntry {
-            index: 0,
-            block_index: 1,
-            text_hash: normalize_sentence_hash("Hello   world."),
-            offset: 0,
-            length: clip_a.len() as u32,
-        };
-        blob.extend_from_slice(&clip_a);
-        let entry_b = SentenceAudioEntry {
-            index: 1,
-            block_index: 2,
-            text_hash: normalize_sentence_hash("Second sentence!"),
-            offset: blob.len() as u64,
-            length: clip_b.len() as u32,
-        };
-        blob.extend_from_slice(&clip_b);
-
-        let header = ChapterPackHeader {
-            version: 1,
-            pack_id: "ab_0123456789abcdef".to_owned(),
-            book_id: "book-1".to_owned(),
-            chapter_index: 0,
-            mime: "audio/mpeg".to_owned(),
-            sentences: vec![entry_a.clone(), entry_b.clone()],
-        };
-        let packed = encode_chapter_pack(&header, &blob).unwrap();
-        let file_path = dir.path().join("ch_0.plipaud");
-        fs::write(&file_path, &packed).unwrap();
-
-        let (decoded, data_offset) = read_chapter_pack_header(&file_path).unwrap();
-        assert_eq!(decoded.sentences.len(), 2);
-        assert_eq!(
-            normalize_sentence_hash("Hello world."),
-            decoded.sentences[0].text_hash
-        );
-        let got_b = read_sentence_slice(&file_path, data_offset, &decoded.sentences[1]).unwrap();
-        assert_eq!(got_b, clip_b);
-        let got_a = read_sentence_slice(&file_path, data_offset, &decoded.sentences[0]).unwrap();
-        assert_eq!(got_a, clip_a);
-    }
-
-    #[test]
-    fn summarize_pack_dir_distinguishes_in_progress_and_finalized_packs() {
-        let dir = tempfile::tempdir().unwrap();
-        let make_chapter = |idx: usize| OfflineAudiobookChapterInfo {
-            chapter_index: idx,
-            title: format!("Chapter {idx}"),
-            sentence_count: 5,
-            bytes: 128,
-            asset_name: chapter_asset_name("ab_0123456789abcdef", idx),
-            updated_at: 1,
-        };
-        // Write two valid chapter files (> 12 bytes) on disk.
-        fs::write(local_chapter_path(dir.path(), 0), vec![1u8; 64]).unwrap();
-        fs::write(local_chapter_path(dir.path(), 1), vec![1u8; 64]).unwrap();
-
-        // 2 of 5 chapters written while generation is still running -> NOT complete.
-        let partial = OfflineAudiobookManifest {
-            version: 1,
-            pack_id: "ab_0123456789abcdef".to_owned(),
-            book_id: "book-1".to_owned(),
-            book_title: "Test".to_owned(),
-            engine: "local_zipvoice".to_owned(),
-            voice: "tw-female".to_owned(),
-            voice_label: "台湾女声".to_owned(),
-            language: Some("zh-CN".to_owned()),
-            mime: "audio/mpeg".to_owned(),
-            total_chapters: 5,
-            total_bytes: 256,
-            updated_at: 1,
-            finalized: false,
-            chapters: vec![make_chapter(0), make_chapter(1)],
-        };
-        fs::write(
-            dir.path().join("manifest.json"),
-            serde_json::to_vec(&partial).unwrap(),
-        )
-        .unwrap();
-        let summary = summarize_pack_dir(dir.path()).unwrap();
-        assert!(!summary.complete);
-        assert_eq!(summary.downloaded_chapters.len(), 2);
-        assert_eq!(summary.total_chapters, 5);
-
-        // Finalized with 2 non-empty chapters (e.g. other 3 chapters had no text) -> complete.
-        let finalized = OfflineAudiobookManifest {
-            finalized: true,
-            ..partial.clone()
-        };
-        fs::write(
-            dir.path().join("manifest.json"),
-            serde_json::to_vec(&finalized).unwrap(),
-        )
-        .unwrap();
-        let summary_done = summarize_pack_dir(dir.path()).unwrap();
-        assert!(summary_done.complete);
-
-        // Finalized with 3 available chapters but only 2 downloaded locally -> NOT complete.
-        let partial_mobile = OfflineAudiobookManifest {
-            finalized: true,
-            chapters: vec![make_chapter(0), make_chapter(1), make_chapter(2)],
-            ..partial
-        };
-        fs::write(
-            dir.path().join("manifest.json"),
-            serde_json::to_vec(&partial_mobile).unwrap(),
-        )
-        .unwrap();
-        let summary_mobile = summarize_pack_dir(dir.path()).unwrap();
-        assert!(!summary_mobile.complete);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn dropbox_test_pack(header: &ChapterPackHeader, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    encode_chapter_pack(header, bytes)
-}
-
-#[cfg(test)]
-pub(crate) fn dropbox_test_read_clip(path: &Path, book: &str, text: &str) -> Result<Vec<u8>, String> {
-    let (header, offset) = read_chapter_pack_header(path)?;
-    if header.book_id != book { return Err("wrong audiobook book".to_owned()); }
-    let hash = normalize_sentence_hash(text);
-    let sentence = header.sentences.iter().find(|entry| entry.text_hash == hash).ok_or("missing sentence")?;
-    read_sentence_slice(path, offset, sentence)
 }

@@ -5,8 +5,8 @@ import {
   resolveDownloadErrorPhase,
   type MediaDownloadProgress,
   type VideoPlaybackActionBridge,
-} from '../../core/plugins/videoPlaybackActions';
-import { youtubePlaybackActions } from '../../plugins/youtube/videoPlaybackActions';
+} from '../../lib/media/videoPlaybackActions';
+import { youtubePlaybackActions } from '../../lib/media/youtube/videoPlaybackActions';
 import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
 import { canBackgroundLocalVideo, clearStrayReadingVideos, subscribeDesktopReaderParked } from '../../lib/media/videoBackground';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
@@ -22,6 +22,7 @@ import { formatDuration, hasLocalMediaCopy } from '../../lib/native/mediaArchive
 import { groupCues } from '../../lib/text/cueGroups';
 import type { MediaPlaybackController } from '../../hooks/useMediaPlayback';
 import type { BookMetaUpdate } from '../../types/book';
+import { YOUTUBE_SOURCE_PLUGIN_ID } from '../../lib/media/mediaSourceIdentity';
 
 export interface VideoReadingSurfaceProps {
   controller: MediaPlaybackController;
@@ -63,6 +64,10 @@ export interface VideoReadingSurfaceProps {
   audioNarrationPlaying?: boolean;
   /** Owning book id — used to route download progress events. */
   bookId?: string;
+  /** Owning `.plipx` media plugin id, when imported from an external media plugin. */
+  mediaPluginId?: string;
+  /** Original source HTTPS URL, used for source-agnostic external links. */
+  sourceUrl?: string;
   /** The download finished: persist the local-playback flag on the book. */
   onDownloaded?: () => void;
   /** Persist a flag on the book (e.g. that its video needs a local copy). */
@@ -628,7 +633,7 @@ const Hud = memo(function Hud({
 
 export const VideoReadingSurface = memo(function VideoReadingSurface({
   controller, bookTitle, renderCue, contentRef, onContentMouseUp, fontSize, fontClass, lineHeight, macOverlayTitlebar, onToggleControls, controlsVisible, ttsActiveCue,
-  collapsed, onPlaybackStart, audioNarrationPlaying, bookId, onDownloaded, onUpdateBook, onPickSubtitleFile, addingSubtitle, subtitleError,
+  collapsed, onPlaybackStart, audioNarrationPlaying, bookId, mediaPluginId, sourceUrl, onDownloaded, onUpdateBook, onPickSubtitleFile, addingSubtitle, subtitleError,
   searchJumpTick, mediaActions = youtubePlaybackActions,
 }: VideoReadingSurfaceProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -1094,12 +1099,31 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   ) : null;
 
   const hasCues = controller.chapters.some((chapter) => chapter.cues.length > 0);
+  const isExternalNonYoutubePlugin = Boolean(mediaPluginId && mediaPluginId !== YOUTUBE_SOURCE_PLUGIN_ID);
+  const openExternalLabel = isExternalNonYoutubePlugin
+    ? translate('打开原链接')
+    : translate('在 YouTube 中打开');
+  const signInLabel = isExternalNonYoutubePlugin
+    ? translate('登录账号')
+    : translate('登录 YouTube');
+  const externalLinkHref =
+    isExternalNonYoutubePlugin && sourceUrl?.startsWith('https://')
+      ? sourceUrl
+      : controller.youtubeVideoId
+        ? mediaActions.externalWatchUrl(controller.youtubeVideoId)
+        : (sourceUrl?.startsWith('https://') ? sourceUrl : undefined);
+  const genericEmbedUrl =
+    !controller.sourceUrl
+    && !controller.youtubeVideoId
+    && controller.mediaEmbedUrl?.startsWith('https://')
+      ? controller.mediaEmbedUrl
+      : undefined;
 
   // The surface is a named container so the HUD can shrink with the floating
   // window instead of overflowing it.
   const playerSurface = (
     <div className="plip-video-hud-container absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
-      {controller.sourceUrl && !controller.youtubeVideoId && !canBackgroundLocalVideo() ? (
+      {controller.sourceUrl && !controller.youtubeVideoId && !genericEmbedUrl && !canBackgroundLocalVideo() ? (
         // The element is shared and parked outside the reader on the way out,
         // so this slot only marks where the picture sits while the page is open.
         <div
@@ -1108,7 +1132,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           className="h-full w-full"
           onClick={(event) => { event.stopPropagation(); revealHud(); }}
         />
-      ) : controller.sourceUrl ? (
+      ) : controller.sourceUrl && !controller.youtubeVideoId && !genericEmbedUrl ? (
         <video
           ref={(element) => controller.register(element)}
           src={controller.sourceUrl}
@@ -1132,6 +1156,17 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           className="h-full w-full"
           onMouseMove={revealHud}
           onClick={(event) => event.stopPropagation()}
+        />
+      )}
+      {genericEmbedUrl && (
+        <iframe
+          src={genericEmbedUrl}
+          title={bookTitle}
+          sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+          allow="autoplay; fullscreen; picture-in-picture"
+          referrerPolicy="strict-origin-when-cross-origin"
+          allowFullScreen
+          className="h-full w-full border-0"
         />
       )}
       {(() => {
@@ -1164,7 +1199,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                     className="inline-flex min-h-6 items-center rounded-md px-2 text-[var(--plip-ink-soft)] cursor-pointer hover:text-[var(--plip-ink)]"
                     onClick={() => { setDownloadPhase('login'); setDownloadMessage(''); }}
                   >
-                    {translate('登录 YouTube')}
+                    {signInLabel}
                   </button>
                 </>
               )}
@@ -1181,7 +1216,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                     className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent)] px-3 font-medium text-white cursor-pointer hover:opacity-90"
                     onClick={() => void openInAppLoginWindow()}
                   >
-                    {translate('应用内登录 YouTube')}
+                    {isExternalNonYoutubePlugin ? translate('登录账号') : translate('应用内登录 YouTube')}
                   </button>
                   {!loginWindowOpen ? (
                     <button
@@ -1189,7 +1224,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                       className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
                       onClick={() => void openLoginWindow()}
                     >
-                      {translate('在浏览器中登录 YouTube')}
+                      {isExternalNonYoutubePlugin ? translate('登录账号') : translate('在浏览器中登录 YouTube')}
                     </button>
                   ) : (
                     <span className="max-w-[260px] text-center leading-4 text-[var(--plip-ink-soft)]">
@@ -1238,14 +1273,16 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                   </button>
                 </>
               )}
-              <a
-                href={mediaActions.externalWatchUrl(controller.youtubeVideoId!)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
-              >
-                {translate('在 YouTube 中打开')}
-              </a>
+              {externalLinkHref && (
+                <a
+                  href={externalLinkHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+                >
+                  {openExternalLabel}
+                </a>
+              )}
             </>
           ) : (
             <>
@@ -1253,14 +1290,25 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
               <button type="button" className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85" onClick={controller.retry}>
                 {translate('重试')}
               </button>
+              {isExternalNonYoutubePlugin && externalLinkHref && (
+                <a
+                  href={externalLinkHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"
+                >
+                  {openExternalLabel}
+                </a>
+              )}
             </>
           )}
         </div>
         );
       })()}
-      {!controller.sourceUrl && !controller.youtubeVideoId && !controller.unavailable && (
+      {!controller.sourceUrl && !controller.youtubeVideoId && !genericEmbedUrl && !controller.unavailable && (
         <div className="text-xs text-white/70">{translate('正在打开媒体…')}</div>
       )}
+      {!genericEmbedUrl && (
       <Hud
         controller={controller}
         visible={hudVisible}
@@ -1279,6 +1327,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
             : undefined
         }
       />
+      )}
     </div>
   );
 
@@ -1492,7 +1541,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
 
   // Desktop local video is this same window on every page. Portaling it out of
   // the reader means hiding the page does not hide or rebuild the picture.
-  const floatOutside = !canBackgroundLocalVideo() && !controller.youtubeVideoId;
+  const floatOutside = !canBackgroundLocalVideo() && !controller.youtubeVideoId && !genericEmbedUrl;
   const floatLayer = (
     <div className="plip-video-float">
       {!floatCollapsed && miniModeRef.current && (
@@ -1532,10 +1581,14 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
               const target = event.target as HTMLElement;
               if (target.closest('input, button, a, [role="slider"], .plip-media-range, iframe')) return;
               if ((event.target as HTMLElement).closest('[data-float-grip]')) return;
-              onDragStart(event, false);
+              onDragStart(event, Boolean(genericEmbedUrl));
             }}
             onMouseMove={revealHud}
-            className="absolute inset-0 z-10 touch-none cursor-grab active:cursor-grabbing"
+            className={
+              genericEmbedUrl
+                ? 'absolute inset-x-4 top-0 z-20 h-5 touch-none cursor-grab active:cursor-grabbing'
+                : 'absolute inset-0 z-10 touch-none cursor-grab active:cursor-grabbing'
+            }
           />
           <div className="relative h-full w-full">{playerSurface}</div>
           {(['nw', 'ne', 'sw', 'se'] as const).map(renderResizeGrip)}

@@ -3,26 +3,33 @@ import { translate } from '../../lib/i18n';
 import {
   hasMissingVideoSubtitles,
   prepareVideoTranscript,
-  tryFetchYoutubeCaptionsAndSave,
+  tryFetchMediaCaptionsAndSave,
 } from '../../lib/media/prepareVideoTranscript';
+import { getInstalledExternalPluginIdsSync } from '../../lib/native/externalPluginBridge';
 import { cancelLocalAsr } from '../../lib/native/localAsr';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
 import { hasLocalMediaCopy } from '../../lib/native/mediaArchive';
 import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
-import {
-  downloadYoutubeVideo,
-  hasYoutubeCookies,
-  importYoutubeBrowserCookies,
-  importYoutubeCookieFile,
-  onYoutubeDownloadProgress,
-  openYoutubeInAppLogin,
-  openYoutubeLogin,
-  pickYoutubeCookieFile,
-} from '../../lib/native/youtube';
+import { downloadYoutubeVideo, onYoutubeDownloadProgress } from '../../lib/native/youtube';
 import type { BookMeta } from '../../types/book';
+import { YOUTUBE_SOURCE_PLUGIN_ID } from '../../lib/media/mediaSourceIdentity';
 
 type PreOpenPhase = 'checking' | 'running' | 'subtitles' | 'login' | 'error' | 'unsupported' | 'done';
 type ErrorKind = 'download' | 'subtitles';
+
+const YOUTUBE_PLUGIN_ID = YOUTUBE_SOURCE_PLUGIN_ID;
+
+async function loadYoutubePluginAuth() {
+  if (import.meta.env.MODE === 'app-store') return null;
+  const cachedIds = getInstalledExternalPluginIdsSync();
+  if (cachedIds && !cachedIds.has(YOUTUBE_PLUGIN_ID)) return null;
+  const host = await import('../../lib/native/pluginHost');
+  if (!cachedIds) {
+    const installed = await host.listInstalledPlugins().catch(() => []);
+    if (!installed.some((item) => item.manifest.id === YOUTUBE_PLUGIN_ID)) return null;
+  }
+  return host;
+}
 
 const needsYoutubeLogin = (message: string): boolean =>
   /login|sign\s*in|cookie|member|private|age|confirm you|登录|会员/i.test(message);
@@ -53,6 +60,49 @@ export function YoutubePreOpenModal({
   const [loginBrowserOpened, setLoginBrowserOpened] = useState(false);
   const [inAppLoginWaiting, setInAppLoginWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [youtubePluginInstalled, setYoutubePluginInstalled] = useState<boolean>(() => {
+    if (import.meta.env.MODE === 'app-store') return false;
+    return Boolean(getInstalledExternalPluginIdsSync()?.has(YOUTUBE_PLUGIN_ID));
+  });
+  const cookiesInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (import.meta.env.MODE === 'app-store') return;
+    let active = true;
+    void loadYoutubePluginAuth()
+      .then((host) => {
+        if (active) setYoutubePluginInstalled(Boolean(host));
+      })
+      .catch(() => {
+        if (active) setYoutubePluginInstalled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Sign-in lives in the plip.youtube plugin vault (yt-dlp reads it from there).
+  const checkYoutubeAuthCookies = useCallback(async (): Promise<boolean> => {
+    const pluginHost = await loadYoutubePluginAuth().catch(() => null);
+    return pluginHost
+      ? pluginHost.hasPluginAuthCookies(YOUTUBE_PLUGIN_ID).catch(() => false)
+      : false;
+  }, []);
+
+  const importBrowserAuthCookies = useCallback(async (): Promise<{ signedIn: boolean }> => {
+    const pluginHost = await loadYoutubePluginAuth().catch(() => null);
+    if (!pluginHost) throw new Error('plugin_missing');
+    try {
+      await pluginHost.importPluginBrowserCookies(YOUTUBE_PLUGIN_ID);
+      return { signedIn: true };
+    } catch (err) {
+      const code = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+      if (code === 'browser_session_not_found') {
+        return { signedIn: false };
+      }
+      throw err;
+    }
+  }, []);
 
   const bookRef = useRef(book);
   bookRef.current = book;
@@ -121,7 +171,7 @@ export function YoutubePreOpenModal({
           setPhase('checking');
           setMessage(translate('正在从浏览器更新 YouTube 登录状态…'));
           try {
-            const res = await importYoutubeBrowserCookies();
+            const res = await importBrowserAuthCookies();
             if (cancelledRef.current) return;
             if (res.signedIn) {
               await retry();
@@ -139,7 +189,7 @@ export function YoutubePreOpenModal({
       setPhase('error');
       setMessage(localizeNativeError(raw));
     },
-    [],
+    [importBrowserAuthCookies],
   );
 
   const runSubtitlesStage = useCallback(
@@ -156,21 +206,22 @@ export function YoutubePreOpenModal({
       setPercent(0);
       setMessage(translate('正在获取字幕…'));
 
-      // Try online YouTube captions first (including right after signing in for
-      // members-only videos that previously couldn't expose caption tracks).
-      if (current.youtubeVideoId) {
+      // Try the source plugin's online captions first (including right after signing
+      // in for members-only videos that previously couldn't expose caption tracks).
+      if (current.mediaPluginId && current.sourceUrl) {
         try {
-          const captionCount = await tryFetchYoutubeCaptionsAndSave(
-            current.id,
-            current.youtubeVideoId,
-            (nextMessage, nextPercent) => {
+          const captionCount = await tryFetchMediaCaptionsAndSave({
+            bookId: current.id,
+            pluginId: current.mediaPluginId,
+            sourceUrl: current.sourceUrl,
+            onProgress: (nextMessage, nextPercent) => {
               if (cancelledRef.current || runSeqRef.current !== runSeq) return;
               if (nextMessage) setMessage(nextMessage);
               if (typeof nextPercent === 'number' && Number.isFinite(nextPercent)) {
                 setPercent(Math.min(100, Math.max(0, nextPercent)));
               }
             },
-          );
+          });
           if (cancelledRef.current || runSeqRef.current !== runSeq) return;
           if (captionCount > 0) {
             setPercent(100);
@@ -237,12 +288,12 @@ export function YoutubePreOpenModal({
     setMessage('');
 
     try {
-      if (allowSilentHarvest && !browserHarvestTriedRef.current && !(await hasYoutubeCookies())) {
+      if (allowSilentHarvest && !browserHarvestTriedRef.current && !(await checkYoutubeAuthCookies())) {
         browserHarvestTriedRef.current = true;
         setPhase('checking');
         setMessage(translate('正在读取浏览器中的 YouTube 登录状态…'));
         try {
-          await importYoutubeBrowserCookies();
+          await importBrowserAuthCookies();
         } catch {
           // Proceed with download attempt; if auth is required we'll enter login phase cleanly.
         }
@@ -261,7 +312,7 @@ export function YoutubePreOpenModal({
         await startPreparation(false);
       });
     }
-  }, [handleAuthOrError, runSubtitlesStage]);
+  }, [checkYoutubeAuthCookies, handleAuthOrError, importBrowserAuthCookies, runSubtitlesStage]);
 
   useEffect(() => {
     if (isMobile) return;
@@ -304,7 +355,9 @@ export function YoutubePreOpenModal({
     setInAppLoginWaiting(true);
     setMessage('');
     try {
-      const signedIn = await openYoutubeInAppLogin();
+      const pluginHost = await loadYoutubePluginAuth().catch(() => null);
+      if (!pluginHost) throw new Error('plugin_missing');
+      const signedIn = await pluginHost.openPluginWebviewLogin(YOUTUBE_PLUGIN_ID);
       if (signedIn && !cancelledRef.current) {
         setLoginBrowserOpened(false);
         await startPreparation(false);
@@ -321,7 +374,9 @@ export function YoutubePreOpenModal({
     setBusy(true);
     setMessage('');
     try {
-      await openYoutubeLogin();
+      const pluginHost = await loadYoutubePluginAuth().catch(() => null);
+      if (!pluginHost) throw new Error('plugin_missing');
+      await pluginHost.openPluginExternalLogin(YOUTUBE_PLUGIN_ID);
       setLoginBrowserOpened(true);
     } catch (error) {
       setMessage(localizeNativeError(error instanceof Error ? error.message : String(error)));
@@ -334,7 +389,7 @@ export function YoutubePreOpenModal({
     setBusy(true);
     setMessage('');
     try {
-      const result = await importYoutubeBrowserCookies();
+      const result = await importBrowserAuthCookies();
       if (!result.signedIn) {
         setMessage(translate('尚未检测到浏览器中的 YouTube 登录状态，请先在浏览器完成登录。'));
         return;
@@ -348,13 +403,28 @@ export function YoutubePreOpenModal({
     }
   };
 
-  const handleImportCookieFile = async () => {
+  const handlePluginCookiesFilePicked = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || busy) return;
+    if (file.size === 0 || file.size > 2 * 1024 * 1024) {
+      setMessage(translate('cookies.txt 文件需在 2 MB 以内。'));
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
-      const path = await pickYoutubeCookieFile();
-      if (!path) return;
-      await importYoutubeCookieFile(path);
+      const pluginHost = await loadYoutubePluginAuth();
+      if (!pluginHost) {
+        setMessage(translate('未在 cookies.txt 中检测到有效的已登录 Cookie。'));
+        return;
+      }
+      const text = await file.text();
+      const ok = await pluginHost.importPluginCookiesText(YOUTUBE_PLUGIN_ID, text);
+      if (!ok) {
+        setMessage(translate('未在 cookies.txt 中检测到有效的已登录 Cookie。'));
+        return;
+      }
       setLoginBrowserOpened(false);
       await startPreparation(false);
     } catch (error) {
@@ -362,6 +432,15 @@ export function YoutubePreOpenModal({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleImportCookieFile = () => {
+    setMessage('');
+    if (!youtubePluginInstalled) {
+      setMessage(localizeNativeError('plugin_missing'));
+      return;
+    }
+    cookiesInputRef.current?.click();
   };
 
   const youtubeUrl = book.youtubeVideoId
@@ -513,6 +592,13 @@ export function YoutubePreOpenModal({
                   {translate('我已登录，保存并下载')}
                 </button>
               </div>
+              <input
+                ref={cookiesInputRef}
+                type="file"
+                accept=".txt,.cookies,text/plain"
+                className="hidden"
+                onChange={(event) => void handlePluginCookiesFilePicked(event)}
+              />
               <button
                 type="button"
                 disabled={busy}

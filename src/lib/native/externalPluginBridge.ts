@@ -14,11 +14,35 @@ const EXTERNAL_PLUGINS_SUPPORTED = import.meta.env.MODE !== 'app-store';
 
 let cachedPlugins: ReadonlyArray<ExternalPluginSummary> = EMPTY_PLUGINS;
 let cachedIds: ReadonlySet<string> | undefined;
+let cachedFingerprint: string | null = null;
+let hydrated = false;
 let initialized = false;
 const listeners = new Set<() => void>();
 
 function notify() {
   for (const listener of listeners) listener();
+}
+
+function computeFingerprint(
+  records: ReadonlyArray<{
+    manifest: {
+      id: string;
+      version?: string;
+      name: string;
+      capabilities: readonly string[];
+      urlMatchPatterns?: readonly string[];
+    };
+  }>,
+): string {
+  return records
+    .map((record) => {
+      const m = record.manifest;
+      const caps = [...m.capabilities].sort().join(',');
+      const patterns = [...(m.urlMatchPatterns ?? [])].sort().join(',');
+      return `${m.id}|${m.version ?? ''}|${m.name}|${caps}|${patterns}`;
+    })
+    .sort()
+    .join('\n');
 }
 
 function summarize(
@@ -48,18 +72,32 @@ function ensureStarted() {
   void import('./pluginHost')
     .then(async ({ getNativePluginRuntime }) => {
       const runtime = getNativePluginRuntime();
-      const syncFromRuntime = () => {
+      const syncFromRuntime = (markHydrated = false) => {
         const installed = runtime.getInstalled();
+        if (markHydrated || installed.length > 0) {
+          hydrated = true;
+        }
+        if (!hydrated) return;
+        const nextFingerprint = computeFingerprint(installed);
+        if (cachedIds !== undefined && nextFingerprint === cachedFingerprint) {
+          return;
+        }
+        cachedFingerprint = nextFingerprint;
         cachedPlugins = summarize(installed);
         cachedIds = new Set(installed.map((item) => item.manifest.id));
         notify();
       };
-      runtime.subscribe(syncFromRuntime);
-      await runtime.refresh().catch(() => {});
-      syncFromRuntime();
+      runtime.subscribe(() => syncFromRuntime(false));
+      try {
+        await runtime.refresh();
+        syncFromRuntime(true);
+      } catch {
+        // Keep `cachedIds` as `undefined` on transient startup failure so jobs
+        // aren't falsely marked `plugin-missing` until a refresh succeeds.
+      }
     })
     .catch(() => {
-      // Host unavailable or stripped build; keep empty.
+      // Host unavailable or stripped build; keep unhydrated.
     });
 }
 
@@ -111,8 +149,8 @@ export async function resolveInstalledExternalPluginRecord(pluginId: string) {
   if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp()) return null;
   const { getNativePluginRuntime } = await import('./pluginHost');
   const runtime = getNativePluginRuntime();
-  if (runtime.getInstalled().length === 0) {
-    await runtime.refresh().catch(() => {});
-  }
+  const existing = runtime.getInstalled().find((item) => item.manifest.id === pluginId);
+  if (existing) return existing;
+  await runtime.refresh().catch(() => {});
   return runtime.getInstalled().find((item) => item.manifest.id === pluginId) ?? null;
 }

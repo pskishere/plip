@@ -81,14 +81,20 @@ export function searchBookText(chapters: ChapterData[], input: string, limit: nu
   const hits: BookSearchHit[] = [];
   for (const chapter of chapters) {
     for (const [blockIndex, block] of chapter.blocks.entries()) {
-      if (!('text' in block)) continue;
-      for (const range of findSearchRanges(block.text, query)) {
+      const searchableText =
+        'text' in block
+          ? block.text
+          : block.type === 'table'
+          ? [...block.headers, ...block.rows.flatMap((row) => row)].join(' ')
+          : '';
+      if (!searchableText) continue;
+      for (const range of findSearchRanges(searchableText, query)) {
         hits.push({
           chapterIndex: chapter.index,
           chapterTitle: chapter.title,
           blockIndex,
           textOffset: range.start,
-          ...getExcerpt(block.text, range),
+          ...getExcerpt(searchableText, range),
         });
         if (hits.length >= limit) return hits;
       }

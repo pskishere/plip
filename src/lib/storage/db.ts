@@ -747,6 +747,10 @@ function estimatedChapterSize(chapter: ChapterData) {
   let size = 128 + chapter.blocks.length * 128;
   for (const block of chapter.blocks) {
     if (block.type === 'image' || block.type === 'video') size += block.src.length * 2;
+    else if (block.type === 'table') {
+      size += block.headers.reduce((a, b) => a + b.length * 2, 0);
+      size += block.rows.reduce((a, row) => a + row.reduce((x, c) => x + c.length * 2, 0), 0);
+    }
     else if ('text' in block) size += block.text.length * 2;
   }
   return size;

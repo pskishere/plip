@@ -444,13 +444,35 @@ export async function extractHtmlBlocks(
     }
 
     if (tag === 'TABLE') {
-      const rows = Array.from(el.querySelectorAll('tr'));
-      for (const row of rows) {
-        const cells = Array.from(row.querySelectorAll('th, td'))
-          .map((c) => cleanText(c.textContent || ''))
-          .filter(Boolean);
-        if (cells.length > 0) {
-          blocks.push({ type: 'paragraph', text: cells.join('  |  ') });
+      const trs = Array.from(el.querySelectorAll('tr'));
+      let headers: string[] = [];
+      const rows: string[][] = [];
+      for (let i = 0; i < trs.length; i += 1) {
+        const row = trs[i]!;
+        const cells = Array.from(row.querySelectorAll(':scope > th, :scope > td')).map((c) =>
+          cleanText(c.textContent || ''),
+        );
+        if (cells.length === 0 || cells.every((c) => !c)) continue;
+        const inThead = row.parentElement?.tagName.toUpperCase() === 'THEAD';
+        const allTh = Array.from(row.children).every((c) => c.tagName.toUpperCase() === 'TH');
+        if (headers.length === 0 && (inThead || (i === 0 && allTh))) {
+          headers = cells;
+        } else {
+          rows.push(cells);
+        }
+      }
+      const maxCols = Math.max(headers.length, ...rows.map((r) => r.length), 0);
+      if (maxCols > 1 && (headers.length > 0 || rows.length > 0)) {
+        const pad = (arr: string[]) => (arr.length < maxCols ? [...arr, ...Array(maxCols - arr.length).fill('')] : arr);
+        blocks.push({
+          type: 'table',
+          headers: headers.length > 0 ? pad(headers) : [],
+          rows: rows.map(pad),
+        });
+      } else {
+        for (const row of rows) {
+          const text = row.filter(Boolean).join('  |  ');
+          if (text) blocks.push({ type: 'paragraph', text });
         }
       }
       return;

@@ -61,6 +61,12 @@ export type BookBlock =
       mime?: string;
     }
   | {
+      type: 'table';
+      headers: string[];
+      rows: string[][];
+      caption?: string;
+    }
+  | {
       type: 'divider';
     };
 
@@ -95,7 +101,6 @@ export interface ReadingProgress {
 
 export interface BookMeta {
   localComicArchive?: boolean;
-  zlibEditionId?: string;
   id: string;
   title: string;
   author: string;
@@ -124,8 +129,14 @@ export interface BookMeta {
   mediaHasVideo?: boolean;
   /** External media plugins: direct HTTPS stream URL when playable natively without local archive. */
   mediaStreamUrl?: string;
+  /** External media plugins: validated public HTTPS embed URL for non-YouTube iframe playback. */
+  mediaEmbedUrl?: string;
+  /** External media plugins: true when playback requires a local download rather than direct stream/embed. */
+  mediaDownloadRequired?: boolean;
   /** External media plugins: identifier of the `.plipx` plugin that imported this media item. */
   mediaPluginId?: string;
+  /** External media plugins: source-scoped external item id used to match collection entries. */
+  mediaExternalId?: string;
   /** YouTube videos: embedded IFrame playback by video id. */
   youtubeVideoId?: string;
   /** YouTube videos: a downloaded copy in the media archive plays locally
@@ -137,7 +148,7 @@ export interface BookMeta {
   /** YouTube videos: the owner forbids embedding, or the video is
    *  members-only, so the embed cannot play it and a local copy is needed. */
   youtubeRestricted?: boolean;
-  /** Web articles (e.g. News): the original source webpage URL so the reader
+  /** Imported web pages and external media items: the original source URL so the reader
    *  can show a floating URL bar and switch between converted reader view and the original webpage. */
   sourceUrl?: string;
   /** Cloud name of the original file, when the file itself is the book. */
@@ -155,8 +166,12 @@ export interface BookMeta {
 export interface CollectionMeta {
   id: string;
   title: string;
-  /** Where the collection came from. 'manual' = created by the user. */
-  source: 'youtube-playlist' | 'youtube-channel' | 'manual';
+  /** Where the collection came from. 'plugin' = external `.plipx` media plugin; 'manual' = created by the user. */
+  source: 'youtube-playlist' | 'youtube-channel' | 'plugin' | 'manual';
+  /** External `.plipx` plugin id that created or owns this collection, when applicable. */
+  sourcePluginId?: string;
+  /** Canonical HTTPS listing URL used to refresh this collection via its plugin. */
+  sourceUrl?: string;
   /** YouTube playlist id (PL…); absent for channels and manual collections. */
   youtubePlaylistId?: string;
   /** YouTube channel id (UC…) or handle; absent for playlists. */
@@ -173,12 +188,14 @@ export interface CollectionMeta {
   updatedAt: number;
 }
 
-/** A video the collection knows about but that is not on the shelf yet. */
+/** A video or media entry the collection knows about that is not on the shelf yet. */
 export interface CollectionPendingItem {
   videoId: string;
   title: string;
   thumbnail: string;
   durationSeconds: number;
+  /** Direct HTTPS item URL for third-party media plugins (optional for YouTube items). */
+  url?: string;
 }
 
 export type BookMetaUpdate = Partial<Pick<BookMeta,
@@ -187,6 +204,8 @@ export type BookMetaUpdate = Partial<Pick<BookMeta,
 >> & {
   downloadedVideo?: boolean;
   youtubeRestricted?: boolean;
+  mediaEmbedUrl?: string;
+  mediaDownloadRequired?: boolean;
   collectionIds?: string[];
   coverDataUrl?: string | null;
   progress?: Partial<Omit<ReadingProgress, 'pageIndex'>> & { pageIndex?: number | null };
