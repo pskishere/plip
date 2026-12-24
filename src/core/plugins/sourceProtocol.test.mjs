@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  diffPluginPermissions,
   isSafeRelativeEntry,
   matchUrlPattern,
   normalizeSourceError,
@@ -9,31 +10,61 @@ import {
   validateSourceManifest,
 } from './sourceProtocol.ts';
 
-test('validateSourceManifest accepts valid Zlib and YouTube manifests and rejects unsafe entries', () => {
-  const ok = validateSourceManifest({
-    id: 'plip.zlib',
-    name: 'Zlib Source',
-    version: '1.0.0',
-    minAppVersion: '1.1.0',
-    platforms: ['desktop', 'android', 'ios'],
-    capabilities: ['book-search', 'book-download'],
-    domains: ['z-library.sk', '1lib.sk'],
-    assetDomains: ['*.cdn-zlib.sk'],
-    urlMatchPatterns: ['https://*.youtube.com/watch*'],
-    entry: 'index.js',
-  });
-  assert.equal(ok.ok, true);
+const baseManifest = {
+  id: 'plip.zlib',
+  name: 'Zlib Source',
+  version: '1.0.0',
+  minAppVersion: '1.1.0',
+  platforms: ['desktop', 'android', 'ios'],
+  capabilities: ['book-search', 'book-download'],
+  domains: ['z-library.sk', '1lib.sk'],
+  assetDomains: ['*.cdn-zlib.sk'],
+  urlMatchPatterns: ['https://*.youtube.com/watch*'],
+  entry: 'index.js',
+};
 
-  assert.equal(validateSourceManifest({
-    id: '../bad',
-    name: 'Bad',
-    version: '1.0.0',
-    minAppVersion: '1.0.0',
-    platforms: ['desktop'],
-    capabilities: ['book-search'],
-    domains: ['example.com'],
-    entry: 'index.js',
-  }).ok, false);
+test('validateSourceManifest accepts valid manifests and rejects invalid fields or unsafe patterns', () => {
+  assert.equal(validateSourceManifest(baseManifest).ok, true);
+  assert.equal(
+    validateSourceManifest({
+      ...baseManifest,
+      auth: {
+        type: 'webview-cookies',
+        loginUrl: 'https://accounts.google.com/ServiceLogin',
+        cookieDomains: ['.youtube.com'],
+        signedInCookies: ['SAPISID'],
+      },
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateSourceManifest({
+      ...baseManifest,
+      auth: {
+        type: 'form',
+        fields: [{ name: 'email', type: 'email', label: 'Email' }],
+      },
+    }).ok,
+    true,
+  );
+
+  const invalidCases = [
+    { ...baseManifest, id: '../bad' },
+    { ...baseManifest, name: '   ' },
+    { ...baseManifest, version: 'not-semver' },
+    { ...baseManifest, platforms: ['windows95'] },
+    { ...baseManifest, capabilities: ['shell-exec'] },
+    { ...baseManifest, domains: [] },
+    { ...baseManifest, domains: ['*'] },
+    { ...baseManifest, assetDomains: ['localhost'] },
+    { ...baseManifest, urlMatchPatterns: ['http://youtube.com/*'] },
+    { ...baseManifest, entry: '../escape.js' },
+    { ...baseManifest, auth: { type: 'webview-cookies', loginUrl: 'http://insecure.example/login', cookieDomains: ['.a.com'], signedInCookies: ['S'] } },
+    { ...baseManifest, auth: { type: 'form', fields: [] } },
+  ];
+  for (const candidate of invalidCases) {
+    assert.equal(validateSourceManifest(candidate).ok, false);
+  }
 
   assert.equal(isSafeRelativeEntry('../secret.js'), false);
   assert.equal(isSafeRelativeEntry('/etc/passwd'), false);
@@ -77,4 +108,31 @@ test('resolveCollectionProvider matches collections without hardcoded UI checks'
   }];
   assert.equal(resolveCollectionProvider({ source: 'youtube-playlist' }, providers)?.id, 'youtube');
   assert.equal(resolveCollectionProvider({ source: 'manual' }, providers), null);
+});
+
+test('diffPluginPermissions detects unchanged updates vs permission escalations', () => {
+  const samePerms = diffPluginPermissions(baseManifest, { ...baseManifest, version: '1.0.1' });
+  assert.equal(samePerms.hasEscalation, false);
+  assert.deepEqual(samePerms.addedDomains, []);
+  assert.deepEqual(samePerms.addedCapabilities, []);
+  assert.equal(samePerms.authChanged, false);
+
+  const escalated = diffPluginPermissions(baseManifest, {
+    ...baseManifest,
+    version: '1.1.0',
+    capabilities: [...baseManifest.capabilities, 'media-resolve'],
+    domains: [...baseManifest.domains, 'new-mirror.example.com'],
+    assetDomains: [...baseManifest.assetDomains, '*.img.example.com'],
+    urlMatchPatterns: [...baseManifest.urlMatchPatterns, 'https://youtu.be/*'],
+    auth: {
+      type: 'form',
+      fields: [{ name: 'email', type: 'email', label: 'Email' }],
+    },
+  });
+  assert.equal(escalated.hasEscalation, true);
+  assert.deepEqual(escalated.addedCapabilities, ['media-resolve']);
+  assert.deepEqual(escalated.addedDomains, ['new-mirror.example.com']);
+  assert.deepEqual(escalated.addedAssetDomains, ['*.img.example.com']);
+  assert.deepEqual(escalated.addedUrlMatchPatterns, ['https://youtu.be/*']);
+  assert.equal(escalated.authChanged, true);
 });

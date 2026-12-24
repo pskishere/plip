@@ -7,6 +7,13 @@ import {
   validateSourceManifest,
 } from '../../../core/plugins/sourceProtocol.ts';
 
+const PLUGIN_CODE = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+
+function loadYoutubePlugin(host) {
+  const mod = { exports: {} };
+  return new Function('host', 'module', 'exports', `${PLUGIN_CODE}\nreturn module.exports;`)(host, mod, mod.exports);
+}
+
 test('reference plip-source-youtube manifest validates and matches YouTube URLs safely', () => {
   const manifest = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
   const validation = validateSourceManifest(manifest);
@@ -19,9 +26,9 @@ test('reference plip-source-youtube manifest validates and matches YouTube URLs 
   assert.equal(matchUrlPattern(manifest.urlMatchPatterns[0], 'https://evilyoutube.com/watch?v=dQw4w9WgXcQ'), false);
 });
 
-test('reference plip-source-youtube adapter uses declarative sapisidhash and returns normalized playable/captions', async () => {
-  const code = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+test('reference plip-source-youtube resolves video variants, collections, captions, subscriptions, and channel playlists', async () => {
   const requests = [];
+  let playableInEmbed = false;
   const host = {
     auth: { hasCookies: async () => true },
     http: {
@@ -39,7 +46,7 @@ test('reference plip-source-youtube adapter uses declarative sapisidhash and ret
                 lengthSeconds: '125',
                 thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' }] },
               },
-              playabilityStatus: { status: 'OK', playableInEmbed: false },
+              playabilityStatus: { status: 'OK', playableInEmbed },
               captions: {
                 playerCaptionsTracklistRenderer: {
                   captionTracks: [{
@@ -52,8 +59,34 @@ test('reference plip-source-youtube adapter uses declarative sapisidhash and ret
             }),
           };
         }
+        if (req.url.endsWith('/youtubei/v1/navigation/resolve_url')) {
+          return {
+            status: 200,
+            url: req.url,
+            headers: {},
+            bodyText: JSON.stringify({
+              endpoint: { browseEndpoint: { browseId: 'UC1234567890ab' } },
+            }),
+          };
+        }
         if (req.url.endsWith('/youtubei/v1/browse')) {
           const payload = JSON.parse(req.body);
+          if (payload.browseId === 'VLPL123456') {
+            return {
+              status: 200,
+              url: req.url,
+              headers: {},
+              bodyText: JSON.stringify({
+                title: 'Favorites',
+                author: 'Curator',
+                thumbnail: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+                items: [
+                  { videoId: 'dQw4w9WgXcQ', title: 'Ep 1', durationSeconds: 120, thumbnail: 'https://i.ytimg.com/1.jpg' },
+                  { videoId: '', title: 'Missing ID' },
+                ],
+              }),
+            };
+          }
           if (payload.browseId === 'FEchannels') {
             return {
               status: 200,
@@ -83,7 +116,7 @@ test('reference plip-source-youtube adapter uses declarative sapisidhash and ret
                   gridPlaylistRenderer: {
                     playlistId: 'PL987654321',
                     title: { runs: [{ text: 'Reading Talks' }] },
-                    videoCountText: { runs: [{ text: '12' }] },
+                    videoCountText: { runs: [{ text: '1,234 videos' }] },
                     thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' }] },
                   },
                 }],
@@ -96,25 +129,43 @@ test('reference plip-source-youtube adapter uses declarative sapisidhash and ret
           url: req.url,
           headers: {},
           bodyText: JSON.stringify({
-            events: [{ tStartMs: 1000, dDurationMs: 2500, segs: [{ utf8: 'Hello world' }] }],
+            events: [
+              { tStartMs: 1000, dDurationMs: 2500, segs: [{ utf8: 'Hello world' }] },
+              { tStartMs: 4000, dDurationMs: 1000, segs: [{ utf8: '   ' }] },
+            ],
           }),
         };
       },
     },
   };
 
-  const mod = { exports: {} };
-  const plugin = new Function('host', 'module', 'exports', `${code}\nreturn module.exports;`)(host, mod, mod.exports);
+  const plugin = loadYoutubePlugin(host);
 
   const media = await plugin.resolveMedia('https://youtu.be/dQw4w9WgXcQ');
   assert.equal(media.externalId, 'dQw4w9WgXcQ');
-  const shortMedia = await plugin.resolveMedia('https://www.youtube.com/shorts/dQw4w9WgXcQ');
-  assert.equal(shortMedia.externalId, 'dQw4w9WgXcQ');
   assert.equal(media.restricted, true);
   assert.deepEqual(media.playable, { kind: 'download-required' });
   assert.equal(media.captionTracks.length, 1);
   assert.deepEqual(requests[0].auth, { kind: 'sapisidhash', origin: 'https://www.youtube.com' });
   assert.equal(requests[0].redirect, 'deny');
+
+  playableInEmbed = true;
+  for (const variantUrl of [
+    'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+    'https://www.youtube.com/live/dQw4w9WgXcQ',
+    'https://www.youtube.com/embed/dQw4w9WgXcQ',
+  ]) {
+    const resolved = await plugin.resolveMedia(variantUrl);
+    assert.equal(resolved.externalId, 'dQw4w9WgXcQ');
+    assert.equal(resolved.restricted, false);
+    assert.deepEqual(resolved.playable, { kind: 'embed', url: 'https://www.youtube.com/embed/dQw4w9WgXcQ' });
+  }
+
+  const col = await plugin.resolveCollection('https://www.youtube.com/playlist?list=PL123456');
+  assert.equal(col.externalId, 'PL123456');
+  assert.equal(col.kind, 'playlist');
+  assert.equal(col.items.length, 1);
+  assert.equal(col.items[0].externalId, 'dQw4w9WgXcQ');
 
   const cues = await plugin.fetchCaptions({ trackId: media.captionTracks[0].id });
   assert.deepEqual(cues, [{ start: 1, end: 3.5, text: 'Hello world' }]);
@@ -128,12 +179,38 @@ test('reference plip-source-youtube adapter uses declarative sapisidhash and ret
     url: 'https://www.youtube.com/channel/UC1234567890ab',
   }]);
 
-  const playlists = await plugin.listChannelPlaylists(subs[0].url);
-  assert.deepEqual(playlists, [{
+  const byHandle = await plugin.listChannelPlaylists('https://www.youtube.com/@plip');
+  assert.deepEqual(byHandle, [{
     externalId: 'PL987654321',
     title: 'Reading Talks',
-    itemCount: 12,
+    itemCount: 1234,
     coverUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
     url: 'https://www.youtube.com/playlist?list=PL987654321',
   }]);
+});
+
+test('reference plip-source-youtube rejects unsafe URLs, enforces sign-in, and maps HTTP error statuses', async () => {
+  let status = 200;
+  let signedIn = false;
+  const plugin = loadYoutubePlugin({
+    auth: { hasCookies: async () => signedIn },
+    http: {
+      fetch: async (req) => ({ status, url: req.url, headers: {}, bodyText: 'err' }),
+    },
+  });
+
+  await assert.rejects(() => plugin.resolveMedia('https://example.com/not-youtube'), /invalid_response/);
+  await assert.rejects(() => plugin.resolveCollection('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD'), /invalid_response/);
+  await assert.rejects(() => plugin.listSubscriptions(), /auth_required/);
+  await assert.rejects(() => plugin.listChannelPlaylists('https://evil.example/@plip'), /invalid_response/);
+  await assert.rejects(() => plugin.fetchCaptions({ trackId: 'https://evil.example/api/timedtext' }), /invalid_response/);
+  assert.deepEqual(await plugin.fetchCaptions({ trackId: '' }), []);
+
+  signedIn = true;
+  status = 403;
+  await assert.rejects(() => plugin.resolveMedia('https://youtu.be/dQw4w9WgXcQ'), /auth_required/);
+  status = 429;
+  await assert.rejects(() => plugin.resolveMedia('https://youtu.be/dQw4w9WgXcQ'), /rate_limited/);
+  status = 502;
+  await assert.rejects(() => plugin.resolveMedia('https://youtu.be/dQw4w9WgXcQ'), /unavailable/);
 });

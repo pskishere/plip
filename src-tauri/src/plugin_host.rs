@@ -1293,4 +1293,106 @@ mod tests {
         let installed = install_zip_into_root(&root, staged_bytes).unwrap();
         assert_eq!(installed.id, "plip.zlib");
     }
+
+    #[test]
+    fn validates_manifest_error_branches_and_ssrf_url_guards() {
+        let valid = SourceManifest {
+            id: "plip.sample".into(),
+            name: "Sample".into(),
+            version: "1.0.0".into(),
+            min_app_version: "1.0.2".into(),
+            platforms: vec!["desktop".into()],
+            capabilities: vec!["book-search".into()],
+            domains: vec!["example.com".into()],
+            asset_domains: vec!["*.cdn.example.com".into()],
+            url_match_patterns: vec![],
+            auth: None,
+            entry: "index.js".into(),
+            locales: HashMap::new(),
+        };
+        assert!(validate_manifest(valid.clone()).is_ok());
+
+        let mut bad = valid.clone();
+        bad.id = "../escape".into();
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_id");
+
+        let mut bad = valid.clone();
+        bad.version = "1.0".into();
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_version");
+
+        let mut bad = valid.clone();
+        bad.capabilities = vec!["shell-exec".into()];
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_capabilities");
+
+        let mut bad = valid.clone();
+        bad.platforms = vec!["dos".into()];
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_platforms");
+
+        let mut bad = valid.clone();
+        bad.domains = vec!["*".into()];
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_domains");
+
+        let mut bad = valid.clone();
+        bad.asset_domains = vec!["localhost".into()];
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_asset_domains");
+
+        let mut bad = valid;
+        bad.entry = "../index.js".into();
+        assert_eq!(validate_manifest(bad).unwrap_err(), "invalid_plugin_entry");
+
+        for blocked in [
+            "http://example.com/plugin.plipx",
+            "https://user:pass@example.com/plugin.plipx",
+            "https://localhost/plugin.plipx",
+            "https://service.local/plugin.plipx",
+            "https://10.0.0.1/plugin.plipx",
+            "https://100.64.0.1/plugin.plipx",
+            "https://169.254.169.254/latest",
+            "https://[::1]/plugin.plipx",
+            "https://[fc00::1]/plugin.plipx",
+            "https://[::ffff:127.0.0.1]/plugin.plipx",
+        ] {
+            let parsed = Url::parse(blocked).unwrap();
+            assert!(!is_safe_public_https_url(&parsed), "expected blocked: {blocked}");
+        }
+        assert!(is_safe_public_https_url(&Url::parse("https://plip.ycheung.cn/plugins/registry.json").unwrap()));
+    }
+
+    #[test]
+    fn rejects_incomplete_archives_evicts_staging_overflow_and_reports_missing_rollback() {
+        assert_eq!(inspect_zip_manifest(&[]).unwrap_err(), "invalid_plugin_archive_size");
+        assert_eq!(
+            inspect_zip_manifest(&build_zip(&[("index.js", "module.exports = {};")])).unwrap_err(),
+            "missing_plugin_manifest"
+        );
+        let manifest_json = serde_json::json!({
+            "id": "plip.test",
+            "name": "Test",
+            "version": "1.0.0",
+            "minAppVersion": "1.0.2",
+            "platforms": ["desktop"],
+            "capabilities": ["book-search"],
+            "domains": ["example.com"],
+            "entry": "missing.js"
+        })
+        .to_string();
+        assert_eq!(
+            inspect_zip_manifest(&build_zip(&[("manifest.json", &manifest_json)])).unwrap_err(),
+            "missing_plugin_entry"
+        );
+
+        let valid_manifest = manifest_json.replace("missing.js", "index.js");
+        let valid_zip = build_zip(&[("manifest.json", &valid_manifest), ("index.js", "module.exports = {};")]);
+        let state = PluginStagingState::default();
+        for _ in 0..=MAX_STAGED_ARCHIVES {
+            stage_bytes(&state, valid_zip.clone(), None).unwrap();
+        }
+        assert_eq!(state.staged.lock().unwrap().len(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            rollback_in_root(dir.path(), "plip.test").unwrap_err(),
+            "plugin_backup_missing"
+        );
+    }
 }

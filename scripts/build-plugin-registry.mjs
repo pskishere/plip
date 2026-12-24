@@ -17,7 +17,12 @@ import { strFromU8, unzipSync } from 'fflate';
 import { validateSourceManifest } from '../src/core/plugins/sourceProtocol.ts';
 import { normalizePublicHttpsUrl, parsePluginRegistryIndex } from '../src/core/plugins/pluginRegistry.ts';
 
-export function buildPluginRegistry(packagesDir, baseUrl, registryName = 'Plip Plugin Source') {
+export function buildPluginRegistry(
+  packagesDir,
+  baseUrl,
+  registryName = 'Plip Plugin Source',
+  options = {},
+) {
   const normalizedBase = normalizePublicHttpsUrl(baseUrl);
   if (!normalizedBase) {
     throw new Error(`Base URL must be a public https:// URL: ${baseUrl}`);
@@ -56,11 +61,15 @@ export function buildPluginRegistry(packagesDir, baseUrl, registryName = 'Plip P
       if (Object.keys(locales).length === 0) locales = undefined;
     }
 
+    const defaultDescription =
+      locales?.en?.description ?? Object.values(locales ?? {}).find((l) => l.description)?.description;
+
     rawEntries.push({
       id: manifest.id,
       name: manifest.name,
       version: manifest.version,
       minAppVersion: manifest.minAppVersion,
+      ...(defaultDescription ? { description: defaultDescription } : {}),
       capabilities: manifest.capabilities,
       platforms: manifest.platforms,
       downloadUrl: new URL(encodeURIComponent(fileName), baseWithSlash).href,
@@ -70,9 +79,15 @@ export function buildPluginRegistry(packagesDir, baseUrl, registryName = 'Plip P
     });
   }
 
+  const registryDescription =
+    typeof options.description === 'string' && options.description.trim()
+      ? options.description.trim()
+      : undefined;
+
   const parsed = parsePluginRegistryIndex({
     schemaVersion: 1,
     name: registryName,
+    ...(registryDescription ? { description: registryDescription } : {}),
     updatedAt: new Date().toISOString(),
     plugins: rawEntries,
   });

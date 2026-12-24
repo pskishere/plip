@@ -31,10 +31,14 @@
   },
   "locales": {
     "zh-CN": {
+      "name": "Zlib 书源",
+      "description": "搜索并导入 Z-Library 电子书",
       "email": "邮箱",
       "password": "密码"
     },
     "en": {
+      "name": "Zlib Source",
+      "description": "Search and import ebooks from Z-Library",
       "email": "Email",
       "password": "Password"
     }

@@ -28,6 +28,7 @@ function extractVideoId(rawUrl) {
 function extractPlaylistId(rawUrl) {
   try {
     const url = new URL(String(rawUrl || '').trim());
+    if (url.protocol !== 'https:' || !url.hostname.toLowerCase().endsWith('youtube.com')) return null;
     const list = url.searchParams.get('list');
     return list && list !== 'RD' ? list : null;
   } catch {
@@ -87,6 +88,7 @@ function extractChannelBrowseTarget(rawUrl) {
   if (/^UC[\w-]{10,}$/.test(input)) return { browseId: input };
   try {
     const url = new URL(input);
+    if (url.protocol !== 'https:' || !url.hostname.toLowerCase().endsWith('youtube.com')) return null;
     const channelMatch = /^\/channel\/(UC[\w-]{10,})(?:\/|$)/.exec(url.pathname);
     if (channelMatch) return { browseId: channelMatch[1] };
     const handleMatch = /^\/(@[^/]+)(?:\/|$)/.exec(url.pathname);

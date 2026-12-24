@@ -279,6 +279,43 @@ export function validateSourceManifest(input: unknown): { ok: true; manifest: So
   if (raw.urlMatchPatterns && (!Array.isArray(raw.urlMatchPatterns) || !raw.urlMatchPatterns.every((p) => typeof p === 'string' && isValidUrlMatchPattern(p)))) {
     return { ok: false, error: 'invalid_url_match_patterns' };
   }
+  if (raw.auth !== undefined) {
+    if (!raw.auth || typeof raw.auth !== 'object') {
+      return { ok: false, error: 'invalid_auth' };
+    }
+    const auth = raw.auth as Record<string, unknown>;
+    if (auth.type === 'none') {
+      // valid
+    } else if (auth.type === 'form') {
+      const fields = auth.fields;
+      const validFieldTypes = new Set(['text', 'email', 'password']);
+      const fieldsOk = Array.isArray(fields) && fields.length > 0 && fields.every((f) => {
+        if (!f || typeof f !== 'object') return false;
+        const field = f as Record<string, unknown>;
+        return typeof field.name === 'string' && field.name.trim().length > 0
+          && typeof field.label === 'string' && field.label.trim().length > 0
+          && typeof field.type === 'string' && validFieldTypes.has(field.type);
+      });
+      if (!fieldsOk) return { ok: false, error: 'invalid_auth' };
+    } else if (auth.type === 'webview-cookies') {
+      let loginParsed: URL;
+      try {
+        loginParsed = new URL(typeof auth.loginUrl === 'string' ? auth.loginUrl.trim() : '');
+      } catch {
+        return { ok: false, error: 'invalid_auth' };
+      }
+      if (loginParsed.protocol !== 'https:' || loginParsed.username || loginParsed.password || !isSafeDomainPattern(loginParsed.hostname)) {
+        return { ok: false, error: 'invalid_auth' };
+      }
+      const cookieDomainsOk = Array.isArray(auth.cookieDomains) && auth.cookieDomains.length > 0
+        && auth.cookieDomains.every((d) => typeof d === 'string' && isSafeDomainPattern(d.trim().replace(/^\./, '')));
+      const signedInOk = Array.isArray(auth.signedInCookies) && auth.signedInCookies.length > 0
+        && auth.signedInCookies.every((c) => typeof c === 'string' && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(c));
+      if (!cookieDomainsOk || !signedInOk) return { ok: false, error: 'invalid_auth' };
+    } else {
+      return { ok: false, error: 'invalid_auth' };
+    }
+  }
   if (!isSafeRelativeEntry(raw.entry ?? '')) return { ok: false, error: 'invalid_entry' };
   return { ok: true, manifest: raw as SourcePluginManifest };
 }
@@ -306,4 +343,64 @@ export function resolveCollectionProvider<Icon>(
   providers: ReadonlyArray<CollectionSourceProvider<Icon>>,
 ): CollectionSourceProvider<Icon> | null {
   return providers.find((provider) => provider.matchCollection(collection)) ?? null;
+}
+
+export interface PluginPermissionDiff {
+  addedCapabilities: SourceCapability[];
+  addedDomains: string[];
+  addedAssetDomains: string[];
+  addedUrlMatchPatterns: string[];
+  authChanged: boolean;
+  hasEscalation: boolean;
+}
+
+function normalizedSet(list?: readonly string[]): Set<string> {
+  return new Set((list ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean));
+}
+
+function authSignature(auth?: SourceAuthSpec): string {
+  if (!auth || auth.type === 'none') return 'none';
+  if (auth.type === 'form') {
+    const fields = auth.fields.map((f) => `${f.name}:${f.type}`).sort().join(',');
+    return `form:${fields}`;
+  }
+  const domains = [...auth.cookieDomains].map((d) => d.trim().toLowerCase()).sort().join(',');
+  const cookies = [...auth.signedInCookies].sort().join(',');
+  return `webview:${auth.loginUrl.trim()}|${domains}|${cookies}|${Boolean(auth.allowBrowserCookieImport)}`;
+}
+
+/**
+ * Compare an installed manifest against an incoming update manifest to highlight
+ * newly requested permissions, domains, match patterns, or auth changes.
+ */
+export function diffPluginPermissions(
+  prev: SourcePluginManifest,
+  next: SourcePluginManifest,
+): PluginPermissionDiff {
+  const prevCaps = new Set(prev.capabilities);
+  const prevDomains = normalizedSet(prev.domains);
+  const prevAssets = normalizedSet(prev.assetDomains);
+  const prevPatterns = normalizedSet(prev.urlMatchPatterns);
+
+  const addedCapabilities = next.capabilities.filter((cap) => !prevCaps.has(cap));
+  const addedDomains = next.domains.filter((d) => !prevDomains.has(d.trim().toLowerCase()));
+  const addedAssetDomains = (next.assetDomains ?? []).filter((d) => !prevAssets.has(d.trim().toLowerCase()));
+  const addedUrlMatchPatterns = (next.urlMatchPatterns ?? []).filter(
+    (p) => !prevPatterns.has(p.trim().toLowerCase()),
+  );
+  const authChanged = authSignature(prev.auth) !== authSignature(next.auth);
+
+  return {
+    addedCapabilities,
+    addedDomains,
+    addedAssetDomains,
+    addedUrlMatchPatterns,
+    authChanged,
+    hasEscalation:
+      addedCapabilities.length > 0
+      || addedDomains.length > 0
+      || addedAssetDomains.length > 0
+      || addedUrlMatchPatterns.length > 0
+      || authChanged,
+  };
 }

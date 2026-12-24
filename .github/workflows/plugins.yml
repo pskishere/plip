@@ -1,0 +1,82 @@
+name: Publish Plugin Source
+
+# Packs external `.plipx` source plugins, generates a validated `registry.json`
+# with SHA-256 checksums, and publishes them as static assets on a dedicated
+# GitHub Release (`--latest=false`, so it never replaces the main app release).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag for plugin source (e.g. plugins-latest or plugins-v1.0.0)'
+        type: string
+        default: 'plugins-latest'
+        required: true
+      source_name:
+        description: 'Display name in registry.json'
+        type: string
+        default: 'Plip Plugins'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish-plugins:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+
+      - name: Run plugin package & registry tests
+        run: |
+          node --import ./scripts/ts-resolve-register.mjs --test \
+            "src/plugins/**/source-package/*.test.mjs" \
+            "src/core/plugins/pluginRegistry.test.mjs" \
+            "scripts/publish-plugins.test.mjs"
+
+      - name: Build .plipx packages and registry.json
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_NAME: ${{ inputs.source_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          node --import ./scripts/ts-resolve-register.mjs scripts/publish-plugins.mjs \
+            --base-url "$BASE_URL" \
+            --name "$SOURCE_NAME" \
+            --out packages/plugins \
+            --no-html
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SOURCE_NAME: ${{ inputs.source_name }}
+        run: |
+          REGISTRY_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/registry.json"
+          NOTES="Static Plip plugin source.\n\nRegistry URL:\n\`${REGISTRY_URL}\`\n\nIn Plip: Settings -> Knowledge -> External Plugins -> Plugin Sources (\`registry.json\`)."
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --latest=false --title "${SOURCE_NAME} (${TAG})" --notes "$(printf '%b' "$NOTES")"
+          fi
+          gh release upload "$TAG" packages/plugins/*.plipx packages/plugins/registry.json --clobber
+          {
+            echo "## Published Plip Plugin Source"
+            echo ""
+            echo "- **Registry URL**: \`${REGISTRY_URL}\`"
+            echo ""
+            echo "| Plugin ID | Version | SHA-256 |"
+            echo "| :--- | :--- | :--- |"
+            node -e '
+              const fs = require("fs");
+              const reg = JSON.parse(fs.readFileSync("packages/plugins/registry.json", "utf8"));
+              for (const p of reg.plugins) {
+                console.log(`| \`${p.id}\` | \`${p.version}\` | \`${p.sha256}\` |`);
+              }
+            '
+          } >> "$GITHUB_STEP_SUMMARY"

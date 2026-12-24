@@ -350,8 +350,8 @@ function captureLayoutSnapshot(sheet: HTMLElement, viewport: HTMLElement, previe
   const columnGap = track ? getComputedStyle(track).columnGap : '0px';
   let comicImages: ComicImageSnapshot[] | undefined;
   let comicPreview: ComicImageSnapshot[] | undefined;
-  if (spread?.matches(comicSpreadSelector)) {
-    comicImages = [];
+  if (spread && (spread.matches(comicSpreadSelector) || previewSources?.length)) {
+    const captured: ComicImageSnapshot[] = [];
     // A spread contains at most two mounted pages. Capture only the pixels
     // already available in those slots and let the browser share their decode.
     for (const image of spread.querySelectorAll('img')) {
@@ -359,9 +359,12 @@ function captureLayoutSnapshot(sheet: HTMLElement, viewport: HTMLElement, previe
       const bounds = image.getBoundingClientRect();
       if (!bounds.width || !bounds.height) continue;
       const { objectFit, objectPosition } = getComputedStyle(image);
-      comicImages.push({ source: image.currentSrc, bounds, fit: objectFit, position: objectPosition });
+      captured.push({ source: image.currentSrc, bounds, fit: objectFit, position: objectPosition });
     }
-    if (previewSources) comicPreview = captureComicPreview(spread, previewSources);
+    if (captured.length > 0 || spread.matches(comicSpreadSelector)) {
+      comicImages = captured;
+    }
+    if (previewSources?.length) comicPreview = captureComicPreview(spread, previewSources);
   }
   return { sheetBounds, vpBounds, columnGap, track, spread, pdfPages, pdfPreview, comicImages, comicPreview, chrome };
 }

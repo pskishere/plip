@@ -8,7 +8,7 @@ import {
   type PluginRegistryIndex,
   type SavedPluginSource,
 } from '../../core/plugins/pluginRegistry';
-import { resolvePluginText } from '../../core/plugins/sourceProtocol';
+import { diffPluginPermissions, resolvePluginText } from '../../core/plugins/sourceProtocol';
 import {
   commitStagedPlugin,
   discardStagedPlugin,
@@ -355,16 +355,46 @@ export function PluginManagerSection({
         </form>
 
         {/* Pre-install permission confirmation card */}
-        {staged && (
+        {staged && (() => {
+          const prevManifest = installedById.get(staged.manifest.id);
+          const permDiff = prevManifest ? diffPluginPermissions(prevManifest, staged.manifest) : null;
+          return (
           <div className="space-y-2 rounded-xl border border-[var(--plip-accent)]/40 bg-[var(--plip-accent-soft)]/25 p-3 text-[11.5px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-semibold text-[var(--plip-ink)]">
-                {translate('确认安装权限')} · {resolvePluginText(staged.manifest.name, locale, staged.manifest.locales)} v{staged.manifest.version}
+                {prevManifest ? translate('确认更新权限') : translate('确认安装权限')} · {resolvePluginText(staged.manifest.name, locale, staged.manifest.locales)}{' '}
+                {prevManifest ? `v${prevManifest.version} → v${staged.manifest.version}` : `v${staged.manifest.version}`}
               </div>
               <span className="font-mono text-[10px] text-[var(--plip-ink-muted)]" title={staged.sha256}>
                 SHA-256: {staged.sha256.slice(0, 12)}…
               </span>
             </div>
+            {permDiff && (
+              permDiff.hasEscalation ? (
+                <div className="space-y-0.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                  <p className="font-medium">{translate('本次更新新增了以下权限：')}</p>
+                  {permDiff.addedCapabilities.length > 0 && (
+                    <p>{translate('新增能力：{list}', { list: permDiff.addedCapabilities.join(', ') })}</p>
+                  )}
+                  {permDiff.addedDomains.length > 0 && (
+                    <p className="break-all">{translate('新增域名：{list}', { list: permDiff.addedDomains.join(', ') })}</p>
+                  )}
+                  {permDiff.addedAssetDomains.length > 0 && (
+                    <p className="break-all">{translate('新增资源域名：{list}', { list: permDiff.addedAssetDomains.join(', ') })}</p>
+                  )}
+                  {permDiff.addedUrlMatchPatterns.length > 0 && (
+                    <p className="break-all">{translate('新增链接规则：{list}', { list: permDiff.addedUrlMatchPatterns.join(', ') })}</p>
+                  )}
+                  {permDiff.authChanged && (
+                    <p>{translate('登录认证配置已变更（{auth}）', { auth: stagedAuthType })}</p>
+                  )}
+                </div>
+              ) : (
+                <p className="rounded-lg bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  {translate('无新增权限（仅更新脚本或版本）')}
+                </p>
+              )
+            )}
             <div className="space-y-1 text-[11px] text-[var(--plip-ink-soft)]">
               <p>{translate('插件 ID：{id}', { id: staged.manifest.id })}</p>
               <p>{translate('申请能力：{list}', { list: staged.manifest.capabilities.join(', ') })}</p>
@@ -399,7 +429,8 @@ export function PluginManagerSection({
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {error && (
           <p role="alert" className="rounded-lg bg-[var(--plip-danger-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--plip-danger)]">

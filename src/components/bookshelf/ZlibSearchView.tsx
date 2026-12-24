@@ -307,7 +307,9 @@ function SiteSearch({
 
   const isLanding = !result && !loading && !error;
   const showLoginPage = loginOpen && !loginInDrawer;
-  const retainSearch = showLoginPage && isTauriApp() && isIosDevice();
+  const nativeIosBack = isTauriApp() && isIosDevice();
+  const pageTopInset = nativeIosBack ? 'plip-safe-top' : '';
+  const retainSearch = showLoginPage && nativeIosBack;
   const pagination = result && !error && (result.total_pages > 1 || result.page > 1 || result.has_more) ? result : null;
 
   // The pages worth offering next to the current one: a short window around
@@ -323,7 +325,7 @@ function SiteSearch({
       inert={showLoginPage}
       data-ios-back-reveal={retainSearch ? '' : undefined}
       aria-labelledby="zlib-search-title"
-      className={`${retainSearch ? 'plip-ios-back-retained absolute inset-0 flex' : showLoginPage ? 'relative hidden' : 'relative flex min-h-0 flex-1'} h-full min-w-0 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]`}
+      className={`${pageTopInset} ${retainSearch ? 'plip-ios-back-retained absolute inset-0 flex' : showLoginPage ? 'relative hidden' : 'relative flex min-h-0 flex-1'} h-full min-w-0 flex-col overflow-hidden bg-[var(--plip-surface)] text-[var(--plip-ink)]`}
     >
       {/* Compact Workspace Header (Unified with 书架 / 笔记 / 我) */}
       <header

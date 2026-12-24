@@ -13,6 +13,7 @@ import type { HighlightColor, HighlightStyle } from '../../types/book';
 import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from '../../lib/annotations/highlightMarks';
 import { readSafeAreaInsets } from '../../lib/foldable';
 import { useMotionClosing } from '../common/MotionPresence';
+import { resolveSelectionActions, type ReaderSelectionAction } from '../../core/plugins/selectionActions';
 
 export { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES };
 
@@ -31,6 +32,8 @@ interface SelectionToolbarProps {
   onSpeakHere?: () => void;
   onSnapToSentence?: () => void;
   onDelete?: () => void;
+  /** Optional extra selection actions contributed by plugins. */
+  extraActions?: ReadonlyArray<ReaderSelectionAction<typeof Copy>>;
 }
 
 function computeToolbarPosition(targetRect: DOMRect, toolbarWidth: number, toolbarHeight: number, caretSize: number) {
@@ -70,6 +73,7 @@ export function SelectionToolbar({
   onSpeakHere,
   onSnapToSentence,
   onDelete,
+  extraActions,
 }: SelectionToolbarProps) {
   const closing = useMotionClosing();
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -131,7 +135,58 @@ export function SelectionToolbar({
     };
   }, [closing, rect]);
 
-  const actionCount = 2 + (onWriteThought ? 1 : 0) + (onAskAi ? 1 : 0) + (onSpeakHere ? 1 : 0);
+  const actions = resolveSelectionActions<typeof Copy>([
+    {
+      id: 'core.copy',
+      label: translate('复制'),
+      icon: Copy,
+      order: 10,
+      group: 'core',
+      onSelect: onCopy,
+    },
+    onWriteThought
+      ? {
+          id: 'notes.thought',
+          label: translate('写想法'),
+          icon: MessageSquarePlus,
+          order: 20,
+          group: 'notes',
+          onSelect: onWriteThought,
+        }
+      : null,
+    {
+      id: 'core.lookup',
+      label: translate('查词'),
+      icon: BookOpen,
+      order: 30,
+      group: 'core',
+      onSelect: onLookupWord,
+    },
+    onAskAi
+      ? {
+          id: 'ai.ask',
+          label: translate('AI 问书'),
+          icon: Sparkles,
+          order: 40,
+          group: 'ai',
+          onSelect: onAskAi,
+        }
+      : null,
+    onSpeakHere
+      ? {
+          id: 'core.speak',
+          label: translate('听此段'),
+          title: translate('从此处开始朗读'),
+          icon: Volume2,
+          order: 50,
+          group: 'core',
+          onSelect: onSpeakHere,
+        }
+      : null,
+    ...(extraActions ?? []),
+  ]);
+
+  const actionCount = actions.length;
   const gridColsClass =
     actionCount >= 5
       ? 'grid-cols-5'
@@ -158,59 +213,23 @@ export function SelectionToolbar({
         className="plip-selection-caret pointer-events-none absolute rotate-45 border-white/10 bg-[var(--plip-popover-bg)]"
       />
 
-      {/* Row 1: Core Reading Actions (Zero duplicates with Row 2 highlight styles) */}
+      {/* Row 1: Core & Plugin Selection Actions (via reader.selection.action registry) */}
       <div className={`plip-selection-actions grid ${gridColsClass} gap-0.5 text-[10px] sm:text-[10.5px] font-medium whitespace-nowrap`}>
-        <button
-          type="button"
-          onClick={onCopy}
-          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
-        >
-          <Copy className="h-3.5 w-3.5" />
-          <span>{translate("复制")}</span>
-        </button>
-
-        {onWriteThought && (
-        <button
-          type="button"
-          onClick={onWriteThought}
-          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
-        >
-          <MessageSquarePlus className="h-3.5 w-3.5" />
-          <span>{translate("写想法")}</span>
-        </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onLookupWord}
-          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
-        >
-          <BookOpen className="h-3.5 w-3.5" />
-          <span>{translate("查词")}</span>
-        </button>
-
-        {onAskAi && (
-        <button
-          type="button"
-          onClick={onAskAi}
-          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>{translate("AI 问书")}</span>
-        </button>
-        )}
-
-        {onSpeakHere && (
-        <button
-          type="button"
-          onClick={onSpeakHere}
-          className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
-          title={translate("从此处开始朗读")}
-        >
-          <Volume2 className="h-3.5 w-3.5" />
-          <span>{translate("听此段")}</span>
-        </button>
-        )}
+        {actions.map((action) => {
+          const Icon = action.icon;
+          return (
+            <button
+              key={action.id}
+              type="button"
+              onClick={action.onSelect}
+              title={action.title}
+              className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{action.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Row 2: Unified Highlight Styles + Snap-to-Sentence + Colors + Delete */}

@@ -5,7 +5,7 @@ import { translate, useLocale } from '../../lib/i18n';
 import { chapterTitle } from '../../lib/utils/chapterTitles.ts';
 import { COMIC_FORMATS, IMAGE_SPREAD_FORMATS } from '../../lib/parsers/bookFormats';
 import { imagePagesOfChapter, previousScanSpreadStart, scanChapterSpread } from '../../lib/parsers/scannedPages';
-import React, { lazy, startTransition, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, startTransition, Suspense, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AutoPageTurn,
   Bookmark as BookmarkIcon,
@@ -79,7 +79,9 @@ import { convertZhText } from '../../lib/text/zhConvert';
 import { stripSpeakerMarker } from '../../lib/text/cueGroups';
 import { BlockRenderer, ReaderImage, ReaderVideo, TranslatedParagraph, type BlockFormatting, type ReaderBlockLabels } from './BlockRenderer';
 import { beginPaperDrag, beginPaperSlide, beginPaperTurn, bouncePaperBoundary, cancelPaperSlide, finishPaperTurn, type PaperDragController } from './paperTurn';
+import { BookAssetRevisionContext } from './BookAssetRevisionContext';
 import { ImagePageSpread } from './ImagePageSpread';
+import { resolveBookAssetUrl } from '../../lib/native/bookAssets';
 import { ComicReadingSurface } from './ComicReadingSurface';
 import { VideoReadingSurface } from './VideoReadingSurface';
 import { ReaderOriginalWebSurface, ReaderWebUrlBar, type WebReaderMode } from './ReaderWebUrlBar';
@@ -764,6 +766,11 @@ export const ReaderView = React.memo(function ReaderView({
     const timer = window.setTimeout(() => {
       if (chapterIndex + 1 < allChapters.length) ensureChapterLoaded(chapterIndex + 1);
       if (chapterIndex - 1 >= 0) ensureChapterLoaded(chapterIndex - 1);
+      if (book.format === 'pdf') {
+        if (chapterIndex + 2 < allChapters.length) ensureChapterLoaded(chapterIndex + 2);
+        if (chapterIndex + 3 < allChapters.length) ensureChapterLoaded(chapterIndex + 3);
+        if (chapterIndex - 2 >= 0) ensureChapterLoaded(chapterIndex - 2);
+      }
     }, 60);
     return () => window.clearTimeout(timer);
   }, [allChapters.length, book.format, chapterIndex, comicEnabled, ensureChapterLoaded, isPaginatedMode]);
@@ -901,6 +908,13 @@ export const ReaderView = React.memo(function ReaderView({
     }
     return null;
   }, [book.format, comicEnabled, currentChapter, isPaginatedMode, scanSpread, usesImageSpreads]);
+
+  const bookAssetRevision = useContext(BookAssetRevisionContext);
+  const imageSpreadChapterId = currentChapter
+    ? (scanSpread
+        ? `${currentChapter.id}:${scanSpread.pages.map((page) => page ? page.chapterIndex : 'x').join('-')}`
+        : currentChapter.id)
+    : '';
 
   const chapterAnnotationsByBlock = useMemo(() => {
     const map = new Map<string | number, Annotation[]>();
@@ -1114,10 +1128,12 @@ export const ReaderView = React.memo(function ReaderView({
       const sheet = pagedSheetRef.current;
       const viewport = pagedViewportRef.current;
       const hasSameChapterPage = dir === 'next' ? pageIndex < totalPages - 1 : pageIndex > 0;
-      const hasAdjacentChapter = dir === 'next' ? chapterIndex < allChapters.length - 1 : chapterIndex > 0;
+      const nextScanIndex = scanSpread ? scanSpread.start + scanSpread.count : chapterIndex + 1;
+      const prevScanIndex = scanSpread ? previousScanSpreadStart(allChapters, scanSpread, pagesPerSpread) : chapterIndex - 1;
+      const hasAdjacentChapter = dir === 'next' ? nextScanIndex < allChapters.length : prevScanIndex >= 0;
       if (
         !host || !sheet || !viewport || (!comic && !hasSameChapterPage && !hasAdjacentChapter) ||
-        imagePages || isViewportResizing ||
+        isViewportResizing ||
         window.matchMedia('(prefers-reduced-motion: reduce)').matches
       ) {
         return undefined;
@@ -1131,11 +1147,27 @@ export const ReaderView = React.memo(function ReaderView({
         comicPreview = pages.flatMap(page => page?.src ? [page.src] : []);
         if (comicPreview.length !== pages.length) return undefined;
         if (comicRtl) comicPreview.reverse();
+      } else if (imagePages) {
+        if (hasSameChapterPage) {
+          const nextPageIdx = dir === 'next' ? pageIndex + 1 : pageIndex - 1;
+          const slice = imagePages.slice(nextPageIdx * pagesPerSpread, (nextPageIdx + 1) * pagesPerSpread);
+          const urls = slice.flatMap((entry) => entry?.image.src ? [resolveBookAssetUrl(entry.image.src, bookAssetRevision)] : []);
+          if (urls.length > 0 && urls.length <= 2) comicPreview = urls;
+        } else if (scanSpread) {
+          const targetIdx = dir === 'next' ? nextScanIndex : prevScanIndex;
+          const upcomingSpread = targetIdx >= 0 && targetIdx < allChapters.length
+            ? scanChapterSpread(allChapters, targetIdx, pagesPerSpread)
+            : null;
+          const urls = upcomingSpread?.pages.flatMap((entry) =>
+            entry?.image.src ? [resolveBookAssetUrl(entry.image.src, bookAssetRevision)] : []
+          ) ?? [];
+          if (urls.length > 0 && urls.length <= 2) comicPreview = urls;
+        }
       }
       const isCoarse = document.documentElement.hasAttribute('data-ios') ||
         window.matchMedia('(pointer: coarse)').matches;
-      const targetAdjacent = dir === 'next' ? allChapters[chapterIndex + 1] : allChapters[chapterIndex - 1];
-      const chapterHint = !comic && !hasSameChapterPage && targetAdjacent
+      const targetAdjacent = dir === 'next' ? allChapters[nextScanIndex] : allChapters[prevScanIndex];
+      const chapterHint = !comic && !imagePages && !hasSameChapterPage && targetAdjacent
         ? {
             label: translate(dir === 'next' ? '下一章' : '上一章'),
             title: targetAdjacent.title,
@@ -1146,12 +1178,12 @@ export const ReaderView = React.memo(function ReaderView({
         dual: turnsAsSpread,
         mobile: isCoarse,
         clientY,
-        pageStep: !comic && hasSameChapterPage ? pageStepPx : undefined,
+        pageStep: !comic && !imagePages && hasSameChapterPage ? pageStepPx : undefined,
         chapterHint,
         comicPreview,
       });
     },
-    [allChapters, chapterIndex, comic, comicRtl, isViewportResizing, pageDirection, pageIndex, pageStepPx, imagePages, settings.pageFlipStyle, totalPages, turnsAsSpread]
+    [allChapters, bookAssetRevision, chapterIndex, comic, comicRtl, isViewportResizing, pageDirection, pageIndex, pageStepPx, pagesPerSpread, imagePages, scanSpread, settings.pageFlipStyle, totalPages, turnsAsSpread]
   );
 
   useLayoutEffect(() => {
@@ -1175,12 +1207,14 @@ export const ReaderView = React.memo(function ReaderView({
       return;
     }
     // Image spreads wait until the incoming images have decoded.
-    const expected = imagePages ? `${currentChapter?.id}:${pagesPerSpread}:${Math.min(pageIndex, Math.ceil(imagePages.length / pagesPerSpread) - 1)}` : null;
+    const expected = imagePages && imageSpreadChapterId
+      ? `${imageSpreadChapterId}:${pagesPerSpread}:${Math.min(pageIndex, Math.ceil(imagePages.length / pagesPerSpread) - 1)}`
+      : null;
     const comicTarget = currentPageTurn.targetComicPage;
     const comicSelector = comicTarget === undefined ? undefined : `[data-comic-page-start="${comicTarget}"]`;
     const comicCount = comic ? comic.lastPageIndex - comic.firstPageIndex + 1 : 0;
     const play = (allowPending = false) => {
-      if (expected && viewport.querySelector<HTMLElement>('[data-image-active-spread]')?.dataset.imageSpread !== expected) return;
+      if (expected && !allowPending && viewport.querySelector<HTMLElement>('[data-image-active-spread]')?.dataset.imageSpread !== expected) return;
       if (comicSelector && !allowPending) {
         const images = viewport.querySelectorAll<HTMLImageElement>(`${comicSelector} img`);
         if (images.length < comicCount || [...images].some(image => !image.complete)) return;
@@ -1190,8 +1224,13 @@ export const ReaderView = React.memo(function ReaderView({
     };
     const onLoad = () => play();
     const observer = expected || comicSelector ? new MutationObserver(onLoad) : null;
-    observer?.observe(viewport, { subtree: true, childList: Boolean(comicSelector), attributes: true, attributeFilter: ['data-image-active-spread', 'data-comic-page-start'] });
-    const timer = comicSelector ? window.setTimeout(() => play(true), 220) : undefined;
+    observer?.observe(viewport, {
+      subtree: true,
+      childList: Boolean(expected || comicSelector),
+      attributes: true,
+      attributeFilter: ['data-image-active-spread', 'data-image-spread', 'data-comic-page-start'],
+    });
+    const timer = expected || comicSelector ? window.setTimeout(() => play(true), 220) : undefined;
     if (comicSelector) {
       viewport.addEventListener('load', onLoad, true);
       viewport.addEventListener('error', onLoad, true);
@@ -1203,7 +1242,7 @@ export const ReaderView = React.memo(function ReaderView({
       viewport.removeEventListener('load', onLoad, true);
       viewport.removeEventListener('error', onLoad, true);
     };
-  }, [currentPageTurn, currentChapter, pageIndex, pagesPerSpread, imagePages, comic?.firstPageIndex, comic?.lastPageIndex]);
+  }, [currentPageTurn, currentChapter, imageSpreadChapterId, pageIndex, pagesPerSpread, imagePages, comic?.firstPageIndex, comic?.lastPageIndex]);
 
   const pageForBlock = useCallback((blockIndex: number, step: number, textOffset?: number, translationLanguage?: TranslationLanguage) => {
     const firstImage = imagePages?.find((page) => page !== null);
@@ -4518,7 +4557,7 @@ export const ReaderView = React.memo(function ReaderView({
           )}
         </div>
         {!showHud && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-t from-[var(--plip-paper)] via-[var(--plip-paper)]/88 to-transparent pt-3 pb-[max(8px,var(--plip-safe-bottom))] pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 font-sans select-none sm:pl-[max(24px,env(safe-area-inset-left,0px))] sm:pr-[max(24px,env(safe-area-inset-right,0px))]">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-t from-[var(--plip-paper)]/80 via-[var(--plip-paper)]/45 to-transparent pt-2 pb-[max(6px,calc(var(--plip-safe-bottom)-18px))] pl-[max(24px,env(safe-area-inset-left,0px))] pr-[max(24px,env(safe-area-inset-right,0px))] text-[11px] text-[var(--plip-ink-muted)]/85 font-sans select-none sm:pl-[max(24px,env(safe-area-inset-left,0px))] sm:pr-[max(24px,env(safe-area-inset-right,0px))]">
             <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
               <ReaderClock />
               <span className="shrink-0 opacity-45">·</span>
@@ -4641,9 +4680,7 @@ export const ReaderView = React.memo(function ReaderView({
                     {comic ? renderComicSurface() : imagePages && currentChapter ? (
                       <div ref={readerContentRef} className="plip-content h-full">
                         <ImagePageSpread
-                          chapterId={scanSpread
-                            ? `${currentChapter.id}:${scanSpread.pages.map((page) => page ? page.chapterIndex : 'x').join('-')}`
-                            : currentChapter.id}
+                          chapterId={imageSpreadChapterId}
                           pages={imagePages}
                           pageIndex={pageIndex}
                           pagesPerSpread={pagesPerSpread}

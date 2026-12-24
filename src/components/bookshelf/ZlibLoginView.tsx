@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { ChevronLeft } from '../icons/IconfontIcons';
 import { Drawer, DrawerCloseButton } from '../common/Drawer';
 import { useMotionClosing } from '../common/MotionPresence';
+import { isIosDevice } from '../../lib/iosKeyboard';
 import { isTauriApp } from '../../lib/native/tauriBridge';
 import { defaultZlibSite } from '../../lib/native/zlibSites';
 import { accountError, forgetZlibLogin, getRememberedZlibEmail, loginZlib, type LoginResult } from '../../lib/native/zlibAccount';
@@ -30,6 +31,7 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
   const closing = useMotionClosing();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const native = isTauriApp();
+  const pageTopInset = native && isIosDevice() ? 'plip-safe-top' : '';
   const rememberedEmailKey = site === defaultZlibSite ? 'plip.zlib.rememberedEmail' : `plip.zlib.rememberedEmail.${site}`;
   const [initialEmail] = useState(() => readRememberedEmail(rememberedEmailKey));
   const [email, setEmail] = useState(initialEmail);
@@ -199,7 +201,7 @@ export function ZlibLoginView({ site, bookTitle, inDrawer, onBack, onLogin }: Pr
       inert={closing}
       aria-hidden={closing || undefined}
       aria-labelledby="zlib-login-title"
-      className={`plip-motion-screen plip-zlib-login-page z-10 flex h-full min-w-0 flex-col bg-[var(--plip-surface)] ${closing ? 'absolute inset-0' : 'relative'}`}
+      className={`${pageTopInset} plip-motion-screen plip-zlib-login-page z-10 flex h-full min-w-0 flex-col bg-[var(--plip-surface)] ${closing ? 'absolute inset-0' : 'relative'}`}
     >
       <header className="plip-page-gutter flex min-h-14 shrink-0 items-center gap-2 border-b border-[var(--plip-border)] py-1">
         <button type="button" aria-label={translate("返回")} disabled={busy} onClick={onBack}

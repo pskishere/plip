@@ -8,7 +8,6 @@ import { observeFoldableViewport, useFoldableViewport } from './lib/foldable';
 import { localizeNativeError } from './lib/native/localizedErrors';
 import { discardMediaArchive, hasLocalMediaCopy, importNativeMedia, storeWebMediaFile } from './lib/native/mediaArchive';
 import type { BookPageFiles } from './lib/native/bookAssets';
-import type { YoutubeCaptionTrack } from './lib/native/youtube';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
 import { armReadingPageHold, desktopReadingVideoBook, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
 import { IS_WEB_PLATFORM, READING_STATS_ENABLED } from './lib/distribution';
@@ -45,7 +44,6 @@ import {
   type ParsedBookResult,
   type ReaderDestination,
 } from './types/book';
-import type { YoutubeSourceKind } from './lib/native/youtubeSource';
 import {
   deleteAnnotation,
   deleteBook,
@@ -124,12 +122,17 @@ import { useAudiobook, type SleepTimerOption } from './hooks/useAudiobook';
 import { maxAudiobookRate } from './lib/audio/iosAudiobook';
 import {
   CollectionCreations,
-  canonicalYoutubeCollectionId,
-  collectionCreationKey,
-  findChannelCollection,
-  findCollectionForSource,
   planSharedVideoCollections,
 } from './lib/collections/collectionSource';
+import {
+  collectionPendingItems,
+  createYoutubeMediaSourceHost,
+  isYoutubeUrl,
+} from './plugins/youtube/mediaSourceHost';
+import {
+  prepareVideoSubtitlesBeforeReading as prepareVideoSubtitles,
+  runVideoPreOpenCheck,
+} from './plugins/youtube/videoPreOpen';
 import { DeferredView, DeferredViewStatus } from './components/common/DeferredView';
 import { deferredTab } from './components/common/deferredTab';
 import { KeptPage, PageMotionProvider, type PageMotionDirection } from './components/common/KeptPage';
@@ -152,6 +155,40 @@ import {
   fetchWebPageAsReaderBook,
   importWebPageAsBook,
 } from './lib/news/newsArticleExtractor';
+import { resolvePluginText } from './core/plugins/sourceProtocol';
+import type { ShelfMediaSourceHost } from './core/plugins/mediaSourceHost';
+import { resolveShelfSourceEntries } from './core/plugins/sourceEntries';
+import {
+  resolveInstalledExternalPluginRecord,
+  useInstalledExternalPlugins,
+  type ExternalPluginSummary,
+} from './lib/native/externalPluginBridge';
+import type { InstalledPluginInfo } from './lib/native/pluginHost';
+
+const LazyExternalBookSourceDrawer =
+  import.meta.env.MODE === 'app-store'
+    ? null
+    : lazy(() =>
+        import('./components/profile/ExternalBookSourceDrawer').then((m) => ({
+          default: m.ExternalBookSourceDrawer,
+        })),
+      );
+const LazyExternalMediaSourceDrawer =
+  import.meta.env.MODE === 'app-store'
+    ? null
+    : lazy(() =>
+        import('./components/profile/ExternalMediaSourceDrawer').then((m) => ({
+          default: m.ExternalMediaSourceDrawer,
+        })),
+      );
+const LazyPluginAuthDrawer =
+  import.meta.env.MODE === 'app-store'
+    ? null
+    : lazy(() =>
+        import('./components/profile/PluginAuthDrawer').then((m) => ({
+          default: m.PluginAuthDrawer,
+        })),
+      );
 
 const CommandPalette = lazy(() =>
   import('./components/common/CommandPalette').then((m) => ({ default: m.CommandPalette })),
@@ -438,59 +475,24 @@ export function App() {
     setToast(message);
   }, []);
 
-  /**
-   * Give a caption-less YouTube video a transcript BEFORE the reader opens:
-   * YouTube captions first, the local recogniser when even those are missing.
-   * Returns true when the book ends up with real subtitles.
-   */
   const prepareVideoSubtitlesBeforeReading = useCallback(
     async (
       book: BookMeta,
       onProgress: (message: string, percent: number | null) => void,
     ): Promise<boolean> => {
-      const videoId = book.youtubeVideoId;
-      if (!videoId) return false;
-      // YouTube captions are the cheap path: try them first.
-      try {
-        const { tryFetchYoutubeCaptionsAndSave } = await import('./lib/media/prepareVideoTranscript');
-        const count = await tryFetchYoutubeCaptionsAndSave(book.id, videoId, onProgress);
-        if (count > 0) {
-          const all = await getAllBooks().catch(() => null);
-          const refreshed = all?.find((b) => b.id === book.id);
-          if (refreshed) setBooks((prev) => prev.map((b) => (b.id === book.id ? refreshed : b)));
-          return true;
-        }
-      } catch (error) {
-        console.warn('the YouTube captions could not be read before opening', error);
-      }
-      // No captions online: someone has to download the video and
-      // recognise the speech. A phone never runs that itself — with an
-      // online desktop the job is answered right away, and with none in
-      // sight it waits in the cloud queue for the next time one opens.
-      if (shouldDelegateYoutubeTranscript()) {
-        try {
-          await enqueueDesktopYoutubeTranscriptJob({ bookId: book.id, bookTitle: book.title, videoId });
-          showToast(translate('该视频暂无字幕，已交给桌面端，生成后自动更新'));
-        } catch {
-          showToast(translate('该视频暂无字幕，请在桌面端生成或导入字幕后阅读'));
-        }
-        return false;
-      }
-      if (isAndroidRuntime() || isIosRuntime()) {
-        showToast(translate('该视频暂无字幕，请在桌面端生成或导入字幕后阅读'));
-        return false;
-      }
-      const { prepareVideoTranscript } = await import('./lib/media/prepareVideoTranscript');
-      const result = await prepareVideoTranscript({
-        bookId: book.id,
-        videoId,
-        onProgress,
+      const { tryFetchYoutubeCaptionsAndSave, prepareVideoTranscript } = await import('./lib/media/prepareVideoTranscript');
+      return prepareVideoSubtitles(book, onProgress, {
+        shouldDelegateTranscript: shouldDelegateYoutubeTranscript,
+        enqueueDesktopTranscriptJob: enqueueDesktopYoutubeTranscriptJob,
+        isMobile: isAndroidRuntime() || isIosRuntime(),
+        tryFetchYoutubeCaptionsAndSave,
+        prepareVideoTranscript,
+        getAllBooks,
+        updateBookMeta,
+        replaceBookInState: (refreshed) => setBooks((prev) => prev.map((b) => (b.id === refreshed.id ? refreshed : b))),
+        showToast,
+        translate,
       });
-      if (result.cueCount) {
-        const updated = await updateBookMeta(book.id, { downloadedVideo: true });
-        if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
-      }
-      return result.cueCount > 0;
     },
     [setBooks, showToast],
   );
@@ -674,95 +676,40 @@ export function App() {
       if (readerOpenAttempt.current === attempt) setOpeningBook(true);
     }, 120);
     try {
-      // Check restricted / members-only YouTube videos BEFORE entering the reader
-      // so auth & local download happen in a clean modal instead of inside the tiny PiP box.
-      if (!options?.skipVideoPrecheck && book.youtubeVideoId && !book.downloadedVideo && isTauriApp()) {
-        const hasCopy = await hasLocalMediaCopy(book.id).catch(() => false);
-        if (readerOpenAttempt.current !== attempt) return false;
-        if (hasCopy) {
-          book = { ...book, downloadedVideo: true };
-          void updateBookMeta(book.id, { downloadedVideo: true }).then((updated) => {
-            if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
-          });
-        } else {
-          let restricted = Boolean(book.youtubeRestricted);
-          if (!restricted) {
-            const { isYoutubePlaybackRestricted } = await import('./lib/native/youtube');
-            restricted = await isYoutubePlaybackRestricted(
-              `https://www.youtube.com/watch?v=${book.youtubeVideoId}`,
-            );
-            if (readerOpenAttempt.current !== attempt) return false;
-          }
-          if (restricted) {
-            if (!book.youtubeRestricted) {
-              void updateBookMeta(book.id, { youtubeRestricted: true }).then((updated) => {
-                if (updated) setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
-              });
-            }
-            setPendingYoutubeOpen({
-              book: { ...book, youtubeRestricted: true },
-              destination,
-              needsDownload: true,
-            });
-            return false;
-          }
-        }
+      const preOpen = await runVideoPreOpenCheck(book, {
+        skipVideoPrecheck: options?.skipVideoPrecheck,
+        isTauri: isTauriApp(),
+        isMobile: isAndroidRuntime() || isIosRuntime(),
+        isStale: () => readerOpenAttempt.current !== attempt,
+        hasLocalMediaCopy,
+        updateBookMeta,
+        replaceBookInState: (updated) => setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b))),
+        isYoutubePlaybackRestricted: async (url) => {
+          const { isYoutubePlaybackRestricted } = await import('./lib/native/youtube');
+          return isYoutubePlaybackRestricted(url);
+        },
+        downloadBookMedia: (target) => downloadBookMedia(target, destination),
+        hasMissingVideoSubtitles: async (bookId) => {
+          const { hasMissingVideoSubtitles } = await import('./lib/media/prepareVideoTranscript');
+          return hasMissingVideoSubtitles(bookId);
+        },
+        prepareSubtitles: prepareVideoSubtitlesBeforeReading,
+        getAllBooks,
+        onShowOpening: () => setOpeningBook(true),
+        onOpeningStatus: setOpeningStatus,
+        showToast,
+        translate,
+      });
+      if (preOpen.action === 'abort') return false;
+      if (preOpen.action === 'modal') {
+        setPendingYoutubeOpen({
+          book: preOpen.book,
+          destination,
+          needsDownload: preOpen.needsDownload,
+        });
+        return false;
       }
-      // If a video book is flagged as downloaded (e.g. synced from desktop)
-      // or pinned to a cloud media asset, ensure the local file has landed on
-      // this device before opening a broken local <video> element.
-      if (!options?.skipVideoPrecheck && book.format === 'video' && isTauriApp()
-        && (book.downloadedVideo || book.mediaAsset)) {
-        const hasCopy = await hasLocalMediaCopy(book.id).catch(() => false);
-        if (readerOpenAttempt.current !== attempt) return false;
-        if (!hasCopy) {
-          if (book.mediaAsset || book.youtubeRestricted || !book.youtubeVideoId) {
-            downloadBookMedia(book, destination);
-            return false;
-          }
-          if (isAndroidRuntime() || isIosRuntime()) {
-            book = { ...book, downloadedVideo: false };
-          } else if (book.youtubeVideoId && book.youtubeRestricted) {
-            setPendingYoutubeOpen({ book, destination, needsDownload: true });
-            return false;
-          }
-        }
-      }
-      // A video with no subtitles MUST have subtitles ready BEFORE the reader
-      // opens, so the reader never greets with an empty placeholder page.
-      if (!options?.skipVideoPrecheck && book.format === 'video' && isTauriApp()) {
-        const { hasMissingVideoSubtitles } = await import('./lib/media/prepareVideoTranscript');
-        const missing = await hasMissingVideoSubtitles(book.id).catch(() => false);
-        if (readerOpenAttempt.current !== attempt) return false;
-        if (missing) {
-          if (isAndroidRuntime() || isIosRuntime()) {
-            if (!book.youtubeVideoId) {
-              showToast(translate('该视频暂无字幕，请在桌面端生成或导入字幕后阅读'));
-              return false;
-            }
-            setOpeningBook(true);
-            const prepared = await prepareVideoSubtitlesBeforeReading(
-              book,
-              (message) => {
-                if (readerOpenAttempt.current === attempt) {
-                  setOpeningStatus(message);
-                }
-              },
-            ).catch((error) => {
-              console.warn('the subtitles could not be generated before opening', error);
-              return false;
-            });
-            setOpeningStatus(null);
-            if (readerOpenAttempt.current !== attempt) return false;
-            if (!prepared) return false;
-            const refreshed = (await getAllBooks().catch(() => null))?.find((b) => b.id === book.id);
-            if (refreshed) book = refreshed;
-          } else {
-            setPendingYoutubeOpen({ book, destination, needsDownload: false });
-            return false;
-          }
-        }
-      }
+      book = preOpen.book;
 
       const totalEstimate = Math.max(book.totalChapters, book.toc.length);
       const targetIndex = Math.min(
@@ -984,7 +931,39 @@ export function App() {
   const workspaceStage = useRef<HTMLDivElement>(null);
   const readerOpen = Boolean(activeReader);
   const isSettingsStage = activeTab === 'profile' && profileSection === 'settings';
-  const profileOwnsTopInset = nativeIosBack && activeTab === 'profile';
+  const pageOwnsTopInset = nativeIosBack;
+  const externalPlugins = useInstalledExternalPlugins();
+  const sourceEntries = useMemo(
+    () => (
+      import.meta.env.MODE === 'app-store'
+        ? {
+            showBuiltinYoutubeButton: inTauri,
+            externalYoutubePlugin: null,
+            extraShelfPlugins: [],
+            showBuiltinZlibCommand: false,
+            commandPlugins: [],
+          }
+        : resolveShelfSourceEntries({
+            externalPlugins,
+            builtinZlibEnabled: zlibPlugin.enabled,
+            builtinYoutubeEnabled: inTauri,
+          })
+    ),
+    [externalPlugins, inTauri],
+  );
+  const [activeExternalPlugin, setActiveExternalPlugin] = useState<{
+    kind: 'book' | 'media';
+    record: InstalledPluginInfo;
+  } | null>(null);
+  const [activeExternalAuth, setActiveExternalAuth] = useState<InstalledPluginInfo | null>(null);
+  const handleOpenExternalPlugin = useCallback(async (plugin: ExternalPluginSummary) => {
+    const record = await resolveInstalledExternalPluginRecord(plugin.id);
+    if (!record) return;
+    setActiveExternalPlugin({
+      kind: plugin.hasBookSearch ? 'book' : 'media',
+      record,
+    });
+  }, []);
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = settings.appAppearance;
@@ -1791,196 +1770,31 @@ export function App() {
     [importSupport, parsePendingFile, savePendingBook, removePendingImports, refreshLibrary],
   );
 
-  const handleImportYoutube = useCallback(
-    async (url: string, track: YoutubeCaptionTrack | null, onStage: (status: string) => void) => {
-      const { fetchYoutubeInfo, fetchYoutubeCues, buildYoutubeBook } = await import('./lib/native/youtube');
-      const entry = pendingBookImport('youtube', undefined, undefined);
-      setPendingImports((previous) => [{ ...entry, progress: null, status: translate('正在获取视频信息…') }, ...previous]);
-      try {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-        const info = await fetchYoutubeInfo(url);
-        updatePendingImport(entry.id, { status: translate('正在抓取字幕…') });
-        let cues: { start: number; end: number; text: string }[] = [];
-        if (track) {
-          try {
-            cues = await fetchYoutubeCues(track);
-          } catch (error) {
-            console.warn('YouTube captions unavailable, importing without subtitles', error);
-          }
-        }
-        const parsed = await buildYoutubeBook(info, cues);
-        await savePendingBook(entry.id, parsed);
-        // A video without captions needs the local recogniser. It runs here,
-        // on the shelf, so the user does not have to open the reader first.
-        if (!cues.length && info.videoId) {
-          await prepareTranscript(entry.id, info.videoId, parsed.meta.id, parsed.meta.title);
-        }
-      } finally {
-        onStage('');
-        removePendingImports([entry.id]);
-      }
-    },
-    [prepareTranscript, removePendingImports, savePendingBook, updatePendingImport],
-  );
-
-  const handleImportYoutubeVideoIntoCollection = useCallback(
-    async (videoId: string, collectionId: string) => {
-      const { fetchYoutubeInfo, fetchYoutubeCues, buildYoutubeBook, pickYoutubeCaptionTrack } = await import('./lib/native/youtube');
-      const entry = pendingBookImport('youtube', undefined, undefined);
-      setPendingImports((previous) => [{ ...entry, progress: null, status: translate('正在获取视频信息…') }, ...previous]);
-      try {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-        const info = await fetchYoutubeInfo(`https://www.youtube.com/watch?v=${videoId}`);
-        updatePendingImport(entry.id, { status: translate('正在抓取字幕…') });
-        let cues: { start: number; end: number; text: string }[] = [];
-        try {
-          const track = pickYoutubeCaptionTrack(info.captionTracks);
-          if (track) cues = await fetchYoutubeCues(track);
-        } catch (error) {
-          console.warn('YouTube captions unavailable, importing without subtitles', error);
-        }
-        const parsed = await buildYoutubeBook(info, cues);
-        parsed.meta.collectionIds = Array.from(new Set([...(parsed.meta.collectionIds ?? []), collectionId]));
-        await savePendingBook(entry.id, parsed);
-        // A video without captions needs the local recogniser. It runs here,
-        // on the shelf, so the user does not have to open the reader first.
-        if (!cues.length && info.videoId) {
-          await prepareTranscript(entry.id, info.videoId, parsed.meta.id, parsed.meta.title);
-        }
-      } finally {
-        removePendingImports([entry.id]);
-      }
-      // The shelf counts the collection's members, so it has to re-read them.
-      await refreshLibrary();
-    },
-    [prepareTranscript, refreshLibrary, removePendingImports, savePendingBook, updatePendingImport],
-  );
-
-/**
- * A channel can have hundreds of videos. Only the most recent ones are kept
- * as pending items, so the collection stays light enough to store and show.
- */
-const COLLECTION_PENDING_LIMIT = 100;
-
-function collectionPendingItems(items: { videoId: string; title: string; thumbnail: string; durationSeconds: number }[]) {
-  return items.slice(0, COLLECTION_PENDING_LIMIT).map((item) => ({
-    videoId: item.videoId,
-    title: item.title,
-    thumbnail: item.thumbnail,
-    durationSeconds: item.durationSeconds,
-  }));
-}
-
-/**
- * The URL a YouTube collection's videos are listed from.
- * Channels and playlists are addressed differently, and the id lives in a
- * different field for each.
- */
-function collectionSourceUrl(collection: CollectionMeta): string | null {
-  if (collection.source === 'youtube-channel') {
-    const id = collection.youtubeChannelId ?? collection.youtubePlaylistId;
-    if (!id) return null;
-    return id.startsWith('UC')
-      ? `https://www.youtube.com/channel/${id}`
-      : `https://www.youtube.com/@${id}`;
-  }
-  if (collection.source === 'youtube-playlist') {
-    const id = collection.youtubePlaylistId;
-    return id ? `https://www.youtube.com/playlist?list=${id}` : null;
-  }
-  return null;
-}
-
-  /** Re-list a YouTube collection so its pending videos show up again. */
-  const handleRefreshCollection = useCallback(async (collectionId: string) => {
-    const collection = collections.find((item) => item.id === collectionId);
-    if (!collection) return;
-    const { fetchYoutubePlaylist, fetchYoutubeSubscriptions } = await import('./lib/native/youtube');
-    let url = collectionSourceUrl(collection);
-    let channelId = collection.youtubeChannelId;
-    if (!url) {
-      // Collections made before the channel id was recorded can still be
-      // repaired: the subscription list knows every channel by name.
-      const channels = await fetchYoutubeSubscriptions();
-      const match = channels.find((channel) => channel.title === collection.title)
-        ?? channels.find((channel) => channel.title.toLowerCase() === collection.title.toLowerCase());
-      if (!match) {
-        throw new Error(translate('这个合集没有记录来源地址，无法重新读取视频。'));
-      }
-      channelId = match.channelId;
-      url = collectionSourceUrl({ ...collection, youtubeChannelId: match.channelId });
-      if (!url) {
-        throw new Error(translate('这个合集没有记录来源地址，无法重新读取视频。'));
-      }
-    }
-    const info = await fetchYoutubePlaylist(url);
-    const updated: CollectionMeta = {
-      ...collection,
-      youtubeChannelId: channelId,
-      itemCount: info.items.length,
-      pendingItems: collectionPendingItems(info.items),
-      updatedAt: Date.now(),
-    };
-    await saveCollection(updated);
-    setCollections(previous => previous.map((item) => (item.id === collectionId ? updated : item)));
-  }, [collections]);
-
-  const handleCreateYoutubeCollection = useCallback(
-    async (info: { title: string; author: string; playlistId: string; thumbnail: string; itemCount: number }, kind: YoutubeSourceKind) => {
-      const isChannel = kind === 'channel';
-      // Two imports of the same source that overlap must not both create a
-      // collection: the second one waits for the first.
-      const key = collectionCreationKey(isChannel ? 'channel' : 'playlist', info.playlistId);
-      return collectionCreations.current.run(key, async () => {
-        const now = Date.now();
-        // The same playlist or channel must not end up on the shelf twice:
-        // an existing collection for the same source is reused instead.
-        const existing = findCollectionForSource(collectionsRef.current, isChannel ? undefined : info.playlistId, isChannel ? info.playlistId : undefined);
-        if (existing) {
-          const refreshed: CollectionMeta = {
-            ...existing,
-            title: info.title || existing.title,
-            author: info.author || existing.author,
-            cover: info.thumbnail || existing.cover,
-            itemCount: info.itemCount,
-            updatedAt: now,
-          };
-          await saveCollection(refreshed);
-          updateCollections(previous => previous.map((item) => (item.id === refreshed.id ? refreshed : item)));
-          return refreshed.id;
-        }
-        const source = isChannel ? 'youtube-channel' : 'youtube-playlist';
-        const collection: CollectionMeta = {
-          id: canonicalYoutubeCollectionId({
-            source,
-            youtubeChannelId: isChannel ? info.playlistId : undefined,
-            youtubePlaylistId: isChannel ? undefined : info.playlistId,
-          }) ?? `col_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-          title: info.title || (isChannel ? info.author : info.playlistId),
-          source,
-          youtubePlaylistId: isChannel ? undefined : info.playlistId,
-          youtubeChannelId: isChannel ? info.playlistId : undefined,
-          author: info.author || undefined,
-          cover: info.thumbnail || undefined,
-          itemCount: info.itemCount,
-          addedAt: now,
-          updatedAt: now,
-        };
-        // The collection goes on the shelf before it is written, so an
-        // import that overlaps sees it instead of making a second one.
-        updateCollections(previous => [collection, ...previous]);
-        try {
-          await saveCollection(collection);
-        } catch (error) {
-          // The shelf must not keep a collection that was never written:
-          // it would be there until the next reload, and gone after it.
-          updateCollections(previous => previous.filter((item) => item.id !== collection.id));
-          throw error;
-        }
-        return collection.id;
-      });
-    },
-    [updateCollections],
+  const shelfMediaSourceHost = useMemo<ShelfMediaSourceHost>(
+    () => createYoutubeMediaSourceHost({
+      getCollections: () => collectionsRef.current,
+      updateCollections,
+      saveCollection,
+      collectionCreations: collectionCreations.current,
+      createPendingImport: (name) => pendingBookImport(name, undefined, undefined),
+      addPendingImport: (entry) => setPendingImports((previous) => [entry, ...previous]),
+      updatePendingImport,
+      removePendingImports,
+      savePendingBook,
+      prepareTranscript,
+      refreshLibrary,
+      showToast,
+      translate,
+    }),
+    [
+      prepareTranscript,
+      refreshLibrary,
+      removePendingImports,
+      savePendingBook,
+      showToast,
+      updateCollections,
+      updatePendingImport,
+    ],
   );
 
   const handleImportWebUrl = useCallback(
@@ -2015,14 +1829,15 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
             }
 
             if (outcome.pluginId === 'plip.youtube') {
-              const kind: YoutubeSourceKind = outcome.collection.kind === 'channel' ? 'channel' : 'playlist';
-              const collectionId = await handleCreateYoutubeCollection(
+              const kind = outcome.collection.kind === 'channel' ? 'channel' as const : 'playlist' as const;
+              const collectionId = await shelfMediaSourceHost.createCollection(
                 {
                   title: outcome.collection.title,
                   author: outcome.collection.author ?? '',
                   playlistId: outcome.collection.externalId,
                   thumbnail: outcome.coverDataUrl ?? outcome.collection.coverUrl ?? '',
                   itemCount: outcome.collection.items.length,
+                  items: [],
                 },
                 kind,
               );
@@ -2070,7 +1885,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
           }
         }
 
-        if (isTauriApp() && /^(?:https?:\/\/)?(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed)) {
+        if (isTauriApp() && isYoutubeUrl(trimmed)) {
           throw new Error(translate('检测到 YouTube 链接，请在 YouTube 导入中打开'));
         }
 
@@ -2087,90 +1902,17 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
       }
     },
     [
-      handleCreateYoutubeCollection,
       openBook,
       prepareTranscript,
       refreshLibrary,
       removePendingImports,
       savePendingBook,
+      shelfMediaSourceHost,
       showToast,
       updateCollections,
       updatePendingImport,
     ],
   );
-
-  const handleImportCollectionItems = useCallback(
-    async (videoIds: string[], collectionId: string) => {
-      for (const videoId of videoIds) {
-        try {
-          await handleImportYoutubeVideoIntoCollection(videoId, collectionId);
-        } catch (error) {
-          console.error('Could not import the collection item', videoId, error);
-        }
-      }
-      await refreshLibrary();
-    },
-    [handleImportYoutubeVideoIntoCollection, refreshLibrary],
-  );
-
-  /** The subscriptions the account follows; used to repair old collections. */
-  const handleCreateChannelCollection = useCallback(async (channel: { channelId: string; title: string; handle: string; thumbnail: string }) => {
-    // Two clicks on the same channel must not make two collections: the
-    // second one waits for the first.
-    const key = collectionCreationKey('channel', channel.channelId);
-    await collectionCreations.current.run(key, async () => {
-      const now = Date.now();
-      // Turning the same channel into a collection twice must not put two
-      // copies on the shelf: the existing one is refreshed instead.
-      const existing = findChannelCollection(collectionsRef.current, channel);
-      const draft: CollectionMeta = existing
-        ? { ...existing, title: channel.title || existing.title, cover: channel.thumbnail || existing.cover, updatedAt: now }
-        : {
-          id: canonicalYoutubeCollectionId({
-            source: 'youtube-channel',
-            youtubeChannelId: channel.channelId,
-          }) ?? `col_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-          title: channel.title || channel.handle,
-          source: 'youtube-channel',
-          youtubeChannelId: channel.channelId,
-          author: channel.title || undefined,
-          cover: channel.thumbnail || undefined,
-          itemCount: 0,
-          addedAt: now,
-          updatedAt: now,
-        };
-      // The collection goes on the shelf before the slow work starts, so an
-      // import that overlaps finds it instead of making a second one.
-      if (!existing) updateCollections(previous => [draft, ...previous]);
-      // Pull the channel's uploads straight away: a collection the user cannot
-      // fill would just look empty on the shelf.
-      let collection = draft;
-      let listingFailed = false;
-      try {
-        const { fetchYoutubePlaylist } = await import('./lib/native/youtube');
-        const info = await fetchYoutubePlaylist(channel.channelId.startsWith('UC')
-          ? `https://www.youtube.com/channel/${channel.channelId}`
-          : `https://www.youtube.com/@${channel.channelId}`);
-        collection = {
-          ...draft,
-          itemCount: info.items.length,
-          pendingItems: collectionPendingItems(info.items),
-          cover: draft.cover || info.thumbnail || undefined,
-        };
-      } catch (error) {
-        // A collection the reader cannot fill is better explained than
-        // shown as an empty shelf entry.
-        console.warn('Could not list the channel uploads', error);
-        listingFailed = true;
-      }
-      await saveCollection(collection);
-      updateCollections(previous => previous.map((item) => (item.id === collection.id ? collection : item)));
-      showToast(translate('已创建合集「{title}」', { title: collection.title }));
-      if (listingFailed) {
-        showToast(translate('无法获取该频道的投稿，请稍后再试。'));
-      }
-    });
-  }, [showToast, updateCollections]);
 
   const handleOpenMindMapFromShelf = useCallback(
     async (book: BookMeta) => {
@@ -2485,7 +2227,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
       };
     }
     const firstPublicBook = books.find((book) => !book.isPrivate) ?? null;
-    if (zlibPlugin.enabled && activeTab === 'search') return { area: 'shelf', label: translate("z-library 搜书"), book: null };
+    if (import.meta.env.MODE !== 'app-store' && zlibPlugin.enabled && activeTab === 'search') return { area: 'shelf', label: translate("z-library 搜书"), book: null };
     if (activeTab === 'notes') {
       return {
         area: 'notes',
@@ -2993,7 +2735,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
           )}
 
           {/* Content Stage */}
-          <div className={`${profileOwnsTopInset ? '' : 'plip-safe-top'} relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
+          <div className={`${pageOwnsTopInset ? '' : 'plip-safe-top'} relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
             isSettingsStage ? 'plip-settings-stage' : 'bg-[var(--plip-surface)]'
           } ${duoWide ? 'plip-duo-wide-gutter' : ''}`}>
             {/* macOS Narrow-Window Traffic-Light Safe Drag Strip when Sidebar collapses (<640px macOS overlay titlebar only) */}
@@ -3023,7 +2765,6 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   downloadProgress={downloadProgress}
                   onTriggerImport={handleTriggerImport}
                   onImportWebUrl={handleImportWebUrl}
-                  onImportYoutube={handleImportYoutube}
                   onOpenBook={openBook}
                   onOpenMindMap={handleOpenMindMapFromShelf}
                   onListenBook={handleListenBookFromShelf}
@@ -3034,14 +2775,12 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   collections={collections}
                   onDeleteCollection={handleDeleteCollection}
                   onToggleBookInCollection={handleToggleBookInCollection}
-                  onCreateYoutubeCollection={handleCreateYoutubeCollection}
-                  onImportCollectionItems={handleImportCollectionItems}
-                  onImportCollectionVideo={handleImportYoutubeVideoIntoCollection}
-                  onRefreshCollection={handleRefreshCollection}
-                  onCreateChannelCollection={handleCreateChannelCollection}
+                  mediaSourceHost={shelfMediaSourceHost}
                   onToast={showToast}
                   onCollectionOpenChange={setOpenCollectionId}
                   closeCollectionRef={closeCollectionRef}
+                  externalPlugins={externalPlugins}
+                  onOpenExternalPlugin={externalPlugins.length > 0 ? handleOpenExternalPlugin : undefined}
                 />
               </KeptPage>
 
@@ -3064,12 +2803,13 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
 
               {builtinPlugins.ai && (
               <KeptPage page="agent" active={activeTab === 'agent'} frozen={false}>
-                <div ref={setAgentPageHost} className="h-full min-h-0 flex-1" />
+                <div ref={setAgentPageHost} className={`${pageOwnsTopInset ? 'plip-safe-top' : ''} h-full min-h-0 flex-1`} />
               </KeptPage>
               )}
 
               {builtinPlugins.notes && (
               <KeptPage page="notes" active={activeTab === 'notes'} frozen={workspaceBehindReader || activeTab !== 'notes'}>
+              <div className={`${pageOwnsTopInset ? 'plip-safe-top' : ''} flex h-full min-h-0 flex-1 flex-col`}>
               <DeferredView fallback={notesTabFallback}>
                 <NotesCenterView
                   key={privateLockRevision}
@@ -3084,6 +2824,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   onExportBookNotes={handleExportBookNotes}
                 />
               </DeferredView>
+              </div>
               </KeptPage>
               )}
 
@@ -3321,7 +3062,7 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                   setActiveTab('agent');
                 },
               },
-              ...(zlibPlugin.enabled
+              ...(import.meta.env.MODE !== 'app-store' && sourceEntries.showBuiltinZlibCommand
                 ? [{
                     id: 'search',
                     label: translate("z-library 搜书"),
@@ -3332,6 +3073,15 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
                     },
                   }]
                 : []),
+              ...sourceEntries.commandPlugins.map((plugin) => ({
+                id: `ext-plugin:${plugin.id}`,
+                label: resolvePluginText(plugin.name, locale, plugin.locales),
+                icon: Search,
+                onRun: () => {
+                  returnToBookshelf();
+                  void handleOpenExternalPlugin(plugin);
+                },
+              })),
               {
                 id: 'import',
                 label: translate("导入本地书"),
@@ -3449,6 +3199,42 @@ function collectionSourceUrl(collection: CollectionMeta): string | null {
           />
         </Suspense>
       )}
+      <MotionPresence>{activeExternalPlugin && activeExternalPlugin.kind === 'book' && LazyExternalBookSourceDrawer && (
+        <Suspense fallback={null}>
+          <LazyExternalBookSourceDrawer
+            plugin={activeExternalPlugin.record}
+            onClose={() => setActiveExternalPlugin(null)}
+            onImportBook={handleImportCloudBook}
+            onOpenAuth={
+              activeExternalPlugin.record.manifest.auth && activeExternalPlugin.record.manifest.auth.type !== 'none'
+                ? () => setActiveExternalAuth(activeExternalPlugin.record)
+                : undefined
+            }
+          />
+        </Suspense>
+      )}</MotionPresence>
+      <MotionPresence>{activeExternalPlugin && activeExternalPlugin.kind === 'media' && LazyExternalMediaSourceDrawer && (
+        <Suspense fallback={null}>
+          <LazyExternalMediaSourceDrawer
+            plugin={activeExternalPlugin.record}
+            onClose={() => setActiveExternalPlugin(null)}
+            onImportMediaUrl={handleImportWebUrl}
+            onOpenAuth={
+              activeExternalPlugin.record.manifest.auth && activeExternalPlugin.record.manifest.auth.type !== 'none'
+                ? () => setActiveExternalAuth(activeExternalPlugin.record)
+                : undefined
+            }
+          />
+        </Suspense>
+      )}</MotionPresence>
+      <MotionPresence>{activeExternalAuth && LazyPluginAuthDrawer && (
+        <Suspense fallback={null}>
+          <LazyPluginAuthDrawer
+            plugin={activeExternalAuth}
+            onClose={() => setActiveExternalAuth(null)}
+          />
+        </Suspense>
+      )}</MotionPresence>
       <MotionPresence>{importReport && (
         <Drawer label={translate('导入结果')} descriptionId="book-import-summary" onClose={() => setImportReport(null)}>
           <DrawerHeader title={translate('导入结果')} onClose={() => setImportReport(null)} />

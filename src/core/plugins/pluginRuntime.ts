@@ -57,9 +57,13 @@ export class PluginRuntimeManager {
 
   async refresh(): Promise<ReadonlyArray<ManagedPluginRecord>> {
     const next = await this.deps.listPlugins();
-    const nextIds = new Set(next.map((item) => item.manifest.id));
+    const prevVersions = new Map(this.installed.map((item) => [item.manifest.id, item.manifest.version]));
+    const nextVersions = new Map(next.map((item) => [item.manifest.id, item.manifest.version]));
     for (const activeId of [...this.sandboxes.keys()]) {
-      if (!nextIds.has(activeId)) this.invalidate(activeId);
+      const nextVer = nextVersions.get(activeId);
+      if (!nextVer || nextVer !== prevVersions.get(activeId)) {
+        this.invalidate(activeId);
+      }
     }
     this.installed = next;
     this.emit();

@@ -21,6 +21,8 @@ export interface QueueBook {
   format?: string;
   /** The original file is a comic archive, even when the shelf format differs. */
   localComicArchive?: boolean;
+  /** External `.plipx` plugin that originated this media item (if any). */
+  mediaPluginId?: string;
 }
 
 /** Comics and other image books have no prose to translate. */
@@ -68,21 +70,35 @@ export function compareDesktopTaskOrder(
   return b.updatedAt - a.updatedAt;
 }
 
-export type JobBlockReason = 'news' | 'missing-book';
+export type JobBlockReason = 'news' | 'missing-book' | 'plugin-missing';
 
 /**
  * Why a pending job should not look like work in progress.
  *
  * News stays on the phone. On a desktop, pass the local shelf as `books`: a
- * job whose book is not on this machine cannot be claimed. Pass `null` on a
- * phone, which does not know the desktop's shelf and only hides news.
+ * job whose book is not on this machine cannot be claimed, and a source-media
+ * job whose originating `.plipx` plugin was uninstalled stays paused until the
+ * plugin is reinstalled. Pass `null` on a phone, which does not know the
+ * desktop's shelf and only hides news.
  */
 export function jobBlockReason(
-  job: { bookId: string },
+  job: { bookId: string; kind?: string },
   books: QueueBook[] | null,
+  installedPluginIds?: ReadonlySet<string>,
 ): JobBlockReason | null {
   if (job.bookId.startsWith('news:')) return 'news';
-  if (books && !books.some((book) => book.id === job.bookId)) return 'missing-book';
+  if (books) {
+    const book = books.find((item) => item.id === job.bookId);
+    if (!book) return 'missing-book';
+    if (
+      installedPluginIds
+      && book.mediaPluginId
+      && (job.kind === 'youtube_transcript' || job.kind === 'youtube_download')
+      && !installedPluginIds.has(book.mediaPluginId)
+    ) {
+      return 'plugin-missing';
+    }
+  }
   return null;
 }
 
@@ -90,46 +106,38 @@ export function jobBlockReason(
  * Whether a row should pulse as "in progress".
  *
  * Running work counts. A pending job counts only when this device expects
- * the desktop to claim it. News, and books missing from a desktop shelf,
- * stay in the list but do not count.
+ * the desktop to claim it. News, books missing from a desktop shelf, and
+ * source jobs whose plugin was uninstalled stay in the list but do not count.
  */
 export function jobCountsAsInProgress(
   job: { kind: string; bookId: string; status: string },
   books: QueueBook[] | null,
+  installedPluginIds?: ReadonlySet<string>,
 ): boolean {
   if (!isListedDesktopTask(job)) return false;
   if (job.status === 'running') return true;
   if (job.status !== 'pending') return false;
-  return jobBlockReason(job, books) === null;
+  return jobBlockReason(job, books, installedPluginIds) === null;
 }
 
-/**
- * Which job the desktop should work on next.
- *
- * A job is only worth taking when it is a book translation, an offline
- * audiobook, subtitles, or a video download, and this machine can finish it.
- * News is never taken. Comics are not translated. The book has to be on this
- * shelf, or the work would
- * fail on a missing book. The oldest job wins, so a book that has been
- * waiting keeps its place.
- */
 /**
  * Pending jobs this desktop would run if the book were already on the shelf.
  *
  * The shelf may simply be stale: the book can still be in the cloud. Callers
- * sync once, then ask again. News and comics are not in this list — syncing
- * will not make them runnable.
+ * sync once, then ask again. News, comics, and plugin-missing jobs are not in
+ * this list — syncing will not make them runnable.
  */
 export function jobsWaitingForShelf<T extends { status: string; kind: string; bookId: string }>(
   jobs: T[],
   books: QueueBook[] | null,
+  installedPluginIds?: ReadonlySet<string>,
 ): T[] {
   if (!books) return [];
   return jobs.filter((job) =>
     job.status === 'pending'
     && isListedDesktopTask(job)
     && !isImageBookTranslation(job, books)
-    && jobBlockReason(job, books) === 'missing-book');
+    && jobBlockReason(job, books, installedPluginIds) === 'missing-book');
 }
 
 /** Fired after the desktop has synced once before skipping a missing book. */
@@ -151,11 +159,12 @@ export function desktopJobLane(job: { kind: string; translationEngine?: string }
 export function selectNextJob(
   claimable: DesktopComputeJob[],
   books: QueueBook[],
+  installedPluginIds?: ReadonlySet<string>,
 ): DesktopComputeJob | null {
   const runnable = claimable.filter((job) =>
     isListedDesktopTask(job)
     && !isImageBookTranslation(job, books)
-    && jobBlockReason(job, books) === null);
+    && jobBlockReason(job, books, installedPluginIds) === null);
   if (runnable.length === 0) return null;
   return runnable.reduce((oldest, job) => (job.createdAt < oldest.createdAt ? job : oldest));
 }
@@ -166,12 +175,13 @@ export function selectNextJobForLane(
   lane: DesktopWorkerLane,
   excludeJobIds?: ReadonlySet<string>,
   excludeBookIds?: ReadonlySet<string>,
+  installedPluginIds?: ReadonlySet<string>,
 ): DesktopComputeJob | null {
   const filtered = claimable.filter((job) =>
     desktopJobLane(job) === lane
     && !excludeJobIds?.has(job.id)
     && !excludeBookIds?.has(job.bookId));
-  return selectNextJob(filtered, books);
+  return selectNextJob(filtered, books, installedPluginIds);
 }
 
 /**

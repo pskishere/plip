@@ -83,6 +83,7 @@ test('auto-resumes after transient background suspension without failing the job
   let hidden = true;
   let failedOnce = false;
   const resumeListeners = new Set();
+  const waitingForResume = Promise.withResolvers();
 
   const manager = createWholeBookTranslationManager({
     getBookChapter: async (_bookId, index) => chapters[index],
@@ -106,6 +107,7 @@ test('auto-resumes after transient background suspension without failing the job
     isHidden: () => hidden,
     subscribeResumeSignals: listener => {
       resumeListeners.add(listener);
+      waitingForResume.resolve();
       return () => { resumeListeners.delete(listener); };
     },
   });
@@ -118,10 +120,8 @@ test('auto-resumes after transient background suspension without failing the job
     engine: 'llm',
   });
 
-  // Wait until the job enters background waiting state on chapter 2.
-  for (let i = 0; i < 40 && resumeListeners.size === 0; i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  // Wait deterministically until the job subscribes for foreground resume on chapter 2.
+  await waitingForResume.promise;
   const waitingJob = manager.getJob('book-2', 'llm', 'zh-CN');
   assert.equal(waitingJob?.phase, 'running');
   assert.equal(waitingJob?.waiting, 'background');

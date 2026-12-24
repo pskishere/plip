@@ -2,14 +2,11 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { createPortal } from 'react-dom';
 import { translate } from '../../lib/i18n';
 import {
-  downloadYoutubeVideo,
-  hasYoutubeCookies,
-  onYoutubeDownloadProgress,
-  openYoutubeInAppLogin,
-  openYoutubeLogin,
-  importYoutubeBrowserCookies,
-  type YoutubeDownloadProgress,
-} from '../../lib/native/youtube';
+  resolveDownloadErrorPhase,
+  type MediaDownloadProgress,
+  type VideoPlaybackActionBridge,
+} from '../../core/plugins/videoPlaybackActions';
+import { youtubePlaybackActions } from '../../plugins/youtube/videoPlaybackActions';
 import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
 import { canBackgroundLocalVideo, clearStrayReadingVideos, subscribeDesktopReaderParked } from '../../lib/media/videoBackground';
 import { localizeNativeError } from '../../lib/native/localizedErrors';
@@ -17,8 +14,6 @@ import {
   canRunDesktopComputeJobs,
   DESKTOP_JOBS_CHANGED_EVENT,
   desktopTextResultIsLocal,
-  enqueueDesktopYoutubeDownloadJob,
-  enqueueDesktopYoutubeTranscriptJob,
   getDesktopComputeJobForBook,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
@@ -74,6 +69,8 @@ export interface VideoReadingSurfaceProps {
   onUpdateBook?: (bookId: string, update: BookMetaUpdate) => void;
   /** Bumped when the reader jumps to a search hit so playback auto-follow pauses. */
   searchJumpTick?: number;
+  /** Pluggable remote-media auth / download / desktop delegation bridge. */
+  mediaActions?: VideoPlaybackActionBridge;
 }
 
 const RATES = [0.75, 1, 1.25, 1.5, 2, 2.5];
@@ -632,7 +629,7 @@ const Hud = memo(function Hud({
 export const VideoReadingSurface = memo(function VideoReadingSurface({
   controller, bookTitle, renderCue, contentRef, onContentMouseUp, fontSize, fontClass, lineHeight, macOverlayTitlebar, onToggleControls, controlsVisible, ttsActiveCue,
   collapsed, onPlaybackStart, audioNarrationPlaying, bookId, onDownloaded, onUpdateBook, onPickSubtitleFile, addingSubtitle, subtitleError,
-  searchJumpTick,
+  searchJumpTick, mediaActions = youtubePlaybackActions,
 }: VideoReadingSurfaceProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useRef<HTMLDivElement | null>(null);
@@ -721,11 +718,6 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     if (audioNarrationPlaying && controller.playing) controller.pause();
   }, [audioNarrationPlaying, controller.pause, controller.playing]);
 
-  // Without cookies yt-dlp cannot read member-only videos; point the user at
-  // the sign-in flow instead of showing a raw error.
-  const needsLogin = (message: string) =>
-    !cookiesReady && /cookie|登录|login|sign in|members-only|private/i.test(message);
-
   // The parent passes a fresh closure on every render; keep the latest one in
   // a ref so the download listener does not resubscribe (and miss the "done"
   // event) on each re-render.
@@ -733,10 +725,12 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   onDownloadedRef.current = onDownloaded;
   const onUpdateBookRef = useRef(onUpdateBook);
   onUpdateBookRef.current = onUpdateBook;
+  const cookiesReadyRef = useRef(cookiesReady);
+  cookiesReadyRef.current = cookiesReady;
 
   useEffect(() => {
-    void hasYoutubeCookies().then(setCookiesReady);
-    const unsubscribe = onYoutubeDownloadProgress((progress: YoutubeDownloadProgress) => {
+    void mediaActions.hasAuthCookies().then(setCookiesReady);
+    const unsubscribe = mediaActions.onDownloadProgress((progress: MediaDownloadProgress) => {
       if (bookId && progress.bookId !== bookId) return;
       setDownloadPercent(progress.percent);
       setDownloadMessage(localizeNativeError(progress.message));
@@ -746,37 +740,37 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         // source without a reload.
         onDownloadedRef.current?.();
       } else if (progress.phase === 'error') {
-        setDownloadPhase(needsLogin(progress.message) ? 'login' : 'error');
+        setDownloadPhase(resolveDownloadErrorPhase(progress.message, cookiesReadyRef.current));
       }
     });
     return unsubscribe;
-  }, [bookId, cookiesReady]);
+  }, [bookId, mediaActions]);
 
   const runDownload = async () => {
-    const videoId = controller.youtubeVideoId;
-    if (!videoId || !bookId) return;
+    const mediaId = controller.youtubeVideoId;
+    if (!mediaId || !bookId) return;
     setDownloadPhase('running');
     setDownloadPercent(0);
     setDownloadMessage('');
     try {
-      await downloadYoutubeVideo(videoId, bookId);
+      await mediaActions.downloadMedia(mediaId, bookId);
       // A rejected command (yt-dlp failure) also arrives as an error event;
       // this catch covers the cases where no event was emitted at all.
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setDownloadPhase(needsLogin(message) ? 'login' : 'error');
+      setDownloadPhase(resolveDownloadErrorPhase(message, cookiesReadyRef.current));
       setDownloadMessage(localizeNativeError(message));
     }
   };
 
   const handDownloadToDesktop = async () => {
-    const videoId = controller.youtubeVideoId;
-    if (!videoId || !bookId) return;
+    const mediaId = controller.youtubeVideoId;
+    if (!mediaId || !bookId) return;
     setDownloadPhase('running');
     setDownloadPercent(0);
     setDownloadMessage(translate('已交给桌面端，等待下载…'));
     try {
-      await enqueueDesktopYoutubeDownloadJob({ bookId, bookTitle, videoId });
+      await mediaActions.delegateDownloadToDesktop({ bookId, bookTitle, mediaId });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setDownloadPhase('error');
@@ -846,10 +840,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     restrictionCheckedRef.current = true;
     void (async () => {
       try {
-        const { isYoutubePlaybackRestricted } = await import('../../lib/native/youtube');
-        const restricted = await isYoutubePlaybackRestricted(
-          `https://www.youtube.com/watch?v=${controller.youtubeVideoId}`,
-        );
+        const restricted = await mediaActions.isPlaybackRestricted(controller.youtubeVideoId!);
         if (restricted && bookId) {
           setRestrictedVideo(true);
           onUpdateBook?.(bookId, { youtubeRestricted: true });
@@ -858,7 +849,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         // The check is a convenience; a failure just means no local copy.
       }
     })();
-  }, [controller.youtubeVideoId, controller.restricted, bookId, onUpdateBook]);
+  }, [controller.youtubeVideoId, controller.restricted, bookId, onUpdateBook, mediaActions]);
 
   // When the download is refused for want of a sign-in, lift the session
   // from the browser on its own and try again.
@@ -872,7 +863,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     autoLoginTriedRef.current = true;
     void (async () => {
       try {
-        const result = await importYoutubeBrowserCookies();
+        const result = await mediaActions.importBrowserCookies();
         if (!result.signedIn) {
           setLoginWindowOpen(true);
           return;
@@ -884,11 +875,11 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         setLoginWindowOpen(true);
       }
     })();
-  }, [downloadPhase]);
+  }, [downloadPhase, mediaActions]);
 
   const openInAppLoginWindow = async () => {
     try {
-      const signedIn = await openYoutubeInAppLogin();
+      const signedIn = await mediaActions.openInAppLogin();
       if (signedIn) {
         setCookiesReady(true);
         setLoginWindowOpen(false);
@@ -902,7 +893,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
 
   const openLoginWindow = async () => {
     try {
-      await openYoutubeLogin();
+      await mediaActions.openExternalLogin();
       setLoginWindowOpen(true);
     } catch (error) {
       setDownloadPhase('error');
@@ -914,7 +905,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     try {
       // The sign-in happens in the system browser (the only place where
       // Google's passkey prompt works); the app lifts the session from it.
-      await importYoutubeBrowserCookies();
+      await mediaActions.importBrowserCookies();
       setCookiesReady(true);
       setLoginWindowOpen(false);
     } catch (error) {
@@ -998,10 +989,10 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     if (!bookId || !controller.youtubeVideoId || desktopJobBusy) return;
     setDesktopJobBusy(true);
     try {
-      const job = await enqueueDesktopYoutubeTranscriptJob({
+      const job = await mediaActions.delegateTranscriptToDesktop({
         bookId,
         bookTitle,
-        videoId: controller.youtubeVideoId,
+        mediaId: controller.youtubeVideoId,
       });
       setDesktopJob(job);
     } finally {
@@ -1248,7 +1239,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
                 </>
               )}
               <a
-                href={`https://www.youtube.com/watch?v=${controller.youtubeVideoId}`}
+                href={mediaActions.externalWatchUrl(controller.youtubeVideoId!)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex min-h-7 items-center rounded-md bg-[var(--plip-accent-soft)] px-3 font-medium text-[var(--plip-accent)] cursor-pointer hover:opacity-85"

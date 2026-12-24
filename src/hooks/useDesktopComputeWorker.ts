@@ -64,6 +64,10 @@ import {
   getLocalTtsStatus,
 } from '../lib/native/tauriBridge';
 import { localTtsQualitySteps, type BookMeta } from '../types/book';
+import {
+  getInstalledExternalPluginIdsSync,
+  subscribeInstalledExternalPlugins,
+} from '../lib/native/externalPluginBridge';
 
 const DESKTOP_POLL_SYNC_INTERVAL_MS = 120_000;
 const PROGRESS_EMIT_INTERVAL_MS = 900;
@@ -876,9 +880,10 @@ export function useDesktopComputeWorker({
           }
 
           let launchedAny = false;
+          const installedPluginIds = getInstalledExternalPluginIdsSync();
           for (const lane of ['cpu', 'io'] as const) {
             if (busyLanes.has(lane)) continue;
-            const next = selectNextJobForLane(claimable, shelf, lane, activeJobIds, activeBookIds);
+            const next = selectNextJobForLane(claimable, shelf, lane, activeJobIds, activeBookIds, installedPluginIds);
             if (!next) continue;
             const book = bookById.get(next.bookId);
             if (!book) continue;
@@ -890,7 +895,7 @@ export function useDesktopComputeWorker({
           }
 
           if (!launchedAny && activeJobsRef.current.size === 0 && !pulledMissingShelf && connectedRef.current) {
-            const waiting = jobsWaitingForShelf(claimable, shelf);
+            const waiting = jobsWaitingForShelf(claimable, shelf, installedPluginIds);
             if (waiting.length > 0) {
               pulledMissingShelf = true;
               try {
@@ -976,6 +981,7 @@ export function useDesktopComputeWorker({
     };
 
     kick();
+    const unsubPlugins = subscribeInstalledExternalPlugins(kick);
     window.addEventListener('plip:library-synced', kick);
     window.addEventListener(DESKTOP_JOBS_CHANGED_EVENT, kick);
     window.addEventListener(DEVICE_BUS_EVENT, onBusEvent);
@@ -989,6 +995,7 @@ export function useDesktopComputeWorker({
 
     return () => {
       disposed = true;
+      unsubPlugins();
       for (const info of activeJobsRef.current.values()) {
         info.controller.abort();
       }

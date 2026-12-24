@@ -2253,7 +2253,7 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   min-height: 0;
   justify-self: center;
   object-fit: contain;
-  cursor: zoom-in;
+  cursor: default;
 }
 
 .plip-image-spread figcaption {

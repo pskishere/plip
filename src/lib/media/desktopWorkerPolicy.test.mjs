@@ -118,6 +118,33 @@ test('a pending job counts as in progress only when the desktop can claim it', (
   assert.equal(jobCountsAsInProgress(job({ status: 'done' }), books), false);
 });
 
+test('plugin-sourced media jobs pause as plugin-missing when their plugin is uninstalled and resume upon reinstall', () => {
+  const books = [
+    { id: 'vid-plugin', title: 'Plugin Video', format: 'video', mediaPluginId: 'thirdparty.vimeo' },
+    { id: 'vid-builtin', title: 'Builtin Video', format: 'video' },
+  ];
+  const mediaDownload = job({ id: 'dl-1', kind: 'youtube_download', bookId: 'vid-plugin', createdAt: 1 });
+  const mediaTranscript = job({ id: 'tr-1', kind: 'youtube_transcript', bookId: 'vid-plugin', createdAt: 2 });
+  const localTranslation = job({ id: 'tl-1', kind: 'book_translation', bookId: 'vid-plugin', createdAt: 3 });
+  const builtinDownload = job({ id: 'dl-2', kind: 'youtube_download', bookId: 'vid-builtin', createdAt: 4 });
+
+  const withoutPlugin = new Set(['plip.zlib']);
+  assert.equal(jobBlockReason(mediaDownload, books, withoutPlugin), 'plugin-missing');
+  assert.equal(jobBlockReason(mediaTranscript, books, withoutPlugin), 'plugin-missing');
+  // Already-imported chapters can still be translated locally even if the source plugin was uninstalled.
+  assert.equal(jobBlockReason(localTranslation, books, withoutPlugin), null);
+  assert.equal(jobBlockReason(builtinDownload, books, withoutPlugin), null);
+  assert.equal(jobCountsAsInProgress(mediaDownload, books, withoutPlugin), false);
+  assert.deepEqual(jobsWaitingForShelf([mediaDownload], books, withoutPlugin), []);
+  assert.equal(selectNextJob([mediaDownload, mediaTranscript, localTranslation], books, withoutPlugin)?.id, 'tl-1');
+
+  // Reinstalling the plugin makes the pending media jobs runnable immediately.
+  const reinstalled = new Set(['plip.zlib', 'thirdparty.vimeo']);
+  assert.equal(jobBlockReason(mediaDownload, books, reinstalled), null);
+  assert.equal(jobCountsAsInProgress(mediaDownload, books, reinstalled), true);
+  assert.equal(selectNextJob([mediaDownload, localTranslation], books, reinstalled)?.id, 'dl-1');
+});
+
 test('a finished translation is announced only once its text is here', () => {
   const translation = job({ status: 'done', kind: 'book_translation' });
   const transcript = job({ status: 'done', kind: 'youtube_transcript' });

@@ -1,12 +1,43 @@
 name: Upload Plip to TestFlight
 
 on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'server/**'
+      - '**/*.md'
+      - '.github/workflows/plugins.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/package.yml'
+      - 'scripts/deploy-plip-web.sh'
+      - 'scripts/deploy-plip-plugins.sh'
+      - 'scripts/publish-plugins.mjs'
+      - 'scripts/publish-plugins.test.mjs'
+      - 'scripts/pack-plipx.mjs'
+      - 'scripts/build-plugin-registry.mjs'
+      - 'scripts/prepare-android-*'
+      - 'scripts/prepare-mac-release.mjs'
+      - 'src-tauri/android-app/**'
+      - 'src-tauri/tauri.android.conf.json'
+      - 'src/plugins/*/source-package/**'
   workflow_dispatch:
     inputs:
       bundle_version:
-        description: 'The build number to upload (a positive number, higher than the last upload)'
-        required: true
+        description: 'Optional build number override (leave empty to auto-increment from App Store Connect)'
+        required: false
+        default: ''
         type: string
+      app_store:
+        description: 'Build App Store compliant variant (strips external plugins & Zlib)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: testflight-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -27,6 +58,37 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup default stable && rustup target add aarch64-apple-ios
 
+      - name: Prepare signing key and resolve build number
+        id: resolve
+        env:
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/asc/AuthKey_${{ vars.APPLE_API_KEY }}.p8
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          PLIP_IOS_BUNDLE_VERSION: ${{ inputs.bundle_version || '' }}
+          INPUT_APP_STORE: ${{ inputs.app_store || '' }}
+          VAR_APP_STORE: ${{ vars.PLIP_TESTFLIGHT_APP_STORE || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          if [ -n "$APPLE_API_PRIVATE_KEY" ]; then
+            printf '%s' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+            chmod 600 "$APPLE_API_KEY_PATH"
+          fi
+          next_build=$(node scripts/next-ios-build-number.mjs)
+          app_version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          variant="full"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_APP_STORE" = "true" ]; then
+              variant="app-store"
+            fi
+          elif [ "$VAR_APP_STORE" = "1" ]; then
+            variant="app-store"
+          fi
+          echo "bundle_version=$next_build" >> "$GITHUB_OUTPUT"
+          echo "app_version=$app_version" >> "$GITHUB_OUTPUT"
+          echo "variant=$variant" >> "$GITHUB_OUTPUT"
+          echo "Resolved TestFlight target: v${app_version} (${next_build}) [${variant}]"
+
       - name: Cache the offline voice runtime
         uses: actions/cache@v4
         with:
@@ -37,20 +99,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src-tauri/target
-          key: ios-build-${{ runner.os }}-${{ runner.arch }}
-          # The libraries are only good for one build number, so the
-          # cache goes when the build number moves on.
+          key: ios-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.variant }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
+            ios-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.variant }}-
             ios-build-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache the archive
         uses: actions/cache@v4
         with:
           path: src-tauri/gen/apple/build/plip_iOS.xcarchive
-          # The archive holds the code of one commit, so it is only
+          # The archive holds the code of one commit & variant, so it is only
           # reused for that same commit. The build number is written
           # into it afterwards, so a new number still works.
-          key: ios-archive-${{ github.sha }}
+          key: ios-archive-${{ steps.resolve.outputs.variant }}-${{ github.sha }}
 
       - name: Build the archive
         # The cross build of the phone's libraries is slow, so the step
@@ -58,7 +119,8 @@ jobs:
         timeout-minutes: 120
         env:
           PLIP_GEMINI_PROJECT: ${{ vars.PLIP_GEMINI_PROJECT }}
-          PLIP_IOS_BUNDLE_VERSION: ${{ inputs.bundle_version }}
+          PLIP_IOS_BUNDLE_VERSION: ${{ steps.resolve.outputs.bundle_version }}
+          PLIP_BUILD_VARIANT: ${{ steps.resolve.outputs.variant }}
         run: |
           # An archive that is already there does not have to be built
           # again, which saves the slow cross build of the phone's
@@ -70,9 +132,14 @@ jobs:
           # The offline voice runtime is linked into the app, and the
           # phone's slice of it is not in the repository.
           scripts/prepare-ios-zipvoice.sh
+          config_args=()
+          if [ "$PLIP_BUILD_VARIANT" = "app-store" ]; then
+            config_args+=(--config src-tauri/tauri.app-store.conf.json)
+          fi
           # The build number is given to the configuration as well, so
           # the archive and the upload agree on it.
           pnpm tauri ios build --ci --target aarch64 --no-sign --archive-only \
+            "${config_args[@]}" \
             --config '{"bundle":{"iOS":{"bundleVersion":"'"$PLIP_IOS_BUNDLE_VERSION"'"}}}'
 
       - name: Sign and upload to TestFlight
@@ -85,8 +152,9 @@ jobs:
           # file. The cloud can sign without it, when the key is
           # allowed to make profiles.
           APPLE_DISTRIBUTION_P12: ${{ runner.temp }}/apple-distribution.p12
+          APPLE_DISTRIBUTION_P12_B64: ${{ secrets.APPLE_DISTRIBUTION_P12 }}
           APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
-          PLIP_IOS_BUNDLE_VERSION: ${{ inputs.bundle_version }}
+          PLIP_IOS_BUNDLE_VERSION: ${{ steps.resolve.outputs.bundle_version }}
           # The build machine has no Xcode account of its own, so the
           # export is told about the key. The key has to be allowed to
           # use the cloud managed distribution certificates of the
@@ -96,14 +164,27 @@ jobs:
           # lost over a permission that is not ours to give.
           PLIP_APPLE_USE_AUTH_KEY: ${{ vars.PLIP_APPLE_USE_AUTH_KEY || '1' }}
         run: |
-          mkdir -p "$RUNNER_TEMP/asc"
-          printf '%s' '${{ secrets.APPLE_API_PRIVATE_KEY }}' > "$APPLE_API_KEY_PATH"
-          if [ -n '${{ secrets.APPLE_DISTRIBUTION_P12 }}' ]; then
-            printf '%s' '${{ secrets.APPLE_DISTRIBUTION_P12 }}' | base64 --decode > "$APPLE_DISTRIBUTION_P12"
+          if [ -n "$APPLE_DISTRIBUTION_P12_B64" ]; then
+            printf '%s' "$APPLE_DISTRIBUTION_P12_B64" | base64 --decode > "$APPLE_DISTRIBUTION_P12"
+            chmod 600 "$APPLE_DISTRIBUTION_P12"
           fi
           # The build machine has no distribution certificate of its
           # own, so the signing is left to Apple's cloud.
           scripts/export-ios-testflight.sh
+
+      - name: Write job summary
+        env:
+          APP_VERSION: ${{ steps.resolve.outputs.app_version }}
+          BUNDLE_VERSION: ${{ steps.resolve.outputs.bundle_version }}
+          VARIANT: ${{ steps.resolve.outputs.variant }}
+        run: |
+          {
+            echo "## Uploaded Plip to TestFlight"
+            echo ""
+            echo "- **Version**: \`${APP_VERSION} (${BUNDLE_VERSION})\`"
+            echo "- **Variant**: \`${VARIANT}\`"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:

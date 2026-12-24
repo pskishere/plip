@@ -92,21 +92,50 @@ my.source-1.0.0.plipx
 
 ---
 
-## 5. 打包 `.plipx` 与生成去中心化 `registry.json`
+## 5. 打包 `.plipx` 与公开托管静态插件源（`registry.json`）
 
-### 打包单个插件
+> [!NOTE]
+> Plip 客户端代码**不硬编码任何插件市场地址**，保持应用本身中立且完全不影响 App Store 审核。插件包与 `registry.json` 只需作为纯静态文件托管在任意公网 HTTPS 地址上，由用户自主订阅。
+
+### 一键打包全部官方示例插件并生成 `registry.json` 与浏览页
 ```bash
-node --import ./scripts/ts-resolve-register.mjs scripts/pack-plipx.mjs \
-  src/plugins/zlib/source-package packages/plugins
+pnpm plugins:build -- \
+  --base-url https://plip.ycheung.cn/plugins \
+  --name "Plip Plugins" \
+  --out packages/plugins
 ```
 
-### 生成静态插件源索引 `registry.json`
-将所有 `.plipx` 包放入同一目录后运行：
+该命令会自动扫描 `src/plugins/*/source-package/manifest.json`：
+1. 打包并校验所有 `.plipx` 归档（写入 `packages/plugins/*.plipx`）；
+2. 生成含精确 `sha256` 与 `sizeBytes` 的 `packages/plugins/registry.json`；
+3. 生成零外部依赖的静态目录页 `packages/plugins/index.html`（可直接复制 `registry.json` 地址或下载单个 `.plipx`）。
+
+如需单独打包或仅重建索引，也可直接调用底层脚本：
 ```bash
+# 打包单个插件
+node --import ./scripts/ts-resolve-register.mjs scripts/pack-plipx.mjs \
+  src/plugins/zlib/source-package packages/plugins
+
+# 仅根据目录内已有 .plipx 重建 registry.json
 node --import ./scripts/ts-resolve-register.mjs scripts/build-plugin-registry.mjs \
   packages/plugins https://your-host.example.com/plip-plugins "My Plugin Source"
 ```
 
-该脚本会自动校验每个包内的 `manifest.json` 并写入精确的 `sha256` 与 `sizeBytes`。将目录内的 `*.plipx` 与 `registry.json` 上传至任意公网 HTTPS 静态空间（GitHub Releases / GitHub Pages / Cloudflare R2 等）即可。
+### 发布方式 A：零成本托管到 GitHub Releases（推荐快速上线）
+仓库已内置手动工作流 [`.github/workflows/plugins.yml`](../../.github/workflows/plugins.yml)：
+1. 在 GitHub 仓库的 **Actions → Publish Plugin Source → Run workflow** 中触发；
+2. 默认发布到独立 Tag `plugins-latest`（使用 `--latest=false`，不会覆盖主程序版本 Release）；
+3. 发布完成后即可获得公开 HTTPS 订阅源：
+   - `https://github.com/<owner>/<repo>/releases/download/plugins-latest/registry.json`（Plip 宿主会自动安全跟随 GitHub Releases 的公网 HTTPS 重定向）。
 
-用户在 Plip 的 **设置 → 知识库 → 扩展插件 → 插件源（`registry.json`）** 中粘贴该 `registry.json` 链接，即可浏览插件列表、检查版本更新，并在经过 **SHA-256 强制校验与权限确认卡** 后安全安装。
+### 发布方式 B：自有域名静态托管（如 `https://plip.ycheung.cn/plugins/`）
+1. 将 [`server/deploy/plip.ycheung.cn.conf`](../../server/deploy/plip.ycheung.cn.conf) 中的 `/plugins/` 静态路由配置同步至服务器并 `nginx -t && systemctl reload nginx`（只需配置一次）；
+2. 本地执行一键发布脚本：
+   ```bash
+   bash scripts/deploy-plip-plugins.sh
+   ```
+3. 发布完成后获得：
+   - 浏览器目录页：`https://plip.ycheung.cn/plugins/`
+   - Plip 插件源订阅地址：`https://plip.ycheung.cn/plugins/registry.json`
+
+用户在 Plip 的 **设置 → 知识库 → 扩展插件 → 插件源（`registry.json`）** 中粘贴上述 `registry.json` 链接，即可浏览插件列表、检查版本更新，并在经过 **SHA-256 强制校验与权限确认卡** 后安全安装。

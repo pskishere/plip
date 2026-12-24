@@ -867,4 +867,90 @@ mod tests {
             Some("valid_tok")
         );
     }
+
+    #[test]
+    fn validates_webview_auth_spec_and_rejects_malformed_set_cookies() {
+        let make_manifest = |auth: Option<serde_json::Value>| crate::plugin_host::SourceManifest {
+            id: "plip.youtube".into(),
+            name: "YouTube".into(),
+            version: "1.0.0".into(),
+            min_app_version: "1.0.2".into(),
+            platforms: vec!["desktop".into()],
+            capabilities: vec!["media-resolve".into()],
+            domains: vec!["www.youtube.com".into()],
+            asset_domains: vec![],
+            url_match_patterns: vec![],
+            auth,
+            entry: "index.js".into(),
+            locales: std::collections::HashMap::new(),
+        };
+
+        assert_eq!(
+            validate_webview_auth_spec(&make_manifest(None)).unwrap_err(),
+            "auth_not_configured"
+        );
+        assert_eq!(
+            validate_webview_auth_spec(&make_manifest(Some(serde_json::json!({
+                "type": "form",
+                "loginUrl": "https://accounts.google.com/"
+            }))))
+            .unwrap_err(),
+            "unsupported_auth_type"
+        );
+        assert_eq!(
+            validate_webview_auth_spec(&make_manifest(Some(serde_json::json!({
+                "type": "webview-cookies",
+                "loginUrl": "http://accounts.google.com/",
+                "cookieDomains": [".youtube.com"],
+                "signedInCookies": ["SAPISID"]
+            }))))
+            .unwrap_err(),
+            "invalid_login_url"
+        );
+        assert_eq!(
+            validate_webview_auth_spec(&make_manifest(Some(serde_json::json!({
+                "type": "webview-cookies",
+                "loginUrl": "https://127.0.0.1/login",
+                "cookieDomains": [".youtube.com"],
+                "signedInCookies": ["SAPISID"]
+            }))))
+            .unwrap_err(),
+            "invalid_login_url"
+        );
+        assert_eq!(
+            validate_webview_auth_spec(&make_manifest(Some(serde_json::json!({
+                "type": "webview-cookies",
+                "loginUrl": "https://accounts.google.com/ServiceLogin",
+                "cookieDomains": [".youtube.com"],
+                "signedInCookies": []
+            }))))
+            .unwrap_err(),
+            "invalid_signed_in_cookies"
+        );
+        assert!(validate_webview_auth_spec(&make_manifest(Some(serde_json::json!({
+            "type": "webview-cookies",
+            "loginUrl": "https://accounts.google.com/ServiceLogin",
+            "cookieDomains": [".youtube.com"],
+            "signedInCookies": ["SAPISID"]
+        }))))
+        .is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        merge_origin_set_cookies(
+            dir.path(),
+            "plip.youtube",
+            "https://www.youtube.com/",
+            &[
+                "BAD NAME=1; Path=/".to_owned(),
+                "SAPISID=bad\r\ninjected; Path=/".to_owned(),
+                "GOOD=ok123; Path=/".to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            cookie_header_for_request(dir.path(), "plip.youtube", "https://www.youtube.com/watch")
+                .as_deref(),
+            Some("GOOD=ok123")
+        );
+    }
 }

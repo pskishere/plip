@@ -163,6 +163,12 @@ const WORKER_BOOTSTRAP = `
 })();
 `;
 
+export interface SandboxWorkerLike {
+  postMessage: (message: unknown) => void;
+  terminate: () => void;
+  addEventListener: (type: string, listener: (event: { data?: unknown; message?: string }) => void) => void;
+}
+
 /**
  * Execute a `.plipx` plugin entry in a dedicated Web Worker with zero DOM or Tauri access.
  * Note: For untrusted third-party packages on native builds, pair with an embedded QuickJS
@@ -171,12 +177,20 @@ const WORKER_BOOTSTRAP = `
 export async function createPluginSandbox(
   entryCode: string,
   rpc: HostRpcClient,
-  options?: { defaultTimeoutMs?: number },
+  options?: {
+    defaultTimeoutMs?: number;
+    createWorker?: (bootstrapCode: string) => SandboxWorkerLike;
+  },
 ): Promise<PluginSandbox> {
   const defaultTimeoutMs = options?.defaultTimeoutMs ?? 15_000;
-  const blobUrl = URL.createObjectURL(new Blob([WORKER_BOOTSTRAP], { type: 'text/javascript' }));
-  const worker = new Worker(blobUrl, { name: 'plip-source-plugin' });
-  URL.revokeObjectURL(blobUrl);
+  let worker: SandboxWorkerLike;
+  if (options?.createWorker) {
+    worker = options.createWorker(WORKER_BOOTSTRAP);
+  } else {
+    const blobUrl = URL.createObjectURL(new Blob([WORKER_BOOTSTRAP], { type: 'text/javascript' }));
+    worker = new Worker(blobUrl, { name: 'plip-source-plugin' });
+    URL.revokeObjectURL(blobUrl);
+  }
 
   let nextCallId = 1;
   let disposed = false;

@@ -1895,6 +1895,15 @@ export const english = {
   "收起播放列表": "Hide playlists",
   "该频道暂无公开播放列表。": "No public playlists found for this channel.",
   "导入合集": "Import collection",
+  "确认更新权限": "Confirm update permissions",
+  "本次更新新增了以下权限：": "This update requests additional permissions:",
+  "新增能力：{list}": "Added capabilities: {list}",
+  "新增域名：{list}": "Added domains: {list}",
+  "新增资源域名：{list}": "Added asset domains: {list}",
+  "新增链接规则：{list}": "Added URL patterns: {list}",
+  "登录认证配置已变更（{auth}）": "Sign-in configuration changed ({auth})",
+  "无新增权限（仅更新脚本或版本）": "No new permissions (script or version update only)",
+  "缺少对应插件，重装后自动恢复": "Required extension is missing; resumes automatically after reinstall",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

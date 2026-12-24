@@ -221,7 +221,7 @@ export const ReaderImage = React.memo(function ReaderImage({ block, blockIndex, 
             onClickImage(src, block.caption || block.alt);
           }}
           title={previewLabel}
-          className="block h-auto min-w-0 max-w-full rounded-lg object-contain shadow-xs cursor-zoom-in select-none"
+          className="block h-auto min-w-0 max-w-full rounded-lg object-contain shadow-xs select-none"
           onError={() => setFailedSrc(src)}
           loading={blockIndex < 3 ? 'eager' : 'lazy'}
           decoding="async"

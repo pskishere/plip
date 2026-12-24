@@ -104,22 +104,30 @@ test('a video already on the shelf joins the channel that lists it', () => {
 test('CollectionCreations deduplicates concurrent calls per key and allows subsequent runs', async () => {
   const creations = new CollectionCreations();
   let started = 0;
-  const create = (id) => () => {
+  const gate1 = Promise.withResolvers();
+  const gate2 = Promise.withResolvers();
+  const create = (gate, id) => () => {
     started += 1;
-    return new Promise((resolve) => setTimeout(() => resolve(id), 10));
+    return gate.promise.then(() => id);
   };
 
   const key = collectionCreationKey('channel', 'UC123');
-  const [first, second, other] = await Promise.all([
-    creations.run(key, create('col_1')),
-    creations.run(key, create('col_1')),
-    creations.run(collectionCreationKey('channel', 'UC999'), create('col_2')),
+  const pending = Promise.all([
+    creations.run(key, create(gate1, 'col_1')),
+    creations.run(key, create(gate1, 'col_1')),
+    creations.run(collectionCreationKey('channel', 'UC999'), create(gate2, 'col_2')),
   ]);
+  gate1.resolve();
+  gate2.resolve();
+  const [first, second, other] = await pending;
   assert.equal(started, 2);
   assert.equal(first, 'col_1');
   assert.equal(second, 'col_1');
   assert.equal(other, 'col_2');
 
-  await creations.run(key, create('col_1'));
+  await creations.run(key, async () => {
+    started += 1;
+    return 'col_1';
+  });
   assert.equal(started, 3);
 });

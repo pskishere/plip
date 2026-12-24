@@ -952,11 +952,7 @@ export default function PdfOriginalView({
 
   return (
     <section
-      className={`plip-safe-x relative flex min-h-0 flex-1 flex-col ${
-        hasMacOverlayTitlebar()
-          ? 'pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),16px)] pointer-fine:pt-10'
-          : 'pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),16px)]'
-      }`}
+      className="relative flex min-h-0 flex-1 flex-col"
       aria-label={translate("PDF 原文件")}
     >
       <div
@@ -1009,10 +1005,17 @@ export default function PdfOriginalView({
           else onToggleHud();
         }}
       >
-        {/* The sheet matches the reading page: the curl covers the whole page,
-            and the gutters sit inside it so the fold lines up with the pages. */}
+        {/* The sheet matches the full reading viewport from top edge to bottom
+            edge, so the curl crease and shadow include the top margin too. */}
         <div ref={paperSheet} className="relative flex min-h-0 flex-1">
-          <div data-paper-live="" className="plip-page-gutter plip-gutter plip-paged-gutter relative flex min-h-0 flex-1">
+          <div
+            data-paper-live=""
+            className={`plip-page-gutter plip-gutter plip-paged-gutter relative flex min-h-0 flex-1 ${
+              hasMacOverlayTitlebar()
+                ? 'pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),16px)] pointer-fine:pt-10'
+                : 'pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),16px)]'
+            }`}
+          >
             <div ref={viewport} className="relative flex min-h-0 flex-1 items-center justify-center">
           <div className={`flex w-full items-center justify-center ${spread ? 'plip-pdf-spread' : ''}`}
             style={spread ? { ['--plip-pdf-spread-pages' as string]: '2', gap: `${spreadGutter}px` } : undefined}

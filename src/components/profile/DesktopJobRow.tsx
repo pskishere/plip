@@ -17,8 +17,13 @@ import {
   jobBlockReason,
   jobCountsAsInProgress,
   jobsWaitingForShelf,
+  type JobBlockReason,
   type QueueBook,
 } from '../../lib/media/desktopWorkerPolicy';
+import {
+  getInstalledExternalPluginIdsSync,
+  useInstalledExternalPlugins,
+} from '../../lib/native/externalPluginBridge';
 import { useDeviceBusState, useLiveJobProgress } from '../../lib/media/deviceEventBus';
 import { getAllBooks } from '../../lib/storage/db';
 import {
@@ -68,7 +73,7 @@ export function jobStatusLabel(
     isDownloading?: boolean;
     downloadProgress?: OfflineAudiobookDownloadProgress | null;
     /** Set when this pending job will not be claimed. */
-    block?: 'news' | 'missing-book' | null;
+    block?: JobBlockReason | null;
     /** Finished translation or transcript is already stored here. */
     resultOnDevice?: boolean;
     /** This device is the computer that runs the queue. Phones only wait. */
@@ -87,6 +92,7 @@ export function jobStatusLabel(
     case 'pending':
       if (block === 'news') return translate('新闻在这台设备上翻译，不会交给桌面');
       if (block === 'missing-book') return translate('这本书不在电脑，不会处理');
+      if (block === 'plugin-missing') return translate('缺少对应插件，重装后自动恢复');
       if (!onDesktop) return translate('等待处理');
       return translate('等待桌面端开始处理…');
     case 'running':
@@ -187,8 +193,10 @@ export function DesktopJobRow({
   onOpenBook,
 }: DesktopJobRowProps) {
   const live = useLiveJobProgress(job.id);
+  const externalPlugins = useInstalledExternalPlugins();
+  const installedPluginIds = externalPlugins.length > 0 ? new Set(externalPlugins.map((p) => p.id)) : getInstalledExternalPluginIdsSync();
   const isActive = isJobActive(job, live);
-  const block = job.status === 'pending' ? jobBlockReason(job, isDesktop ? libraryBooks : null) : null;
+  const block = job.status === 'pending' ? jobBlockReason(job, isDesktop ? libraryBooks : null, installedPluginIds) : null;
   const [resultOnDevice, setResultOnDevice] = useState(false);
   useEffect(() => {
     if (job.status !== 'done' || job.kind === 'book_audiobook') {
@@ -436,14 +444,15 @@ function trayHeadline(
   jobs: DesktopComputeJob[],
   live: Record<string, { progress: number; message?: string }>,
   books: QueueBook[] | null,
+  installedPluginIds?: ReadonlySet<string>,
 ): { label: string; detail: string; ratio: number; working: boolean } | null {
-  const active = jobs.filter((job) => jobCountsAsInProgress(job, books));
+  const active = jobs.filter((job) => jobCountsAsInProgress(job, books, installedPluginIds));
   if (active.length === 0) {
-    const blocked = jobs.find((job) => job.status === 'pending' && jobBlockReason(job, books));
+    const blocked = jobs.find((job) => job.status === 'pending' && jobBlockReason(job, books, installedPluginIds));
     if (blocked) {
       return {
         label: translate('有任务不会在这台电脑上处理'),
-        detail: jobStatusLabel(blocked, { block: jobBlockReason(blocked, books) }),
+        detail: jobStatusLabel(blocked, { block: jobBlockReason(blocked, books, installedPluginIds) }),
         ratio: 0,
         working: false,
       };
@@ -700,14 +709,16 @@ export function DesktopTasksTray({ cloudConnected, onOpenProfile, offsetForNotic
 
   // A missing book is not "won't run" until this computer has pulled the shelf
   // once. Until then the row stays quiet instead of refusing the job.
+  const trayPlugins = useInstalledExternalPlugins();
+  const trayPluginIds = trayPlugins.length > 0 ? new Set(trayPlugins.map((p) => p.id)) : getInstalledExternalPluginIdsSync();
   const shelfStillStale = Boolean(
     cloudConnected
     && canRunDesktopComputeJobs()
     && libraryBooks
-    && jobsWaitingForShelf(jobs, libraryBooks).some((job) => !checkedMissingIds.has(job.bookId)),
+    && jobsWaitingForShelf(jobs, libraryBooks, trayPluginIds).some((job) => !checkedMissingIds.has(job.bookId)),
   );
   const booksForLabel = shelfStillStale ? null : libraryBooks;
-  const headline = trayHeadline(visibleJobs, deviceBus.jobProgress, booksForLabel);
+  const headline = trayHeadline(visibleJobs, deviceBus.jobProgress, booksForLabel, trayPluginIds);
 
   const defaultPositionClass = offsetForNotice
     ? 'bottom-[calc(88px+env(safe-area-inset-bottom,0px))] right-[calc(12px+env(safe-area-inset-right,0px))] sm:bottom-[124px] sm:right-4'

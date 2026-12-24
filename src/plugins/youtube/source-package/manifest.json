@@ -29,10 +29,12 @@
   },
   "locales": {
     "zh-CN": {
-      "name": "YouTube 视频源"
+      "name": "YouTube 视频源",
+      "description": "解析 YouTube 视频、播放列表、频道订阅与字幕"
     },
     "en": {
-      "name": "YouTube Source"
+      "name": "YouTube Source",
+      "description": "Resolve YouTube videos, playlists, subscriptions, and captions"
     }
   },
   "entry": "index.js"
