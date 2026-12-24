@@ -1,0 +1,531 @@
+import AVFoundation
+import MediaPlayer
+import UIKit
+
+@_silgen_name("plip_ios_video_background_event")
+private func emitVideoBackgroundEvent(_ json: UnsafePointer<CChar>)
+
+/// Readable from the remote-command handler, which is not on the main actor.
+/// A handler has to refuse synchronously when this player is not the one on
+/// the island, otherwise it swallows the audiobook's play and pause.
+private final class VideoRemoteGate: @unchecked Sendable {
+    let lock = NSLock()
+    var nativeActive = false
+}
+
+private let videoRemoteGate = VideoRemoteGate()
+
+/// Plays a local video's audio once the app is in the background, and publishes
+/// the same Now Playing info the audiobook uses, so the lock screen and the
+/// Dynamic Island show play, pause, and the 15 second skips.
+@MainActor
+private final class IOSVideoBackground: NSObject {
+    static let shared = IOSVideoBackground()
+
+    private let audioSession = AVAudioSession.sharedInstance()
+    private var player: AVPlayer?
+    private var session: UInt64 = 0
+    private var path = ""
+    private var mime = ""
+    private var position = 0.0
+    private var rate: Float = 1
+    private var duration = 0.0
+    private var title = ""
+    private var author = ""
+    private var subtitle = ""
+    private var coverDataUrl: String?
+    private var privateBook = false
+    private var wantsPlayback = false
+    private var nativeActive = false
+    /// The reader has closed. Playback stays up in the foreground, and coming
+    /// back to the app must not hand it back to a page that is gone.
+    private var detached = false
+    private var audioSessionActive = false
+    private var configured = false
+    private var handoff: String?
+    private var artwork: MPMediaItemArtwork?
+    private var endObserver: NSObjectProtocol?
+    private var refreshTimer: Timer?
+
+    func handle(_ raw: String) {
+        guard let data = raw.data(using: .utf8),
+              let request = try? JSONDecoder().decode(VideoCommand.self, from: data) else { return }
+        switch request.kind {
+        case "arm":
+            guard let requestPath = request.path, !requestPath.isEmpty else { return }
+            let sessionChanged = request.session != session || requestPath != path
+            session = request.session ?? session
+            path = requestPath
+            mime = request.mime ?? ""
+            position = max(0, request.position ?? position)
+            rate = clampedRate(request.rate)
+            duration = max(0, request.duration ?? duration)
+            title = request.title ?? title
+            author = request.author ?? ""
+            subtitle = request.subtitle ?? ""
+            coverDataUrl = request.coverDataUrl
+            privateBook = request.privateBook ?? false
+            wantsPlayback = request.playing ?? false
+            detached = false
+            if sessionChanged { artwork = makeArtwork(coverDataUrl) }
+            if nativeActive { applyToLivePlayer() }
+            else if wantsPlayback && UIApplication.shared.applicationState == .background {
+                // The page reported the playhead after the app had already left
+                // the foreground, so the background notification was missed.
+                applicationDidEnterBackground()
+            }
+        case "sync":
+            guard request.session == nil || request.session == session else { return }
+            position = max(0, request.position ?? position)
+            if let next = request.rate { rate = clampedRate(next) }
+            if let next = request.duration, next > 0 { duration = next }
+            if let playing = request.playing { wantsPlayback = playing }
+            if let next = request.subtitle { subtitle = next }
+            if let next = request.title, !next.isEmpty { title = next }
+            if let next = request.author { author = next }
+            if nativeActive {
+                applyToLivePlayer()
+            } else if detached, wantsPlayback, !path.isEmpty, !plipAudiobookOwnsPlayback() {
+                beginNativePlayback()
+            }
+        case "detach":
+            // The reader closed. Keep this session and start now, while the
+            // app is still in the foreground, so audio does not wait for a
+            // background transition that already happened.
+            guard request.session == nil || request.session == session else { return }
+            position = max(0, request.position ?? position)
+            if let next = request.rate { rate = clampedRate(next) }
+            if let next = request.duration, next > 0 { duration = next }
+            if let playing = request.playing { wantsPlayback = playing }
+            if let next = request.subtitle { subtitle = next }
+            if let next = request.title, !next.isEmpty { title = next }
+            if let next = request.author { author = next }
+            guard !path.isEmpty, !plipAudiobookOwnsPlayback() else { return }
+            detached = true
+            if nativeActive { applyToLivePlayer() }
+            else { beginNativePlayback() }
+        case "disarm":
+            guard request.session == nil || request.session == session else { return }
+            wantsPlayback = false
+            detached = false
+            if nativeActive { stopNative(keepHandoff: false) }
+            path = ""
+        default:
+            break
+        }
+    }
+
+    /// The app left the foreground. The WebView video is about to be suspended,
+    /// so the native player continues from the last playhead the page reported.
+    func applicationDidEnterBackground() {
+        guard wantsPlayback, !path.isEmpty, !nativeActive else { return }
+        guard !plipAudiobookOwnsPlayback() else { return }
+        beginNativePlayback()
+    }
+
+    func applicationDidBecomeActive() {
+        guard nativeActive else { return }
+        if detached {
+            publishNowPlaying()
+            return
+        }
+        handoff = snapshot(active: true)
+        stopNative(keepHandoff: true)
+        emit(handoff ?? #"{"active":false}"#)
+    }
+
+    /// Called when the page comes back and wants the playhead. Returns the
+    /// stored handoff once, then nothing.
+    func takeover() -> String {
+        let wasDetached = detached
+        detached = false
+        if !wasDetached, let handoff {
+            self.handoff = nil
+            return handoff
+        }
+        self.handoff = nil
+        guard nativeActive else { return #"{"active":false}"# }
+        let snapshot = snapshot(active: true)
+        stopNative(keepHandoff: false)
+        return snapshot
+    }
+
+    /// Where the native player is, without stopping it. The in-app bar polls this.
+    func status() -> String {
+        if path.isEmpty && !nativeActive { return #"{"active":false}"# }
+        if !nativeActive && !detached { return #"{"active":false}"# }
+        return snapshot(active: true)
+    }
+
+    func stopBecauseAudiobookStarted() {
+        wantsPlayback = false
+        detached = false
+        path = ""
+        if nativeActive { stopNative(keepHandoff: false) }
+    }
+
+    private func beginNativePlayback() {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let options: [String: Any] = mime.isEmpty || mime == "application/octet-stream"
+            ? [:]
+            : ["AVURLAssetOutOfBandMIMETypeKey": mime]
+        let asset = AVURLAsset(url: url, options: options)
+        let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = .timeDomain
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = false
+        self.player = player
+        setNativeActive(true)
+        plipYieldAudiobookRemote(true)
+        configureControls()
+        setCommandsEnabled(true)
+        observeEnd(of: item)
+        do {
+            try activateAudioSession()
+        } catch {
+            stopNative(keepHandoff: false)
+            return
+        }
+        let start = {
+            guard self.nativeActive, let player = self.player else { return }
+            player.playImmediately(atRate: self.wantsPlayback ? self.rate : 0)
+            self.publishNowPlaying()
+            self.startRefresh()
+        }
+        if position > 0.05 {
+            let target = CMTime(seconds: position, preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                DispatchQueue.main.async { start() }
+            }
+        } else {
+            start()
+        }
+    }
+
+    private func applyToLivePlayer() {
+        guard let player else { return }
+        let current = player.currentTime().seconds
+        if current.isFinite, abs(current - position) > 0.4 {
+            let target = CMTime(seconds: position, preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        if wantsPlayback {
+            player.playImmediately(atRate: rate)
+        } else {
+            player.pause()
+        }
+        publishNowPlaying()
+    }
+
+    private func observeEnd(of item: AVPlayerItem) {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.wantsPlayback = false
+                    self.position = self.duration > 0 ? self.duration : self.position
+                    self.player?.pause()
+                    self.publishNowPlaying()
+                }
+            }
+        }
+    }
+
+    private func configureControls() {
+        guard !configured else { return }
+        configured = true
+        let commands = MPRemoteCommandCenter.shared()
+        commands.skipBackwardCommand.preferredIntervals = [15]
+        commands.skipForwardCommand.preferredIntervals = [15]
+        commands.playCommand.addTarget { [weak self] _ in self?.remote { $0.resume() } ?? .commandFailed }
+        commands.pauseCommand.addTarget { [weak self] _ in self?.remote { $0.pauseNativeKeepSession() } ?? .commandFailed }
+        commands.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.remote { $0.wantsPlayback ? $0.pauseNativeKeepSession() : $0.resume() } ?? .commandFailed
+        }
+        commands.skipBackwardCommand.addTarget { [weak self] _ in self?.remote { $0.skip(-15) } ?? .commandFailed }
+        commands.skipForwardCommand.addTarget { [weak self] _ in self?.remote { $0.skip(15) } ?? .commandFailed }
+        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            return self?.remote { $0.seek(event.positionTime) } ?? .commandFailed
+        }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(enteredBackground), name: UIScene.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(becameActive), name: UIScene.didActivateNotification, object: nil)
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            center.addObserver(self, selector: #selector(becameInactive(_:)), name: AVAudioSession.didBecomeInactiveNotification, object: audioSession)
+            center.addObserver(self, selector: #selector(resumptionRecommended(_:)), name: AVAudioSession.resumptionRecommendationNotification, object: audioSession)
+        } else {
+            center.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: audioSession)
+        }
+        #else
+        center.addObserver(self, selector: #selector(interrupted(_:)), name: AVAudioSession.interruptionNotification, object: audioSession)
+        #endif
+    }
+
+    #if compiler(>=6.4)
+    @available(iOS 27.0, *)
+    @objc private nonisolated func becameInactive(_ notification: Notification) {
+        guard let context = notification.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext,
+              context.source == .system else { return }
+        DispatchQueue.main.async {
+            let player = IOSVideoBackground.shared
+            guard player.nativeActive else { return }
+            player.pauseNativeKeepSession()
+        }
+    }
+
+    @available(iOS 27.0, *)
+    @objc private nonisolated func resumptionRecommended(_ notification: Notification) {
+        guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext,
+              context.recommendation == .shouldResume else { return }
+        DispatchQueue.main.async {
+            let player = IOSVideoBackground.shared
+            guard player.nativeActive else { return }
+            player.resume()
+        }
+    }
+    #endif
+
+    private func installLifecycleIfNeeded() {
+        // Observers are installed with the remote commands, but a playback that
+        // never reaches the background still has to hear the transition. Arming
+        // installs them once, even before the player exists.
+        configureControls()
+    }
+
+    @objc private nonisolated func enteredBackground() {
+        DispatchQueue.main.async { IOSVideoBackground.shared.applicationDidEnterBackground() }
+    }
+
+    @objc private nonisolated func becameActive() {
+        DispatchQueue.main.async { IOSVideoBackground.shared.applicationDidBecomeActive() }
+    }
+
+    @objc private nonisolated func interrupted(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        let shouldResume = AVAudioSession.InterruptionOptions(rawValue:
+            notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+        ).contains(.shouldResume)
+        DispatchQueue.main.async {
+            let player = IOSVideoBackground.shared
+            guard player.nativeActive else { return }
+            if type == .began {
+                player.pauseNativeKeepSession()
+            } else if type == .ended, shouldResume {
+                player.resume()
+            }
+        }
+    }
+
+    private nonisolated func remote(_ action: @escaping @MainActor @Sendable (IOSVideoBackground) -> Void) -> MPRemoteCommandHandlerStatus {
+        videoRemoteGate.lock.lock()
+        let active = videoRemoteGate.nativeActive
+        videoRemoteGate.lock.unlock()
+        guard active else { return .commandFailed }
+        DispatchQueue.main.async { action(self) }
+        return .success
+    }
+
+    private func setNativeActive(_ active: Bool) {
+        nativeActive = active
+        videoRemoteGate.lock.lock()
+        videoRemoteGate.nativeActive = active
+        videoRemoteGate.lock.unlock()
+    }
+
+    private func setCommandsEnabled(_ enabled: Bool) {
+        let commands = MPRemoteCommandCenter.shared()
+        [commands.playCommand, commands.pauseCommand, commands.togglePlayPauseCommand,
+         commands.skipBackwardCommand, commands.skipForwardCommand].forEach { $0.isEnabled = enabled }
+    }
+
+    private func resume() {
+        guard nativeActive else { return }
+        wantsPlayback = true
+        try? activateAudioSession()
+        player?.playImmediately(atRate: rate)
+        publishNowPlaying()
+    }
+
+    private func pauseNativeKeepSession() {
+        guard nativeActive else { return }
+        if let current = player?.currentTime().seconds, current.isFinite { position = current }
+        wantsPlayback = false
+        player?.pause()
+        publishNowPlaying()
+    }
+
+    private func seek(_ time: Double) {
+        guard nativeActive else { return }
+        let upper = duration > 0 ? duration : time
+        position = min(max(0, time), max(upper, 0))
+        let target = CMTime(seconds: position, preferredTimescale: 600)
+        player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        publishNowPlaying()
+    }
+
+    private func skip(_ delta: Double) {
+        let current = player?.currentTime().seconds
+        let base = (current?.isFinite == true ? current! : position)
+        seek(base + delta)
+    }
+
+    private func stopNative(keepHandoff: Bool) {
+        if let current = player?.currentTime().seconds, current.isFinite { position = current }
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        setNativeActive(false)
+        if audioSessionActive {
+            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        audioSessionActive = false
+        plipYieldAudiobookRemote(false)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = false
+        if !keepHandoff { handoff = nil }
+    }
+
+    private func startRefresh() {
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: 5, repeats: true) { _ in
+            DispatchQueue.main.async { IOSVideoBackground.shared.publishNowPlaying() }
+        }
+        refreshTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func publishNowPlaying() {
+        guard nativeActive else { return }
+        let elapsed = player?.currentTime().seconds
+        let shown = (elapsed?.isFinite == true ? elapsed! : position)
+        if shown.isFinite { position = shown }
+        let itemDuration = player?.currentItem?.duration.seconds
+        if let itemDuration, itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: subtitle.isEmpty ? author : subtitle,
+            MPMediaItemPropertyAlbumTitle: author,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyPlaybackRate: wantsPlayback ? rate : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+        ]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if #available(iOS 18, *), privateBook { info[MPNowPlayingInfoPropertyExcludeFromSuggestions] = true }
+        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = wantsPlayback ? .playing : .paused
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = true
+    }
+
+    private func snapshot(active: Bool) -> String {
+        let elapsed = player?.currentTime().seconds
+        let time = (elapsed?.isFinite == true ? elapsed! : position)
+        let payload: [String: Any] = [
+            "active": active,
+            "playing": wantsPlayback,
+            "time": time.isFinite ? time : 0,
+            "rate": rate,
+            "duration": duration.isFinite ? duration : 0,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return #"{"active":false}"# }
+        return json
+    }
+
+    private func emit(_ json: String) {
+        json.withCString { emitVideoBackgroundEvent($0) }
+    }
+
+    private func activateAudioSession() throws {
+        if !audioSessionActive {
+            try audioSession.setCategory(.playback, mode: .default)
+            try audioSession.setActive(true)
+            audioSessionActive = true
+        }
+    }
+
+    private func clampedRate(_ value: Double?) -> Float {
+        let rate = Float(value ?? Double(self.rate))
+        if !rate.isFinite || rate <= 0 { return 1 }
+        return min(2.5, max(0.5, rate))
+    }
+
+    private func makeArtwork(_ url: String?) -> MPMediaItemArtwork? {
+        guard let url, url.hasPrefix("data:image/"), url.utf8.count < 2_000_000,
+              let comma = url.firstIndex(of: ","),
+              let data = Data(base64Encoded: String(url[url.index(after: comma)...])),
+              let image = UIImage(data: data) else { return nil }
+        let maxDimension = max(image.size.width, image.size.height)
+        guard maxDimension > 0 else { return nil }
+        let factor = min(1, 512 / maxDimension)
+        let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
+        let artwork = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        return MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+    }
+
+    /// Lifecycle observers have to exist before the first background transition,
+    /// which can happen after `arm` and before `beginNativePlayback`.
+    func ensureWatchingLifecycle() {
+        installLifecycleIfNeeded()
+    }
+}
+
+@MainActor
+func plipStopVideoBackground() {
+    IOSVideoBackground.shared.stopBecauseAudiobookStarted()
+}
+
+private struct VideoCommand: Decodable {
+    let kind: String
+    let session: UInt64?
+    let path: String?
+    let mime: String?
+    let position: Double?
+    let rate: Double?
+    let duration: Double?
+    let title: String?
+    let author: String?
+    let subtitle: String?
+    let coverDataUrl: String?
+    let privateBook: Bool?
+    let playing: Bool?
+}
+
+@_cdecl("plip_ios_video_background_command")
+public func plipIOSVideoBackgroundCommand(_ json: UnsafePointer<CChar>) {
+    let text = String(cString: json)
+    DispatchQueue.main.async {
+        IOSVideoBackground.shared.ensureWatchingLifecycle()
+        IOSVideoBackground.shared.handle(text)
+    }
+}
+
+@_cdecl("plip_ios_video_background_takeover")
+public func plipIOSVideoBackgroundTakeover() -> UnsafeMutablePointer<CChar>? {
+    let read = { MainActor.assumeIsolated { IOSVideoBackground.shared.takeover() } }
+    let json = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+    return strdup(json)
+}
+
+@_cdecl("plip_ios_video_background_status")
+public func plipIOSVideoBackgroundStatus() -> UnsafeMutablePointer<CChar>? {
+    let read = { MainActor.assumeIsolated { IOSVideoBackground.shared.status() } }
+    let json = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+    return strdup(json)
+}

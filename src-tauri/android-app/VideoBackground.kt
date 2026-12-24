@@ -1,0 +1,662 @@
+package com.pskishere.plip
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
+
+/**
+ * Keeps a local video's audio going after the activity leaves the foreground.
+ *
+ * The WebView player is paused with the activity. This service plays the same
+ * file from the last reported position and publishes a media session, which is
+ * what shows on the lock screen. Returning to the app hands the playhead back
+ * to the page.
+ */
+object VideoBackground {
+    private const val CHANNEL = "plip.video.playback"
+    private const val NOTIFICATION = 7101
+
+    private val main = Handler(Looper.getMainLooper())
+    private val gate = Any()
+
+    private var armed: Arm? = null
+    private var player: MediaPlayer? = null
+    private var source: FileInputStream? = null
+    private var session: MediaSession? = null
+    private var host: Service? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var handoff: String? = null
+    private var nativeActive = false
+    private var ready = false
+    private var resumed = true
+    /// The reader has closed. Playback continues in the foreground, and
+    /// resuming the activity must not hand it back to a page that is gone.
+    private var detached = false
+    private var appContext: Context? = null
+
+    fun remember(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    fun arm(json: String): Boolean {
+        val next = parseArm(json) ?: return false
+        synchronized(gate) {
+            armed = next
+            detached = false
+        }
+        if (next.playing) continueIfBackground()
+        return true
+    }
+
+    fun sync(json: String) {
+        val update = try {
+            JSONObject(json)
+        } catch (_: Throwable) {
+            return
+        }
+        val sessionId = update.optLong("session", -1)
+        synchronized(gate) {
+            val current = armed ?: return
+            if (sessionId != current.session) return
+            current.position = update.optDouble("position", current.position).coerceAtLeast(0.0)
+            current.rate = update.optDouble("rate", current.rate.toDouble()).toFloat()
+            current.duration = update.optDouble("duration", current.duration).coerceAtLeast(0.0)
+            current.playing = update.optBoolean("playing", current.playing)
+            if (update.has("subtitle")) current.subtitle = update.optString("subtitle")
+            val nextTitle = update.optString("title")
+            if (nextTitle.isNotEmpty()) current.title = nextTitle
+            if (update.has("author")) current.author = update.optString("author")
+        }
+        if (nativeActive) main.post { applyToLivePlayer() }
+        else if (update.optBoolean("playing", false)) continueIfNeeded()
+    }
+
+    /** The reader closed. Start now if it was playing; a paused session stays
+     *  in the bar until play, without a notification. */
+    fun detach(json: String) {
+        val update = try {
+            JSONObject(json)
+        } catch (_: Throwable) {
+            return
+        }
+        val sessionId = update.optLong("session", -1)
+        val playNow = synchronized(gate) {
+            val current = armed ?: return
+            if (sessionId != current.session) return
+            current.position = update.optDouble("position", current.position).coerceAtLeast(0.0)
+            current.rate = update.optDouble("rate", current.rate.toDouble()).toFloat().coerceIn(0.5f, 2.5f)
+            current.duration = update.optDouble("duration", current.duration).coerceAtLeast(0.0)
+            current.playing = update.optBoolean("playing", current.playing)
+            if (update.has("subtitle")) current.subtitle = update.optString("subtitle")
+            val nextTitle = update.optString("title")
+            if (nextTitle.isNotEmpty()) current.title = nextTitle
+            if (update.has("author")) current.author = update.optString("author")
+            detached = true
+            current.playing
+        }
+        if (!playNow) return
+        val context = appContext ?: return
+        main.post { maybeStart(context) }
+    }
+
+    private fun continueIfBackground() {
+        continueIfNeeded()
+    }
+
+    private fun continueIfNeeded() {
+        val context = appContext ?: return
+        main.post {
+            if (!resumed || detached) maybeStart(context)
+        }
+    }
+
+    fun disarm(sessionId: Int) {
+        val stop = synchronized(gate) {
+            val current = armed
+            if (current != null && current.session == sessionId.toLong()) {
+                current.playing = false
+                detached = false
+                true
+            } else {
+                false
+            }
+        }
+        if (stop && nativeActive) main.post { releasePlayback(keepHandoff = false) }
+    }
+
+    fun onHostPause(context: Context) {
+        appContext = context.applicationContext
+        resumed = false
+        maybeStart(context)
+    }
+
+    private fun maybeStart(context: Context) {
+        val start = synchronized(gate) {
+            val current = armed
+            current != null && current.playing && !nativeActive
+        }
+        if (!start) return
+        val intent = Intent(context, VideoBackgroundService::class.java)
+        ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun beforeHostResume() {
+        resumed = true
+        if (detached) return
+        if (!nativeActive && player == null) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stashAndStop()
+        } else {
+            main.post { stashAndStop() }
+        }
+    }
+
+    fun takeover(): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) return takeoverOnMain()
+        val box = AtomicReference("""{"active":false}""")
+        val latch = CountDownLatch(1)
+        main.post {
+            box.set(takeoverOnMain())
+            latch.countDown()
+        }
+        latch.await(1500, TimeUnit.MILLISECONDS)
+        return box.get()
+    }
+
+    fun onServiceStart(service: Service) {
+        host = service
+        val arm = synchronized(gate) { armed }
+        val notification = notification(service, arm)
+        startInForeground(service, notification)
+        if (arm == null || !arm.playing || !allowed(service, arm.path)) {
+            releasePlayback(keepHandoff = false)
+            return
+        }
+        begin(service, arm, notification)
+    }
+
+    fun onServiceDestroyed() {
+        // Resume already stashed the playhead and cleared the service. A second
+        // release from onDestroy must not throw that handoff away.
+        if (host == null && player == null) return
+        releasePlayback(keepHandoff = true)
+    }
+
+    private fun stashAndStop() {
+        handoff = snapshot(active = true)
+        releasePlayback(keepHandoff = true)
+    }
+
+    private fun takeoverOnMain(): String {
+        val wasDetached = detached
+        detached = false
+        if (!wasDetached) {
+            handoff?.let {
+                handoff = null
+                return it
+            }
+        } else {
+            handoff = null
+        }
+        if (!nativeActive && player == null && !wasDetached) return """{"active":false}"""
+        val snap = snapshot(active = true)
+        if (nativeActive || player != null) releasePlayback(keepHandoff = false)
+        return snap
+    }
+
+    fun status(): String {
+        val report = synchronized(gate) { armed != null && (nativeActive || detached) }
+        if (!report) return """{"active":false}"""
+        if (Looper.myLooper() == Looper.getMainLooper()) return snapshot(active = true)
+        val box = AtomicReference("""{"active":false}""")
+        val latch = CountDownLatch(1)
+        main.post {
+            box.set(snapshot(active = true))
+            latch.countDown()
+        }
+        latch.await(500, TimeUnit.MILLISECONDS)
+        return box.get()
+    }
+
+    private fun begin(context: Context, arm: Arm, notification: android.app.Notification) {
+        releasePlayerOnly()
+        val file = File(arm.path)
+        if (!file.isFile) {
+            releasePlayback(keepHandoff = false)
+            return
+        }
+        val stream = try {
+            FileInputStream(file)
+        } catch (_: Throwable) {
+            releasePlayback(keepHandoff = false)
+            return
+        }
+        source = stream
+        val created = MediaPlayer()
+        player = created
+        ready = false
+        nativeActive = true
+        try {
+            val attributes = audioAttributes()
+            created.setAudioAttributes(attributes)
+            created.setDataSource(stream.fd)
+            requestFocus(context, attributes)
+            created.setOnPreparedListener {
+                if (player !== created) return@setOnPreparedListener
+                ready = true
+                val ms = (arm.position * 1000.0).toInt().coerceAtLeast(0)
+                if (ms > 0) created.seekTo(ms)
+                if (arm.playing) {
+                    created.start()
+                    applyRate(created, arm.rate)
+                }
+                publish(context, arm, notification)
+            }
+            created.setOnCompletionListener {
+                arm.playing = false
+                publish(context, arm, notification)
+            }
+            created.setOnErrorListener { _, _, _ ->
+                arm.playing = false
+                releasePlayback(keepHandoff = false)
+                true
+            }
+            created.prepareAsync()
+            publish(context, arm, notification)
+        } catch (_: Throwable) {
+            releasePlayback(keepHandoff = false)
+        }
+    }
+
+    private fun applyToLivePlayer() {
+        val arm = synchronized(gate) { armed } ?: return
+        val created = player ?: return
+        if (!ready) return
+        val target = (arm.position * 1000.0).toInt().coerceAtLeast(0)
+        if (kotlin.math.abs(positionMs(created) - target) > 400) created.seekTo(target)
+        val playing = playingNow(created)
+        if (arm.playing && !playing) {
+            created.start()
+            applyRate(created, arm.rate)
+        } else if (!arm.playing && playing) {
+            created.pause()
+        } else {
+            applyRate(created, arm.rate)
+        }
+        host?.let { publish(it, arm, notification(it, arm)) }
+    }
+
+    private fun applyRate(created: MediaPlayer, rate: Float) {
+        val speed = rate.coerceIn(0.5f, 2.5f)
+        if (speed == 1f) return
+        try {
+            created.playbackParams = created.playbackParams.setSpeed(speed)
+        } catch (_: Throwable) {
+            // Some devices reject a speed change until playback has really started.
+        }
+    }
+
+    private fun publish(context: Context, arm: Arm, notification: android.app.Notification) {
+        val created = session ?: MediaSession(context, "plip.video").also { opened ->
+            opened.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    synchronized(gate) { armed?.playing = true }
+                    player?.let {
+                        if (!it.isPlaying) it.start()
+                        applyRate(it, synchronized(gate) { armed?.rate ?: 1f })
+                    }
+                    host?.let { service ->
+                        val current = synchronized(gate) { armed }
+                        if (current != null) publish(service, current, notification(service, current))
+                    }
+                }
+
+                override fun onPause() {
+                    synchronized(gate) { armed?.playing = false }
+                    if (player?.isPlaying == true) player?.pause()
+                    host?.let { service ->
+                        val current = synchronized(gate) { armed }
+                        if (current != null) publish(service, current, notification(service, current))
+                    }
+                }
+
+                override fun onSeekTo(pos: Long) {
+                    player?.seekTo(pos.toInt().coerceAtLeast(0))
+                    synchronized(gate) { armed?.position = pos / 1000.0 }
+                    host?.let { service ->
+                        val current = synchronized(gate) { armed }
+                        if (current != null) publish(service, current, notification(service, current))
+                    }
+                }
+
+                override fun onSkipToNext() = skip(15_000)
+                override fun onSkipToPrevious() = skip(-15_000)
+            }, main)
+            session = opened
+        }
+        val playing = synchronized(gate) { armed?.playing == true } && player?.let { playingNow(it) } == true
+        val position = player?.let { positionMs(it).toLong() } ?: (arm.position * 1000.0).toLong()
+        val speed = if (playing) synchronized(gate) { armed?.rate ?: 1f } else 0f
+        val state = PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SEEK_TO or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            )
+            .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, position, speed)
+            .build()
+        created.setPlaybackState(state)
+        created.setMetadata(metadata(arm))
+        created.isActive = true
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION, notification)
+    }
+
+    private fun skip(deltaMs: Int) {
+        val created = player ?: return
+        if (!ready) return
+        val duration = created.duration.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val target = (created.currentPosition + deltaMs).coerceIn(0, duration)
+        created.seekTo(target)
+        synchronized(gate) { armed?.position = target / 1000.0 }
+        host?.let { service ->
+            val current = synchronized(gate) { armed }
+            if (current != null) publish(service, current, notification(service, current))
+        }
+    }
+
+    private fun metadata(arm: Arm): android.media.MediaMetadata {
+        val builder = android.media.MediaMetadata.Builder()
+            .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, arm.title)
+            .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, arm.subtitle.ifEmpty { arm.author })
+            .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, arm.author)
+            .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, (arm.duration * 1000.0).toLong())
+        artwork(arm.cover)?.let { builder.putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+        return builder.build()
+    }
+
+    private fun snapshot(active: Boolean): String {
+        val arm = synchronized(gate) { armed }
+        val time = player?.takeIf { ready }?.let { positionMs(it) / 1000.0 } ?: arm?.position ?: 0.0
+        val playing = synchronized(gate) { armed?.playing == true }
+        val rate = synchronized(gate) { armed?.rate ?: 1f }
+        val duration = player?.takeIf { ready }?.let { created ->
+            try {
+                created.duration.takeIf { it > 0 }?.div(1000.0)
+            } catch (_: Throwable) {
+                null
+            }
+        } ?: arm?.duration ?: 0.0
+        return JSONObject()
+            .put("active", active)
+            .put("playing", playing)
+            .put("time", time)
+            .put("rate", rate.toDouble())
+            .put("duration", duration)
+            .toString()
+    }
+
+    private fun releasePlayback(keepHandoff: Boolean) {
+        nativeActive = false
+        ready = false
+        releasePlayerOnly()
+        session?.isActive = false
+        session?.release()
+        session = null
+        val service = host
+        if (service != null) abandonFocus(service)
+        host = null
+        if (!keepHandoff) handoff = null
+        service?.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+        service?.stopSelf()
+    }
+
+    private fun releasePlayerOnly() {
+        player?.reset()
+        player?.release()
+        player = null
+        try {
+            source?.close()
+        } catch (_: Throwable) {
+            // The descriptor is already closed with the player.
+        }
+        source = null
+    }
+
+    private fun notification(context: Context, arm: Arm?): android.app.Notification {
+        ensureChannel(context)
+        val open = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(arm?.title?.takeIf { it.isNotEmpty() } ?: arm?.subtitle?.takeIf { it.isNotEmpty() } ?: "")
+            .setContentText(arm?.let { it.subtitle.ifEmpty { it.author } })
+            .setOngoing(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setContentIntent(open)
+            .build()
+    }
+
+    private fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.getNotificationChannel(CHANNEL) != null) return
+        val channel = NotificationChannel(CHANNEL, "Plip", NotificationManager.IMPORTANCE_LOW)
+        channel.setSound(null, null)
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun startInForeground(service: Service, notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            service.startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            service.startForeground(NOTIFICATION, notification)
+        }
+    }
+
+    private fun audioAttributes(): AudioAttributes =
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+
+    private fun requestFocus(context: Context, attributes: AudioAttributes) {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            main.post {
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS -> {
+                        synchronized(gate) { armed?.playing = false }
+                        val created = player
+                        if (created != null && playingNow(created)) created.pause()
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        val created = player
+                        if (created != null && playingNow(created)) created.pause()
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        val resume = synchronized(gate) { armed?.playing == true }
+                        val created = player
+                        if (resume && created != null && ready && !playingNow(created)) created.start()
+                    }
+                }
+            }
+        }
+        focusListener = listener
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener(listener)
+                .build()
+            focusRequest = request
+            manager.requestAudioFocus(request)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun playingNow(created: MediaPlayer): Boolean =
+        try {
+            created.isPlaying
+        } catch (_: Throwable) {
+            false
+        }
+
+    private fun positionMs(created: MediaPlayer): Int =
+        try {
+            created.currentPosition
+        } catch (_: Throwable) {
+            0
+        }
+
+    private fun abandonFocus(context: Context) {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            focusListener?.let { manager.abandonAudioFocus(it) }
+        }
+        focusRequest = null
+        focusListener = null
+    }
+
+    private fun artwork(cover: String?): android.graphics.Bitmap? {
+        if (cover.isNullOrEmpty() || !cover.startsWith("data:image/") || cover.length > 2_000_000) return null
+        val comma = cover.indexOf(',')
+        if (comma < 0) return null
+        return try {
+            val bytes = Base64.decode(cover.substring(comma + 1), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun allowed(context: Context, path: String): Boolean {
+        return try {
+            val file = File(path).canonicalFile
+            val roots = listOfNotNull(
+                context.applicationInfo?.dataDir,
+                context.filesDir?.path,
+                context.getExternalFilesDir(null)?.path,
+            )
+            file.isFile && roots.any { root ->
+                val base = File(root).canonicalPath
+                file.path == base || file.path.startsWith(base + File.separator)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun parseArm(json: String): Arm? {
+        return try {
+            val payload = JSONObject(json)
+            val path = payload.optString("path")
+            if (path.isEmpty()) return null
+            Arm(
+                session = payload.optLong("session"),
+                path = path,
+                position = payload.optDouble("position").coerceAtLeast(0.0),
+                rate = payload.optDouble("rate", 1.0).toFloat().coerceIn(0.5f, 2.5f),
+                duration = payload.optDouble("duration").coerceAtLeast(0.0),
+                title = payload.optString("title").ifEmpty { payload.optString("subtitle") },
+                author = payload.optString("author"),
+                subtitle = payload.optString("subtitle"),
+                cover = payload.optString("coverDataUrl").ifEmpty { null },
+                playing = payload.optBoolean("playing"),
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private class Arm(
+        val session: Long,
+        val path: String,
+        var position: Double,
+        var rate: Float,
+        var duration: Double,
+        var title: String,
+        var author: String,
+        var subtitle: String,
+        val cover: String?,
+        var playing: Boolean,
+    )
+}
+
+class VideoBackgroundBridge {
+    @JavascriptInterface
+    fun arm(json: String): Boolean = VideoBackground.arm(json)
+
+    @JavascriptInterface
+    fun sync(json: String) {
+        VideoBackground.sync(json)
+    }
+
+    @JavascriptInterface
+    fun detach(json: String) {
+        VideoBackground.detach(json)
+    }
+
+    @JavascriptInterface
+    fun disarm(session: Int) {
+        VideoBackground.disarm(session)
+    }
+
+    @JavascriptInterface
+    fun takeover(): String = VideoBackground.takeover()
+
+    @JavascriptInterface
+    fun status(): String = VideoBackground.status()
+}
+
+class VideoBackgroundService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        VideoBackground.onServiceStart(this)
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        VideoBackground.onServiceDestroyed()
+        super.onDestroy()
+    }
+}

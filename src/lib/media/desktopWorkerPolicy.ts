@@ -1,0 +1,297 @@
+// The desktop worker's queue policy, apart from the work itself.
+//
+// The worker is a React hook, which cannot be exercised directly in a test.
+// Its decisions — which job to take next, when to stop, what a finished
+// job means for the queue and for the other devices — are the part that can
+// go wrong, so they live here where they can be checked.
+//
+// What is left in the hook is the plumbing: reading the queue, calling the
+// translation and speech engines, and forwarding events.
+
+import { IMAGE_SPREAD_FORMATS, type BookFormat } from '../parsers/bookFormats';
+import {
+  canRunDesktopComputeJobs,
+  updateDesktopComputeJobStatus,
+} from './desktopComputeJobs';
+import type { DesktopComputeJob } from './desktopComputeJobsCore';
+
+export interface QueueBook {
+  id: string;
+  title: string;
+  format?: string;
+  /** The original file is a comic archive, even when the shelf format differs. */
+  localComicArchive?: boolean;
+}
+
+/** Comics and other image books have no prose to translate. */
+export function bookHasNoTranslation(book: Pick<QueueBook, 'format' | 'localComicArchive'> | undefined): boolean {
+  if (!book) return false;
+  if (book.localComicArchive) return true;
+  return Boolean(book.format && IMAGE_SPREAD_FORMATS.has(book.format as BookFormat));
+}
+
+/**
+ * A translation job for an image book. Audiobook and subtitle jobs are left
+ * alone: only translation has nothing to do on a comic.
+ */
+export function isImageBookTranslation(
+  job: { kind: string; bookId: string },
+  books: QueueBook[] | null,
+): boolean {
+  if (job.kind !== 'book_translation' || !books) return false;
+  return bookHasNoTranslation(books.find((item) => item.id === job.bookId));
+}
+
+/**
+ * Tasks the list shows.
+ *
+ * Book translation, offline audiobook, subtitles, and video download,
+ * including news and comics. The worker still refuses those: news stays
+ * on the phone, and a comic has no prose to translate.
+ */
+export function isListedDesktopTask(job: { kind: string; bookId: string }): boolean {
+  return job.kind === 'book_translation'
+    || job.kind === 'book_audiobook'
+    || job.kind === 'youtube_transcript'
+    || job.kind === 'youtube_download';
+}
+
+/** Running first, then waiting, then finished. */
+export function compareDesktopTaskOrder(
+  a: { status: string; createdAt: number; updatedAt: number },
+  b: { status: string; createdAt: number; updatedAt: number },
+): number {
+  const rank = (status: string) => (status === 'running' ? 0 : status === 'pending' ? 1 : 2);
+  const byStatus = rank(a.status) - rank(b.status);
+  if (byStatus !== 0) return byStatus;
+  if (a.status === 'pending' || a.status === 'running') return a.createdAt - b.createdAt;
+  return b.updatedAt - a.updatedAt;
+}
+
+export type JobBlockReason = 'news' | 'missing-book';
+
+/**
+ * Why a pending job should not look like work in progress.
+ *
+ * News stays on the phone. On a desktop, pass the local shelf as `books`: a
+ * job whose book is not on this machine cannot be claimed. Pass `null` on a
+ * phone, which does not know the desktop's shelf and only hides news.
+ */
+export function jobBlockReason(
+  job: { bookId: string },
+  books: QueueBook[] | null,
+): JobBlockReason | null {
+  if (job.bookId.startsWith('news:')) return 'news';
+  if (books && !books.some((book) => book.id === job.bookId)) return 'missing-book';
+  return null;
+}
+
+/**
+ * Whether a row should pulse as "in progress".
+ *
+ * Running work counts. A pending job counts only when this device expects
+ * the desktop to claim it. News, and books missing from a desktop shelf,
+ * stay in the list but do not count.
+ */
+export function jobCountsAsInProgress(
+  job: { kind: string; bookId: string; status: string },
+  books: QueueBook[] | null,
+): boolean {
+  if (!isListedDesktopTask(job)) return false;
+  if (job.status === 'running') return true;
+  if (job.status !== 'pending') return false;
+  return jobBlockReason(job, books) === null;
+}
+
+/**
+ * Which job the desktop should work on next.
+ *
+ * A job is only worth taking when it is a book translation, an offline
+ * audiobook, subtitles, or a video download, and this machine can finish it.
+ * News is never taken. Comics are not translated. The book has to be on this
+ * shelf, or the work would
+ * fail on a missing book. The oldest job wins, so a book that has been
+ * waiting keeps its place.
+ */
+/**
+ * Pending jobs this desktop would run if the book were already on the shelf.
+ *
+ * The shelf may simply be stale: the book can still be in the cloud. Callers
+ * sync once, then ask again. News and comics are not in this list — syncing
+ * will not make them runnable.
+ */
+export function jobsWaitingForShelf<T extends { status: string; kind: string; bookId: string }>(
+  jobs: T[],
+  books: QueueBook[] | null,
+): T[] {
+  if (!books) return [];
+  return jobs.filter((job) =>
+    job.status === 'pending'
+    && isListedDesktopTask(job)
+    && !isImageBookTranslation(job, books)
+    && jobBlockReason(job, books) === 'missing-book');
+}
+
+/** Fired after the desktop has synced once before skipping a missing book. */
+export const DESKTOP_SHELF_CHECKED_EVENT = 'plip:desktop-shelf-checked';
+
+export type DesktopWorkerLane = 'cpu' | 'io';
+
+/**
+ * Separate heavy local inference/synthesis (CPU/GPU-bound) from network-bound
+ * video downloads and cloud LLM translation so a long audiobook build never
+ * blocks a quick download or API translation.
+ */
+export function desktopJobLane(job: { kind: string; translationEngine?: string }): DesktopWorkerLane {
+  if (job.kind === 'book_audiobook' || job.kind === 'youtube_transcript') return 'cpu';
+  if (job.kind === 'book_translation' && job.translationEngine === 'hy_mt') return 'cpu';
+  return 'io';
+}
+
+export function selectNextJob(
+  claimable: DesktopComputeJob[],
+  books: QueueBook[],
+): DesktopComputeJob | null {
+  const runnable = claimable.filter((job) =>
+    isListedDesktopTask(job)
+    && !isImageBookTranslation(job, books)
+    && jobBlockReason(job, books) === null);
+  if (runnable.length === 0) return null;
+  return runnable.reduce((oldest, job) => (job.createdAt < oldest.createdAt ? job : oldest));
+}
+
+export function selectNextJobForLane(
+  claimable: DesktopComputeJob[],
+  books: QueueBook[],
+  lane: DesktopWorkerLane,
+  excludeJobIds?: ReadonlySet<string>,
+  excludeBookIds?: ReadonlySet<string>,
+): DesktopComputeJob | null {
+  const filtered = claimable.filter((job) =>
+    desktopJobLane(job) === lane
+    && !excludeJobIds?.has(job.id)
+    && !excludeBookIds?.has(job.bookId));
+  return selectNextJob(filtered, books);
+}
+
+/**
+ * Whether the queue should keep going after a job finished.
+ *
+ * A job that arrives while another one runs is picked up by the next round
+ * rather than in parallel: the desktop runs one job at a time so that a
+ * long translation does not starve the machine.
+ */
+export function shouldContinueQueue(options: {
+  rerunRequested: boolean;
+  disposed: boolean;
+}): boolean {
+  if (options.disposed) return false;
+  return options.rerunRequested;
+}
+
+/**
+ * The "a phone just sent this" line is once per request.
+ * Opening the app resumes a job this computer already claimed, and a stored
+ * copy can arrive looking new again. Neither is a new task.
+ */
+export function shouldAnnounceIncomingDesktopJob(
+  job: { status: string; claimedBy?: string },
+  localDeviceId: string,
+  alreadyAnnounced: boolean,
+): boolean {
+  if (alreadyAnnounced) return false;
+  if (job.status === 'running' && Boolean(localDeviceId) && job.claimedBy === localDeviceId) return false;
+  return true;
+}
+
+/**
+ * Whether a finished job is ready for the "it's done" toast.
+ *
+ * Translation and subtitles travel apart from the job record. The record can
+ * say done while the chapters are still on their way, and that toast is said
+ * only once, so it waits until the text is on this device. A failure, a
+ * downloaded video, and a finished audiobook are told at once: none of those
+ * is chapter text sitting in the library.
+ */
+export function finishedJobReadyToAnnounce(
+  job: { status: string; kind: string },
+  textIsLocal: boolean,
+): boolean {
+  if (job.status === 'failed') return true;
+  if (job.status !== 'done') return false;
+  if (job.kind === 'book_translation' || job.kind === 'youtube_transcript') return textIsLocal;
+  return true;
+}
+
+/** The three ways a job can end. */
+export type JobOutcome =
+  | { ok: true; toast: string }
+  | { ok: false; error: string }
+  | { cancelled: true }
+  | { paused: true };
+
+/**
+ * What the queue does with the result of a job.
+ *
+ * A finished job refreshes the library and tells the other devices; a
+ * failed one records the reason so the phone can show it and the reader can
+ * try again; a cancelled one only says goodbye. Only the first two are
+ * worth syncing, and only while the cloud is there to sync with.
+ */
+export async function applyJobOutcome(options: {
+  job: DesktopComputeJob;
+  outcome: JobOutcome;
+  cloudConnected: boolean;
+  onRefreshLibrary: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onEvent: (
+    type: 'job.completed' | 'job.failed' | 'job.cancelled',
+    payload: Record<string, unknown>,
+  ) => void;
+  onToast: (message: string) => void;
+}): Promise<void> {
+  const { job, outcome, cloudConnected, onRefreshLibrary, onSyncNow, onEvent, onToast } = options;
+
+  if ('paused' in outcome) {
+    if (cloudConnected) await onSyncNow();
+    return;
+  }
+
+  if ('cancelled' in outcome) {
+    if (cloudConnected) await onSyncNow();
+    onEvent('job.cancelled', { jobId: job.id, kind: job.kind, bookId: job.bookId });
+    return;
+  }
+
+  if (outcome.ok) {
+    await onRefreshLibrary();
+    if (cloudConnected) await onSyncNow();
+    onEvent('job.completed', { jobId: job.id, kind: job.kind, bookId: job.bookId });
+    onToast(outcome.toast);
+    return;
+  }
+
+  await updateDesktopComputeJobStatus(job.id, {
+    status: 'failed',
+    error: outcome.error,
+  });
+  if (cloudConnected) await onSyncNow();
+  onEvent('job.failed', {
+    jobId: job.id,
+    kind: job.kind,
+    bookId: job.bookId,
+    error: outcome.error,
+  });
+}
+
+/**
+ * Whether the desktop is allowed to work at all.
+ *
+ * Only a desktop runs the queue: a phone has neither the video downloader
+ * nor the speech engine, and the web build has no local compute.
+ */
+export function isDesktopWorkerAllowed(): boolean {
+  return canRunDesktopComputeJobs();
+}
+
+export type { DesktopComputeJob };

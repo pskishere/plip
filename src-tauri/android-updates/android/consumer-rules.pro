@@ -1,0 +1,3 @@
+-keep class com.pskishere.plip.updates.AndroidUpdatePlugin { *; }
+-keep class com.pskishere.plip.updates.DownloadArgs { *; }
+-keep class com.pskishere.plip.updates.InstallArgs { *; }
