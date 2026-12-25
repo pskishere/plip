@@ -149,7 +149,7 @@ import {
 } from './lib/native/mobileNative';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { usePwa } from './hooks/usePwa';
-import { subscribePwaLaunchFiles } from './lib/pwa';
+import { parseCssColorToRgb, subscribePwaLaunchFiles, syncBrowserThemeColor } from './lib/pwa';
 import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
 import { startsWithOriginalPdf } from './components/reader/pdfPageLocations';
 import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
@@ -1038,52 +1038,22 @@ export function App() {
     }
     const page = readerOpen ? paperStage.current : null;
     const workspace = workspaceStage.current;
+    const fallbackSurface = getComputedStyle(root).getPropertyValue('--plip-surface').trim()
+      || (settings.appAppearance === 'dark' ? '#242424' : '#ffffff');
     const rawColor = page
       ? getComputedStyle(page).getPropertyValue('--plip-paper').trim()
       : workspace
         ? getComputedStyle(workspace).backgroundColor.trim()
-        : getComputedStyle(root).getPropertyValue('--plip-surface').trim();
+        : fallbackSurface;
 
-    let rgb: [number, number, number] | null = null;
-    const hex = rawColor.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i, '#$1$1$2$2$3$3');
-    const hexMatch = /^#?([0-9a-f]{6})$/i.exec(hex);
-    if (hexMatch) {
-      const num = parseInt(hexMatch[1], 16);
-      rgb = [(num >> 16) & 255, (num >> 8) & 255, num & 255];
-    } else {
-      const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(rawColor);
-      if (rgbMatch) {
-        rgb = [
-          Math.round(Number(rgbMatch[1])),
-          Math.round(Number(rgbMatch[2])),
-          Math.round(Number(rgbMatch[3])),
-        ];
-      } else {
-        const srgbMatch = /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i.exec(rawColor);
-        if (srgbMatch) {
-          rgb = [
-            Math.round(Number(srgbMatch[1]) * 255),
-            Math.round(Number(srgbMatch[2]) * 255),
-            Math.round(Number(srgbMatch[3]) * 255),
-          ];
-        }
-      }
-    }
-
+    const rgb = parseCssColorToRgb(rawColor) ?? parseCssColorToRgb(fallbackSurface);
     const toHex = (value: number) => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0');
-    const barColor = rgb ? `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}` : rawColor;
+    const barColor = rgb ? `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}` : fallbackSurface;
     const darkBars = page
-      ? settings.theme === 'dark'
+      ? page.dataset.paper === 'dark'
       : settings.appAppearance === 'dark';
 
-    let metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])');
-    if (!metaTheme) {
-      document.querySelectorAll('meta[name="theme-color"]').forEach((el) => el.remove());
-      metaTheme = document.createElement('meta');
-      metaTheme.name = 'theme-color';
-      document.head.appendChild(metaTheme);
-    }
-    metaTheme.content = barColor;
+    syncBrowserThemeColor(barColor, darkBars);
 
     // Sync native iOS / macOS / Android system bars (status bar text contrast, backdrop, home indicator)
     if (isTauriApp()) {
@@ -1107,7 +1077,17 @@ export function App() {
           .catch(() => {});
       }
     }
-  }, [settings.accent, settings.appAppearance, settings.theme, readerOpen, isSettingsStage]);
+  }, [
+    settings.accent,
+    settings.appAppearance,
+    settings.theme,
+    settings.paperTexture,
+    settings.customThemeId,
+    registeredReaderThemes,
+    readerOpen,
+    activeReader?.bookId,
+    isSettingsStage,
+  ]);
 
   const pendingBookUpdate = useRef(Promise.resolve());
   const annotationReadVersion = useRef(0);
@@ -1414,10 +1394,10 @@ export function App() {
   // recognised on the device. That takes a while, so it runs on the shelf
   // with a progress bar instead of waiting inside the reader.
   const prepareTranscript = useCallback(async (importId: string, videoId: string, bookId: string, bookTitle = '') => {
-    // Phones delegate the recogniser to the desktop by definition: the
-    // phone build ships no downloader and no ASR model.
-    if (shouldDelegateYoutubeTranscript()) {
-      if (!videoId) {
+    // Phones ship no downloader and no ASR model: delegate to the desktop only
+    // when the cloud drive is signed in, otherwise tell the reader directly.
+    if (isAndroidRuntime() || isIosRuntime()) {
+      if (!videoId || !shouldDelegateYoutubeTranscript()) {
         updatePendingImport(importId, {
           working: false,
           progress: null,
@@ -2993,7 +2973,9 @@ export function App() {
 
   const appShell = (
     <div
-      className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--plip-surface)] sm:bg-[var(--plip-bg)] text-[var(--plip-ink)] select-none"
+      className={`relative flex h-full w-full flex-col overflow-hidden ${
+        isSettingsStage ? 'plip-settings-stage' : 'bg-[var(--plip-surface)] sm:bg-[var(--plip-bg)]'
+      } text-[var(--plip-ink)] select-none`}
       onDragOver={(e) => {
         if (!inTauri && e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -3044,6 +3026,7 @@ export function App() {
           </p>
         </div>
       )}
+      <div id="plip-video-portal" className="contents" />
       <ScreenPresence key={privateLockRevision} exitMs={260}>{activeBookForReader && activeReader && ReaderView && (() => {
         const activeCustomTheme = settings.customThemeId
           ? registeredReaderThemes.find((t) => t.id === settings.customThemeId) ?? null
@@ -3917,7 +3900,7 @@ export function App() {
       {/* The desktop tray surfaces shared compute jobs from any device —
           phones dispatch, desktops answer, and the corner pill keeps the
           conversation visible without opening the profile. */}
-      {canRunDesktopComputeJobs() && !activeReader && (
+      {canRunDesktopComputeJobs() && Boolean(cloudSync.connected) && !activeReader && (
         <DesktopTasksTray
           cloudConnected={Boolean(cloudSync.connected)}
           onOpenProfile={handleOpenTasksProfile}

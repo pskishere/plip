@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloudProvider } from '../lib/cloudProviders';
+import { setCloudConnectionProvider } from '../lib/cloudConnectionState';
 import {
   cloudDeviceSecret, completeDropbox, connectDropbox, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
   readCloudSyncProgress, readCloudSyncQueued, syncCloudLibrary, writeCloudSyncProgress, writeCloudSyncQueued,
@@ -350,10 +351,18 @@ export function useCloudLibrarySync(
 
   // Connect to the bidirectional device event bus whenever a cloud account is signed in,
   // and immediately pull cloud updates when a peer announces a job or library change.
-  const activeProvider = native ? (nativeStatus?.connected ? nativeStatus.provider : null) : connected;
+  const activeProvider = native ? (nativeStatus?.connected ? (nativeStatus.provider ?? null) : null) : connected;
   const activeAccountId = native
     ? (nativeStatus?.connected ? (nativeStatus.accountId ?? nativeStatus.account ?? null) : null)
     : webAccountId;
+
+  useEffect(() => {
+    setCloudConnectionProvider(activeProvider);
+  }, [activeProvider]);
+
+  useEffect(() => () => {
+    setCloudConnectionProvider(null);
+  }, []);
 
   useEffect(() => {
     setBusSecret(null);
@@ -630,7 +639,7 @@ export function useCloudLibrarySync(
         // only way out of that, so it stays until status says Dropbox is absent.
         dropbox: nativeStatus?.dropboxSupported !== false,
       },
-      connected: nativeStatus?.provider ?? null,
+      connected: activeProvider,
       accountId: nativeStatus?.accountId ?? nativeStatus?.account ?? null,
       pending: nativePending,
       lastSync: nativeStatus?.lastSync ?? undefined,

@@ -39,6 +39,7 @@ import {
 import {
   enqueueDesktopAudiobookPackJob,
   enqueueDesktopBookTranslationJob,
+  isCloudDriveConnected,
   loadDesktopComputeJobs,
   removeDesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
@@ -1018,6 +1019,7 @@ function buildAgentTools(
     }
   );
 
+  const cloudConnected = isCloudDriveConnected();
   const coreTools: ToolSet = {
     list_library_books: listLibraryBooks,
     rag_search_library: ragSearchLibrary,
@@ -1028,9 +1030,13 @@ function buildAgentTools(
     open_book_passage: openBookPassage,
     control_audiobook: controlAudiobook,
     control_translation: controlTranslation,
-    [AGENT_APP_TOOLS.listDesktopJobs]: listDesktopJobs,
-    [AGENT_APP_TOOLS.enqueueDesktopWork]: enqueueDesktopWork,
-    [AGENT_APP_TOOLS.clearCloudAudiobookPack]: clearCloudAudiobookPack,
+    ...(cloudConnected
+      ? {
+          [AGENT_APP_TOOLS.listDesktopJobs]: listDesktopJobs,
+          [AGENT_APP_TOOLS.enqueueDesktopWork]: enqueueDesktopWork,
+          [AGENT_APP_TOOLS.clearCloudAudiobookPack]: clearCloudAudiobookPack,
+        }
+      : {}),
     [AGENT_APP_TOOLS.dropboxSyncStatus]: dropboxSyncStatus,
     update_reading_appearance: updateReadingAppearance,
   };
@@ -1161,7 +1167,9 @@ async function runToolLoopReadingAgent(
     notesEnabled
       ? translate("2. 需要调节字号/阅读背景色、操控听书/主播/倍速/定时、写入笔记或打开阅读器时，直接调用对应工具完成真实操作！")
       : translate("2. 需要调节字号/阅读背景色、操控听书/主播/倍速/定时或打开阅读器时，直接调用对应工具完成真实操作！"),
-    translate("6. 要查看或提交桌面任务、清除一个云端有声包，或确认 Dropbox 是否已连接，调用对应工具。这些是真实操作：使用已保存的引擎交给桌面执行，手机不运行本地模型；一次只清除一个桌面生成的云端有声包；只报告连接状态，不登录也不断开。私人书不在范围内。"),
+    isCloudDriveConnected()
+      ? translate("6. 要查看或提交桌面任务、清除一个云端有声包，或确认 Dropbox 是否已连接，调用对应工具。这些是真实操作：使用已保存的引擎交给桌面执行，手机不运行本地模型；一次只清除一个桌面生成的云端有声包；只报告连接状态，不登录也不断开。私人书不在范围内。")
+      : '',
     translate("3. 使用简洁、优雅、有条理的中文 Markdown 回复（若用户使用其他语言提问，则用用户的语言回复）。"),
     "4. 工具调用应高效克制：可在一轮内并行发起多个独立查询，一般 1–3 轮收集足够依据后立即输出完整回答，不要无止境连续调用工具。",
     "5. 梳理人物关系、事件时间线或复杂理论框架时，可在回答中附带简洁的 ```mermaid 代码块（如 flowchart TD / mindmap / timeline）帮助可视化理解。",

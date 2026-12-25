@@ -781,6 +781,7 @@ function playbackTitle(title: string, subtitle: string): string {
 const MAX_FRAME_CACHE = 24;
 const frameCache = new Map<string, string>();
 const frameSizes = new Map<string, string>();
+const taintedFrameBooks = new Set<string>();
 
 function storeFrame(bookId: string, url: string, size: string) {
   if (frameCache.has(bookId)) frameCache.delete(bookId);
@@ -792,6 +793,7 @@ function storeFrame(bookId: string, url: string, size: string) {
     frameCache.delete(oldest);
     frameSizes.delete(oldest);
     fileFrameAsked.delete(oldest);
+    taintedFrameBooks.delete(oldest);
   }
 }
 
@@ -812,7 +814,15 @@ function videoFrame(video: HTMLVideoElement, bookId: string): string | undefined
 }
 
 function captureElementFrame(video: HTMLVideoElement, bookId: string): string | undefined {
-  if (!video.videoWidth || !video.videoHeight) return undefined;
+  if (!video.videoWidth || !video.videoHeight || taintedFrameBooks.has(bookId)) return undefined;
+  const src = video.currentSrc || video.src;
+  // Custom-scheme `plipmedia://` videos are cross-origin to `tauri://localhost`
+  // and always taint the canvas; skipping drawImage avoids forcing synchronous
+  // GPU VideoToolbox frame readbacks on every sync tick and back transition.
+  if (src.startsWith('plipmedia:') || src.includes('plipmedia.localhost')) {
+    taintedFrameBooks.add(bookId);
+    return undefined;
+  }
   try {
     const canvas = document.createElement('canvas');
     const longest = Math.max(video.videoWidth, video.videoHeight);
@@ -829,6 +839,7 @@ function captureElementFrame(video: HTMLVideoElement, bookId: string): string | 
     storeFrame(bookId, url, `${canvas.width}x${canvas.height}`);
     return url;
   } catch {
+    taintedFrameBooks.add(bookId);
     return undefined;
   }
 }
@@ -1415,12 +1426,14 @@ export function bindLocalVideoBackground(options: {
     void push(false, true);
     if (readerPageParked) dismissParkedReadingPage();
   };
+  const isPageInactive = () => document.hidden || document.visibilityState !== 'visible' || !document.hasFocus();
+
   const onPause = () => {
     if (ignorePause) return;
     lastPauseAt = performance.now();
-    if (document.visibilityState === 'hidden' || isVideoPlaybackHeld()) return;
+    if (isPageInactive() || isVideoPlaybackHeld()) return;
     window.setTimeout(() => {
-      if (closed || document.visibilityState === 'hidden' || isVideoPlaybackHeld()) return;
+      if (closed || isPageInactive() || isVideoPlaybackHeld()) return;
       if (element.paused) {
         wantsPlayback = false;
         void push(false, true);
@@ -1477,6 +1490,9 @@ export function bindLocalVideoBackground(options: {
   const onVisible = () => {
     if (document.visibilityState === 'visible') void take();
   };
+  const onFocus = () => {
+    if (!document.hidden) void take();
+  };
 
   if (pending && pending.bookId === options.meta().bookId) {
     reclaiming = true;
@@ -1510,6 +1526,7 @@ export function bindLocalVideoBackground(options: {
   document.addEventListener('visibilitychange', onVisible);
   window.addEventListener('pagehide', onHide);
   window.addEventListener('pageshow', onVisible);
+  window.addEventListener('focus', onFocus);
 
   let stopResume: Promise<UnlistenFn> | null = null;
   let stopHandoff: Promise<UnlistenFn> | null = null;
@@ -1548,6 +1565,7 @@ export function bindLocalVideoBackground(options: {
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener('pagehide', onHide);
     window.removeEventListener('pageshow', onVisible);
+    window.removeEventListener('focus', onFocus);
     void stopResume?.then((unlisten) => unlisten()).catch(() => {});
     void stopHandoff?.then((unlisten) => unlisten()).catch(() => {});
     if (dropped || (!armed && !arming)) {

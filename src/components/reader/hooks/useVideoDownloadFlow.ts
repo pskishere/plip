@@ -6,6 +6,7 @@ import {
   type VideoPlaybackActionBridge,
 } from '../../../lib/media/videoPlaybackActions';
 import { isAndroidRuntime, isIosRuntime } from '../../../lib/native/tauriBridge';
+import { useCloudDriveConnected } from '../../../lib/cloudConnectionState';
 import { localizeNativeError } from '../../../lib/native/localizedErrors';
 import { hasLocalMediaCopy } from '../../../lib/native/mediaArchive';
 import type { BookMetaUpdate } from '../../../types/book';
@@ -33,6 +34,7 @@ export function useVideoDownloadFlow({
   onDownloaded,
   onUpdateBook,
 }: UseVideoDownloadFlowOptions) {
+  const cloudConnected = useCloudDriveConnected();
   const [downloadPhase, setDownloadPhase] = useState<VideoDownloadPhase>('idle');
   const [downloadPercent, setDownloadPercent] = useState(0);
   const [downloadMessage, setDownloadMessage] = useState('');
@@ -81,6 +83,11 @@ export function useVideoDownloadFlow({
 
   const handDownloadToDesktop = useCallback(async () => {
     if (!youtubeVideoId || !bookId) return;
+    if (!cloudConnected) {
+      setDownloadPhase('unsupported');
+      setDownloadMessage('');
+      return;
+    }
     setDownloadPhase('running');
     setDownloadPercent(0);
     setDownloadMessage(translate('已交给桌面端，等待下载…'));
@@ -91,7 +98,7 @@ export function useVideoDownloadFlow({
       setDownloadPhase('error');
       setDownloadMessage(localizeNativeError(message));
     }
-  }, [bookId, bookTitle, mediaActions, youtubeVideoId]);
+  }, [bookId, bookTitle, cloudConnected, mediaActions, youtubeVideoId]);
 
   const startDownload = useCallback(async () => {
     if (isAndroidRuntime() || isIosRuntime()) {
@@ -100,6 +107,13 @@ export function useVideoDownloadFlow({
     }
     await runDownload();
   }, [handDownloadToDesktop, runDownload]);
+
+  useEffect(() => {
+    if ((isAndroidRuntime() || isIosRuntime()) && !cloudConnected && downloadPhase === 'running') {
+      setDownloadPhase('unsupported');
+      setDownloadMessage('');
+    }
+  }, [cloudConnected, downloadPhase]);
 
   // Auto-download embed-blocked or members-only videos for local playback.
   const autoDownloadTriedRef = useRef(false);

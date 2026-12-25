@@ -887,9 +887,9 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   className="plip-motion-page plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
                 >
                   <div className="plip-profile-settings">
-                  {shownSettingsPage === 'tasks' && (
+                  {shownSettingsPage === 'tasks' && cloudSignedIn && (
                     <DesktopTasksAndOfflineSection
-                      cloudConnected={cloudSync.connected !== null}
+                      cloudConnected={cloudSignedIn}
                       onOpenBook={onOpenBook
                         ? (bookId) => {
                             const book = books.find((item) => item.id === bookId);

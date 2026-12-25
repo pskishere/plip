@@ -1511,6 +1511,35 @@ html[data-fold-posture="folded"] .plip-notes-empty {
   background-repeat: repeat;
 }
 
+/* Softly feather the top edge of textured paper into --plip-paper in standalone PWAs
+   so the solid system status bar above the viewport never forms a hard horizontal seam. */
+html[data-pwa-standalone] [data-paper="light"][data-paper-texture="on"] .plip-paper-surface {
+  background-image:
+    linear-gradient(to bottom, var(--plip-paper) 0px, transparent 18px),
+    url('./assets/paper-texture-light.webp');
+  background-size: 100% 18px, 320px 320px;
+  background-repeat: no-repeat, repeat;
+  background-position: top left, top left;
+}
+
+html[data-pwa-standalone] [data-paper="sepia"][data-paper-texture="on"] .plip-paper-surface {
+  background-image:
+    linear-gradient(to bottom, var(--plip-paper) 0px, transparent 18px),
+    url('./assets/paper-texture-sepia.webp');
+  background-size: 100% 18px, 320px 320px;
+  background-repeat: no-repeat, repeat;
+  background-position: top left, top left;
+}
+
+html[data-pwa-standalone] [data-paper="dark"][data-paper-texture="on"] .plip-paper-surface {
+  background-image:
+    linear-gradient(to bottom, var(--plip-paper) 0px, transparent 18px),
+    url('./assets/paper-texture-dark.webp');
+  background-size: 100% 18px, 320px 320px;
+  background-repeat: no-repeat, repeat;
+  background-position: top left, top left;
+}
+
 .plip-paper-swatch-textured[data-swatch-paper="light"] {
   background-color: #fafafa !important;
   background-image: url('./assets/paper-texture-light.webp');
@@ -2840,27 +2869,29 @@ html[data-duo-wide] .plip-agent-composer-row {
 }
 
 /* Keep parked and mini-mode videos at opacity: 1 and visibility: visible inside
-   the viewport, occluded behind the opaque workspace / #root instead of hidden
+   the viewport, occluded behind the opaque workspace / reader instead of hidden
    with opacity: 0 or visibility: hidden. Apple WebKit can auto-pause a <video>
-   when its ancestor drops to opacity: 0, causing an audible pause-then-resume
-   when switching out of the video reading page. Declared outside reduced-motion
-   so parking works regardless of OS motion preferences. */
+   when its ancestor drops to opacity: 0, gets `inert`, or rebuilds its root
+   stacking context. Declared outside reduced-motion so parking always works. */
 .plip-reader-screen.plip-reader-held {
   z-index: 0 !important;
   pointer-events: none !important;
   transition: none !important;
 }
 
-body:has(.plip-reader-held, .plip-video-float-mini, video[data-plip-held="1"]) #root {
-  position: relative;
-  z-index: 1;
-}
-
-body:has(.plip-reader-held) > .plip-video-float {
-  position: fixed;
-  inset: 0;
+#root:has(.plip-reader-held) .plip-video-float-box {
   z-index: 0 !important;
   pointer-events: none !important;
+}
+
+.plip-video-float-box video {
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+}
+
+body:has(> video[data-plip-held="1"]) #root {
+  position: relative;
+  z-index: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {

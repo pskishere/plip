@@ -626,7 +626,7 @@ export function useDesktopComputeWorker({
   // them. Publish the tombstones once this launch, and once more when a peer
   // announces itself, so a phone that reloads still hears them.
   useEffect(() => {
-    if (!desktop) return;
+    if (!desktop || !cloudConnected) return;
     let active = true;
     let sends = 0;
     const publish = () => {
@@ -651,7 +651,7 @@ export function useDesktopComputeWorker({
       active = false;
       window.removeEventListener(DEVICE_BUS_EVENT, onBus);
     };
-  }, [desktop]);
+  }, [cloudConnected, desktop]);
   const activeJobsRef = useRef<Map<string, { lane: DesktopWorkerLane; kind: DesktopComputeJob['kind']; bookId: string; controller: AbortController }>>(new Map());
   const schedulerBusyRef = useRef(false);
   const rerunRequestedRef = useRef(false);
@@ -671,7 +671,7 @@ export function useDesktopComputeWorker({
   callbacksRef.current = { onRefreshLibrary, onSyncNow, onToast };
 
   useEffect(() => {
-    if (!desktop) return;
+    if (!desktop || !cloudConnected) return;
     let disposed = false;
 
     const acquireBackgroundActivity = async (reason: string) => {
@@ -1014,5 +1014,5 @@ export function useDesktopComputeWorker({
       window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, kick);
       window.removeEventListener(DEVICE_BUS_EVENT, onBusEvent);
     };
-  }, [desktop]);
+  }, [cloudConnected, desktop]);
 }

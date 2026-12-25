@@ -10,6 +10,7 @@ import {
   DESKTOP_JOBS_CHANGED_EVENT,
   desktopTextResultIsLocal,
   getDesktopComputeJobForBook,
+  useCloudDriveConnected,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
 import { useHasOnlineDesktop, useLiveJobProgress } from '../../lib/media/deviceEventBus';
@@ -468,7 +469,8 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   const [desktopJob, setDesktopJob] = useState<DesktopComputeJob | null>(null);
   const [desktopResultLocal, setDesktopResultLocal] = useState(false);
   const [desktopJobBusy, setDesktopJobBusy] = useState(false);
-  const canDelegateToDesktop = Boolean(bookId && controller.youtubeVideoId && !canRunDesktopComputeJobs());
+  const cloudConnected = useCloudDriveConnected();
+  const canDelegateToDesktop = Boolean(cloudConnected && bookId && controller.youtubeVideoId && !canRunDesktopComputeJobs());
   const hasOnlineDesktop = useHasOnlineDesktop();
   const liveProgress = useLiveJobProgress(desktopJob?.id);
 
@@ -506,7 +508,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
   }, [desktopJob]);
 
   const queueDesktopTranscript = useCallback(async () => {
-    if (!bookId || !controller.youtubeVideoId || desktopJobBusy) return;
+    if (!cloudConnected || !bookId || !controller.youtubeVideoId || desktopJobBusy) return;
     setDesktopJobBusy(true);
     try {
       const job = await mediaActions.delegateTranscriptToDesktop({
@@ -518,7 +520,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     } finally {
       setDesktopJobBusy(false);
     }
-  }, [bookId, bookTitle, controller.youtubeVideoId, desktopJobBusy, mediaActions]);
+  }, [bookId, bookTitle, cloudConnected, controller.youtubeVideoId, desktopJobBusy, mediaActions]);
 
   const triggerCloudSync = useCallback(() => {
     window.dispatchEvent(new Event('plip:request-cloud-sync'));
@@ -876,12 +878,17 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
     );
   };
 
-  // Desktop local video is this same window on every page. Portaling it out of
-  // the reader means hiding the page does not hide or rebuild the picture.
-  const floatOutside = !canBackgroundLocalVideo() && !controller.youtubeVideoId && !genericEmbedUrl;
+  // Local/direct video stays in the dedicated app-level portal on every platform
+  // (desktop + iOS/Android), outside `.plip-reader-screen`. That way parking the
+  // reader (`inert`, `aria-hidden`, z-index drop) or iOS swipe-back transforms
+  // never touch the `<video>` ancestor chain and never trigger WebKit auto-pause.
+  const floatOutside = !controller.youtubeVideoId && !genericEmbedUrl;
+  const videoPortalTarget = typeof document !== 'undefined'
+    ? (document.getElementById('plip-video-portal') ?? document.body)
+    : null;
   const floatLayer = (
     <div className="plip-video-float">
-      {!floatCollapsed && miniModeRef.current && (
+      {!floatCollapsed && !pageParked && miniModeRef.current && (
         <div
           className="fixed bottom-3 left-1/2 z-40 flex w-[min(560px,calc(100vw-32px))] -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-3 py-2 text-white/80 shadow-lg backdrop-blur"
           onClick={(event) => event.stopPropagation()}
@@ -898,17 +905,17 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           </button>
         </div>
       )}
-      {/* The floating window stays mounted in mini mode: the mini bar's play
-          button drives the same <video> element, which has to keep playing
-          while the window itself is invisible. */}
+      {/* The floating window stays mounted in mini mode and when the reader is
+          parked: only its z-index drops behind the opaque page so WebKit keeps
+          the hardware video layer alive without pausing playback. */}
       {!floatCollapsed && (
         <div
           ref={floatRef}
           onMouseMove={revealHud}
           onMouseLeave={hideHudSoon}
           onPointerDownCapture={revealHud}
-          className={`fixed overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
-            miniModeRef.current ? 'plip-video-float-mini pointer-events-none z-0' : 'z-40'
+          className={`plip-video-float-box fixed overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
+            pageParked || miniModeRef.current ? 'plip-video-float-mini pointer-events-none z-0' : 'z-40'
           }`}
           style={{ left: floatBounds.left, top: floatBounds.top, width: floatBounds.width, height: floatBounds.height }}
         >
@@ -996,7 +1003,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         </div>
       </div>
 
-      {floatOutside ? createPortal(floatLayer, document.body) : floatLayer}
+      {floatOutside && videoPortalTarget ? createPortal(floatLayer, videoPortalTarget) : floatLayer}
     </div>
   );
 });

@@ -15,6 +15,7 @@ import {
   enqueueDesktopBookTranslationJob,
   listDesktopComputeJobsForBook,
   loadDesktopComputeJobs,
+  useCloudDriveConnected,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
 import { useHasOnlineDesktop, useLiveJobProgress } from '../../lib/media/deviceEventBus';
@@ -92,7 +93,8 @@ export function ReaderTranslationPanel({
   const engineBlocked = aiMissing || hunyuanUnavailable || hyMtNotReady;
   const isMobileDevice = isHandheldDevice();
   const desktopApp = isTauriApp() && !isMobileDevice;
-  const canDelegateToDesktop = Boolean(bookId && !canRunDesktopComputeJobs());
+  const cloudConnected = useCloudDriveConnected();
+  const canDelegateToDesktop = Boolean(cloudConnected && bookId && !canRunDesktopComputeJobs());
   const hasOnlineDesktop = useHasOnlineDesktop();
   const [desktopJob, setDesktopJob] = useState<DesktopComputeJob | null>(null);
   const [desktopResultLocal, setDesktopResultLocal] = useState(false);
@@ -100,7 +102,7 @@ export function ReaderTranslationPanel({
   const ephemeralBook = isEphemeralBookId(bookId);
 
   useEffect(() => {
-    if (!bookId) {
+    if (!cloudConnected || !bookId) {
       setDesktopJob(null);
       return;
     }
@@ -128,7 +130,7 @@ export function ReaderTranslationPanel({
       window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
       window.removeEventListener('plip:library-synced', refresh);
     };
-  }, [bookId, language]);
+  }, [bookId, cloudConnected, language]);
 
   useEffect(() => {
     if (!desktopJob || desktopJob.status !== 'done') {
@@ -144,7 +146,7 @@ export function ReaderTranslationPanel({
 
   const liveDesktopProgress = useLiveJobProgress(desktopJob?.id);
   const dispatchDesktopTranslation = async () => {
-    if (!bookId || desktopBusy) return;
+    if (!cloudConnected || !bookId || desktopBusy) return;
     setDesktopBusy(true);
     try {
       const job = await enqueueDesktopBookTranslationJob({

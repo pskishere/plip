@@ -9,10 +9,12 @@ import {
   initPwaRuntime,
   INSTALL_DISMISS_TTL_MS,
   isInstallDismissedAt,
+  parseCssColorToRgb,
   promptPwaInstall,
   resolveLaunchFiles,
   resolveLaunchHash,
   subscribePwaLaunchFiles,
+  syncBrowserThemeColor,
 } from './pwa.ts';
 
 test('detectStandaloneMode detects display-mode standalone, minimal-ui, and iOS navigator.standalone', () => {
@@ -80,6 +82,81 @@ test('resolveLaunchHash extracts safe in-scope shortcut hashes for focus-existin
   assert.equal(resolveLaunchHash('https://plip.example.org/#/notes', 'https://plip.example.org', '/app/'), null);
   assert.equal(resolveLaunchHash('https://plip.example.org/app/#section', 'https://plip.example.org', '/app/'), null);
   assert.equal(resolveLaunchHash(undefined, 'https://plip.example.org', '/app/'), null);
+});
+
+test('parseCssColorToRgb handles hex, rgb, srgb color-mix, and rejects transparent values', () => {
+  assert.deepEqual(parseCssColorToRgb('#fff'), [255, 255, 255]);
+  assert.deepEqual(parseCssColorToRgb('#f4efe4'), [244, 239, 228]);
+  assert.deepEqual(parseCssColorToRgb('rgb(248, 249, 249)'), [248, 249, 249]);
+  assert.deepEqual(parseCssColorToRgb('rgba(31, 31, 31, 1)'), [31, 31, 31]);
+  assert.deepEqual(parseCssColorToRgb('color(srgb 0.973961 0.974667 0.975647)'), [248, 249, 249]);
+  assert.equal(parseCssColorToRgb('rgba(0, 0, 0, 0)'), null);
+  assert.equal(parseCssColorToRgb('color(srgb 0 0 0 / 0)'), null);
+  assert.equal(parseCssColorToRgb('transparent'), null);
+});
+
+test('index.html omits legacy apple-mobile-web-app-status-bar-style so iOS standalone PWAs follow dynamic theme-color', () => {
+  const html = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /name="apple-mobile-web-app-capable"\s+content="yes"/);
+  assert.doesNotMatch(html, /name="apple-mobile-web-app-status-bar-style"/);
+  assert.match(html, /name="theme-color"/);
+});
+
+test('syncBrowserThemeColor replaces theme-color meta tag and syncs html/body background and color-scheme', (t) => {
+  const prevDocument = globalThis.document;
+  const headChildren = [];
+  const makeMeta = (name, content, media = '') => {
+    const node = {
+      name,
+      content,
+      media,
+      remove() {
+        const idx = headChildren.indexOf(node);
+        if (idx >= 0) headChildren.splice(idx, 1);
+      },
+    };
+    return node;
+  };
+  headChildren.push(makeMeta('theme-color', '#ffffff', '(prefers-color-scheme: light)'));
+  headChildren.push(makeMeta('theme-color', '#242424', '(prefers-color-scheme: dark)'));
+
+  const mockDoc = {
+    documentElement: { style: { backgroundColor: '', colorScheme: '' } },
+    body: { style: { backgroundColor: '' } },
+    head: {
+      appendChild(node) {
+        headChildren.push(node);
+        return node;
+      },
+    },
+    querySelectorAll() {
+      return [...headChildren];
+    },
+    createElement() {
+      return makeMeta('', '');
+    },
+  };
+  Object.defineProperty(globalThis, 'document', { value: mockDoc, configurable: true });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true });
+  });
+
+  syncBrowserThemeColor('#f8f9f9', false);
+  assert.equal(mockDoc.documentElement.style.backgroundColor, '#f8f9f9');
+  assert.equal(mockDoc.body.style.backgroundColor, '#f8f9f9');
+  assert.equal(mockDoc.documentElement.style.colorScheme, 'light');
+  assert.equal(headChildren.length, 1);
+  assert.equal(headChildren[0].content, '#f8f9f9');
+
+  const firstMetaNode = headChildren[0];
+  syncBrowserThemeColor('#f8f9f9', false);
+  assert.equal(headChildren[0], firstMetaNode);
+
+  syncBrowserThemeColor('#1f1f1f', true);
+  assert.notEqual(headChildren[0], firstMetaNode);
+  assert.equal(headChildren[0].content, '#1f1f1f');
+  assert.equal(mockDoc.documentElement.style.colorScheme, 'dark');
 });
 
 test('all localized PWA webmanifests are valid JSON with matching core fields and file handlers', () => {

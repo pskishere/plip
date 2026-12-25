@@ -19,6 +19,7 @@ import {
   enqueueDesktopBookTranslationJob,
   findDesktopComputeJobForBook,
   loadDesktopComputeJobs,
+  useCloudDriveConnected,
 } from '../lib/media/desktopComputeJobs';
 import { missingChatField } from '../lib/ai/modelSettings';
 import { translationModelDownload } from './useOfflineModelDownload';
@@ -102,9 +103,10 @@ export function useBookTranslation(
   // A phone never starts a whole-book translation by itself. It hands the
   // book to an online desktop only after the reader asks, and while that
   // job is still queued it leaves the chapters to the desktop.
+  const cloudConnected = useCloudDriveConnected();
   const hasOnlineDesktop = useHasOnlineDesktop();
   const phoneRuntime = isIosRuntime() || isAndroidRuntime();
-  const delegateWholeBook = phoneRuntime && hasOnlineDesktop;
+  const delegateWholeBook = cloudConnected && phoneRuntime && hasOnlineDesktop;
   const [desktopJobActive, setDesktopJobActive] = useState(false);
   const [preferences, setPreferences] = useState<BookTranslationPreferences>({
     language: resolveDefaultTranslationLanguage(locale),
@@ -236,7 +238,7 @@ export function useBookTranslation(
   // Notice a whole-book job the reader already asked for. Opening the book
   // does not create one.
   useEffect(() => {
-    if (!phoneRuntime || isEphemeralBookId(bookId)) {
+    if (!cloudConnected || !phoneRuntime || isEphemeralBookId(bookId)) {
       setDesktopJobActive(false);
       return;
     }
@@ -255,7 +257,7 @@ export function useBookTranslation(
       active = false;
       window.removeEventListener(DESKTOP_JOBS_CHANGED_EVENT, refresh);
     };
-  }, [phoneRuntime, bookId, language]);
+  }, [cloudConnected, phoneRuntime, bookId, language]);
 
   const remember = useCallback((key: string, value: ChapterTranslation) => {
     if (isMobilePerfProfile()) {

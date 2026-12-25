@@ -11,6 +11,7 @@ import {
   DESKTOP_JOBS_CHANGED_EVENT,
   enqueueDesktopAudiobookPackJob,
   getDesktopComputeJobsForBook,
+  useCloudDriveConnected,
   type DesktopComputeJob,
 } from '../../lib/media/desktopComputeJobs';
 import { useHasOnlineDesktop, useLiveJobProgress } from '../../lib/media/deviceEventBus';
@@ -47,6 +48,7 @@ export function OfflineAudiobookPackSection({
 }: OfflineAudiobookPackSectionProps) {
   const isDesktop = canRunDesktopComputeJobs();
   const isNative = isTauriApp();
+  const cloudConnected = useCloudDriveConnected();
   const hasOnlineDesktop = useHasOnlineDesktop();
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [localPacks, setLocalPacks] = useState<LocalAudiobookPackSummary[]>([]);
@@ -77,6 +79,11 @@ export function OfflineAudiobookPackSection({
   );
 
   useEffect(() => {
+    if (!cloudConnected) {
+      setJobs([]);
+      setLocalPacks([]);
+      return;
+    }
     let active = true;
     const refresh = () => {
       void Promise.all([
@@ -98,7 +105,7 @@ export function OfflineAudiobookPackSection({
       window.removeEventListener(OFFLINE_AUDIOBOOK_CHANGED_EVENT, refresh);
       window.removeEventListener('plip:library-synced', refresh);
     };
-  }, [book.id]);
+  }, [book.id, cloudConnected]);
 
   // Phones only: once per book, quietly check whether the desktop already
   // prepared an audiobook pack in the cloud even when the live device bus or
@@ -106,7 +113,7 @@ export function OfflineAudiobookPackSection({
   // re-runs the same lookup through `checkCloud`.
   const [checkingCloud, setCheckingCloud] = useState(false);
   const checkCloud = useCallback(() => {
-    if (isDesktop || !isNative) return;
+    if (!cloudConnected || isDesktop || !isNative) return;
     setCheckingCloud(true);
     void listCloudOfflineAudiobookPacks(book.id)
       .then((nextCloudPacks) => {
@@ -115,10 +122,13 @@ export function OfflineAudiobookPackSection({
       .finally(() => {
         setCheckingCloud(false);
       });
-  }, [book.id, isDesktop, isNative]);
+  }, [book.id, cloudConnected, isDesktop, isNative]);
 
   useEffect(() => {
-    if (isDesktop || !isNative) return;
+    if (!cloudConnected || isDesktop || !isNative) {
+      setCloudPacks([]);
+      return;
+    }
     let active = true;
     const initialCheck = window.setTimeout(() => {
       if (!active) return;
@@ -145,10 +155,10 @@ export function OfflineAudiobookPackSection({
       window.clearTimeout(initialCheck);
       window.removeEventListener(OFFLINE_AUDIOBOOK_CHANGED_EVENT, onChanged);
     };
-  }, [book.id, isDesktop, isNative]);
+  }, [book.id, cloudConnected, isDesktop, isNative]);
 
   useEffect(() => {
-    if (!isNative) return;
+    if (!cloudConnected || !isNative) return;
     let dispose: (() => void) | undefined;
     let active = true;
     void listenOfflineAudiobookDownloadProgress((progress) => {
@@ -162,7 +172,7 @@ export function OfflineAudiobookPackSection({
       active = false;
       dispose?.();
     };
-  }, [book.id, isNative]);
+  }, [book.id, cloudConnected, isNative]);
 
   // Match exact pack first, or any pack for this book & language (so phone can
   // immediately download/play a pack generated with desktop's preferred voice).
@@ -200,7 +210,7 @@ export function OfflineAudiobookPackSection({
   const isDownloading = downloadingPackId != null;
 
   const handleGenerate = async () => {
-    if (submitting) return;
+    if (!cloudConnected || submitting) return;
     setActionError('');
     setSubmitting(true);
     try {
@@ -252,6 +262,8 @@ export function OfflineAudiobookPackSection({
       setActionError(localizeNativeError(err) || translate('清理语音失败'));
     }
   };
+
+  if (!cloudConnected) return null;
 
   return (
     <div className="space-y-2 border-t border-[var(--plip-border)]/70 pt-2.5">

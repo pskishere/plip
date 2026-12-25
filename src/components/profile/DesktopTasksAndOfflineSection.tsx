@@ -75,6 +75,7 @@ export function DesktopTasksAndOfflineSection({
   const [trayEnabled, setTrayEnabled] = useState<boolean>(() => isDesktopTasksTrayEnabled());
 
   useEffect(() => {
+    if (!cloudConnected) return;
     let active = true;
     const refresh = () => {
       void getAllBooks()
@@ -98,7 +99,7 @@ export function DesktopTasksAndOfflineSection({
       active = false;
       window.removeEventListener('plip:library-synced', refresh);
     };
-  }, []);
+  }, [cloudConnected]);
 
   useEffect(() => {
     const syncTray = () => setTrayEnabled(isDesktopTasksTrayEnabled());
@@ -111,6 +112,7 @@ export function DesktopTasksAndOfflineSection({
   }, []);
 
   useEffect(() => {
+    if (!cloudConnected) return;
     let active = true;
     const refresh = () => {
       void Promise.all([
@@ -132,13 +134,14 @@ export function DesktopTasksAndOfflineSection({
       window.removeEventListener(OFFLINE_AUDIOBOOK_CHANGED_EVENT, refresh);
       window.removeEventListener('plip:library-synced', refresh);
     };
-  }, []);
+  }, [cloudConnected]);
 
   // The list is already on screen, so the corner pill must not call the same
   // finished jobs a new update.
   useEffect(() => {
+    if (!cloudConnected) return;
     acknowledgeDesktopTasksTray(jobs);
-  }, [jobs]);
+  }, [cloudConnected, jobs]);
 
   // Phones only: discover desktop-generated packs waiting in the cloud even
   // when the live device bus / sync loop hasn't delivered them yet.
@@ -219,7 +222,7 @@ export function DesktopTasksAndOfflineSection({
       !jobPackIds.has(pack.packId) && (!localPackById.has(pack.packId) || !pack.complete),
   );
 
-  if (!cloudConnected && taskJobs.length === 0 && packs.length === 0 && pendingCloudPacks.length === 0) {
+  if (!cloudConnected) {
     return null;
   }
 

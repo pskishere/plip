@@ -1,5 +1,6 @@
 import type { TranslationLanguage } from '../ai/bookTranslation';
 import { cancelOfflineAudiobookBuild, deleteOfflineAudiobookPack } from '../audio/offlineAudiobook';
+import { isCloudDriveConnected, useCloudDriveConnected } from '../cloudConnectionState';
 import { IMAGE_SPREAD_FORMATS } from '../parsers/bookFormats';
 import {
   getAllBooks,
@@ -26,6 +27,7 @@ import {
 } from './desktopComputeJobsCore';
 
 export * from './desktopComputeJobsCore';
+export { isCloudDriveConnected, useCloudDriveConnected };
 
 export const DESKTOP_JOBS_CHANGED_EVENT = 'plip:desktop-jobs-changed';
 
@@ -36,12 +38,12 @@ export function canRunDesktopComputeJobs(): boolean {
 /**
  * Whether this device should hand a YouTube transcript job to the desktop
  * instead of doing the work itself. Phones can never download the video or
- * run the local recogniser, so they always delegate: when a desktop is
- * online the queue is answered right away, and with none in sight the job
- * waits in the cloud queue for the next time one opens the app.
+ * run the local recogniser, so they delegate only when the cloud drive is
+ * signed in: with a desktop online the queue is answered right away, and
+ * otherwise the job waits in the cloud queue for the next time one opens.
  */
 export function shouldDelegateYoutubeTranscript(): boolean {
-  return isIosRuntime() || isAndroidRuntime();
+  return (isIosRuntime() || isAndroidRuntime()) && isCloudDriveConnected();
 }
 
 export function currentComputeOrigin(): DesktopComputeOrigin {

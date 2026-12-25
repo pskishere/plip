@@ -116,6 +116,64 @@ export function resolveLaunchHash(
   }
 }
 
+export function parseCssColorToRgb(rawColor: string): [number, number, number] | null {
+  const trimmed = rawColor.trim();
+  if (!trimmed || trimmed === 'transparent') return null;
+
+  const hex = trimmed.replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i, '#$1$1$2$2$3$3');
+  const hexMatch = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (hexMatch) {
+    const num = parseInt(hexMatch[1], 16);
+    return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+  }
+
+  const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+)%?)?\s*\)$/i.exec(trimmed);
+  if (rgbMatch) {
+    if (rgbMatch[4] !== undefined && Number(rgbMatch[4]) <= 0) return null;
+    return [
+      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[1])))),
+      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[2])))),
+      Math.max(0, Math.min(255, Math.round(Number(rgbMatch[3])))),
+    ];
+  }
+
+  const srgbMatch = /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)%?)?\s*\)$/i.exec(trimmed);
+  if (srgbMatch) {
+    if (srgbMatch[4] !== undefined && Number(srgbMatch[4]) <= 0) return null;
+    return [
+      Math.max(0, Math.min(255, Math.round(Number(srgbMatch[1]) * 255))),
+      Math.max(0, Math.min(255, Math.round(Number(srgbMatch[2]) * 255))),
+      Math.max(0, Math.min(255, Math.round(Number(srgbMatch[3]) * 255))),
+    ];
+  }
+
+  return null;
+}
+
+export function syncBrowserThemeColor(barColor: string, darkBars: boolean): void {
+  if (typeof document === 'undefined' || !barColor) return;
+  const root = document.documentElement;
+  root.style.backgroundColor = barColor;
+  root.style.colorScheme = darkBars ? 'dark' : 'light';
+  if (document.body) {
+    document.body.style.backgroundColor = barColor;
+  }
+
+  // Replacing <meta name="theme-color"> instead of mutating .content in place
+  // ensures WebKit (iOS Safari / standalone PWAs) repaints the status bar immediately.
+  const existing = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'));
+  const unchanged = existing.length === 1
+    && !existing[0].media
+    && existing[0].content.toLowerCase() === barColor.toLowerCase();
+  if (!unchanged) {
+    existing.forEach((el) => el.remove());
+    const metaTheme = document.createElement('meta');
+    metaTheme.name = 'theme-color';
+    metaTheme.content = barColor;
+    document.head.appendChild(metaTheme);
+  }
+}
+
 function getServiceWorkerContainer(): ServiceWorkerContainer | null {
   if (typeof navigator === 'undefined') return null;
   try {
