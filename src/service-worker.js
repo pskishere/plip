@@ -1,7 +1,6 @@
 const CACHE_PREFIX = 'plip-assets-';
 const CACHE_NAME = CACHE_PREFIX + BUILD_ID;
-const CORE_ASSETS = [
-  './',
+const STATIC_SHELL_ASSETS = [
   './index.html',
   './manifest.webmanifest',
   './manifest.en.webmanifest',
@@ -13,12 +12,18 @@ const CORE_ASSETS = [
   './plip-logo-192.png',
   './plip-logo-512.png',
   './plip-logo-maskable-512.png',
-  ...BUILD_ASSETS,
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all([
+        // Bypass HTTP cache for non-hashed shell files so each SW install captures
+        // the exact index.html & manifests belonging to this BUILD_ID.
+        cache.addAll(STATIC_SHELL_ASSETS.map((url) => new Request(url, { cache: 'reload' }))),
+        cache.addAll(BUILD_ASSETS),
+      ])
+    )
   );
 });
 
@@ -50,26 +55,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // The cache is named after the build that wrote it, so an entry of another
-  // build is stale: a deployment swaps `current` while the old service
-  // worker is still controlling the page, and serving the old cache for a
-  // hashed asset would mix two builds into one page load.
+  // Serve the precached App Shell for navigations so a versioned cache never
+  // gets overwritten with a newer build's index.html while the old SW is still
+  // controlling the page. Updates are delivered cleanly via the waiting SW +
+  // user-confirmed SKIP_WAITING reload (or automatically once all tabs close).
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((res) => {
-          if (res.ok) {
-            const clone = res.clone();
-            event.waitUntil(
-              caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone)).catch(() => {})
-            );
-          }
-          return res;
-        })
-        .catch(() =>
-          caches.match('./index.html', { cacheName: CACHE_NAME })
-            .then((cached) => cached || caches.match('./', { cacheName: CACHE_NAME }))
-        )
+      caches.open(CACHE_NAME)
+        .then((cache) => cache.match('./index.html'))
+        .then((cached) => cached || fetch(request))
     );
     return;
   }

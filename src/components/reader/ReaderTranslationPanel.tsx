@@ -461,7 +461,7 @@ export function ReaderTranslationPanel({
                   <p className="text-[11px] leading-relaxed text-emerald-600 dark:text-emerald-400">
                     {desktopResultLocal || translation.hasChapterTranslation
                       ? translate('已完成')
-                      : translate('桌面做完了，正在同步到这台设备')}
+                      : translate('桌面端已完成，正在同步到本机')}
                   </p>
                 )}
                 {desktopJob?.status === 'paused' && (

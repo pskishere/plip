@@ -36,7 +36,7 @@ export async function importNativeMedia(
  */
 function mediaSourceUrl(bookId: string, fileName: string): string {
   const url = new URL(convertFileSrc(`${bookId}/media`, mediaProtocol));
-  url.searchParams.set('name', encodeURIComponent(fileName));
+  url.searchParams.set('name', fileName);
   return url.href;
 }
 

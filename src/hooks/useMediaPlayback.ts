@@ -666,16 +666,33 @@ export function useMediaPlayback({
       setStarting(false);
       saveProgressRef.current();
     };
+    const onError = () => {
+      // Ignore synthetic errors from empty src during teardown.
+      if (!(element.currentSrc || element.getAttribute('src'))) return;
+      setPlaying(false);
+      setStarting(false);
+      setFailureKind('load');
+      setLoadFailed(true);
+    };
+    const onReady = () => {
+      setLoadFailed(false);
+    };
     element.addEventListener('timeupdate', onTime);
     element.addEventListener('play', onPlayState);
     element.addEventListener('pause', onPlayState);
     element.addEventListener('ended', onEnded);
+    element.addEventListener('error', onError);
+    element.addEventListener('loadeddata', onReady);
+    element.addEventListener('canplay', onReady);
     mediaCleanupRef.current = () => {
       element.removeEventListener('loadedmetadata', onLoaded);
       element.removeEventListener('timeupdate', onTime);
       element.removeEventListener('play', onPlayState);
       element.removeEventListener('pause', onPlayState);
       element.removeEventListener('ended', onEnded);
+      element.removeEventListener('error', onError);
+      element.removeEventListener('loadeddata', onReady);
+      element.removeEventListener('canplay', onReady);
     };
   }, [embedMode, youtubeMode]);
 
@@ -974,8 +991,15 @@ export function useMediaPlayback({
   const retry = useCallback(() => {
     resumedRef.current = false;
     setFailureKind('load');
+    setLoadFailed(false);
     setRetryVersion((version) => version + 1);
-  }, []);
+    if (!youtubeMode && !embedMode) {
+      const element = mediaRef.current;
+      if (element && (element.currentSrc || element.getAttribute('src'))) {
+        element.load();
+      }
+    }
+  }, [embedMode, youtubeMode]);
 
   // Jump to a chapter/block destination opened from the shelf or search.
   const destinationRef = useRef<ReaderDestination | null>(null);

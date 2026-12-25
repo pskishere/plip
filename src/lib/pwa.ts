@@ -25,6 +25,7 @@ export type PwaUpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'a
 export interface PwaRuntimeSnapshot {
   supported: boolean;
   isStandalone: boolean;
+  installed: boolean;
   canInstall: boolean;
   iosInstallGuide: boolean;
   installing: boolean;
@@ -41,6 +42,7 @@ export const INSTALL_DISMISS_STORAGE_KEY = 'plip.pwa.install-dismissed-at';
 export const INSTALL_DISMISS_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const VISIBILITY_CHECK_THROTTLE_MS = 10 * 60 * 1000;
+const APPLY_UPDATE_TIMEOUT_MS = 6_000;
 
 export function detectStandaloneMode(win?: {
   matchMedia?: (query: string) => { matches: boolean };
@@ -91,6 +93,15 @@ export async function resolveLaunchFiles(params: PwaLaunchParams | null | undefi
   return files;
 }
 
+function getServiceWorkerContainer(): ServiceWorkerContainer | null {
+  if (typeof navigator === 'undefined') return null;
+  try {
+    return 'serviceWorker' in navigator ? navigator.serviceWorker : null;
+  } catch {
+    return null;
+  }
+}
+
 function readInstallDismissed(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -125,6 +136,7 @@ function isProdBuild(): boolean {
 let snapshot: PwaRuntimeSnapshot = {
   supported: false,
   isStandalone: false,
+  installed: false,
   canInstall: false,
   iosInstallGuide: false,
   installing: false,
@@ -142,11 +154,19 @@ let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let swRegistration: ServiceWorkerRegistration | null = null;
 let waitingWorker: ServiceWorker | null = null;
 let reloadingForUpdate = false;
+let applyUpdateTimer: number | null = null;
 let lastUpdateCheckAt = 0;
 
 const listeners = new Set<() => void>();
 const launchFileListeners = new Set<(files: File[]) => void>();
 let pendingLaunchFiles: File[] = [];
+
+function clearApplyUpdateTimer(): void {
+  if (applyUpdateTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(applyUpdateTimer);
+    applyUpdateTimer = null;
+  }
+}
 
 function updateSnapshot(patch: Partial<PwaRuntimeSnapshot>): void {
   let changed = false;
@@ -169,6 +189,7 @@ function syncStandaloneFlag(): void {
   const touchPoints = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0;
   updateSnapshot({
     isStandalone,
+    installed: snapshot.installed || isStandalone,
     iosInstallGuide: detectIosInstallable(ua, touchPoints, isStandalone),
     ...(isStandalone ? { canInstall: false } : {}),
   });
@@ -185,12 +206,22 @@ function dispatchLaunchFiles(files: File[]): void {
   }
 }
 
-function bindRegistration(registration: ServiceWorkerRegistration): void {
+function currentWaitingWorker(): ServiceWorker | null {
+  if (swRegistration?.waiting && swRegistration.waiting.state !== 'redundant') {
+    return swRegistration.waiting;
+  }
+  if (waitingWorker && waitingWorker.state === 'installed') {
+    return waitingWorker;
+  }
+  return null;
+}
+
+function bindRegistration(registration: ServiceWorkerRegistration, sw: ServiceWorkerContainer): void {
   swRegistration = registration;
-  const hasController = Boolean(navigator.serviceWorker.controller);
+  const hasController = Boolean(sw.controller);
   const offlineReady = Boolean(registration.active || hasController);
 
-  if (registration.waiting) {
+  if (registration.waiting && registration.waiting.state !== 'redundant') {
     waitingWorker = registration.waiting;
     updateSnapshot({
       swRegistered: true,
@@ -200,9 +231,11 @@ function bindRegistration(registration: ServiceWorkerRegistration): void {
       updateStatus: 'available',
     });
   } else {
+    waitingWorker = null;
     updateSnapshot({
       swRegistered: true,
       offlineReady,
+      updateAvailable: false,
     });
   }
 
@@ -211,7 +244,7 @@ function bindRegistration(registration: ServiceWorkerRegistration): void {
     if (!installing) return;
     installing.addEventListener('statechange', () => {
       if (installing.state === 'installed') {
-        if (navigator.serviceWorker.controller) {
+        if (sw.controller) {
           waitingWorker = registration.waiting ?? installing;
           updateSnapshot({
             offlineReady: true,
@@ -223,7 +256,15 @@ function bindRegistration(registration: ServiceWorkerRegistration): void {
           updateSnapshot({ offlineReady: true });
         }
       } else if (installing.state === 'activated') {
+        if (waitingWorker === installing) waitingWorker = null;
         updateSnapshot({ offlineReady: true });
+      } else if (installing.state === 'redundant' && waitingWorker === installing) {
+        waitingWorker = null;
+        const nextWaiting = currentWaitingWorker();
+        updateSnapshot({
+          updateAvailable: Boolean(nextWaiting),
+          updateStatus: nextWaiting ? 'available' : 'idle',
+        });
       }
     });
   });
@@ -242,11 +283,13 @@ export function initPwaRuntime(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
 
+  const sw = getServiceWorkerContainer();
+
   // Native Tauri builds already bundle all assets locally; a stale SW breaks chunk loading after updates.
   if (isTauriApp()) {
     updateSnapshot({ supported: false });
-    if ('serviceWorker' in navigator && isProdBuild()) {
-      navigator.serviceWorker.getRegistrations().then((registrations) => {
+    if (sw && isProdBuild()) {
+      sw.getRegistrations().then((registrations) => {
         registrations.forEach((registration) => {
           void registration.unregister();
         });
@@ -267,14 +310,15 @@ export function initPwaRuntime(): void {
   updateSnapshot({
     supported: true,
     isStandalone,
+    installed: isStandalone,
     iosInstallGuide: detectIosInstallable(ua, touchPoints, isStandalone),
     installDismissed: readInstallDismissed(),
     isOnline: navigator.onLine !== false,
   });
 
   try {
-    const standaloneMedia = window.matchMedia('(display-mode: standalone)');
-    standaloneMedia.addEventListener?.('change', syncStandaloneFlag);
+    window.matchMedia('(display-mode: standalone)').addEventListener?.('change', syncStandaloneFlag);
+    window.matchMedia('(display-mode: minimal-ui)').addEventListener?.('change', syncStandaloneFlag);
   } catch {
     // Ignore older browsers without MediaQueryList.addEventListener.
   }
@@ -292,6 +336,7 @@ export function initPwaRuntime(): void {
     deferredPrompt = event as BeforeInstallPromptEvent;
     updateSnapshot({
       canInstall: !detectStandaloneMode(),
+      installed: detectStandaloneMode(),
       installing: false,
     });
   });
@@ -300,6 +345,7 @@ export function initPwaRuntime(): void {
     deferredPrompt = null;
     clearInstallDismissed();
     updateSnapshot({
+      installed: true,
       canInstall: false,
       installing: false,
       installDismissed: false,
@@ -316,42 +362,54 @@ export function initPwaRuntime(): void {
     });
   }
 
-  if ('serviceWorker' in navigator && isProdBuild()) {
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      updateSnapshot({ offlineReady: true });
-      if (reloadingForUpdate) {
-        reloadingForUpdate = false;
-        window.location.reload();
+  if (sw && isProdBuild()) {
+    try {
+      sw.addEventListener('controllerchange', () => {
+        clearApplyUpdateTimer();
+        const nextWaiting = swRegistration?.waiting && swRegistration.waiting.state !== 'redundant'
+          ? swRegistration.waiting
+          : null;
+        waitingWorker = nextWaiting;
+        updateSnapshot({
+          offlineReady: true,
+          updateAvailable: Boolean(nextWaiting),
+          updateStatus: nextWaiting ? 'available' : 'idle',
+        });
+        if (reloadingForUpdate) {
+          reloadingForUpdate = false;
+          window.location.reload();
+        }
+      });
+
+      const registerSw = () => {
+        lastUpdateCheckAt = Date.now();
+        sw.register('./sw.js', { updateViaCache: 'none' })
+          .then((registration) => {
+            bindRegistration(registration, sw);
+          })
+          .catch(() => {});
+      };
+
+      if (document.readyState === 'complete') {
+        registerSw();
+      } else {
+        window.addEventListener('load', registerSw, { once: true });
       }
-    });
 
-    const registerSw = () => {
-      lastUpdateCheckAt = Date.now();
-      navigator.serviceWorker
-        .register('./sw.js', { updateViaCache: 'none' })
-        .then((registration) => {
-          bindRegistration(registration);
-        })
-        .catch(() => {});
-    };
+      window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          triggerBackgroundUpdateCheck();
+        }
+      }, UPDATE_CHECK_INTERVAL_MS);
 
-    if (document.readyState === 'complete') {
-      registerSw();
-    } else {
-      window.addEventListener('load', registerSw, { once: true });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          triggerBackgroundUpdateCheck();
+        }
+      });
+    } catch {
+      // Ignore Service Worker restrictions in strict private browsing / embedded WebViews.
     }
-
-    window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        triggerBackgroundUpdateCheck();
-      }
-    }, UPDATE_CHECK_INTERVAL_MS);
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        triggerBackgroundUpdateCheck();
-      }
-    });
   }
 }
 
@@ -389,6 +447,7 @@ export async function promptPwaInstall(): Promise<'accepted' | 'dismissed' | 'un
     if (choice.outcome === 'accepted') {
       clearInstallDismissed();
       updateSnapshot({
+        installed: true,
         canInstall: false,
         installing: false,
         installDismissed: false,
@@ -423,8 +482,9 @@ export function dismissPwaUpdateNotice(): void {
 
 export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'unavailable' | 'failed'> {
   if (!swRegistration) return 'unavailable';
-  if (waitingWorker || swRegistration.waiting) {
-    waitingWorker = swRegistration.waiting ?? waitingWorker;
+  const existingWaiting = currentWaitingWorker();
+  if (existingWaiting) {
+    waitingWorker = existingWaiting;
     updateSnapshot({
       updateAvailable: true,
       updateDismissed: false,
@@ -432,11 +492,15 @@ export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'un
     });
     return 'available';
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    updateSnapshot({ updateStatus: 'failed' });
+    return 'failed';
+  }
   updateSnapshot({ updateStatus: 'checking' });
   lastUpdateCheckAt = Date.now();
   try {
     await swRegistration.update();
-    const waiting = swRegistration.waiting;
+    const waiting = currentWaitingWorker();
     if (waiting) {
       waitingWorker = waiting;
       updateSnapshot({
@@ -448,27 +512,41 @@ export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'un
     }
     const installing = swRegistration.installing;
     if (installing) {
+      let installFailed = false;
       await new Promise<void>((resolve) => {
+        let settled = false;
+        let timer: number | undefined;
         const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) window.clearTimeout(timer);
           installing.removeEventListener('statechange', onStateChange);
+          if (installing.state === 'redundant') installFailed = true;
           resolve();
         };
         const onStateChange = () => {
-          if (installing.state === 'installed' || installing.state === 'redundant' || installing.state === 'activated') {
-            finish();
-          }
+          if (installing.state !== 'installing') finish();
         };
         installing.addEventListener('statechange', onStateChange);
-        window.setTimeout(finish, 15_000);
+        if (installing.state !== 'installing') {
+          finish();
+          return;
+        }
+        timer = window.setTimeout(finish, 15_000);
       });
-      if (swRegistration.waiting) {
-        waitingWorker = swRegistration.waiting;
+      const readyWaiting = currentWaitingWorker();
+      if (readyWaiting) {
+        waitingWorker = readyWaiting;
         updateSnapshot({
           updateAvailable: true,
           updateDismissed: false,
           updateStatus: 'available',
         });
         return 'available';
+      }
+      if (installFailed) {
+        updateSnapshot({ updateStatus: 'failed' });
+        return 'failed';
       }
     }
     updateSnapshot({ updateStatus: 'current' });
@@ -480,10 +558,44 @@ export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'un
 }
 
 export async function applyPwaUpdate(): Promise<boolean> {
-  const worker = swRegistration?.waiting ?? waitingWorker;
-  if (!worker) return false;
+  const worker = currentWaitingWorker();
+  if (!worker) {
+    waitingWorker = null;
+    updateSnapshot({ updateAvailable: false, updateStatus: 'idle' });
+    return false;
+  }
   reloadingForUpdate = true;
+  clearApplyUpdateTimer();
   updateSnapshot({ updateStatus: 'applying' });
+
+  const onStateChange = () => {
+    if (worker.state === 'redundant') {
+      worker.removeEventListener('statechange', onStateChange);
+      clearApplyUpdateTimer();
+      reloadingForUpdate = false;
+      waitingWorker = null;
+      updateSnapshot({ updateAvailable: false, updateStatus: 'failed' });
+    } else if (worker.state === 'activated' && reloadingForUpdate) {
+      worker.removeEventListener('statechange', onStateChange);
+      clearApplyUpdateTimer();
+      reloadingForUpdate = false;
+      window.location.reload();
+    }
+  };
+  worker.addEventListener('statechange', onStateChange);
+  applyUpdateTimer = window.setTimeout(() => {
+    worker.removeEventListener('statechange', onStateChange);
+    applyUpdateTimer = null;
+    if (!reloadingForUpdate) return;
+    reloadingForUpdate = false;
+    const stillWaiting = currentWaitingWorker();
+    waitingWorker = stillWaiting;
+    updateSnapshot({
+      updateAvailable: Boolean(stillWaiting),
+      updateStatus: 'failed',
+    });
+  }, APPLY_UPDATE_TIMEOUT_MS);
+
   worker.postMessage({ type: 'SKIP_WAITING' });
   return true;
 }

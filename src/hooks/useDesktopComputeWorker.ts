@@ -12,6 +12,7 @@ import {
 import {
   applyJobOutcome,
   DESKTOP_SHELF_CHECKED_EVENT,
+  formatDesktopTaskTitle,
   jobsWaitingForShelf,
   selectNextJobForLane,
   shouldAnnounceIncomingDesktopJob,
@@ -82,10 +83,7 @@ export interface UseDesktopComputeWorkerOptions {
 }
 
 function taskBookTitle(raw: string) {
-  const head = (raw.split(/[：:]/)[0] ?? raw)
-    .replace(/\s*[（(][^）)]*[）)]?\s*$/, '')
-    .trim() || raw.trim();
-  return head.length > 18 ? `${head.slice(0, 18).trimEnd()}…` : head;
+  return formatDesktopTaskTitle(raw);
 }
 
 function makeProgressEmitter(jobId: string) {
@@ -144,10 +142,7 @@ async function runYoutubeTranscriptJob(
     });
     return {
       ok: true as const,
-      toast: translate('已为「{title}」生成字幕（{count} 句）并保存到云盘', {
-        title,
-        count: result.cueCount,
-      }),
+      toast: translate('《{title}》字幕已生成', { title }),
     };
   }
   return { ok: false as const, error: translate('未识别到有效语音内容') };
@@ -176,7 +171,7 @@ async function runYoutubeDownloadJob(
     });
     return {
       ok: true as const,
-      toast: translate('已为「{title}」下载视频', { title }),
+      toast: translate('《{title}》视频已下载到本地', { title }),
     };
   } catch (error) {
     if (await isCancelled()) return { cancelled: true as const };
@@ -340,7 +335,7 @@ async function runBookTranslationJob(
     });
     return {
       ok: true as const,
-      toast: translate('已为「{title}」翻译完毕并保存到云盘', { title }),
+      toast: translate('《{title}》整书翻译已完成', { title }),
     };
   } finally {
     translator.dispose();
@@ -569,7 +564,7 @@ async function runBookAudiobookJob(
   });
   return {
     ok: true as const,
-    toast: translate('已为「{title}」做好语音（{size}）并保存到云盘', {
+    toast: translate('《{title}》离线语音已生成（{size}）', {
       title,
       size: formatPackBytes(totalBytes),
     }),
@@ -750,19 +745,19 @@ export function useDesktopComputeWorker({
 
         if (announceIntake && next.kind === 'youtube_transcript') {
           callbacksRef.current.onToast(
-            translate('收到手机发来的任务，正在为「{title}」生成字幕…', { title }),
+            translate('收到其他设备任务，正在为《{title}》生成字幕…', { title }),
           );
         } else if (announceIntake && next.kind === 'youtube_download') {
           callbacksRef.current.onToast(
-            translate('收到手机发来的任务，正在为「{title}」下载视频…', { title }),
+            translate('收到其他设备任务，正在为《{title}》下载视频…', { title }),
           );
         } else if (announceIntake && next.kind === 'book_translation') {
           callbacksRef.current.onToast(
-            translate('收到手机发来的任务，正在为「{title}」翻译整本书…', { title }),
+            translate('收到其他设备任务，正在为《{title}》翻译整本书…', { title }),
           );
         } else if (announceIntake && next.kind === 'book_audiobook') {
           callbacksRef.current.onToast(
-            translate('收到手机发来的任务，正在为「{title}」生成语音…', { title }),
+            translate('收到其他设备任务，正在为《{title}》生成离线语音…', { title }),
           );
         }
 

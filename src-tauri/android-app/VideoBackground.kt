@@ -1,5 +1,6 @@
 package com.pskishere.plip
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -21,7 +22,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.webkit.JavascriptInterface
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileInputStream
@@ -179,7 +179,7 @@ object VideoBackground {
         if (!allowed(context, arm.path)) return
         // Promote and start the pre-warmed player immediately without waiting for
         // ForegroundService startup IPC, then bind the service for notification + MediaSession.
-        begin(context, arm, null)
+        begin(context, arm)
         if (!nativeActive) return
         val intent = Intent(context, VideoBackgroundService::class.java)
         ContextCompat.startForegroundService(context, intent)
@@ -222,10 +222,10 @@ object VideoBackground {
             return
         }
         if (nativeActive && player != null) {
-            publish(service, arm, notification)
+            publish(service, arm)
             return
         }
-        begin(service, arm, notification)
+        begin(service, arm)
     }
 
     fun onServiceDestroyed() {
@@ -345,12 +345,12 @@ object VideoBackground {
         }
     }
 
-    private fun publishOnHost(arm: Arm, explicitNotification: android.app.Notification? = null) {
+    private fun publishOnHost(arm: Arm) {
         val service = host ?: return
-        publish(service, arm, explicitNotification ?: notification(service, arm))
+        publish(service, arm)
     }
 
-    private fun begin(context: Context, arm: Arm, notification: android.app.Notification?) {
+    private fun begin(context: Context, arm: Arm) {
         releasePlayerOnly()
         val warmed = standbyPlayer?.takeIf { standbyPath == arm.path }
         val warmedStream = if (warmed != null) standbySource else null
@@ -405,16 +405,16 @@ object VideoBackground {
             }
             if (warmedReady) {
                 startPrepared(created, arm)
-                publishOnHost(arm, notification)
+                publishOnHost(arm)
             } else {
                 created.setOnPreparedListener {
                     if (player !== created) return@setOnPreparedListener
                     ready = true
                     startPrepared(created, arm)
-                    publishOnHost(arm, notification)
+                    publishOnHost(arm)
                 }
                 if (warmed == null) created.prepareAsync()
-                publishOnHost(arm, notification)
+                publishOnHost(arm)
             }
         } catch (_: Throwable) {
             releasePlayback(keepHandoff = false)
@@ -436,7 +436,7 @@ object VideoBackground {
         } else if (playing) {
             applyRate(created, arm.rate)
         }
-        host?.let { publish(it, arm, notification(it, arm)) }
+        host?.let { publish(it, arm) }
     }
 
     private fun applyRate(created: MediaPlayer, rate: Float) {
@@ -450,7 +450,7 @@ object VideoBackground {
         }
     }
 
-    private fun publish(context: Context, arm: Arm, notification: android.app.Notification) {
+    private fun publish(context: Context, arm: Arm) {
         val created = session ?: MediaSession(context, "plip.video").also { opened ->
             opened.setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
@@ -461,7 +461,7 @@ object VideoBackground {
                     }
                     host?.let { service ->
                         val current = synchronized(gate) { armed }
-                        if (current != null) publish(service, current, notification(service, current))
+                        if (current != null) publish(service, current)
                     }
                 }
 
@@ -470,7 +470,7 @@ object VideoBackground {
                     if (player?.isPlaying == true) player?.pause()
                     host?.let { service ->
                         val current = synchronized(gate) { armed }
-                        if (current != null) publish(service, current, notification(service, current))
+                        if (current != null) publish(service, current)
                     }
                 }
 
@@ -479,7 +479,7 @@ object VideoBackground {
                     synchronized(gate) { armed?.position = pos / 1000.0 }
                     host?.let { service ->
                         val current = synchronized(gate) { armed }
-                        if (current != null) publish(service, current, notification(service, current))
+                        if (current != null) publish(service, current)
                     }
                 }
 
@@ -489,7 +489,7 @@ object VideoBackground {
             session = opened
         }
         val playing = synchronized(gate) { armed?.playing == true } && player?.let { playingNow(it) } == true
-        val position = player?.let { positionMs(it).toLong() } ?: (arm.position * 1000.0).toLong()
+        val position = player?.takeIf { ready }?.let { positionMs(it).toLong() } ?: (arm.position * 1000.0).toLong()
         val speed = if (playing) synchronized(gate) { armed?.rate ?: 1f } else 0f
         val state = PlaybackState.Builder()
             .setActions(
@@ -506,7 +506,7 @@ object VideoBackground {
         created.setMetadata(metadata(arm))
         created.isActive = true
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION, notification)
+        manager.notify(NOTIFICATION, notification(context, arm, created.sessionToken))
     }
 
     private fun skip(deltaMs: Int) {
@@ -518,7 +518,7 @@ object VideoBackground {
         synchronized(gate) { armed?.position = target / 1000.0 }
         host?.let { service ->
             val current = synchronized(gate) { armed }
-            if (current != null) publish(service, current, notification(service, current))
+            if (current != null) publish(service, current)
         }
     }
 
@@ -588,7 +588,11 @@ object VideoBackground {
         source = null
     }
 
-    private fun notification(context: Context, arm: Arm?): android.app.Notification {
+    private fun notification(
+        context: Context,
+        arm: Arm?,
+        mediaToken: MediaSession.Token? = session?.sessionToken,
+    ): Notification {
         ensureChannel(context)
         val open = PendingIntent.getActivity(
             context,
@@ -596,15 +600,24 @@ object VideoBackground {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(context, CHANNEL)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(context, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(arm?.title?.takeIf { it.isNotEmpty() } ?: arm?.subtitle?.takeIf { it.isNotEmpty() } ?: "")
             .setContentText(arm?.let { it.subtitle.ifEmpty { it.author } })
             .setOngoing(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
             .setContentIntent(open)
-            .build()
+        if (mediaToken != null) {
+            builder.setStyle(Notification.MediaStyle().setMediaSession(mediaToken))
+        }
+        return builder.build()
     }
 
     private fun ensureChannel(context: Context) {

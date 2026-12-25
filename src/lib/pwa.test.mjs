@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   detectIosInstallable,
   detectStandaloneMode,
@@ -91,4 +92,147 @@ test('all localized PWA webmanifests are valid JSON with matching core fields an
     assert.ok(accept['application/pdf']?.includes('.pdf'));
     assert.ok(accept['application/vnd.comicbook+zip']?.includes('.cbz'));
   }
+});
+
+test('service-worker precaches shell with reload, honors SKIP_WAITING, serves app-shell cache-first, and skips api/auth', async () => {
+  const swSource = readFileSync(new URL('../service-worker.js', import.meta.url), 'utf8');
+  const scopeOrigin = 'https://plip.example.org';
+  const scopeUrl = `${scopeOrigin}/app/`;
+  const resolveUrl = (input) => new URL(typeof input === 'string' ? input : input.url, scopeUrl).href;
+
+  const store = new Map([
+    ['plip-assets-oldbuild', new Map()],
+    ['unrelated-cache', new Map()],
+  ]);
+  const addedRequests = [];
+  const fetchCalls = [];
+  let skipWaitingCalls = 0;
+  let claimCalls = 0;
+
+  const makeCache = (name) => {
+    if (!store.has(name)) store.set(name, new Map());
+    const map = store.get(name);
+    return {
+      async addAll(items) {
+        for (const item of items) {
+          const url = resolveUrl(item);
+          addedRequests.push({ url, cache: typeof item === 'string' ? undefined : item.cache });
+          map.set(url, { ok: true, type: 'basic', body: `cached:${url}`, clone() { return { ...this }; } });
+        }
+      },
+      async match(req) {
+        return map.get(resolveUrl(req));
+      },
+      async put(req, res) {
+        map.set(resolveUrl(req), res);
+      },
+    };
+  };
+
+  const listeners = new Map();
+  const selfObj = {
+    registration: { scope: scopeUrl },
+    skipWaiting() { skipWaitingCalls += 1; return Promise.resolve(); },
+    clients: { claim() { claimCalls += 1; return Promise.resolve(); } },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+  };
+
+  const sandbox = {
+    BUILD_ID: 'build123',
+    BUILD_ASSETS: ['./assets/index-abc.js'],
+    self: selfObj,
+    URL,
+    Request: class MockRequest {
+      constructor(input, init = {}) {
+        this.url = resolveUrl(input);
+        this.method = init.method ?? 'GET';
+        this.cache = init.cache;
+        this.mode = init.mode ?? 'cors';
+      }
+    },
+    caches: {
+      async open(name) { return makeCache(name); },
+      async keys() { return [...store.keys()]; },
+      async delete(name) { return store.delete(name); },
+      async match(req, opts) {
+        if (opts?.cacheName) return store.get(opts.cacheName)?.get(resolveUrl(req));
+        for (const map of store.values()) {
+          const hit = map.get(resolveUrl(req));
+          if (hit) return hit;
+        }
+        return undefined;
+      },
+    },
+    async fetch(req) {
+      const url = resolveUrl(req);
+      fetchCalls.push(url);
+      return { ok: true, type: 'basic', body: `network:${url}`, clone() { return { ...this }; } };
+    },
+  };
+
+  vm.runInNewContext(swSource, sandbox);
+
+  // 1. Install precaches static shell with reload and does NOT auto-skipWaiting.
+  let installPromise;
+  listeners.get('install')({ waitUntil(p) { installPromise = p; } });
+  await installPromise;
+  assert.equal(skipWaitingCalls, 0);
+  const indexEntry = addedRequests.find((entry) => entry.url === `${scopeUrl}index.html`);
+  assert.equal(indexEntry?.cache, 'reload');
+  assert.ok(addedRequests.some((entry) => entry.url === `${scopeUrl}assets/index-abc.js`));
+
+  // 2. Message SKIP_WAITING triggers self.skipWaiting().
+  listeners.get('message')({ data: { type: 'OTHER' } });
+  assert.equal(skipWaitingCalls, 0);
+  listeners.get('message')({ data: { type: 'SKIP_WAITING' } });
+  assert.equal(skipWaitingCalls, 1);
+
+  // 3. Activate deletes only stale plip-assets-* caches and claims clients.
+  let activatePromise;
+  listeners.get('activate')({ waitUntil(p) { activatePromise = p; } });
+  await activatePromise;
+  assert.equal(store.has('plip-assets-oldbuild'), false);
+  assert.equal(store.has('plip-assets-build123'), true);
+  assert.equal(store.has('unrelated-cache'), true);
+  assert.equal(claimCalls, 1);
+
+  // 4. Navigate uses precached App Shell without hitting network or overwriting cache.
+  let navResponsePromise;
+  listeners.get('fetch')({
+    request: { method: 'GET', mode: 'navigate', url: `${scopeUrl}?source=pwa` },
+    respondWith(p) { navResponsePromise = p; },
+    waitUntil() {},
+  });
+  const navRes = await navResponsePromise;
+  assert.equal(navRes.body, `cached:${scopeUrl}index.html`);
+  assert.equal(fetchCalls.length, 0);
+
+  // 5. Skips api/, auth/, out-of-scope, and non-GET requests.
+  for (const skipped of [
+    { method: 'POST', mode: 'cors', url: `${scopeUrl}assets/index-abc.js` },
+    { method: 'GET', mode: 'cors', url: `${scopeUrl}api/tts/speak` },
+    { method: 'GET', mode: 'navigate', url: `${scopeUrl}auth/callback?code=123` },
+    { method: 'GET', mode: 'navigate', url: `${scopeOrigin}/` },
+  ]) {
+    let intercepted = false;
+    listeners.get('fetch')({
+      request: skipped,
+      respondWith() { intercepted = true; },
+      waitUntil() {},
+    });
+    assert.equal(intercepted, false, `expected skip for ${skipped.method} ${skipped.url}`);
+  }
+
+  // 6. Uncached same-origin asset is fetched once and runtime-cached into current build cache.
+  const waitPromises = [];
+  let lazyPromise;
+  listeners.get('fetch')({
+    request: { method: 'GET', mode: 'cors', url: `${scopeUrl}assets/lazy-chunk.js` },
+    respondWith(p) { lazyPromise = p; },
+    waitUntil(p) { waitPromises.push(p); },
+  });
+  const lazyRes = await lazyPromise;
+  await Promise.all(waitPromises);
+  assert.equal(lazyRes.body, `network:${scopeUrl}assets/lazy-chunk.js`);
+  assert.equal(store.get('plip-assets-build123').get(`${scopeUrl}assets/lazy-chunk.js`)?.body, `network:${scopeUrl}assets/lazy-chunk.js`);
 });

@@ -88,7 +88,9 @@ export default defineConfig(() => ({
       const deferredModules = new Set(offlineModules);
       for (const item of Object.values(bundle)) {
         if (item.type === 'asset') {
-          if (item.fileName.endsWith('.css')) include(item.fileName);
+          if (item.fileName.endsWith('.css') || (item.fileName.startsWith('assets/paper-texture-') && item.fileName.endsWith('.webp'))) {
+            include(item.fileName);
+          }
           continue;
         }
         if (item.isEntry) include(item.fileName);
@@ -104,6 +106,10 @@ export default defineConfig(() => ({
       const assets = JSON.stringify([...files].sort().map(file => `./${file}`));
       const worker = readFileSync(new URL('./src/service-worker.js', import.meta.url), 'utf8');
       const buildHash = createHash('sha256').update(assets).update(worker);
+      const indexAsset = bundle['index.html'];
+      if (indexAsset?.type === 'asset') {
+        buildHash.update(indexAsset.source);
+      }
       const publicDir = new URL('./public/', import.meta.url);
       const publicFiles = readdirSync(publicDir, { withFileTypes: true })
         .filter(file => file.isFile()).map(file => file.name).sort();

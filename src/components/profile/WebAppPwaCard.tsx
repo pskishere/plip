@@ -8,8 +8,13 @@ interface WebAppPwaCardProps {
   onToast?: (message: string) => void;
 }
 
+const FLOATING_NOTICE_CLASS =
+  'fixed inset-x-4 bottom-[calc(var(--plip-safe-bottom)+5rem)] z-[85] flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--plip-border)] bg-[var(--plip-surface)] p-4 shadow-lg sm:inset-x-auto sm:bottom-5 sm:right-5 sm:max-w-sm';
+
 export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
   if (!pwa.supported) return null;
+
+  const isInstalled = pwa.isStandalone || pwa.installed;
 
   const handleInstall = () => {
     void pwa.promptInstall().then((outcome) => {
@@ -25,7 +30,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
     return (
       <section
         aria-label={translate('发现新版本')}
-        className="fixed bottom-5 right-5 z-[85] flex max-w-[calc(100%-2.5rem)] flex-wrap items-center gap-3 rounded-xl bg-[var(--plip-surface)] p-4 shadow-lg"
+        className={FLOATING_NOTICE_CLASS}
       >
         <div className="min-w-0">
           <p className="text-sm font-semibold">{translate('发现新版本')}</p>
@@ -57,11 +62,11 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
   }
 
   if (notice === 'install') {
-    if (!pwa.canInstall || pwa.isStandalone || pwa.installDismissed || pwa.updateAvailable) return null;
+    if (!pwa.canInstall || isInstalled || pwa.installDismissed || pwa.updateAvailable) return null;
     return (
       <section
         aria-label={translate('安装 Plip 网页应用')}
-        className="fixed bottom-5 right-5 z-[85] flex max-w-[calc(100%-2.5rem)] flex-wrap items-center gap-3 rounded-xl bg-[var(--plip-surface)] p-4 shadow-lg"
+        className={FLOATING_NOTICE_CLASS}
       >
         <div className="min-w-0">
           <p className="text-sm font-semibold">{translate('安装 Plip 网页应用')}</p>
@@ -103,11 +108,13 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
 
   const description = pwa.isStandalone
     ? translate('已作为独立应用运行，支持离线打开书架与本地书籍。')
-    : pwa.canInstall
-      ? translate('安装到桌面或主屏幕，以独立窗口打开并支持离线阅读。')
-      : pwa.iosInstallGuide
-        ? translate('在 Safari 中轻点「分享」按钮，选择「添加到主屏幕」，即可作为独立应用使用。')
-        : translate('可通过浏览器地址栏或菜单将 Plip 安装为应用，支持独立窗口与离线阅读。');
+    : pwa.installed
+      ? translate('Plip 已安装为应用')
+      : pwa.canInstall
+        ? translate('安装到桌面或主屏幕，以独立窗口打开并支持离线阅读。')
+        : pwa.iosInstallGuide
+          ? translate('在 Safari 中轻点「分享」按钮，选择「添加到主屏幕」，即可作为独立应用使用。')
+          : translate('可通过浏览器地址栏或菜单将 Plip 安装为应用，支持独立窗口与离线阅读。');
 
   const connectivityNote = !pwa.isOnline
     ? translate('当前处于离线模式，本地书籍与笔记仍可正常阅读。')
@@ -123,7 +130,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
             ? <RefreshCw className="plip-settings-row-icon" aria-hidden="true" />
             : <Download className="plip-settings-row-icon" aria-hidden="true" />}
           {translate('网页应用（PWA）')}
-          {pwa.isStandalone && (
+          {isInstalled && (
             <span className="rounded-md bg-[var(--plip-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--plip-accent)]">
               {translate('已安装')}
             </span>
@@ -135,7 +142,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
           )}
         </h2>
         <div className="flex shrink-0 items-center gap-2">
-          {pwa.swRegistered && !pwa.updateAvailable && pwa.canInstall && !pwa.isStandalone && (
+          {pwa.swRegistered && !pwa.updateAvailable && pwa.canInstall && !isInstalled && (
             <button
               type="button"
               disabled={checking}
@@ -154,7 +161,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
             >
               {applying ? translate('正在应用更新…') : translate('刷新更新')}
             </button>
-          ) : pwa.canInstall && !pwa.isStandalone ? (
+          ) : pwa.canInstall && !isInstalled ? (
             <button
               type="button"
               disabled={pwa.installing}

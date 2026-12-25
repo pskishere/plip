@@ -339,12 +339,19 @@ fn serve_media_inner(
                 .map(|decoded| decoded.into_owned())
         })
         .unwrap_or_default();
-    let mime = media_mime(&name);
+    let mut magic = [0u8; 16];
+    let sniffed_len = file.read(&mut magic).unwrap_or(0);
+    let sniffed = sniff_header(&magic[..sniffed_len]);
+    let mime = if sniffed != "application/octet-stream" {
+        sniffed
+    } else {
+        media_mime(&name)
+    };
     let range = request
         .headers()
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
-        .and_then(parse_range);
+        .and_then(|value| parse_range(value, total));
     let mut response = Response::builder()
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
@@ -375,6 +382,8 @@ fn serve_media_inner(
             let bytes = if is_head {
                 Vec::new()
             } else {
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|_| MediaError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
                 let mut buf = Vec::with_capacity(total.min(MAX_RANGE_CHUNK_BYTES) as usize);
                 file.read_to_end(&mut buf)
                     .map_err(|_| MediaError::Status(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -389,12 +398,25 @@ fn serve_media_inner(
     }
 }
 
-/// "bytes=start-end" | "bytes=start-" (single range only; suffix ranges rarely used by players).
-fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
+/// Parse single or first HTTP byte range:
+/// - "bytes=start-end"
+/// - "bytes=start-"
+/// - "bytes=-suffix" (used by players probing trailing MP4 `moov` atoms)
+fn parse_range(value: &str, total: u64) -> Option<(u64, Option<u64>)> {
     let rest = value.trim().strip_prefix("bytes=")?;
-    let (start_str, end_str) = rest.split_once('-')?;
-    let start = start_str.trim().parse::<u64>().ok()?;
+    let first = rest.split(',').next()?.trim();
+    let (start_str, end_str) = first.split_once('-')?;
+    let start_trimmed = start_str.trim();
     let end_trimmed = end_str.trim();
+    if start_trimmed.is_empty() {
+        let suffix = end_trimmed.parse::<u64>().ok()?;
+        if suffix == 0 || total == 0 {
+            return None;
+        }
+        let clamped = suffix.min(total);
+        return Some((total - clamped, Some(total - 1)));
+    }
+    let start = start_trimmed.parse::<u64>().ok()?;
     let end = if end_trimmed.is_empty() {
         None
     } else {
@@ -461,4 +483,33 @@ fn range_not_satisfiable(total: u64) -> Response<Vec<u8>> {
         .header(header::CONTENT_RANGE, format!("bytes */{total}"))
         .body(Vec::new())
         .expect("static response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_open_explicit_and_suffix_byte_ranges() {
+        assert_eq!(parse_range("bytes=0-", 1000), Some((0, None)));
+        assert_eq!(parse_range("bytes=100-199", 1000), Some((100, Some(199))));
+        assert_eq!(parse_range("bytes=-64", 1000), Some((936, Some(999))));
+        assert_eq!(parse_range("bytes=-5000", 1000), Some((0, Some(999))));
+        assert_eq!(parse_range("bytes=0-1, 10-20", 1000), Some((0, Some(1))));
+        assert_eq!(parse_range("bytes=-0", 1000), None);
+    }
+
+    #[test]
+    fn clamps_large_open_and_suffix_ranges() {
+        let total = 100 * 1024 * 1024;
+        assert_eq!(
+            resolve_byte_range(0, None, total),
+            Some((0, OPEN_RANGE_CHUNK_BYTES - 1))
+        );
+        let (start, end) = parse_range("bytes=-20000000", total).unwrap();
+        assert_eq!(
+            resolve_byte_range(start, end, total),
+            Some((start, start + MAX_RANGE_CHUNK_BYTES - 1))
+        );
+    }
 }

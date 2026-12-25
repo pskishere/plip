@@ -184,17 +184,90 @@ export function selectNextJobForLane(
   return selectNextJob(filtered, books, installedPluginIds);
 }
 
+const WRAPPER_QUOTE_PAIRS: ReadonlyArray<[string, string]> = [
+  ['《', '》'],
+  ['「', '」'],
+  ['『', '』'],
+  ['“', '”'],
+  ['"', '"'],
+  ["'", "'"],
+];
+
 /**
- * The "a phone just sent this" line is once per request.
- * Opening the app resumes a job this computer already claimed, and a stored
- * copy can arrive looking new again. Neither is a new task.
+ * Compact, readable book or video title for short toast banners.
+ *
+ * Strips redundant outer brackets, shortens long titles at a natural subtitle
+ * separator when the leading segment is meaningful, and clamps length so a
+ * single YouTube title never covers half the screen.
+ */
+export function formatDesktopTaskTitle(raw: string, maxLength = 18): string {
+  let text = raw.replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+
+  for (const [open, close] of WRAPPER_QUOTE_PAIRS) {
+    if (
+      text.length > open.length + close.length
+      && text.startsWith(open)
+      && text.endsWith(close)
+      && !text.slice(open.length, -close.length).includes(close)
+    ) {
+      text = text.slice(open.length, -close.length).trim();
+      break;
+    }
+  }
+
+  // Avoid colliding with outer 《…》 brackets in Chinese toast templates.
+  text = text.replace(/《/g, '〈').replace(/》/g, '〉');
+
+  if (text.length > maxLength) {
+    const sepMatch = text.match(/^(.+?)\s*[：:|｜]/);
+    if (sepMatch) {
+      const candidate = sepMatch[1]
+        .replace(/\s*[（(][^）)]*[）)]?\s*$/, '')
+        .trim();
+      if (candidate.length >= 6 && candidate.length <= maxLength) {
+        return candidate;
+      }
+    }
+    const trimmed = text.replace(/\s*[（(][^）)]*[）)]?\s*$/, '').trim() || text;
+    if (trimmed.length <= maxLength) return trimmed;
+    return `${trimmed.slice(0, maxLength).trimEnd()}…`;
+  }
+
+  return text;
+}
+
+/**
+ * Unique identity for one terminal state of a desktop job.
+ *
+ * Job IDs are deterministic per book/kind, so a retry reuses `job.id` with a
+ * newer `updatedAt`. Keying on `id + updatedAt + status` stops the same
+ * completion from re-announcing across restarts while still announcing retries.
+ */
+export function announcedDesktopJobToken(
+  job: { id: string; updatedAt: number; status: string },
+): string {
+  return `${job.id}:${job.updatedAt}:${job.status}`;
+}
+
+/** Shared storage key for the timestamp of the latest finished task the user already viewed. */
+export const DESKTOP_TRAY_SEEN_STORAGE_KEY = 'plip:desktop-tasks-tray-seen';
+
+/** Ignore old finished jobs that predate this window on cold start / sync. */
+export const MAX_ANNOUNCED_JOB_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The "a remote device just sent this" line is once per remote request.
+ * Tasks started on desktop itself, resumed claims, and previously announced
+ * tokens should not announce as incoming remote tasks.
  */
 export function shouldAnnounceIncomingDesktopJob(
-  job: { status: string; claimedBy?: string },
+  job: { status: string; claimedBy?: string; requestedBy?: string },
   localDeviceId: string,
   alreadyAnnounced: boolean,
 ): boolean {
   if (alreadyAnnounced) return false;
+  if (job.requestedBy === 'desktop') return false;
   if (job.status === 'running' && Boolean(localDeviceId) && job.claimedBy === localDeviceId) return false;
   return true;
 }
@@ -215,6 +288,58 @@ export function finishedJobReadyToAnnounce(
   if (job.status === 'failed') return true;
   if (job.status !== 'done') return false;
   if (job.kind === 'book_translation' || job.kind === 'youtube_transcript') return textIsLocal;
+  return true;
+}
+
+export interface ShouldAnnounceFinishedJobOptions {
+  job: {
+    id: string;
+    kind: string;
+    status: string;
+    requestedBy?: string;
+    claimedBy?: string;
+    updatedAt: number;
+  };
+  origin: string;
+  onDesktop: boolean;
+  localDeviceId?: string;
+  textIsLocal: boolean;
+  alreadyAnnounced: boolean;
+  seenFinishedAt?: number;
+  now?: number;
+  maxAgeMs?: number;
+}
+
+/**
+ * Single decision point for whether a finished desktop job should trigger a
+ * completion/failure toast on this device.
+ */
+export function shouldAnnounceFinishedDesktopJob(
+  options: ShouldAnnounceFinishedJobOptions,
+): boolean {
+  const {
+    job,
+    origin,
+    onDesktop,
+    localDeviceId,
+    textIsLocal,
+    alreadyAnnounced,
+    seenFinishedAt = 0,
+    now = Date.now(),
+    maxAgeMs = MAX_ANNOUNCED_JOB_AGE_MS,
+  } = options;
+
+  if (alreadyAnnounced) return false;
+  if (job.requestedBy !== origin) return false;
+  if (job.status !== 'done' && job.status !== 'failed') return false;
+  if (!finishedJobReadyToAnnounce(job, textIsLocal)) return false;
+  if (seenFinishedAt > 0 && job.updatedAt <= seenFinishedAt) return false;
+  if (maxAgeMs > 0 && now - job.updatedAt > maxAgeMs) return false;
+  // On desktop, the local worker already announces successful jobs it ran via
+  // `applyJobOutcome`, so skip the duplicate completion toast here.
+  if (onDesktop && job.status === 'done' && Boolean(localDeviceId) && job.claimedBy === localDeviceId) {
+    return false;
+  }
   return true;
 }
 

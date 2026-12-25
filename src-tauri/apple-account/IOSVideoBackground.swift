@@ -50,6 +50,7 @@ private final class IOSVideoBackground: NSObject {
     private var artwork: MPMediaItemArtwork?
     private var endObserver: NSObjectProtocol?
     private var refreshTimer: Timer?
+    private var handoffTask: UIBackgroundTaskIdentifier = .invalid
 
     func handle(_ raw: String) {
         guard let data = raw.data(using: .utf8),
@@ -120,7 +121,8 @@ private final class IOSVideoBackground: NSObject {
             guard request.session == nil || request.session == session else { return }
             wantsPlayback = false
             detached = false
-            if nativeActive { stopNative(keepHandoff: false) }
+            if nativeActive { stopNative(keepHandoff: false, keepAudioSession: false) }
+            else { deactivateAudioSessionIfNeeded(notifyOthers: true) }
             clearStandby()
             path = ""
         default:
@@ -143,7 +145,7 @@ private final class IOSVideoBackground: NSObject {
             return
         }
         handoff = snapshot(active: true)
-        stopNative(keepHandoff: true)
+        stopNative(keepHandoff: true, keepAudioSession: wantsPlayback)
         emit(handoff ?? #"{"active":false}"#)
     }
 
@@ -159,7 +161,7 @@ private final class IOSVideoBackground: NSObject {
         self.handoff = nil
         guard nativeActive else { return #"{"active":false}"# }
         let snapshot = snapshot(active: true)
-        stopNative(keepHandoff: false)
+        stopNative(keepHandoff: false, keepAudioSession: wantsPlayback)
         return snapshot
     }
 
@@ -174,8 +176,36 @@ private final class IOSVideoBackground: NSObject {
         wantsPlayback = false
         detached = false
         path = ""
-        if nativeActive { stopNative(keepHandoff: false) }
+        if nativeActive { stopNative(keepHandoff: false, keepAudioSession: true) }
+        else { audioSessionActive = false }
         clearStandby()
+    }
+
+    private func beginHandoffTask() {
+        endHandoffTask()
+        handoffTask = UIApplication.shared.beginBackgroundTask(withName: "plip.video.handoff") {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    IOSVideoBackground.shared.endHandoffTask()
+                }
+            }
+        }
+    }
+
+    private func endHandoffTask() {
+        guard handoffTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(handoffTask)
+        handoffTask = .invalid
+    }
+
+    private func deactivateAudioSessionIfNeeded(notifyOthers: Bool) {
+        guard audioSessionActive else { return }
+        audioSessionActive = false
+        if notifyOthers {
+            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+        } else {
+            try? audioSession.setActive(false)
+        }
     }
 
     private func buildAudioOnlyPlayer(for filePath: String, mime fileMime: String) -> (AVPlayer, AVPlayerItem)? {
@@ -276,14 +306,17 @@ private final class IOSVideoBackground: NSObject {
         configureControls()
         setCommandsEnabled(true)
         observeEnd(of: item)
+        beginHandoffTask()
         do {
             try activateAudioSession()
         } catch {
-            stopNative(keepHandoff: false)
+            stopNative(keepHandoff: false, keepAudioSession: false)
             return
         }
         let start = { [weak self, weak player] in
-            guard let self, let player, self.nativeActive, self.player === player else { return }
+            guard let self else { return }
+            defer { self.endHandoffTask() }
+            guard let player, self.nativeActive, self.player === player else { return }
             player.playImmediately(atRate: self.wantsPlayback ? self.rate : 0)
             self.publishNowPlaying()
             self.startRefresh()
@@ -476,8 +509,9 @@ private final class IOSVideoBackground: NSObject {
         seek(base + delta)
     }
 
-    private func stopNative(keepHandoff: Bool) {
+    private func stopNative(keepHandoff: Bool, keepAudioSession: Bool = false) {
         if let current = player?.currentTime().seconds, current.isFinite { position = current }
+        endHandoffTask()
         refreshTimer?.invalidate()
         refreshTimer = nil
         if let endObserver {
@@ -490,13 +524,15 @@ private final class IOSVideoBackground: NSObject {
         player?.replaceCurrentItem(with: nil)
         player = nil
         setNativeActive(false)
-        if audioSessionActive {
-            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+        if !keepAudioSession {
+            deactivateAudioSessionIfNeeded(notifyOthers: !keepHandoff && !wantsPlayback)
         }
-        audioSessionActive = false
         plipYieldAudiobookRemote(false)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = false
+        if !plipAudiobookOwnsPlayback() {
+            setCommandsEnabled(false)
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = false
+        }
         if !keepHandoff {
             handoff = nil
             if !detached { clearStandby() }

@@ -13,6 +13,7 @@ import {
 import {
   compareDesktopTaskOrder,
   DESKTOP_SHELF_CHECKED_EVENT,
+  DESKTOP_TRAY_SEEN_STORAGE_KEY,
   isListedDesktopTask,
   jobBlockReason,
   jobCountsAsInProgress,
@@ -109,7 +110,7 @@ export function jobStatusLabel(
           ? translate('已离线下载 · {size}', { size: formatPackBytes(localPack.localBytes) })
           : translate('桌面端已生成（{size}），可下载到本机', { size: formatPackBytes(job.totalBytes) });
       }
-      if (!resultOnDevice) return translate('桌面做完了，正在同步到这台设备');
+      if (!resultOnDevice) return translate('桌面端已完成，正在同步到本机');
       if (job.kind === 'youtube_transcript') {
         return translate('已完成（{count} 句字幕）', { count: job.cueCount ?? 0 });
       }
@@ -534,7 +535,7 @@ export function setDesktopTasksTrayEnabled(enabled: boolean): void {
   window.dispatchEvent(new Event(DESKTOP_TRAY_VISIBLE_EVENT));
 }
 
-const TRAY_SEEN_STORAGE_KEY = 'plip:desktop-tasks-tray-seen';
+const TRAY_SEEN_STORAGE_KEY = DESKTOP_TRAY_SEEN_STORAGE_KEY;
 const DESKTOP_TRAY_SEEN_EVENT = 'plip:desktop-tray-seen';
 
 function readTraySeenFinishedAt(): number {

@@ -2283,13 +2283,13 @@ export function App() {
   }, [handleImportFiles]);
 
   useEffect(() => {
-    if (inTauri) return;
+    if (inTauri || libraryStatus !== 'ready' || importing) return;
     return subscribePwaLaunchFiles((files) => {
       if (files.length > 0) {
         void handleImportFiles(files);
       }
     });
-  }, [handleImportFiles, inTauri]);
+  }, [handleImportFiles, importing, inTauri, libraryStatus]);
 
   const dropLocalBooks = useCallback(
     async (ids: string[]) => {
@@ -3030,7 +3030,7 @@ export function App() {
   const showPwaUpdateNotice =
     !showUpdateNotice && pwa.supported && pwa.updateAvailable && !pwa.updateDismissed && !onSettingsIndex;
   const showPwaInstallNotice =
-    !showUpdateNotice && !showPwaUpdateNotice && pwa.supported && pwa.canInstall && !pwa.isStandalone
+    !showUpdateNotice && !showPwaUpdateNotice && pwa.supported && pwa.canInstall && !pwa.isStandalone && !pwa.installed
     && !pwa.installDismissed && !activeBookForReader && libraryStatus === 'ready' && !onSettingsIndex;
   const showAnyFloatingNotice = showUpdateNotice || showPwaUpdateNotice || showPwaInstallNotice;
 

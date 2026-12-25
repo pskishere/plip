@@ -544,7 +544,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           <p className="leading-relaxed text-[var(--plip-ink-soft)]">
             {desktopResultLocal
               ? translate('已完成（{count} 句字幕）', { count: desktopJob.cueCount ?? 0 })
-              : translate('桌面做完了，正在同步到这台设备')}
+              : translate('桌面端已完成，正在同步到本机')}
           </p>
           <button
             type="button"
