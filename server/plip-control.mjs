@@ -15,6 +15,7 @@ import { modelRelay } from './model-relay.mjs';
 import { edgeTtsApi } from './edge-tts.mjs';
 import { translationModelsApi } from './translation-models.mjs';
 import { webPageApi } from './webpage-api.mjs';
+import { pluginProxyApi } from './plugin-proxy.mjs';
 import { createDeviceEventBus } from './device-events.mjs';
 import {
   resolveSiteLocale, SITE_LANGUAGE_COOKIE, SITE_LOCALES, siteCopy,
@@ -228,6 +229,12 @@ export function createPlipControl({
     }
     if (readerDirectory && route === '/app/api/web-page') {
       return webPageApi(req, res, () => reply(res, 404, 'Not found'), {
+        basePath: '/app',
+        origin,
+      });
+    }
+    if (readerDirectory && route.startsWith('/app/api/plugin/')) {
+      return pluginProxyApi(req, res, () => reply(res, 404, 'Not found'), {
         basePath: '/app',
         origin,
       });

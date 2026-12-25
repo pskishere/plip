@@ -327,6 +327,15 @@ const WORKER_BOOTSTRAP = `
     }
   }
 
+  let _embeddedFactory = null;
+  self.__plipRegisterFactory = (fn) => {
+    if (_embeddedFactory === null && typeof fn === 'function') {
+      _embeddedFactory = fn;
+      _lockCodeConstruction();
+    }
+    try { delete self.__plipRegisterFactory; } catch (_) {}
+  };
+
   self.addEventListener('message', async (event) => {
     const msg = event.data;
     if (!msg || typeof msg !== 'object') return;
@@ -346,7 +355,9 @@ const WORKER_BOOTSTRAP = `
     if (msg.kind === 'init') {
       try {
         if (_plugin) throw new Error('plugin_already_initialized');
-        const factory = new Function('host', 'module', 'exports', msg.code + '\\nreturn module.exports;');
+        const factory = typeof _embeddedFactory === 'function'
+          ? _embeddedFactory
+          : new Function('host', 'module', 'exports', msg.code + '\\nreturn module.exports;');
         _lockCodeConstruction();
         const mod = { exports: {} };
         _plugin = factory(host, mod, mod.exports);
@@ -418,10 +429,21 @@ export async function createPluginSandbox(
   if (options?.createWorker) {
     worker = options.createWorker(WORKER_BOOTSTRAP);
   } else {
+    // Run WORKER_BOOTSTRAP first so ambient network/storage globals are shadowed
+    // before any plugin code is evaluated, then register the statically parsed
+    // factory so strict Web CSP (`worker-src 'self' blob:` without `'unsafe-eval'`)
+    // never blocks compilation with EvalError on `new Function(...)`.
+    const embeddedScript = [
+      WORKER_BOOTSTRAP,
+      'self.__plipRegisterFactory(function (host, module, exports) {',
+      entryCode,
+      '\nreturn module.exports;',
+      '});',
+    ].join('\n');
     // Keep the Blob URL alive until worker bootstrap finishes (`init-result`),
     // fails (`error`), or is disposed — revoking synchronously after `new Worker`
     // races with async script loading in WKWebView (macOS / iOS).
-    blobUrl = URL.createObjectURL(new Blob([WORKER_BOOTSTRAP], { type: 'text/javascript' }));
+    blobUrl = URL.createObjectURL(new Blob([embeddedScript], { type: 'text/javascript' }));
     try {
       worker = new Worker(blobUrl, { name: 'plip-source-plugin' });
     } catch (error) {

@@ -444,7 +444,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   const translationAllowed = true;
   const audiobookAllowed = true;
   const cloudSignedIn = Boolean(cloudSync.connected);
-  const externalPluginsAvailable = native && LazyPluginManagerSection !== null;
+  const externalPluginsAvailable = LazyPluginManagerSection !== null;
   const visibleSettingsPages = SETTINGS_PAGES
     .filter((page) => (page.id !== 'tasks' || cloudSignedIn) && (page.id !== 'library' || builtinPlugins.ai))
     .map((page) => (
@@ -754,10 +754,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
             <div
               key="settings-index"
               data-ios-back-reveal={retainSettingsIndex ? '' : undefined}
-              inert={retainSettingsIndex || shownSettingsPage !== null}
+              inert={shownSettingsPage !== null}
               className={`${pageTopInset} plip-settings-stage plip-settings-index flex min-h-0 flex-1 flex-col overflow-hidden ${
-                retainSettingsIndex ? 'plip-ios-back-retained' : ''
-              } ${shownSettingsPage !== null && !retainSettingsIndex ? 'plip-underlay-parked' : ''}`}
+                shownSettingsPage !== null && !retainSettingsIndex ? 'plip-underlay-parked' : ''
+              }`}
             >
                 <div className="plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5">
                   <div className="flex min-h-7 items-center gap-2">
@@ -767,7 +767,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     {sectionSwitcher('settings')}
                   </div>
                 </div>
-                <div className="plip-motion-page plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                <div className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
                   <div className="plip-profile-settings">
                     <section aria-label={translate("设置")}>
                       <div className="plip-settings-card">
@@ -1636,13 +1636,16 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   )}
 
                   {shownSettingsPage === 'plugins' && (
-                    native && LazyPluginManagerSection ? (
-                      <Suspense fallback={null}>
-                        <LazyPluginManagerSection />
-                      </Suspense>
-                    ) : (
-                      <BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />
-                    )
+                    <>
+                      {!externalFeatureMode && (
+                        <BuiltinPluginsSection prefs={builtinPlugins} onChange={onUpdateBuiltinPlugins} />
+                      )}
+                      {LazyPluginManagerSection && (
+                        <Suspense fallback={null}>
+                          <LazyPluginManagerSection />
+                        </Suspense>
+                      )}
+                    </>
                   )}
 
                   {shownSettingsPage && pluginSettingsSections.map((sectionItem) => {

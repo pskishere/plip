@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { isFeaturePluginManifest, type PluginCapability, type PluginKind } from '../../core/plugins/sourceProtocol';
-import { isTauriApp } from './tauriBridge';
 
 export interface ExternalPluginSummary {
   readonly id: string;
@@ -81,7 +80,7 @@ function summarize(
 }
 
 function ensureStarted() {
-  if (import.meta.env.MODE === 'app-store' || !isTauriApp() || initialized) return;
+  if (import.meta.env.MODE === 'app-store' || typeof window === 'undefined' || initialized) return;
   initialized = true;
   void import('./pluginHost')
     .then(async ({ getNativePluginRuntime }) => {
@@ -118,16 +117,16 @@ function ensureStarted() {
 
 /**
  * Live list of installed `.plipx` external source plugins.
- * In `app-store` or Web builds, compiles to a zero-import constant empty array.
+ * In `app-store` builds, compiles to a zero-import constant empty array.
  */
 export function useInstalledExternalPlugins(): ReadonlyArray<ExternalPluginSummary> {
   const [plugins, setPlugins] = useState<ReadonlyArray<ExternalPluginSummary>>(() => {
-    if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp()) return EMPTY_PLUGINS;
+    if (!EXTERNAL_PLUGINS_SUPPORTED || typeof window === 'undefined') return EMPTY_PLUGINS;
     return cachedPlugins;
   });
 
   useEffect(() => {
-    if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp()) return;
+    if (!EXTERNAL_PLUGINS_SUPPORTED || typeof window === 'undefined') return;
     const onChange = () => setPlugins(cachedPlugins);
     listeners.add(onChange);
     ensureStarted();
@@ -142,17 +141,17 @@ export function useInstalledExternalPlugins(): ReadonlyArray<ExternalPluginSumma
 
 /**
  * Synchronously read the latest installed `.plipx` plugin IDs once hydrated.
- * Returns `undefined` in `app-store`/Web or prior to initial hydration so jobs
+ * Returns `undefined` in `app-store` or prior to initial hydration so jobs
  * are never prematurely blocked as `plugin-missing`.
  */
 export function getInstalledExternalPluginIdsSync(): ReadonlySet<string> | undefined {
-  if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp()) return undefined;
+  if (!EXTERNAL_PLUGINS_SUPPORTED || typeof window === 'undefined') return undefined;
   ensureStarted();
   return cachedIds;
 }
 
 export function subscribeInstalledExternalPlugins(listener: () => void): () => void {
-  if (!EXTERNAL_PLUGINS_SUPPORTED || !isTauriApp()) return () => {};
+  if (!EXTERNAL_PLUGINS_SUPPORTED || typeof window === 'undefined') return () => {};
   listeners.add(listener);
   ensureStarted();
   return () => {
@@ -161,7 +160,7 @@ export function subscribeInstalledExternalPlugins(listener: () => void): () => v
 }
 
 export async function resolveInstalledExternalPluginRecord(pluginId: string) {
-  if (import.meta.env.MODE === 'app-store' || !isTauriApp()) return null;
+  if (import.meta.env.MODE === 'app-store' || typeof window === 'undefined') return null;
   const { getNativePluginRuntime } = await import('./pluginHost');
   const runtime = getNativePluginRuntime();
   const existing = runtime

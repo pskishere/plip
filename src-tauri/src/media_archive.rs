@@ -210,13 +210,31 @@ fn mp4_has_video_track(path: &std::path::Path) -> Option<bool> {
     Some(has_video)
 }
 
+/// Remove any same-directory iOS background-playback hardlinks for `book_id`
+/// (`.plip-bg-{book_id}.*`) so deleting a media book frees its disk blocks immediately.
+fn remove_bg_hardlinks(path: &std::path::Path, book_id: &str) {
+    let Some(dir) = path.parent() else { return };
+    let prefix = format!(".plip-bg-{book_id}.");
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn discard_media_archive(app: AppHandle, book_id: String) -> Result<(), String> {
     let path = media_path(&app, &book_id)?;
-    tauri::async_runtime::spawn_blocking(move || match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.to_string()),
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_bg_hardlinks(&path, &book_id);
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -241,6 +259,7 @@ pub fn remove_local_media(app: &AppHandle, book_id: &str) -> Result<(), String> 
         return Ok(());
     }
     let path = media_path(app, book_id)?;
+    remove_bg_hardlinks(&path, book_id);
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

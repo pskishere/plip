@@ -927,8 +927,18 @@ function nowPlayingFace(state: DetachedVideoSession): string {
  * that is what they showed. Put the video's own name there instead, and only
  * when it actually changed.
  */
+/**
+ * On iOS native background playback owns MPNowPlayingInfoCenter and
+ * MPRemoteCommandCenter directly (matching useAudiobook). Driving WebView's
+ * `navigator.mediaSession` in parallel creates a competing MediaRemote session
+ * inside WebContent that clears the lock-screen card when WKWebView suspends.
+ */
+function usesNativeIosNowPlaying(): boolean {
+  return usesNativeVideoBackground() && isIosRuntime();
+}
+
 function publishWebNowPlaying(state: DetachedVideoSession, force = false) {
-  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  if (usesNativeIosNowPlaying() || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   const nowPlaying = navigator.mediaSession;
   // A later tick with no still must not wipe the frame the card already has.
   const cover = state.coverDataUrl || postedArtwork || undefined;
@@ -959,7 +969,7 @@ function publishWebNowPlaying(state: DetachedVideoSession, force = false) {
 
 /** Playhead only. Rewriting the title or the picture redraws the system card. */
 function publishWebProgress(state: Pick<DetachedVideoSession, 'playing' | 'duration' | 'position' | 'rate'>) {
-  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  if (usesNativeIosNowPlaying() || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   const nowPlaying = navigator.mediaSession;
   const playback = state.playing ? 'playing' : 'paused';
   try {
@@ -1006,7 +1016,7 @@ export function syncReadingNowPlaying(video: HTMLVideoElement, meta: VideoMeta, 
 let boundNowPlaying: HTMLMediaElement | null = null;
 
 function bindWebNowPlaying(element: HTMLMediaElement) {
-  if (boundNowPlaying === element) return;
+  if (usesNativeIosNowPlaying() || boundNowPlaying === element) return;
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   const nowPlaying = navigator.mediaSession;
   const seekBy = (delta: number) => {
@@ -1032,7 +1042,7 @@ function clearWebNowPlaying() {
   postedArtwork = '';
   postedPlayback = '';
   boundNowPlaying = null;
-  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+  if (usesNativeIosNowPlaying() || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
   navigator.mediaSession.metadata = null;
   navigator.mediaSession.playbackState = 'none';
 }
@@ -1075,13 +1085,13 @@ export function subscribeDetachedVideo(listener: (session: DetachedVideoSession 
 function commandBody(session: DetachedVideoSession) {
   return {
     session: session.session,
-    position: session.position,
-    rate: session.rate,
-    duration: session.duration,
-    playing: session.playing,
-    subtitle: session.subtitle,
-    title: session.title,
-    author: session.author,
+    position: Number.isFinite(session.position) && session.position >= 0 ? session.position : 0,
+    rate: Number.isFinite(session.rate) && session.rate > 0 ? session.rate : 1,
+    duration: Number.isFinite(session.duration) && session.duration > 0 ? session.duration : 0,
+    playing: Boolean(session.playing),
+    subtitle: String(session.subtitle || ''),
+    title: String(session.title || ''),
+    author: String(session.author || ''),
   };
 }
 
@@ -1404,6 +1414,7 @@ export function bindLocalVideoBackground(options: {
       else await invoke('video_background_sync', { request: commandBody(state) });
     } catch (error) {
       arming = false;
+      console.warn('[videoBackground] native handoff arm/sync failed', error);
       if (String(error).includes('unsupported')) unsupported = true;
     }
   };
@@ -1488,7 +1499,17 @@ export function bindLocalVideoBackground(options: {
     }
   };
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void take();
+    if (document.visibilityState === 'visible') {
+      void take();
+    } else if (isIosRuntime() && wasPlaying()) {
+      // On iOS, native AVPlayer already took over in willResignActive/didEnterBackground.
+      // Pause WebView's <video> cleanly without clearing wantsPlayback so WebKit
+      // releases its audio/MediaRemote client instead of fighting native playback.
+      ignorePause = true;
+      element.pause();
+      ignorePause = false;
+      wantsPlayback = true;
+    }
   };
   const onFocus = () => {
     if (!document.hidden) void take();
@@ -1519,6 +1540,7 @@ export function bindLocalVideoBackground(options: {
   if (element instanceof HTMLVideoElement) syncReadingNowPlaying(element, options.meta(), options.rate());
   bindWebNowPlaying(element);
   element.addEventListener('play', onPlay);
+  element.addEventListener('playing', onPlay);
   element.addEventListener('pause', onPause);
   element.addEventListener('ended', onEnded);
   element.addEventListener('seeked', onSeeked);
@@ -1535,7 +1557,11 @@ export function bindLocalVideoBackground(options: {
     if (isIosRuntime()) stopHandoff = listen('video-background-handoff', () => { void take(); });
   }
   const timer = window.setInterval(() => {
-    if (wantsPlayback && !element.paused) void push(true);
+    if (!element.paused && !element.ended) {
+      wantsPlayback = true;
+      sessionPlayedBookId = options.meta().bookId;
+      void push(true);
+    }
   }, 1000);
   if (wantsPlayback) void push(true, true);
 
@@ -1558,6 +1584,7 @@ export function bindLocalVideoBackground(options: {
       rememberReadingVideo();
     }
     element.removeEventListener('play', onPlay);
+    element.removeEventListener('playing', onPlay);
     element.removeEventListener('pause', onPause);
     element.removeEventListener('ended', onEnded);
     element.removeEventListener('seeked', onSeeked);

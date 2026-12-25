@@ -8,6 +8,8 @@ import { MAGPIE_CHAT_DEFAULTS } from './src/types/book.ts';
 import { edgeTtsApi } from './server/edge-tts.mjs';
 import { translationModelsApi } from './server/translation-models.mjs';
 import { webPageDevProxy } from './server/webpage-dev-proxy.mjs';
+import { pluginProxyApi } from './server/plugin-proxy.mjs';
+import { fileURLToPath } from 'node:url';
 
 const offlineModules = [
   '/src/plugins/ai/components/PlipAgentDrawer.tsx',
@@ -126,12 +128,16 @@ export default defineConfig(() => ({
   }, {
     name: 'plip-dev-api',
     configureServer(server) {
+      const devPackagesDir = fileURLToPath(new URL('./packages/plugins', import.meta.url));
       server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
       server.middlewares.use((req, res, next) => translationModelsApi(req, res, next, { basePath: '' }));
+      server.middlewares.use((req, res, next) => pluginProxyApi(req, res, next, { basePath: '', devPackagesDir }));
     },
     configurePreviewServer(server) {
+      const devPackagesDir = fileURLToPath(new URL('./packages/plugins', import.meta.url));
       server.middlewares.use((req, res, next) => edgeTtsApi(req, res, next, { basePath: '' }));
       server.middlewares.use((req, res, next) => translationModelsApi(req, res, next, { basePath: '' }));
+      server.middlewares.use((req, res, next) => pluginProxyApi(req, res, next, { basePath: '', devPackagesDir }));
     },
   }, webPageDevProxy()],
   server: {

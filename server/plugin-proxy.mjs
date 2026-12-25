@@ -1,0 +1,557 @@
+import dns from 'node:dns/promises';
+import { readFile } from 'node:fs/promises';
+import net from 'node:net';
+import { join } from 'node:path';
+import { isBlockedWebPageHost } from './webpage-api.mjs';
+
+const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
+const FORBIDDEN_REQUEST_HEADERS = new Set([
+  'host',
+  'content-length',
+  'connection',
+  'transfer-encoding',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+]);
+const SENSITIVE_AUTH_HEADERS = new Set([
+  'cookie',
+  'authorization',
+  'remix-userid',
+  'remix-userkey',
+  'x-api-key',
+]);
+const ALLOWED_ASSET_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const MAX_REGISTRY_BYTES = 2 * 1024 * 1024;
+const MAX_PACKAGE_BYTES = 8 * 1024 * 1024;
+const MAX_FETCH_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_ASSET_BYTES = 2 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+const MAX_REDIRECT_HOPS = 6;
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const DEV_PACKAGE_NAME_RE = /^[A-Za-z0-9._-]+\.plipx$/;
+
+function isPrivateIp(ip) {
+  const normalized = String(ip || '').toLowerCase().replace(/^::ffff:/, '');
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (/^(fc|fd|fe8|fe9|fea|feb|ff)/i.test(normalized)) return true;
+    return false;
+  }
+  return true;
+}
+
+export function parsePublicPluginHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.port && parsed.port !== '443') return null;
+  if (isBlockedWebPageHost(parsed.hostname)) return null;
+  return parsed;
+}
+
+export async function verifyPublicPluginHttpsUrl(parsedUrl, { lookup = dns.lookup } = {}) {
+  if (!parsedUrl || parsedUrl.protocol !== 'https:') return false;
+  if (parsedUrl.username || parsedUrl.password) return false;
+  if (parsedUrl.port && parsedUrl.port !== '443') return false;
+  if (isBlockedWebPageHost(parsedUrl.hostname)) return false;
+  const rawHost = parsedUrl.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(rawHost)) return !isPrivateIp(rawHost);
+  try {
+    const records = await lookup(rawHost, { all: true });
+    if (!Array.isArray(records) || records.length === 0) return false;
+    return !records.some((record) => isPrivateIp(record.address));
+  } catch {
+    return false;
+  }
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      throw Object.assign(new Error('payload_too_large'), { statusCode: 413, code: 'payload_too_large' });
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks, total).toString('utf8');
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('invalid_json');
+    }
+    return parsed;
+  } catch {
+    throw Object.assign(new Error('invalid_json'), { statusCode: 400, code: 'invalid_json' });
+  }
+}
+
+function sanitizeOutgoingHeaders(rawHeaders, { stripAuth = false } = {}) {
+  const out = {};
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) return out;
+  for (const [rawKey, rawVal] of Object.entries(rawHeaders)) {
+    if (typeof rawVal !== 'string') continue;
+    const key = rawKey.trim().toLowerCase();
+    if (!key || !/^[a-z0-9-]+$/.test(key)) continue;
+    if (FORBIDDEN_REQUEST_HEADERS.has(key)) continue;
+    if (key.startsWith('proxy-') || key.startsWith('x-forwarded-')) continue;
+    if (stripAuth && SENSITIVE_AUTH_HEADERS.has(key)) continue;
+    if (/[\r\n\0]/.test(rawVal)) continue;
+    out[key] = rawVal;
+  }
+  return out;
+}
+
+async function readCappedBytes(response, maxBytes, overflowCode = 'too_large') {
+  const declared = Number(response.headers.get('content-length') || '0');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    if (response.body?.cancel) await response.body.cancel().catch(() => {});
+    throw Object.assign(new Error(overflowCode), { statusCode: 413, code: overflowCode });
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw Object.assign(new Error(overflowCode), { statusCode: 413, code: overflowCode });
+    }
+    return buf;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw Object.assign(new Error(overflowCode), { statusCode: 413, code: overflowCode });
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function fetchWithVerifiedRedirects(
+  initialUrl,
+  {
+    method = 'GET',
+    headers = {},
+    body,
+    allowRedirects = true,
+    maxRedirects = MAX_REDIRECT_HOPS,
+    signal,
+    fetchImpl = fetch,
+    lookup = dns.lookup,
+    keepHeadersOnlyOnInitialOrigin = false,
+    addInitialOriginReferer = false,
+  },
+) {
+  let current = initialUrl;
+  const initialOrigin = initialUrl.origin;
+  let currentMethod = method;
+  let currentBody = body;
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    if (!(await verifyPublicPluginHttpsUrl(current, { lookup }))) {
+      throw Object.assign(new Error('invalid_url'), { statusCode: 400, code: 'invalid_url' });
+    }
+    const sameOrigin = current.origin === initialOrigin;
+    const reqHeaders = keepHeadersOnlyOnInitialOrigin && !sameOrigin
+      ? { 'user-agent': DEFAULT_USER_AGENT }
+      : {
+          'user-agent': DEFAULT_USER_AGENT,
+          ...sanitizeOutgoingHeaders(headers, { stripAuth: !sameOrigin }),
+          ...(addInitialOriginReferer && sameOrigin ? { referer: `${initialOrigin}/` } : {}),
+        };
+    const upstream = await fetchImpl(current.toString(), {
+      method: currentMethod,
+      headers: reqHeaders,
+      body: currentMethod === 'GET' || currentMethod === 'HEAD' ? undefined : currentBody,
+      redirect: 'manual',
+      signal,
+    });
+    if (allowRedirects && upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get('location');
+      if (location) {
+        if (upstream.body?.cancel) await upstream.body.cancel().catch(() => {});
+        let nextUrl;
+        try {
+          nextUrl = new URL(location, current);
+        } catch {
+          throw Object.assign(new Error('invalid_url'), { statusCode: 400, code: 'invalid_url' });
+        }
+        if (nextUrl.protocol !== 'https:' || nextUrl.username || nextUrl.password || (nextUrl.port && nextUrl.port !== '443')) {
+          throw Object.assign(new Error('invalid_url'), { statusCode: 400, code: 'invalid_url' });
+        }
+        if (upstream.status === 301 || upstream.status === 302 || upstream.status === 303) {
+          if (currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+            currentMethod = 'GET';
+            currentBody = undefined;
+          }
+        }
+        current = nextUrl;
+        continue;
+      }
+    }
+    return { response: upstream, finalUrl: current };
+  }
+
+  throw Object.assign(new Error('unavailable'), { statusCode: 502, code: 'unavailable' });
+}
+
+function mapAbortOrNetworkError(err) {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return { status: typeof err.statusCode === 'number' ? err.statusCode : 400, code: err.code };
+  }
+  if (err && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+    return { status: 504, code: 'timeout' };
+  }
+  return { status: 502, code: 'network' };
+}
+
+export async function pluginProxyApi(
+  req,
+  res,
+  notFound,
+  { basePath = '', origin = '', devPackagesDir = '', fetchImpl = fetch, lookup = dns.lookup } = {},
+) {
+  const parsed = new URL(req.url || '/', 'http://localhost');
+  const prefix = `${basePath}/api/plugin/`;
+  if (!parsed.pathname.startsWith(prefix)) {
+    return notFound();
+  }
+
+  if (origin) {
+    const reqOrigin = req.headers.origin;
+    const referer = req.headers.referer;
+    if (reqOrigin && reqOrigin !== origin) {
+      return sendJson(res, 403, { code: 'forbidden_origin' });
+    }
+    if (!reqOrigin && referer && !referer.startsWith(`${origin}/`)) {
+      return sendJson(res, 403, { code: 'forbidden_origin' });
+    }
+  }
+
+  const subroute = parsed.pathname.slice(prefix.length);
+
+  if (devPackagesDir && req.method === 'GET' && subroute === 'dev/registry') {
+    try {
+      const content = await readFile(join(devPackagesDir, 'registry.json'), 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Length': Buffer.byteLength(content),
+      });
+      res.end(content);
+      return;
+    } catch {
+      return sendJson(res, 404, { code: 'not_found' });
+    }
+  }
+
+  if (devPackagesDir && req.method === 'GET' && subroute.startsWith('dev/package/')) {
+    const fileName = decodeURIComponent(subroute.slice('dev/package/'.length));
+    if (!DEV_PACKAGE_NAME_RE.test(fileName)) {
+      return sendJson(res, 400, { code: 'invalid_plugin_path' });
+    }
+    try {
+      const bytes = await readFile(join(devPackagesDir, fileName));
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'Content-Length': bytes.byteLength,
+      });
+      res.end(bytes);
+      return;
+    } catch {
+      return sendJson(res, 404, { code: 'download_failed' });
+    }
+  }
+
+  if (req.method === 'GET' && (subroute === 'registry' || subroute === 'package')) {
+    const rawTarget = parsed.searchParams.get('url') || '';
+    const targetUrl = parsePublicPluginHttpsUrl(rawTarget);
+    if (!targetUrl) {
+      return sendJson(res, 400, { code: 'invalid_url' });
+    }
+    const isRegistry = subroute === 'registry';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), isRegistry ? 20_000 : 30_000);
+    try {
+      const { response } = await fetchWithVerifiedRedirects(targetUrl, {
+        method: 'GET',
+        headers: { accept: isRegistry ? 'application/json' : 'application/octet-stream,*/*' },
+        allowRedirects: true,
+        signal: controller.signal,
+        fetchImpl,
+        lookup,
+      });
+      if (!response.ok) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 502, { code: isRegistry ? 'network' : 'download_failed', status: response.status });
+      }
+      const bytes = await readCappedBytes(
+        response,
+        isRegistry ? MAX_REGISTRY_BYTES : MAX_PACKAGE_BYTES,
+        isRegistry ? 'invalid_registry_json' : 'plugin_archive_too_large',
+      );
+      res.writeHead(200, {
+        'Content-Type': isRegistry ? 'application/json; charset=utf-8' : 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'Content-Length': bytes.byteLength,
+      });
+      res.end(bytes);
+      return;
+    } catch (err) {
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (req.method === 'POST' && subroute === 'fetch') {
+    let payload;
+    try {
+      payload = await readJsonBody(req);
+    } catch (err) {
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    }
+    const targetUrl = parsePublicPluginHttpsUrl(payload.url);
+    if (!targetUrl) {
+      return sendJson(res, 400, { code: 'invalid_url' });
+    }
+    const method = typeof payload.method === 'string' ? payload.method.trim().toUpperCase() : 'GET';
+    if (!ALLOWED_METHODS.has(method)) {
+      return sendJson(res, 400, { code: 'invalid_method' });
+    }
+    const timeoutMs = typeof payload.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
+      ? Math.max(1_000, Math.min(30_000, Math.floor(payload.timeoutMs)))
+      : 20_000;
+    const allowRedirects = payload.redirect !== 'deny';
+    const body = typeof payload.body === 'string' ? payload.body : undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const { response } = await fetchWithVerifiedRedirects(targetUrl, {
+        method,
+        headers: payload.headers,
+        body,
+        allowRedirects,
+        signal: controller.signal,
+        fetchImpl,
+        lookup,
+      });
+      const bytes = await readCappedBytes(response, MAX_FETCH_RESPONSE_BYTES, 'unavailable');
+      const headers = {};
+      response.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (lower === 'set-cookie') return;
+        headers[lower] = value;
+      });
+      return sendJson(res, 200, {
+        status: response.status,
+        headers,
+        bodyText: bytes.toString('utf8'),
+      });
+    } catch (err) {
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (req.method === 'POST' && subroute === 'asset') {
+    let payload;
+    try {
+      payload = await readJsonBody(req, 16 * 1024);
+    } catch (err) {
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    }
+    const targetUrl = parsePublicPluginHttpsUrl(payload.url);
+    if (!targetUrl) {
+      return sendJson(res, 400, { code: 'invalid_url' });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const { response } = await fetchWithVerifiedRedirects(targetUrl, {
+        method: 'GET',
+        headers: { accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5' },
+        allowRedirects: true,
+        maxRedirects: 4,
+        signal: controller.signal,
+        fetchImpl,
+        lookup,
+      });
+      if (!response.ok) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 502, { code: 'unavailable' });
+      }
+      const rawMime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!ALLOWED_ASSET_MIMES.has(rawMime)) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 415, { code: 'invalid_response' });
+      }
+      const bytes = await readCappedBytes(response, MAX_ASSET_BYTES, 'too_large');
+      const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      return sendJson(res, 200, {
+        dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
+      });
+    } catch (err) {
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (req.method === 'POST' && subroute === 'download') {
+    let payload;
+    try {
+      payload = await readJsonBody(req, 32 * 1024);
+    } catch (err) {
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    }
+    const targetUrl = parsePublicPluginHttpsUrl(payload.url);
+    if (!targetUrl) {
+      return sendJson(res, 400, { code: 'invalid_url' });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120_000);
+    req.once('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    try {
+      const { response } = await fetchWithVerifiedRedirects(targetUrl, {
+        method: 'GET',
+        headers: payload.headers,
+        allowRedirects: true,
+        maxRedirects: MAX_REDIRECT_HOPS,
+        signal: controller.signal,
+        fetchImpl,
+        lookup,
+        keepHeadersOnlyOnInitialOrigin: true,
+        addInitialOriginReferer: true,
+      });
+      if (response.status === 401 || response.status === 403) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 401, { code: 'auth_required' });
+      }
+      if (response.status === 429) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 429, { code: 'rate_limited' });
+      }
+      if (!response.ok) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 502, { code: 'unavailable' });
+      }
+      const declared = Number(response.headers.get('content-length') || '0');
+      if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
+        if (response.body?.cancel) await response.body.cancel().catch(() => {});
+        return sendJson(res, 413, { code: 'too_large' });
+      }
+      const contentType = response.headers.get('content-type') || 'application/octet-stream';
+      const outHeaders = {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store',
+      };
+      if (Number.isFinite(declared) && declared > 0) {
+        outHeaders['Content-Length'] = String(declared);
+      }
+      res.writeHead(200, outHeaders);
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        const buf = Buffer.from(await response.arrayBuffer());
+        if (buf.byteLength > MAX_DOWNLOAD_BYTES) {
+          res.destroy();
+          return;
+        }
+        res.end(buf);
+        return;
+      }
+      const reader = response.body.getReader();
+      let streamed = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          streamed += value.byteLength;
+          if (streamed > MAX_DOWNLOAD_BYTES) {
+            await reader.cancel().catch(() => {});
+            res.destroy();
+            return;
+          }
+          if (!res.write(Buffer.from(value))) {
+            await new Promise((resolve) => res.once('drain', resolve));
+          }
+        }
+        res.end();
+      } finally {
+        reader.releaseLock();
+      }
+      return;
+    } catch (err) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      const mapped = mapAbortOrNetworkError(err);
+      return sendJson(res, mapped.status, { code: mapped.code });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return notFound();
+}

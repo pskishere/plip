@@ -1,9 +1,9 @@
 {
   "id": "plip.zlib",
   "name": "Zlib Source",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minAppVersion": "1.0.2",
-  "platforms": ["desktop", "android", "ios"],
+  "platforms": ["desktop", "android", "ios", "web"],
   "capabilities": ["book-search", "book-download"],
   "domains": [
     "z-lib.by",

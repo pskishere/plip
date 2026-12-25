@@ -17,7 +17,7 @@ import {
   type SourcePlatform,
   type SourcePluginManifest,
 } from '../../core/plugins/sourceProtocol';
-import { isAndroidRuntime, isIosRuntime } from '../../lib/native/tauriBridge';
+import { isAndroidRuntime, isIosRuntime, isTauriApp } from '../../lib/native/tauriBridge';
 import { plipHostEvents } from '../../core/plugins/hostEvents';
 import { useActiveFeaturePlugins } from '../../lib/native/featurePluginRuntime';
 import { PluginGlyph } from '../common/PluginGlyph';
@@ -227,11 +227,13 @@ export function PluginManagerSection() {
   const [healthTick, setHealthTick] = useState(0);
   const stagedIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
-  const currentPlatform: SourcePlatform = isIosRuntime()
-    ? 'ios'
-    : isAndroidRuntime()
-      ? 'android'
-      : 'desktop';
+  const currentPlatform: SourcePlatform = !isTauriApp()
+    ? 'web'
+    : isIosRuntime()
+      ? 'ios'
+      : isAndroidRuntime()
+        ? 'android'
+        : 'desktop';
 
   const updateStaged = useCallback((next: StagedPluginPreview | null) => {
     stagedIdRef.current = next?.stageId ?? null;
@@ -652,10 +654,16 @@ export function PluginManagerSection() {
         return haystack.includes(normalizedQuery);
       })
       .sort((a, b) => {
-        const rank = (entry: PluginRegistryEntry) => (isFeaturePluginManifest(entry) ? 0 : 1);
-        return (rank(a.entry) - rank(b.entry)) || a.entry.id.localeCompare(b.entry.id);
+        const supportedRank = (entry: PluginRegistryEntry) =>
+          !entry.platforms?.length || entry.platforms.includes(currentPlatform) ? 0 : 1;
+        const kindRank = (entry: PluginRegistryEntry) => (isFeaturePluginManifest(entry) ? 0 : 1);
+        return (
+          (supportedRank(a.entry) - supportedRank(b.entry))
+          || (kindRank(a.entry) - kindRank(b.entry))
+          || a.entry.id.localeCompare(b.entry.id)
+        );
       });
-  }, [category, locale, marketplaceEntries, normalizedQuery]);
+  }, [category, currentPlatform, locale, marketplaceEntries, normalizedQuery]);
 
   const installedCount = plugins.length;
   const hasAnyInstalledAuthPlugin = plugins.some((p) => Boolean(p.manifest.auth && p.manifest.auth.type !== 'none'));

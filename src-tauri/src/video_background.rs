@@ -35,21 +35,33 @@ pub fn video_background_file(app: AppHandle, book_id: String) -> Result<VideoFil
 use serde::Deserialize;
 
 #[cfg(target_os = "ios")]
+fn default_rate() -> f64 {
+    1.0
+}
+
+#[cfg(target_os = "ios")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackRequest {
     book_id: String,
     session: u64,
-    position: f64,
-    rate: f64,
-    duration: f64,
-    title: String,
-    author: String,
-    subtitle: String,
+    #[serde(default)]
+    position: Option<f64>,
+    #[serde(default)]
+    rate: Option<f64>,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    subtitle: Option<String>,
     #[serde(default)]
     cover_data_url: Option<String>,
     #[serde(default)]
     private_book: bool,
+    #[serde(default)]
     playing: bool,
 }
 
@@ -58,9 +70,13 @@ pub struct PlaybackRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SyncRequest {
     session: u64,
-    position: f64,
-    rate: f64,
-    duration: f64,
+    #[serde(default)]
+    position: Option<f64>,
+    #[serde(default)]
+    rate: Option<f64>,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
     playing: bool,
     #[serde(default)]
     subtitle: Option<String>,
@@ -142,12 +158,12 @@ pub fn video_background_arm(app: AppHandle, request: PlaybackRequest) -> Result<
         "session": request.session,
         "path": path,
         "mime": file.mime,
-        "position": finite(request.position),
-        "rate": finite(request.rate).clamp(0.5, 2.5),
-        "duration": finite(request.duration),
-        "title": request.title,
-        "author": request.author,
-        "subtitle": request.subtitle,
+        "position": finite(request.position.unwrap_or(0.0)),
+        "rate": finite(request.rate.unwrap_or_else(default_rate)).clamp(0.5, 2.5),
+        "duration": finite(request.duration.unwrap_or(0.0)),
+        "title": request.title.unwrap_or_default(),
+        "author": request.author.unwrap_or_default(),
+        "subtitle": request.subtitle.unwrap_or_default(),
         "coverDataUrl": request.cover_data_url,
         "privateBook": request.private_book,
         "playing": request.playing,
@@ -160,9 +176,9 @@ pub fn video_background_sync(request: SyncRequest) -> Result<(), String> {
     send(serde_json::json!({
         "kind": "sync",
         "session": request.session,
-        "position": finite(request.position),
-        "rate": finite(request.rate).clamp(0.5, 2.5),
-        "duration": finite(request.duration),
+        "position": finite(request.position.unwrap_or(0.0)),
+        "rate": finite(request.rate.unwrap_or_else(default_rate)).clamp(0.5, 2.5),
+        "duration": finite(request.duration.unwrap_or(0.0)),
         "playing": request.playing,
         "subtitle": request.subtitle,
         "title": request.title,
@@ -178,9 +194,9 @@ pub fn video_background_detach(request: SyncRequest) -> Result<(), String> {
     send(serde_json::json!({
         "kind": "detach",
         "session": request.session,
-        "position": finite(request.position),
-        "rate": finite(request.rate).clamp(0.5, 2.5),
-        "duration": finite(request.duration),
+        "position": finite(request.position.unwrap_or(0.0)),
+        "rate": finite(request.rate.unwrap_or_else(default_rate)).clamp(0.5, 2.5),
+        "duration": finite(request.duration.unwrap_or(0.0)),
         "playing": request.playing,
         "subtitle": request.subtitle,
         "title": request.title,

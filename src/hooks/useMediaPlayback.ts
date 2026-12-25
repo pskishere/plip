@@ -279,6 +279,8 @@ export function useMediaPlayback({
   const abPointRef = useRef<number | null>(null);
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  /** Incremented whenever a new non-null HTMLMediaElement attaches so native background binding never misses a portal mount. */
+  const [mediaElementVersion, setMediaElementVersion] = useState(0);
   /** Removes the listeners of the media element this hook attached last. */
   const mediaCleanupRef = useRef<(() => void) | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -627,8 +629,10 @@ export function useMediaPlayback({
       // Embedded players do not expose an HTMLMediaElement.
       return;
     }
+    const prevElement = mediaRef.current;
     mediaRef.current = element;
     if (!element) return;
+    if (element !== prevElement) setMediaElementVersion((v) => v + 1);
     const desiredRate = RATES[rateIndexRef.current]!;
     element.defaultPlaybackRate = desiredRate;
     element.playbackRate = desiredRate;
@@ -972,15 +976,15 @@ export function useMediaPlayback({
         const meta = desktopBookRef.current;
         return {
           bookId: meta.id,
-          title: meta.title,
-          author: meta.author,
+          title: meta.title || '',
+          author: meta.author || '',
           subtitle: chaptersRef.current[latestPosition.current.chapterIndex]?.title ?? '',
           coverDataUrl: meta.coverDataUrl,
           privateBook: Boolean(meta.isPrivate),
         };
       },
       rate: () => RATES[rateIndexRef.current] ?? 1,
-      duration: () => durationRef.current,
+      duration: () => (Number.isFinite(durationRef.current) && durationRef.current > 0 ? durationRef.current : 0),
       onHandoff: (snap) => {
         if (Number.isFinite(snap.time) && snap.time >= 0) {
           resumeTargetRef.current = snap.time;
@@ -999,7 +1003,7 @@ export function useMediaPlayback({
       saveProgressRef.current();
       unbind();
     };
-  }, [book.id, embedMode, enabled, sourceUrl, youtubeMode]);
+  }, [book.id, embedMode, enabled, mediaElementVersion, sourceUrl, youtubeMode]);
 
   const toggleAbPoint = useCallback(() => {
     const current = latestPosition.current.time;

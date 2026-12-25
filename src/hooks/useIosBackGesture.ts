@@ -63,7 +63,6 @@ function getLayers(session: BackSession, progress: number): [HTMLElement, Keyfra
     const remaining = 1 - progress;
     layers.push([session.incoming, {
       transform: `translate3d(${-28 * remaining}%, 0, 0)`,
-      filter: `brightness(${1 - 0.12 * remaining})`,
     }]);
   }
   if (session.overlay) {
@@ -89,7 +88,6 @@ function clearSession(session: BackSession) {
   if (session.incoming) {
     delete session.incoming.dataset.iosBackIncoming;
     session.incoming.style.removeProperty('transform');
-    session.incoming.style.removeProperty('filter');
   }
   session.overlay?.style.removeProperty('background-color');
   session.overlay?.style.removeProperty('backdrop-filter');

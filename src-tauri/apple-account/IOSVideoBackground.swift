@@ -1,5 +1,6 @@
 import AVFoundation
 import MediaPlayer
+import OSLog
 import UIKit
 
 @_silgen_name("plip_ios_video_background_event")
@@ -22,11 +23,15 @@ private let videoRemoteGate = VideoRemoteGate()
 private final class IOSVideoBackground: NSObject {
     static let shared = IOSVideoBackground()
 
+    private let log = Logger(subsystem: "com.pskishere.plip", category: "VideoBackground")
     private let audioSession = AVAudioSession.sharedInstance()
     private var player: AVPlayer?
     private var liveStatusObserver: NSKeyValueObservation?
     private var liveTracksObserver: NSKeyValueObservation?
     private var liveSeekInFlight = false
+    private var liveRetriedWithoutMimeOverride = false
+    private var pendingLiveStartPosition: Double?
+    private var activeHardlinkPath: String?
     private var standbyPlayer: AVPlayer?
     private var standbyPath = ""
     private var standbyStatusObserver: NSKeyValueObservation?
@@ -34,6 +39,7 @@ private final class IOSVideoBackground: NSObject {
     private var standbyTargetTime: Double = -1
     private var standbySeeking = false
     private var audioCategoryPrepared = false
+    private var resumeAfterInterruption = false
     private var session: UInt64 = 0
     private var path = ""
     private var mime = ""
@@ -58,6 +64,7 @@ private final class IOSVideoBackground: NSObject {
     private var artworkPath = ""
     private var endObserver: NSObjectProtocol?
     private var refreshTimer: Timer?
+    private var backgroundWatchdogTimers: [Timer] = []
     private var returnHandoffTimer: Timer?
     private var handoffTaskTimer: Timer?
     private var handoffTask: UIBackgroundTaskIdentifier = .invalid
@@ -84,6 +91,7 @@ private final class IOSVideoBackground: NSObject {
             wantsPlayback = request.playing ?? false
             detached = false
             if sessionChanged {
+                removeActiveHardlink(exceptFor: requestPath)
                 artwork = makeArtwork(coverDataUrl)
                 artworkPath = artwork != nil ? path : ""
                 if artwork == nil { extractFallbackArtwork(for: path, mime: mime, at: position) }
@@ -149,6 +157,7 @@ private final class IOSVideoBackground: NSObject {
             else { deactivateAudioSessionIfNeeded(notifyOthers: true) }
             audioCategoryPrepared = false
             clearStandby()
+            removeActiveHardlink()
             path = ""
         default:
             break
@@ -169,24 +178,66 @@ private final class IOSVideoBackground: NSObject {
     }
 
     /// Safety net when entering background: if willResignActive already handed
-    /// off, verify playback is still flowing; otherwise hand off immediately.
+    /// off, force-reassert the audio session and Now Playing (WKWebView can
+    /// tear down its competing WebContent audio/MediaRemote session as it
+    /// suspends), and re-verify 350ms later while our background task is held.
     func applicationDidEnterBackground() {
         returnHandoffTimer?.invalidate()
         returnHandoffTimer = nil
         guard wantsPlayback, !path.isEmpty else { return }
         guard !plipAudiobookOwnsPlayback() else { return }
         if nativeActive {
-            if let player, player.rate == 0 {
-                try? activateAudioSession()
-                player.playImmediately(atRate: rate)
+            try? activateAudioSession(force: true)
+            if let player {
+                if let item = player.currentItem { disableVideoTracks(of: item) }
+                if !liveSeekInFlight && (player.rate == 0 || player.timeControlStatus != .playing) {
+                    player.playImmediately(atRate: rate)
+                }
             }
+            setCommandsEnabled(true)
             publishNowPlaying()
+            scheduleBackgroundWatchdogs()
             return
         }
         beginNativePlayback()
+        scheduleBackgroundWatchdogs()
+    }
+
+    private func cancelBackgroundWatchdogs() {
+        for timer in backgroundWatchdogTimers { timer.invalidate() }
+        backgroundWatchdogTimers.removeAll()
+    }
+
+    /// WKWebView's separate WebContent/GPU XPC processes suspend HTML <video>
+    /// asynchronously after didEnterBackground, which can briefly deactivate the
+    /// shared audio session or clear MediaRemote Now Playing. Re-verify across
+    /// the suspension window while our background task assertion is held.
+    private func scheduleBackgroundWatchdogs() {
+        cancelBackgroundWatchdogs()
+        for delay in [0.25, 0.75, 1.5] {
+            let timer = Timer(timeInterval: delay, repeats: false) { _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let shared = IOSVideoBackground.shared
+                        guard shared.nativeActive, shared.wantsPlayback,
+                              let player = shared.player else { return }
+                        if let item = player.currentItem { shared.disableVideoTracks(of: item) }
+                        if !shared.liveSeekInFlight && (player.rate == 0 || player.timeControlStatus != .playing) {
+                            try? shared.activateAudioSession(force: true)
+                            player.playImmediately(atRate: shared.rate)
+                        }
+                        shared.setCommandsEnabled(true)
+                        shared.publishNowPlaying()
+                    }
+                }
+            }
+            backgroundWatchdogTimers.append(timer)
+            RunLoop.main.add(timer, forMode: .common)
+        }
     }
 
     func applicationDidBecomeActive() {
+        cancelBackgroundWatchdogs()
         guard nativeActive else { return }
         if detached {
             publishNowPlaying()
@@ -244,11 +295,12 @@ private final class IOSVideoBackground: NSObject {
     func stopBecauseAudiobookStarted() {
         wantsPlayback = false
         detached = false
-        path = ""
         if nativeActive { stopNative(keepHandoff: false, keepAudioSession: true) }
         else { audioSessionActive = false }
         audioCategoryPrepared = false
         clearStandby()
+        removeActiveHardlink()
+        path = ""
     }
 
     private func beginHandoffTask() {
@@ -266,7 +318,7 @@ private final class IOSVideoBackground: NSObject {
     /// iOS never suspends the app before CoreAudio renders the first audio buffer.
     private func scheduleEndHandoffTask() {
         handoffTaskTimer?.invalidate()
-        let timer = Timer(timeInterval: 2.5, repeats: false) { _ in
+        let timer = Timer(timeInterval: 4.0, repeats: false) { _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     IOSVideoBackground.shared.endHandoffTask()
@@ -306,38 +358,99 @@ private final class IOSVideoBackground: NSObject {
         }
     }
 
-    /// AVURLAsset can reject local `file://` paths ending in `.bin` with -11828
-    /// when MIME sniffing falls back to `application/octet-stream`. A zero-copy
-    /// symlink with the container extension ensures reliable container detection.
-    nonisolated private static func playableURL(for filePath: String, mime fileMime: String) -> URL {
+    /// Same-directory APFS hardlink (same inode, same sandbox directory, zero
+    /// extra disk bytes) giving `.bin` archive files a real media extension so
+    /// iOS AVURLAsset + mediaserverd open them natively across all iOS versions
+    /// without cross-directory symlinks or undocumented MIME keys.
+    nonisolated private static func sameDirHardlinkURL(for filePath: String, mime fileMime: String) -> URL? {
         let original = URL(fileURLWithPath: filePath)
-        guard original.pathExtension.lowercased() == "bin" else { return original }
-        let ext = mediaExtension(for: fileMime)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("plip-bg-media", isDirectory: true)
+        guard original.pathExtension.lowercased() == "bin" else { return nil }
         let stem = original.deletingPathExtension().lastPathComponent
-        let link = dir.appendingPathComponent("\(stem).\(ext)")
+        guard !stem.isEmpty else { return nil }
+        let ext = mediaExtension(for: fileMime)
+        let dir = original.deletingLastPathComponent()
+        let link = dir.appendingPathComponent(".plip-bg-\(stem).\(ext)")
         let fm = FileManager.default
-        if let dest = try? fm.destinationOfSymbolicLink(atPath: link.path), dest == filePath {
-            return link
+        if fm.fileExists(atPath: link.path) {
+            if let origAttrs = try? fm.attributesOfItem(atPath: original.path),
+               let linkAttrs = try? fm.attributesOfItem(atPath: link.path),
+               let origInode = origAttrs[.systemFileNumber] as? NSNumber,
+               let linkInode = linkAttrs[.systemFileNumber] as? NSNumber,
+               origInode == linkInode {
+                return link
+            }
+            try? fm.removeItem(at: link)
         }
         do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: link.path) || (try? fm.attributesOfItem(atPath: link.path)) != nil {
-                try? fm.removeItem(at: link)
-            }
-            try fm.createSymbolicLink(atPath: link.path, withDestinationPath: filePath)
+            try fm.linkItem(at: original, to: link)
             return link
         } catch {
-            return original
+            return nil
         }
     }
 
-    private func buildAudioOnlyPlayer(for filePath: String, mime fileMime: String) -> (AVPlayer, AVPlayerItem)? {
+    private func removeActiveHardlink(exceptFor nextFilePath: String? = nil) {
+        let keepStem = nextFilePath.flatMap { path -> String? in
+            let url = URL(fileURLWithPath: path)
+            return url.pathExtension.lowercased() == "bin" ? url.deletingPathExtension().lastPathComponent : nil
+        }
+        let fm = FileManager.default
+        if let active = activeHardlinkPath {
+            let activeName = URL(fileURLWithPath: active).lastPathComponent
+            if keepStem == nil || !activeName.hasPrefix(".plip-bg-\(keepStem!).") {
+                try? fm.removeItem(atPath: active)
+                activeHardlinkPath = nil
+            }
+        }
+        let referencePath = nextFilePath ?? (path.isEmpty ? nil : path)
+        guard let referencePath else { return }
+        let dir = URL(fileURLWithPath: referencePath).deletingLastPathComponent()
+        guard let entries = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+        for name in entries where name.hasPrefix(".plip-bg-") {
+            if let keepStem, name.hasPrefix(".plip-bg-\(keepStem).") { continue }
+            try? fm.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+
+    nonisolated private static func assetURLAndOptions(
+        for filePath: String,
+        mime fileMime: String,
+        useMimeOverride: Bool = true
+    ) -> (URL, [String: Any], String?) {
+        let concreteMime = (fileMime.isEmpty || fileMime == "application/octet-stream") ? nil : fileMime
+        let effectiveMime = concreteMime ?? "video/mp4"
+        if let hardlink = sameDirHardlinkURL(for: filePath, mime: effectiveMime) {
+            var options: [String: Any] = [:]
+            if useMimeOverride, let concreteMime {
+                if #available(iOS 17.0, *) {
+                    options[AVURLAssetOverrideMIMETypeKey] = concreteMime
+                }
+            }
+            return (hardlink, options, hardlink.path)
+        }
+        var options: [String: Any] = [:]
+        if useMimeOverride {
+            if #available(iOS 17.0, *) {
+                options[AVURLAssetOverrideMIMETypeKey] = effectiveMime
+            } else {
+                options["AVURLAssetOutOfBandMIMETypeKey"] = effectiveMime
+            }
+        }
+        return (URL(fileURLWithPath: filePath), options, nil)
+    }
+
+    private func buildAudioOnlyPlayer(
+        for filePath: String,
+        mime fileMime: String,
+        useMimeOverride: Bool = true
+    ) -> (AVPlayer, AVPlayerItem)? {
         guard FileManager.default.fileExists(atPath: filePath) else { return nil }
-        let url = Self.playableURL(for: filePath, mime: fileMime)
-        let options: [String: Any] = fileMime.isEmpty || fileMime == "application/octet-stream"
-            ? [:]
-            : ["AVURLAssetOutOfBandMIMETypeKey": fileMime]
+        let (url, options, hardlinkPath) = Self.assetURLAndOptions(
+            for: filePath,
+            mime: fileMime,
+            useMimeOverride: useMimeOverride
+        )
+        if let hardlinkPath { activeHardlinkPath = hardlinkPath }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
@@ -411,11 +524,17 @@ private final class IOSVideoBackground: NSObject {
         guard let (created, item) = buildAudioOnlyPlayer(for: path, mime: mime) else { return }
         standbyPath = path
         standbyPlayer = created
-        standbyStatusObserver = item.observe(\.status, options: [.initial, .new]) { observed, _ in
-            guard observed.status == .readyToPlay else { return }
+        standbyStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak created] observed, _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    IOSVideoBackground.shared.standbyBecameReady()
+                    let shared = IOSVideoBackground.shared
+                    guard let created, shared.standbyPlayer === created else { return }
+                    if observed.status == .readyToPlay {
+                        shared.standbyBecameReady()
+                    } else if observed.status == .failed {
+                        shared.log.error("Standby item failed: \(String(describing: observed.error), privacy: .public)")
+                        shared.clearStandby()
+                    }
                 }
             }
         }
@@ -452,12 +571,54 @@ private final class IOSVideoBackground: NSObject {
         return advanced
     }
 
-    private func beginNativePlayback() {
+    private func startLivePlayback(on player: AVPlayer) {
+        liveSeekInFlight = false
+        pendingLiveStartPosition = nil
+        guard nativeActive, self.player === player else {
+            endHandoffTask()
+            return
+        }
+        if let currentItem = player.currentItem { disableVideoTracks(of: currentItem) }
+        player.playImmediately(atRate: wantsPlayback ? rate : 0)
+        publishNowPlaying()
+        startRefresh()
+        scheduleEndHandoffTask()
+    }
+
+    private func seekAndStartLive(_ player: AVPlayer, to targetSeconds: Double) {
+        if targetSeconds <= 0.05 {
+            startLivePlayback(on: player)
+            return
+        }
+        liveSeekInFlight = true
+        pendingLiveStartPosition = nil
+        let target = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+        let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak player] _ in
+            let finish: @MainActor () -> Void = {
+                guard let self, let player else { return }
+                self.startLivePlayback(on: player)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { finish() }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { finish() }
+                }
+            }
+        }
+    }
+
+    private func beginNativePlayback(retryWithoutMimeOverride: Bool = false) {
         let player: AVPlayer
         let item: AVPlayerItem
         let wasWarmed: Bool
         let wasSeeking: Bool
-        if standbyPath == path, let warmed = standbyPlayer, let warmedItem = warmed.currentItem {
+        if !retryWithoutMimeOverride,
+           standbyPath == path,
+           let warmed = standbyPlayer,
+           let warmedItem = warmed.currentItem,
+           warmedItem.status != .failed {
             player = warmed
             item = warmedItem
             wasWarmed = true
@@ -475,10 +636,19 @@ private final class IOSVideoBackground: NSObject {
             wasWarmed = false
             wasSeeking = false
             clearStandby()
-            guard let built = buildAudioOnlyPlayer(for: path, mime: mime) else { return }
+            guard let built = buildAudioOnlyPlayer(
+                for: path,
+                mime: mime,
+                useMimeOverride: !retryWithoutMimeOverride
+            ) else {
+                log.error("Could not build native player for path")
+                return
+            }
             player = built.0
             item = built.1
         }
+        liveRetriedWithoutMimeOverride = retryWithoutMimeOverride
+        pendingLiveStartPosition = nil
         let startPosition = projectedPosition()
         position = startPosition
         self.player = player
@@ -498,12 +668,28 @@ private final class IOSVideoBackground: NSObject {
                     guard let player, shared.nativeActive, shared.player === player else { return }
                     if observed.status == .readyToPlay {
                         shared.disableVideoTracks(of: observed)
-                        if shared.wantsPlayback && !shared.liveSeekInFlight && player.rate == 0 {
+                        if let pending = shared.pendingLiveStartPosition {
+                            shared.seekAndStartLive(player, to: pending)
+                        } else if shared.wantsPlayback && !shared.liveSeekInFlight && player.rate == 0 {
                             player.playImmediately(atRate: shared.rate)
                             shared.publishNowPlaying()
                         }
                     } else if observed.status == .failed {
-                        shared.stopNative(keepHandoff: false, keepAudioSession: false)
+                        shared.log.error("Live item failed (noMimeRetry=\(shared.liveRetriedWithoutMimeOverride)): \(String(describing: observed.error), privacy: .public)")
+                        if !shared.liveRetriedWithoutMimeOverride, shared.wantsPlayback, !shared.path.isEmpty {
+                            shared.player?.pause()
+                            shared.player?.replaceCurrentItem(with: nil)
+                            shared.player = nil
+                            shared.liveStatusObserver?.invalidate()
+                            shared.liveStatusObserver = nil
+                            shared.liveTracksObserver?.invalidate()
+                            shared.liveTracksObserver = nil
+                            shared.liveSeekInFlight = false
+                            shared.pendingLiveStartPosition = nil
+                            shared.beginNativePlayback(retryWithoutMimeOverride: true)
+                        } else {
+                            shared.stopNative(keepHandoff: false, keepAudioSession: false)
+                        }
                     }
                 }
             }
@@ -515,31 +701,18 @@ private final class IOSVideoBackground: NSObject {
         observeEnd(of: item)
         beginHandoffTask()
         do {
-            try activateAudioSession()
+            try activateAudioSession(force: true)
         } catch {
-            // Retry once with an explicit category reset in case another system
-            // audio route transition transiently rejected the first attempt.
+            log.error("activateAudioSession failed: \(String(describing: error), privacy: .public)")
             audioSessionActive = false
             audioCategoryPrepared = false
             do {
-                try activateAudioSession()
+                try activateAudioSession(force: true)
             } catch {
+                log.error("activateAudioSession retry failed: \(String(describing: error), privacy: .public)")
                 stopNative(keepHandoff: false, keepAudioSession: false)
                 return
             }
-        }
-        let start = { [weak self, weak player] in
-            guard let self else { return }
-            self.liveSeekInFlight = false
-            guard let player, self.nativeActive, self.player === player else {
-                self.endHandoffTask()
-                return
-            }
-            if let currentItem = player.currentItem { self.disableVideoTracks(of: currentItem) }
-            player.playImmediately(atRate: self.wantsPlayback ? self.rate : 0)
-            self.publishNowPlaying()
-            self.startRefresh()
-            self.scheduleEndHandoffTask()
         }
         let current = player.currentTime().seconds
         let alreadyAligned = wasWarmed
@@ -547,20 +720,21 @@ private final class IOSVideoBackground: NSObject {
             && !wasSeeking
             && current.isFinite
             && abs(current - startPosition) <= 0.35
-        if startPosition <= 0.05 || alreadyAligned {
-            liveSeekInFlight = false
-            start()
-        } else {
-            liveSeekInFlight = true
-            let target = CMTime(seconds: startPosition, preferredTimescale: 600)
-            let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
-            player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated { start() }
-                } else {
-                    DispatchQueue.main.async { start() }
-                }
+        if item.status == .readyToPlay {
+            if startPosition <= 0.05 || alreadyAligned {
+                startLivePlayback(on: player)
+            } else {
+                seekAndStartLive(player, to: startPosition)
             }
+        } else if startPosition <= 0.05 {
+            startLivePlayback(on: player)
+        } else {
+            // Defer seeking until .readyToPlay so AVPlayer never drops the seek on
+            // an .unknown item; publish Now Playing immediately so the system card
+            // stays attached while the item finishes opening.
+            liveSeekInFlight = true
+            pendingLiveStartPosition = startPosition
+            publishNowPlaying()
         }
     }
 
@@ -600,6 +774,7 @@ private final class IOSVideoBackground: NSObject {
     private func configureControls() {
         guard !configured else { return }
         configured = true
+        UIApplication.shared.beginReceivingRemoteControlEvents()
         let commands = MPRemoteCommandCenter.shared()
         commands.skipBackwardCommand.preferredIntervals = [15]
         commands.skipForwardCommand.preferredIntervals = [15]
@@ -712,6 +887,13 @@ private final class IOSVideoBackground: NSObject {
     @objc private nonisolated func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .began {
+            if let reasonRaw = notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt,
+               let reason = AVAudioSession.InterruptionReason(rawValue: reasonRaw),
+               reason == .appWasSuspended {
+                return
+            }
+        }
         let shouldResume = AVAudioSession.InterruptionOptions(rawValue:
             notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
         ).contains(.shouldResume)
@@ -719,9 +901,13 @@ private final class IOSVideoBackground: NSObject {
             let player = IOSVideoBackground.shared
             guard player.nativeActive else { return }
             if type == .began {
+                let wasPlaying = player.wantsPlayback
                 player.pauseNativeKeepSession()
-            } else if type == .ended, shouldResume {
-                player.resume()
+                player.resumeAfterInterruption = wasPlaying
+            } else if type == .ended {
+                let resumeNow = player.resumeAfterInterruption && shouldResume
+                player.resumeAfterInterruption = false
+                if resumeNow { player.resume() }
             }
         }
     }
@@ -750,14 +936,16 @@ private final class IOSVideoBackground: NSObject {
 
     private func resume() {
         guard nativeActive else { return }
+        resumeAfterInterruption = false
         wantsPlayback = true
-        try? activateAudioSession()
+        try? activateAudioSession(force: true)
         player?.playImmediately(atRate: rate)
         publishNowPlaying()
     }
 
     private func pauseNativeKeepSession() {
         guard nativeActive else { return }
+        resumeAfterInterruption = false
         if let current = player?.currentTime().seconds, current.isFinite { position = current }
         wantsPlayback = false
         player?.pause()
@@ -782,8 +970,10 @@ private final class IOSVideoBackground: NSObject {
 
     private func stopNative(keepHandoff: Bool, keepAudioSession: Bool = false) {
         if let current = player?.currentTime().seconds, current.isFinite { position = current }
+        cancelBackgroundWatchdogs()
         returnHandoffTimer?.invalidate()
         returnHandoffTimer = nil
+        resumeAfterInterruption = false
         endHandoffTask()
         refreshTimer?.invalidate()
         refreshTimer = nil
@@ -796,6 +986,7 @@ private final class IOSVideoBackground: NSObject {
         liveTracksObserver?.invalidate()
         liveTracksObserver = nil
         liveSeekInFlight = false
+        pendingLiveStartPosition = nil
         standbyStatusObserver?.invalidate()
         standbyStatusObserver = nil
         standbyTracksObserver?.invalidate()
@@ -881,9 +1072,9 @@ private final class IOSVideoBackground: NSObject {
         audioCategoryPrepared = true
     }
 
-    private func activateAudioSession() throws {
-        if !audioSessionActive {
-            if !audioCategoryPrepared || audioSession.category != .playback || audioSession.mode != .default {
+    private func activateAudioSession(force: Bool = false) throws {
+        if force || !audioSessionActive {
+            if force || !audioCategoryPrepared || audioSession.category != .playback || audioSession.mode != .default {
                 try audioSession.setCategory(.playback, mode: .default)
                 audioCategoryPrepared = true
             }
@@ -923,10 +1114,7 @@ private final class IOSVideoBackground: NSObject {
         let targetSeconds = max(0, seconds)
         DispatchQueue.global(qos: .utility).async {
             guard FileManager.default.fileExists(atPath: filePath) else { return }
-            let url = IOSVideoBackground.playableURL(for: filePath, mime: fileMime)
-            let options: [String: Any] = fileMime.isEmpty || fileMime == "application/octet-stream"
-                ? [:]
-                : ["AVURLAssetOutOfBandMIMETypeKey": fileMime]
+            let (url, options, _) = IOSVideoBackground.assetURLAndOptions(for: filePath, mime: fileMime)
             let asset = AVURLAsset(url: url, options: options)
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true

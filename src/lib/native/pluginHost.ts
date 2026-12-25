@@ -1,6 +1,33 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { writeFile } from '@tauri-apps/plugin-fs';
+import { isTauriApp } from './tauriBridge';
+import {
+  webClearPluginAuthCookies,
+  webCommitStagedPlugin,
+  webDiscardStagedPlugin,
+  webDownloadPluginFile,
+  webFetchDevWorkspaceRegistry,
+  webFetchPluginAsset,
+  webFetchPluginRegistry,
+  webHasPluginAuthCookies,
+  webListInstalledPlugins,
+  webListPluginSettingSecretKeys,
+  webPluginHttpFetch,
+  webPluginStorageGet,
+  webPluginStorageRemove,
+  webPluginStorageSet,
+  webReadPluginEntry,
+  webRemovePluginSettingSecret,
+  webRollbackPlugin,
+  webSavePluginCredentials,
+  webSetPluginEnabled,
+  webSetPluginSettingSecret,
+  webStageDevWorkspacePackage,
+  webStagePluginArchive,
+  webStagePluginUrl,
+  webUninstallPlugin,
+} from './webPluginHost';
 import {
   DEFAULT_PLUGIN_MARKETPLACE_SOURCES,
   normalizePublicHttpsUrl,
@@ -68,10 +95,12 @@ export interface StagedPluginPreview {
 }
 
 export function listInstalledPlugins(): Promise<InstalledPluginInfo[]> {
+  if (!isTauriApp()) return webListInstalledPlugins();
   return invoke<InstalledPluginInfo[]>('plugin_list');
 }
 
 export function setPluginEnabled(pluginId: string, enabled: boolean): Promise<boolean> {
+  if (!isTauriApp()) return webSetPluginEnabled(pluginId, enabled);
   return invoke<boolean>('plugin_set_enabled', { pluginId, enabled });
 }
 
@@ -80,6 +109,7 @@ export function stagePluginArchive(
   expectedSha256?: string,
   signature?: PluginSignatureSpec,
 ): Promise<StagedPluginPreview> {
+  if (!isTauriApp()) return webStagePluginArchive(bytes, expectedSha256, signature);
   return invoke<StagedPluginPreview>('plugin_stage_zip', {
     bytes: Array.from(bytes),
     ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
@@ -92,6 +122,7 @@ export function stagePluginUrl(
   expectedSha256?: string,
   signature?: PluginSignatureSpec,
 ): Promise<StagedPluginPreview> {
+  if (!isTauriApp()) return webStagePluginUrl(url, expectedSha256, signature);
   return invoke<StagedPluginPreview>('plugin_stage_url', {
     url: url.trim(),
     ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
@@ -100,10 +131,12 @@ export function stagePluginUrl(
 }
 
 export function commitStagedPlugin(stageId: string): Promise<SourcePluginManifest> {
+  if (!isTauriApp()) return webCommitStagedPlugin(stageId);
   return invoke<SourcePluginManifest>('plugin_commit_staged', { stageId });
 }
 
 export function discardStagedPlugin(stageId: string): Promise<void> {
+  if (!isTauriApp()) return webDiscardStagedPlugin(stageId);
   return invoke('plugin_discard_staged', { stageId });
 }
 
@@ -164,6 +197,7 @@ export function saveSavedPluginSources(sources: SavedPluginSource[]): void {
 
 export async function fetchDevWorkspaceRegistry(): Promise<PluginRegistryIndex | null> {
   if (!import.meta.env.DEV) return null;
+  if (!isTauriApp()) return webFetchDevWorkspaceRegistry();
   try {
     const rawText = await invoke<string | null>('plugin_read_dev_registry');
     if (!rawText) return null;
@@ -179,6 +213,7 @@ export function stageDevWorkspacePackage(
   expectedSha256?: string,
   signature?: PluginSignatureSpec,
 ): Promise<StagedPluginPreview> {
+  if (!isTauriApp()) return webStageDevWorkspacePackage(fileName, expectedSha256, signature);
   return invoke<StagedPluginPreview>('plugin_stage_dev_package', {
     fileName,
     ...(expectedSha256?.trim() ? { expectedSha256: expectedSha256.trim() } : {}),
@@ -187,6 +222,7 @@ export function stageDevWorkspacePackage(
 }
 
 export async function fetchPluginRegistry(url: string): Promise<PluginRegistryIndex> {
+  if (!isTauriApp()) return webFetchPluginRegistry(url);
   const normalized = normalizePublicHttpsUrl(url);
   if (!normalized) throw new Error('invalid_url');
   const rawText = await invoke<string>('plugin_fetch_registry', { url: normalized });
@@ -202,6 +238,7 @@ export async function fetchPluginRegistry(url: string): Promise<PluginRegistryIn
 }
 
 export function clearPluginSession(pluginId: string): Promise<void> {
+  if (!isTauriApp()) return webPluginStorageRemove(pluginId, '__session');
   return invoke('plugin_storage_remove', { pluginId, key: '__session' });
 }
 
@@ -237,10 +274,12 @@ export async function loadPluginSettings(
       out[field.key] = field.default;
     }
   }
-  const raw = await invoke<string | null>('plugin_storage_get', {
-    pluginId,
-    key: PLUGIN_SETTINGS_KV_KEY,
-  }).catch(() => null);
+  const raw = (isTauriApp()
+    ? await invoke<string | null>('plugin_storage_get', {
+        pluginId,
+        key: PLUGIN_SETTINGS_KV_KEY,
+      }).catch(() => null)
+    : await webPluginStorageGet(pluginId, PLUGIN_SETTINGS_KV_KEY).catch(() => null));
   if (!raw) return out;
   try {
     const parsed = JSON.parse(raw);
@@ -276,6 +315,10 @@ export async function savePluginSettings(
     const val = coerceSettingValue(field, values[field.key]);
     if (val !== undefined) sanitized[field.key] = val;
   }
+  if (!isTauriApp()) {
+    await webPluginStorageSet(pluginId, PLUGIN_SETTINGS_KV_KEY, JSON.stringify(sanitized));
+    return;
+  }
   await invoke('plugin_storage_set', {
     pluginId,
     key: PLUGIN_SETTINGS_KV_KEY,
@@ -285,6 +328,7 @@ export async function savePluginSettings(
 
 /** List which `type: "secret"` setting keys currently hold encrypted values (never returns plaintext). */
 export function listPluginSettingSecretKeys(pluginId: string): Promise<string[]> {
+  if (!isTauriApp()) return webListPluginSettingSecretKeys(pluginId);
   return invoke<string[]>('plugin_settings_secret_keys', { pluginId });
 }
 
@@ -293,6 +337,7 @@ export function setPluginSettingSecret(
   key: string,
   value: string,
 ): Promise<void> {
+  if (!isTauriApp()) return webSetPluginSettingSecret(pluginId, key, value);
   return invoke('plugin_settings_set_secret', { pluginId, key, value });
 }
 
@@ -300,10 +345,12 @@ export function removePluginSettingSecret(
   pluginId: string,
   key: string,
 ): Promise<void> {
+  if (!isTauriApp()) return webRemovePluginSettingSecret(pluginId, key);
   return invoke('plugin_settings_remove_secret', { pluginId, key });
 }
 
 export function rollbackPlugin(pluginId: string): Promise<SourcePluginManifest> {
+  if (!isTauriApp()) return webRollbackPlugin(pluginId);
   return invoke<SourcePluginManifest>('plugin_rollback', { pluginId });
 }
 
@@ -311,6 +358,7 @@ export function uninstallPlugin(
   pluginId: string,
   options?: { clearAuth?: boolean },
 ): Promise<void> {
+  if (!isTauriApp()) return webUninstallPlugin(pluginId, options);
   return invoke('plugin_uninstall', {
     pluginId,
     clearAuth: Boolean(options?.clearAuth),
@@ -318,27 +366,33 @@ export function uninstallPlugin(
 }
 
 export function readPluginEntry(pluginId: string): Promise<string> {
+  if (!isTauriApp()) return webReadPluginEntry(pluginId);
   return invoke<string>('plugin_read_entry', { pluginId });
 }
 
 export function hasPluginAuthCookies(pluginId: string): Promise<boolean> {
+  if (!isTauriApp()) return webHasPluginAuthCookies(pluginId);
   return invoke<boolean>('plugin_auth_has_cookies', { pluginId });
 }
 
 export function clearPluginAuthCookies(pluginId: string): Promise<void> {
+  if (!isTauriApp()) return webClearPluginAuthCookies(pluginId);
   return invoke('plugin_auth_clear_cookies', { pluginId });
 }
 
 export function openPluginWebviewLogin(pluginId: string): Promise<boolean> {
+  if (!isTauriApp()) return Promise.reject(new Error('webview_login_desktop_only'));
   return invoke<boolean>('plugin_auth_open_webview_login', { pluginId });
 }
 
 /** Open the plugin's declared login page in the system browser (desktop only). */
 export function openPluginExternalLogin(pluginId: string): Promise<void> {
+  if (!isTauriApp()) return Promise.reject(new Error('webview_login_desktop_only'));
   return invoke<void>('plugin_auth_open_external_login', { pluginId });
 }
 
 export function importPluginCookiesText(pluginId: string, contents: string): Promise<boolean> {
+  if (!isTauriApp()) return Promise.reject(new Error('browser_cookie_import_desktop_only'));
   return invoke<boolean>('plugin_auth_import_cookies_txt', { pluginId, contents });
 }
 
@@ -346,6 +400,7 @@ export function importPluginBrowserCookies(
   pluginId: string,
   browser?: string,
 ): Promise<string> {
+  if (!isTauriApp()) return Promise.reject(new Error('browser_cookie_import_desktop_only'));
   return invoke<string>('plugin_auth_import_browser_cookies', {
     pluginId,
     ...(browser ? { browser } : {}),
@@ -353,10 +408,12 @@ export function importPluginBrowserCookies(
 }
 
 export function openMacosPrivacySettings(): Promise<void> {
+  if (!isTauriApp()) return Promise.resolve();
   return invoke<void>('open_macos_privacy_settings');
 }
 
 export function fetchPluginAsset(pluginId: string, url: string): Promise<string> {
+  if (!isTauriApp()) return webFetchPluginAsset(pluginId, url);
   return invoke<string>('plugin_fetch_asset', { pluginId, url });
 }
 
@@ -365,6 +422,7 @@ export async function downloadPluginFile(
   url: string,
   headers?: Record<string, string>,
 ): Promise<Uint8Array> {
+  if (!isTauriApp()) return webDownloadPluginFile(pluginId, url, headers);
   const buffer = await invoke<ArrayBuffer>('plugin_download_file', {
     pluginId,
     url,
@@ -418,6 +476,7 @@ export async function downloadPluginFileToTemp(
 }
 
 export function cancelPluginDownload(downloadId: string): Promise<void> {
+  if (!isTauriApp()) return Promise.resolve();
   return invoke<void>('plugin_cancel_download', { downloadId }).catch(() => {});
 }
 
@@ -439,6 +498,7 @@ export async function savePluginDownloadedFile(
 }
 
 export function cleanupPluginDownload(downloadId: string): Promise<void> {
+  if (!isTauriApp()) return Promise.resolve();
   return invoke<void>('plugin_cleanup_download', { downloadId }).catch(() => {});
 }
 
@@ -465,7 +525,9 @@ function createNativePluginRpc(pluginId: string): HostRpcClient {
         const httpMethod = (request.method ?? 'GET').toUpperCase();
         const host = extractDiagnosticHost(request.url);
         try {
-          const response = await invoke<HostHttpResponse>('plugin_http_fetch', { pluginId, request });
+          const response = isTauriApp()
+            ? await invoke<HostHttpResponse>('plugin_http_fetch', { pluginId, request })
+            : await webPluginHttpFetch(pluginId, request);
           const durationMs = Math.round(
             (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt,
           );
@@ -505,10 +567,12 @@ function createNativePluginRpc(pluginId: string): HostRpcClient {
     },
     auth: {
       getSession: async () => {
-        const raw = await invoke<string | null>('plugin_storage_get', {
-          pluginId,
-          key: '__session',
-        });
+        const raw = isTauriApp()
+          ? await invoke<string | null>('plugin_storage_get', {
+              pluginId,
+              key: '__session',
+            })
+          : await webPluginStorageGet(pluginId, '__session');
         if (!raw) return { signedIn: false };
         try {
           const parsed = JSON.parse(raw) as { signedIn?: boolean; label?: string };
@@ -522,31 +586,52 @@ function createNativePluginRpc(pluginId: string): HostRpcClient {
       },
       saveSession: async (meta) => {
         if (meta.origins?.length && (meta.cookies || meta.headers)) {
-          await invoke('plugin_auth_save_credentials', {
-            pluginId,
-            origins: meta.origins,
-            ...(meta.cookies ? { cookies: meta.cookies } : {}),
-            ...(meta.headers ? { headers: meta.headers } : {}),
-          });
+          if (isTauriApp()) {
+            await invoke('plugin_auth_save_credentials', {
+              pluginId,
+              origins: meta.origins,
+              ...(meta.cookies ? { cookies: meta.cookies } : {}),
+              ...(meta.headers ? { headers: meta.headers } : {}),
+            });
+          } else {
+            await webSavePluginCredentials(pluginId, {
+              origins: meta.origins,
+              ...(meta.cookies ? { cookies: meta.cookies } : {}),
+              ...(meta.headers ? { headers: meta.headers } : {}),
+            });
+          }
         }
-        await invoke('plugin_storage_set', {
-          pluginId,
-          key: '__session',
-          value: JSON.stringify({ signedIn: true, ...(meta.label ? { label: meta.label } : {}) }),
-        });
+        const sessionVal = JSON.stringify({ signedIn: true, ...(meta.label ? { label: meta.label } : {}) });
+        if (isTauriApp()) {
+          await invoke('plugin_storage_set', {
+            pluginId,
+            key: '__session',
+            value: sessionVal,
+          });
+        } else {
+          await webPluginStorageSet(pluginId, '__session', sessionVal);
+        }
       },
       clearSession: async () => {
         await clearPluginSession(pluginId);
       },
-      openLogin: () => invoke<boolean>('plugin_auth_open_webview_login', { pluginId }),
-      hasCookies: () => invoke<boolean>('plugin_auth_has_cookies', { pluginId }),
-      clearCookies: () => invoke('plugin_auth_clear_cookies', { pluginId }),
+      openLogin: () => openPluginWebviewLogin(pluginId),
+      hasCookies: () => hasPluginAuthCookies(pluginId),
+      clearCookies: () => clearPluginAuthCookies(pluginId),
     },
     storage: {
-      get: (key: string) => invoke<string | null>('plugin_storage_get', { pluginId, key }),
+      get: (key: string) =>
+        isTauriApp()
+          ? invoke<string | null>('plugin_storage_get', { pluginId, key })
+          : webPluginStorageGet(pluginId, key),
       set: (key: string, value: string) =>
-        invoke('plugin_storage_set', { pluginId, key, value }),
-      remove: (key: string) => invoke('plugin_storage_remove', { pluginId, key }),
+        isTauriApp()
+          ? invoke('plugin_storage_set', { pluginId, key, value })
+          : webPluginStorageSet(pluginId, key, value),
+      remove: (key: string) =>
+        isTauriApp()
+          ? invoke('plugin_storage_remove', { pluginId, key })
+          : webPluginStorageRemove(pluginId, key),
     },
     settings: {
       get: async (key: string) => {
