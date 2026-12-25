@@ -4,6 +4,7 @@ import type { BookMetaUpdate } from '../../../types/book';
 export interface UseReadingActivityTrackerOptions {
   bookId: string;
   isAudioPlayingForThisBook: boolean;
+  paused?: boolean;
   onReadingActivity: (seconds: number) => void;
   onUpdateBook: (bookId: string, update: BookMetaUpdate) => void;
 }
@@ -16,11 +17,12 @@ export interface UseReadingActivityTrackerOptions {
 export function useReadingActivityTracker({
   bookId,
   isAudioPlayingForThisBook,
+  paused = false,
   onReadingActivity,
   onUpdateBook,
 }: UseReadingActivityTrackerOptions): void {
   useEffect(() => {
-    if (isAudioPlayingForThisBook) return;
+    if (isAudioPlayingForThisBook || paused) return;
     const TICK_MS = 60000;
     let since = document.visibilityState === 'visible' ? performance.now() : null;
     let remainder = 0;
@@ -60,5 +62,5 @@ export function useReadingActivityTracker({
       window.removeEventListener('pagehide', pause);
       window.removeEventListener('pageshow', updateVisibility);
     };
-  }, [bookId, onUpdateBook, onReadingActivity, isAudioPlayingForThisBook]);
+  }, [bookId, onUpdateBook, onReadingActivity, isAudioPlayingForThisBook, paused]);
 }

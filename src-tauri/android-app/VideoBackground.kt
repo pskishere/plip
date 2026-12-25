@@ -47,6 +47,10 @@ object VideoBackground {
     private var armed: Arm? = null
     private var player: MediaPlayer? = null
     private var source: FileInputStream? = null
+    private var standbyPlayer: MediaPlayer? = null
+    private var standbySource: FileInputStream? = null
+    private var standbyPath: String? = null
+    private var standbyReady = false
     private var session: MediaSession? = null
     private var host: Service? = null
     private var focusRequest: AudioFocusRequest? = null
@@ -69,6 +73,9 @@ object VideoBackground {
         synchronized(gate) {
             armed = next
             detached = false
+        }
+        appContext?.let { ctx ->
+            main.post { prepareStandbyOnMain(ctx, next.path) }
         }
         if (next.playing) continueIfBackground()
         return true
@@ -147,7 +154,12 @@ object VideoBackground {
                 false
             }
         }
-        if (stop && nativeActive) main.post { releasePlayback(keepHandoff = false) }
+        if (stop) {
+            main.post {
+                if (nativeActive || player != null) releasePlayback(keepHandoff = false)
+                else releaseStandby()
+            }
+        }
     }
 
     fun onHostPause(context: Context) {
@@ -157,11 +169,15 @@ object VideoBackground {
     }
 
     private fun maybeStart(context: Context) {
-        val start = synchronized(gate) {
+        val arm = synchronized(gate) {
             val current = armed
-            current != null && current.playing && !nativeActive
-        }
-        if (!start) return
+            if (current != null && current.playing && !nativeActive) current else null
+        } ?: return
+        if (!allowed(context, arm.path)) return
+        // Promote and start the pre-warmed player immediately without waiting for
+        // ForegroundService startup IPC, then bind the service for notification + MediaSession.
+        begin(context, arm, null)
+        if (!nativeActive) return
         val intent = Intent(context, VideoBackgroundService::class.java)
         ContextCompat.startForegroundService(context, intent)
     }
@@ -196,6 +212,14 @@ object VideoBackground {
         startInForeground(service, notification)
         if (arm == null || !arm.playing || !allowed(service, arm.path)) {
             releasePlayback(keepHandoff = false)
+            return
+        }
+        if (resumed && !detached) {
+            releasePlayback(keepHandoff = true)
+            return
+        }
+        if (nativeActive && player != null) {
+            publish(service, arm, notification)
             return
         }
         begin(service, arm, notification)
@@ -244,51 +268,142 @@ object VideoBackground {
         return box.get()
     }
 
-    private fun begin(context: Context, arm: Arm, notification: android.app.Notification) {
-        releasePlayerOnly()
-        val file = File(arm.path)
-        if (!file.isFile) {
-            releasePlayback(keepHandoff = false)
-            return
-        }
+    private fun prepareStandbyOnMain(context: Context, path: String) {
+        if (nativeActive || !allowed(context, path)) return
+        if (standbyPath == path && standbyPlayer != null) return
+        releaseStandby()
+        val file = File(path)
+        if (!file.isFile) return
         val stream = try {
             FileInputStream(file)
         } catch (_: Throwable) {
-            releasePlayback(keepHandoff = false)
             return
         }
-        source = stream
         val created = MediaPlayer()
+        standbyPlayer = created
+        standbySource = stream
+        standbyPath = path
+        standbyReady = false
+        try {
+            created.setAudioAttributes(audioAttributes())
+            created.setDataSource(stream.fd)
+            created.setOnPreparedListener {
+                if (standbyPlayer === created) standbyReady = true
+            }
+            created.setOnErrorListener { _, _, _ ->
+                if (standbyPlayer === created) releaseStandby()
+                true
+            }
+            created.prepareAsync()
+        } catch (_: Throwable) {
+            releaseStandby()
+        }
+    }
+
+    private fun releaseStandby() {
+        standbyReady = false
+        standbyPath = null
+        try {
+            standbyPlayer?.reset()
+        } catch (_: Throwable) {
+            // ignore
+        }
+        try {
+            standbyPlayer?.release()
+        } catch (_: Throwable) {
+            // ignore
+        }
+        standbyPlayer = null
+        try {
+            standbySource?.close()
+        } catch (_: Throwable) {
+            // ignore
+        }
+        standbySource = null
+    }
+
+    private fun startPrepared(created: MediaPlayer, arm: Arm) {
+        val (ms, playing, rate) = synchronized(gate) {
+            Triple((arm.position * 1000.0).toInt().coerceAtLeast(0), arm.playing, arm.rate)
+        }
+        if (ms > 0) created.seekTo(ms)
+        if (playing) {
+            created.start()
+            applyRate(created, rate)
+        }
+    }
+
+    private fun publishOnHost(arm: Arm, explicitNotification: android.app.Notification? = null) {
+        val service = host ?: return
+        publish(service, arm, explicitNotification ?: notification(service, arm))
+    }
+
+    private fun begin(context: Context, arm: Arm, notification: android.app.Notification?) {
+        releasePlayerOnly()
+        val warmed = standbyPlayer?.takeIf { standbyPath == arm.path }
+        val warmedStream = if (warmed != null) standbySource else null
+        val warmedReady = if (warmed != null) standbyReady else false
+        if (warmed != null) {
+            standbyPlayer = null
+            standbySource = null
+            standbyPath = null
+            standbyReady = false
+        } else {
+            releaseStandby()
+        }
+
+        val stream: FileInputStream
+        val created: MediaPlayer
+        if (warmed != null && warmedStream != null) {
+            stream = warmedStream
+            created = warmed
+        } else {
+            val file = File(arm.path)
+            if (!file.isFile) {
+                releasePlayback(keepHandoff = false)
+                return
+            }
+            stream = try {
+                FileInputStream(file)
+            } catch (_: Throwable) {
+                releasePlayback(keepHandoff = false)
+                return
+            }
+            created = MediaPlayer()
+        }
+        source = stream
         player = created
-        ready = false
+        ready = warmedReady
         nativeActive = true
         try {
             val attributes = audioAttributes()
-            created.setAudioAttributes(attributes)
-            created.setDataSource(stream.fd)
-            requestFocus(context, attributes)
-            created.setOnPreparedListener {
-                if (player !== created) return@setOnPreparedListener
-                ready = true
-                val ms = (arm.position * 1000.0).toInt().coerceAtLeast(0)
-                if (ms > 0) created.seekTo(ms)
-                if (arm.playing) {
-                    created.start()
-                    applyRate(created, arm.rate)
-                }
-                publish(context, arm, notification)
+            if (warmed == null) {
+                created.setAudioAttributes(attributes)
+                created.setDataSource(stream.fd)
             }
+            requestFocus(context, attributes)
             created.setOnCompletionListener {
                 arm.playing = false
-                publish(context, arm, notification)
+                publishOnHost(arm)
             }
             created.setOnErrorListener { _, _, _ ->
                 arm.playing = false
                 releasePlayback(keepHandoff = false)
                 true
             }
-            created.prepareAsync()
-            publish(context, arm, notification)
+            if (warmedReady) {
+                startPrepared(created, arm)
+                publishOnHost(arm, notification)
+            } else {
+                created.setOnPreparedListener {
+                    if (player !== created) return@setOnPreparedListener
+                    ready = true
+                    startPrepared(created, arm)
+                    publishOnHost(arm, notification)
+                }
+                if (warmed == null) created.prepareAsync()
+                publishOnHost(arm, notification)
+            }
         } catch (_: Throwable) {
             releasePlayback(keepHandoff = false)
         }
@@ -433,9 +548,17 @@ object VideoBackground {
         session?.release()
         session = null
         val service = host
-        if (service != null) abandonFocus(service)
+        val focusContext = service ?: appContext
+        if (focusContext != null) abandonFocus(focusContext)
         host = null
-        if (!keepHandoff) handoff = null
+        if (!keepHandoff) {
+            handoff = null
+            if (!detached) releaseStandby()
+        } else {
+            val ctx = appContext
+            val path = synchronized(gate) { armed?.path }
+            if (ctx != null && !path.isNullOrEmpty()) prepareStandbyOnMain(ctx, path)
+        }
         service?.stopForeground(Service.STOP_FOREGROUND_REMOVE)
         service?.stopSelf()
     }

@@ -59,10 +59,10 @@ export function useReaderNativeMobile({
     dragging: false,
   });
 
-  // Sync real hardware screen brightness on native mobile and restore on leave.
+  // Sync real hardware screen brightness on native mobile and restore on leave or park.
   useEffect(() => {
-    if (!nativeMobile || leavingScreen) return;
-    setMobileBrightness(settings.brightness ?? 1);
+    if (!nativeMobile) return;
+    setMobileBrightness(leavingScreen ? null : (settings.brightness ?? 1));
   }, [nativeMobile, leavingScreen, settings.brightness]);
 
   useEffect(() => {

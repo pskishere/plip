@@ -121,6 +121,8 @@ interface ReaderViewProps {
   isAudioPlayingForThisBook: boolean;
   isAudioPausedForThisBook?: boolean;
   hasMiniPlayer?: boolean;
+  /** Reader stays mounted in the background while a local video keeps playing on the shelf. */
+  parked?: boolean;
   onBack: () => void;
   onStartListening: (chapterIndex: number, blockIndex: number, language?: TranslationLanguage | null, textOffset?: number) => void;
   onSwitchListeningLanguage?: (language: TranslationLanguage | null) => void;
@@ -175,6 +177,7 @@ export const ReaderView = React.memo(function ReaderView({
   isAudioPlayingForThisBook,
   isAudioPausedForThisBook = false,
   hasMiniPlayer = false,
+  parked = false,
   onBack,
   onStartListening,
   onSwitchListeningLanguage,
@@ -198,7 +201,7 @@ export const ReaderView = React.memo(function ReaderView({
   // `reader.drawer` extension point: drawers contributed by enabled plugins.
   const pluginDrawers = useReaderDrawers(isPluginEnabled);
   const blockDecorators = useReaderBlockDecorators(Boolean(book.isPrivate), isPluginEnabled);
-  const leavingScreen = useMotionClosing();
+  const leavingScreen = useMotionClosing() || parked;
   const comicEnabled = COMIC_FORMATS.has(book.format) || Boolean(initialData.comicPageBlocks);
   const [comicOptions, setComicOptions] = useState(() =>
     comicEnabled ? comicPreferences(book, initialData, readerSettings.readingMode) : null);
@@ -500,6 +503,7 @@ export const ReaderView = React.memo(function ReaderView({
   useReadingActivityTracker({
     bookId: book.id,
     isAudioPlayingForThisBook,
+    paused: leavingScreen,
     onReadingActivity,
     onUpdateBook,
   });

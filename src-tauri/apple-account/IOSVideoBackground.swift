@@ -24,6 +24,9 @@ private final class IOSVideoBackground: NSObject {
 
     private let audioSession = AVAudioSession.sharedInstance()
     private var player: AVPlayer?
+    private var standbyPlayer: AVPlayer?
+    private var standbyPath = ""
+    private var standbyStatusObserver: NSKeyValueObservation?
     private var session: UInt64 = 0
     private var path = ""
     private var mime = ""
@@ -68,11 +71,15 @@ private final class IOSVideoBackground: NSObject {
             wantsPlayback = request.playing ?? false
             detached = false
             if sessionChanged { artwork = makeArtwork(coverDataUrl) }
-            if nativeActive { applyToLivePlayer() }
-            else if wantsPlayback && UIApplication.shared.applicationState == .background {
-                // The page reported the playhead after the app had already left
-                // the foreground, so the background notification was missed.
-                applicationDidEnterBackground()
+            if nativeActive {
+                applyToLivePlayer()
+            } else {
+                prepareStandby()
+                if wantsPlayback && UIApplication.shared.applicationState == .background {
+                    // The page reported the playhead after the app had already left
+                    // the foreground, so the background notification was missed.
+                    applicationDidEnterBackground()
+                }
             }
         case "sync":
             guard request.session == nil || request.session == session else { return }
@@ -103,12 +110,14 @@ private final class IOSVideoBackground: NSObject {
             guard !path.isEmpty, !plipAudiobookOwnsPlayback() else { return }
             detached = true
             if nativeActive { applyToLivePlayer() }
-            else { beginNativePlayback() }
+            else if wantsPlayback { beginNativePlayback() }
+            else { prepareStandby() }
         case "disarm":
             guard request.session == nil || request.session == session else { return }
             wantsPlayback = false
             detached = false
             if nativeActive { stopNative(keepHandoff: false) }
+            clearStandby()
             path = ""
         default:
             break
@@ -162,19 +171,88 @@ private final class IOSVideoBackground: NSObject {
         detached = false
         path = ""
         if nativeActive { stopNative(keepHandoff: false) }
+        clearStandby()
     }
 
-    private func beginNativePlayback() {
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        let options: [String: Any] = mime.isEmpty || mime == "application/octet-stream"
+    private func buildAudioOnlyPlayer(for filePath: String, mime fileMime: String) -> (AVPlayer, AVPlayerItem)? {
+        guard FileManager.default.fileExists(atPath: filePath) else { return nil }
+        let url = URL(fileURLWithPath: filePath)
+        let options: [String: Any] = fileMime.isEmpty || fileMime == "application/octet-stream"
             ? [:]
-            : ["AVURLAssetOutOfBandMIMETypeKey": mime]
+            : ["AVURLAssetOutOfBandMIMETypeKey": fileMime]
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
-        let player = AVPlayer(playerItem: item)
-        player.automaticallyWaitsToMinimizeStalling = false
+        item.preferredForwardBufferDuration = 2.0
+        let created = AVPlayer(playerItem: item)
+        created.automaticallyWaitsToMinimizeStalling = false
+        disableVideoTracks(of: item)
+        return (created, item)
+    }
+
+    private func disableVideoTracks(of item: AVPlayerItem) {
+        for track in item.tracks where track.assetTrack?.mediaType == .video {
+            track.isEnabled = false
+        }
+    }
+
+    private func disableActiveVideoTracks() {
+        if let item = standbyPlayer?.currentItem { disableVideoTracks(of: item) }
+        if let item = player?.currentItem { disableVideoTracks(of: item) }
+    }
+
+    /// Pre-load the container and disable video tracks while the WebView is still
+    /// playing, so background handoff only needs an audio-only seek instead of a
+    /// cold asset load plus GOP keyframe decode.
+    private func prepareStandby() {
+        guard !nativeActive, !path.isEmpty else { return }
+        if standbyPath == path, standbyPlayer != nil { return }
+        clearStandby()
+        guard let (created, item) = buildAudioOnlyPlayer(for: path, mime: mime) else { return }
+        standbyPath = path
+        standbyPlayer = created
+        standbyStatusObserver = item.observe(\.status, options: [.initial, .new]) { observed, _ in
+            guard observed.status == .readyToPlay else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    IOSVideoBackground.shared.disableActiveVideoTracks()
+                }
+            }
+        }
+    }
+
+    private func clearStandby() {
+        standbyStatusObserver?.invalidate()
+        standbyStatusObserver = nil
+        standbyPlayer?.pause()
+        standbyPlayer?.replaceCurrentItem(with: nil)
+        standbyPlayer = nil
+        standbyPath = ""
+    }
+
+    private func beginNativePlayback() {
+        let player: AVPlayer
+        let item: AVPlayerItem
+        if standbyPath == path, let warmed = standbyPlayer, let warmedItem = warmed.currentItem {
+            player = warmed
+            item = warmedItem
+            standbyPlayer = nil
+            standbyPath = ""
+            disableVideoTracks(of: item)
+        } else {
+            clearStandby()
+            guard let built = buildAudioOnlyPlayer(for: path, mime: mime) else { return }
+            player = built.0
+            item = built.1
+            standbyStatusObserver = item.observe(\.status, options: [.initial, .new]) { observed, _ in
+                guard observed.status == .readyToPlay else { return }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        IOSVideoBackground.shared.disableActiveVideoTracks()
+                    }
+                }
+            }
+        }
         self.player = player
         setNativeActive(true)
         plipYieldAudiobookRemote(true)
@@ -187,15 +265,16 @@ private final class IOSVideoBackground: NSObject {
             stopNative(keepHandoff: false)
             return
         }
-        let start = {
-            guard self.nativeActive, let player = self.player else { return }
+        let start = { [weak self, weak player] in
+            guard let self, let player, self.nativeActive, self.player === player else { return }
             player.playImmediately(atRate: self.wantsPlayback ? self.rate : 0)
             self.publishNowPlaying()
             self.startRefresh()
         }
         if position > 0.05 {
             let target = CMTime(seconds: position, preferredTimescale: 600)
-            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
                 DispatchQueue.main.async { start() }
             }
         } else {
@@ -386,6 +465,8 @@ private final class IOSVideoBackground: NSObject {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        standbyStatusObserver?.invalidate()
+        standbyStatusObserver = nil
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
@@ -397,7 +478,12 @@ private final class IOSVideoBackground: NSObject {
         plipYieldAudiobookRemote(false)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = false
-        if !keepHandoff { handoff = nil }
+        if !keepHandoff {
+            handoff = nil
+            if !detached { clearStandby() }
+        } else if !path.isEmpty {
+            prepareStandby()
+        }
     }
 
     private func startRefresh() {

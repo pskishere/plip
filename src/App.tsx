@@ -10,7 +10,7 @@ import { localizeNativeError } from './lib/native/localizedErrors';
 import { discardMediaArchive, hasLocalMediaCopy, importNativeMedia, storeWebMediaFile } from './lib/native/mediaArchive';
 import type { BookPageFiles } from './lib/native/bookAssets';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
-import { armReadingPageHold, desktopReadingVideoBook, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
+import { armReadingPageHold, desktopReadingVideoBook, detachedVideo, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, stopDetachedVideo, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
 import { READING_STATS_ENABLED } from './lib/distribution';
 import { buildCommandRegistry, splitWorkspaceNav } from './core/plugins/workspaceNav';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
@@ -947,7 +947,7 @@ export function App() {
 
   const paperStage = useRef<HTMLDivElement>(null);
   const workspaceStage = useRef<HTMLDivElement>(null);
-  const readerOpen = Boolean(activeReader);
+  const readerOpen = Boolean(activeReader && !readerParked);
   const isSettingsStage = activeTab === 'profile' && profileSection === 'settings';
   const pageOwnsTopInset = nativeIosBack;
   const externalPlugins = useInstalledExternalPlugins();
@@ -1122,6 +1122,7 @@ export function App() {
     if (held && activeReaderRef.current?.bookId === held) {
       armReadingPageHold();
       setReaderParked(true);
+      void refreshAnnotations().catch(error => console.error('Could not reload annotations', error));
       return;
     }
     setReaderParked(false);
@@ -1201,7 +1202,7 @@ export function App() {
   }, [heroOrigin]);
 
   useIosBackGesture(backRoute, () => readerViewRef.current?.isLeavingReader() ?? true, () => {
-    if (activeReader) {
+    if (activeReader && !readerParked) {
       if (readerViewRef.current) readerViewRef.current.goBack();
       else returnToBookshelf();
     } else if (activeSettingsSubpage) {
@@ -1235,7 +1236,7 @@ export function App() {
       setAgentDrawerOpen(false);
       return true;
     }
-    if (activeReader) {
+    if (activeReader && !readerParked) {
       if (readerViewRef.current) readerViewRef.current.goBack();
       else returnToBookshelf();
       return true;
@@ -1728,7 +1729,12 @@ export function App() {
     setPrivateUnlocked(false);
     setPrivateLockRevision((revision) => revision + 1);
     setMindMapTarget((target) => target?.book.isPrivate ? null : target);
+    const closingPrivateReader = Boolean(
+      activeReaderRef.current && books.find((book) => book.id === activeReaderRef.current?.bookId)?.isPrivate
+    );
+    if (closingPrivateReader) setReaderParked(false);
     setActiveReader((reader) => books.find((book) => book.id === reader?.bookId)?.isPrivate ? null : reader);
+    if (detachedVideo()?.privateBook) stopDetachedVideo();
     if (audiobook.book?.isPrivate) audiobook.stop();
     void invoke('ios_lock_private_shelf').catch(() => {});
   }
@@ -2757,6 +2763,11 @@ export function App() {
   }, []);
 
   const [videoPlayback, setVideoPlayback] = useState<DetachedVideoSession | null>(null);
+  useEffect(() => {
+    if ((audiobook.status === 'playing' || audiobook.status === 'loading') && detachedVideo()) {
+      stopDetachedVideo();
+    }
+  }, [audiobook.status]);
   useEffect(() => subscribeDetachedVideo((session) => {
     if (!session && readerParkedRef.current && takeParkedReaderClose()) {
       setReaderParked(false);
@@ -3085,6 +3096,7 @@ export function App() {
                 book={readerBook ?? activeBookForReader}
                 destination={activeReader}
                 initialData={activeReader.initialData}
+                parked={readerParked}
                 settings={settings}
                 onReadingActivity={recordReadingTime}
                 aiSettings={aiSettings}

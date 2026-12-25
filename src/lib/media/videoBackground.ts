@@ -123,7 +123,9 @@ function rememberReadingVideo() {
 /** The element in the floating window, even if this module was reloaded out from under it. */
 function claimReadingVideo(): HTMLVideoElement | null {
   if (readingVideo?.isConnected) return readingVideo;
-  const found = typeof document === 'undefined' ? null : document.querySelector('#plip-video-slot video');
+  const found = typeof document === 'undefined'
+    ? null
+    : document.querySelector('#plip-video-slot video, .plip-video-float video');
   if (!(found instanceof HTMLVideoElement)) return null;
   readingVideo = found;
   if (!shownBookId && found.dataset.plipBookId) shownBookId = found.dataset.plipBookId;
@@ -143,16 +145,18 @@ export function retainedMediaUrl(): string | null {
 
 /**
  * The reading-page window is still the player. Leaving the page keeps that
- * window mounted instead of parking a second picture, once this element has
- * actually started.
+ * window mounted instead of tearing down playback — including on mobile while
+ * the app stays in the foreground, so returning to the bookshelf never pauses
+ * for a native player cold start. Native handoff still runs on OS backgrounding
+ * or if another book replaces the parked reader.
  */
 export function desktopReadingVideoBook(): string | null {
-  if (canBackgroundLocalVideo()) return null;
   const video = claimReadingVideo();
   if (!video || !shownBookId || !video.isConnected) return null;
   if (video.ended) return null;
   if (!(video.currentSrc || video.src)) return null;
-  if (video.paused && video.currentTime < 0.35) return null;
+  if (video.paused && sessionPlayedBookId !== shownBookId && video.currentTime < 0.35) return null;
+  if (canBackgroundLocalVideo() && video.paused && sessionPlayedBookId !== shownBookId) return null;
   return shownBookId;
 }
 
@@ -171,6 +175,10 @@ const parkedListeners = new Set<(parked: boolean) => void>();
 let holdPlaying = false;
 let holdToken = 0;
 let holdListener: (() => void) | null = null;
+/** Short-lived guard against WebKit auto-pausing a <video> when reparented via appendChild. */
+let moveHoldToken = 0;
+let moveHoldListener: (() => void) | null = null;
+let moveHoldVideo: HTMLVideoElement | null = null;
 /** Stop (or the video ending) may close the parked page. Hiding the bar must not. */
 let dismissGeneration = 0;
 let seenDismiss = 0;
@@ -178,6 +186,16 @@ let seenDismiss = 0;
 let discardReadingVideo = false;
 /** This book was replaced by another video. Its unmount must not leave it playing. */
 let dropBookId: string | null = null;
+/** Book that actually entered playback during this open, so merely opening a resumed video doesn't park it. */
+let sessionPlayedBookId: string | null = null;
+/** Live native background session armed for the currently mounted mobile reading video. */
+let activeNativeSession = 0;
+/** Immediately sync a user-initiated mini-bar pause to the armed mobile native session. */
+let activeNativeNotifyPause: (() => void) | null = null;
+
+function isDomControlledSession(): boolean {
+  return !usesNativeVideoBackground() || readerPageParked;
+}
 
 /**
  * Remember that this video was playing before the page is hidden.
@@ -189,12 +207,80 @@ export function armReadingPageHold() {
   holdPlaying = Boolean(video && !video.paused && !video.ended);
 }
 
+function releaseMoveHold() {
+  moveHoldToken += 1;
+  if (moveHoldVideo && moveHoldListener) {
+    moveHoldVideo.removeEventListener('pause', moveHoldListener);
+  }
+  moveHoldListener = null;
+  moveHoldVideo = null;
+}
+
+/** Cancel any automatic resume hold when the user explicitly pauses playback. */
+export function cancelVideoPlaybackHold() {
+  releaseReadingPageHold();
+  releaseMoveHold();
+}
+
+/** Whether a page-hide or reparenting hold is currently protecting playback from an engine pause. */
+export function isVideoPlaybackHeld(): boolean {
+  return holdPlaying || moveHoldListener !== null;
+}
+
 function releaseReadingPageHold() {
   holdPlaying = false;
   holdToken += 1;
   const video = readingVideo;
   if (video && holdListener) video.removeEventListener('pause', holdListener);
   holdListener = null;
+}
+
+/**
+ * Move a playing <video> without tearing down its media pipeline where supported.
+ * `Element.prototype.moveBefore` preserves playback atomically; older WebKit
+ * builds fall back to `appendChild`, which can fire an automatic pause.
+ */
+function reparentVideo(video: HTMLVideoElement, parent: HTMLElement) {
+  if (video.parentElement === parent) return;
+  const movable = parent as HTMLElement & {
+    moveBefore?: (node: Node, child: Node | null) => void;
+  };
+  if (video.isConnected && typeof movable.moveBefore === 'function') {
+    try {
+      movable.moveBefore(video, null);
+      return;
+    } catch {
+      // Fall back to appendChild if the browser rejects the move.
+    }
+  }
+  parent.appendChild(video);
+}
+
+/** Resume immediately if DOM reparenting triggered a browser-internal pause. */
+function preservePlaybackAcrossMove(video: HTMLVideoElement, shouldPlay: boolean) {
+  releaseMoveHold();
+  if (!shouldPlay || video.ended) return;
+  const token = ++moveHoldToken;
+  const until = performance.now() + 250;
+  const resume = () => {
+    if (token !== moveHoldToken || video.ended) return;
+    if (performance.now() > until) {
+      releaseMoveHold();
+      return;
+    }
+    if (!video.paused) return;
+    keepEngineVisible(video);
+    void video.play().catch(() => {});
+  };
+  moveHoldVideo = video;
+  moveHoldListener = resume;
+  video.addEventListener('pause', resume);
+  resume();
+  queueMicrotask(resume);
+  requestAnimationFrame(resume);
+  window.setTimeout(() => {
+    if (token === moveHoldToken) releaseMoveHold();
+  }, 260);
 }
 
 /**
@@ -252,8 +338,14 @@ export function takeParkedReaderClose(): boolean {
 function dismissParkedReadingPage() {
   dismissGeneration += 1;
   discardReadingVideo = true;
-  releaseReadingPageHold();
+  cancelVideoPlaybackHold();
   const video = readingVideo;
+  const bookId = shownBookId || heldBookId || detached?.bookId || null;
+  if (bookId) dropBookId = bookId;
+  if (sessionPlayedBookId === bookId) sessionPlayedBookId = null;
+  if (usesNativeVideoBackground() && activeNativeSession) {
+    void sendNative('disarm', { session: activeNativeSession });
+  }
   desktopLive = false;
   heldBookId = null;
   pageBarSession = 0;
@@ -347,16 +439,15 @@ export function repositionHeldVideo() {
   }
 }
 
-function showHeldVideo(video: HTMLVideoElement) {
+function showHeldVideo(video: HTMLVideoElement, shouldPlay = !video.paused && !video.ended) {
   // The shelf bar is the way back. A corner picture is a second player, and
   // the reading page is the only place the picture belongs.
-  const playing = !video.paused && !video.ended;
   video.onclick = null;
   video.controls = false;
   video.setAttribute('aria-hidden', 'true');
   video.style.cssText = 'position:fixed;left:0;top:0;width:320px;height:180px;opacity:0;pointer-events:none;';
-  if (video.parentElement !== document.body) document.body.appendChild(video);
-  if (playing) void video.play().catch(() => {});
+  reparentVideo(video, document.body);
+  preservePlaybackAcrossMove(video, shouldPlay);
 }
 
 /** Hide a corner picture left on the shelf by an older build. Playback stays. */
@@ -381,14 +472,15 @@ function concealCornerPlayers() {
   }
 }
 
-function showInSlot(video: HTMLVideoElement, slot: HTMLElement) {
+function showInSlot(video: HTMLVideoElement, slot: HTMLElement, shouldPlay: boolean) {
   video.onclick = null;
   video.controls = false;
   video.playsInline = true;
   video.dataset.plipReading = '1';
   video.removeAttribute('aria-hidden');
   video.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000;';
-  if (video.parentElement !== slot) slot.appendChild(video);
+  reparentVideo(video, slot);
+  preservePlaybackAcrossMove(video, shouldPlay);
   clearStrayReadingVideos(video);
 }
 
@@ -421,6 +513,8 @@ export interface ReadingVideoPlacement {
   video: HTMLVideoElement;
   /** Playhead already on the element, so the reader must not jump back to the saved progress. */
   handoffTime: number | null;
+  /** Whether playback was active right before reclaiming the element into the slot. */
+  wasPlaying: boolean;
 }
 
 /**
@@ -435,6 +529,7 @@ export function placeReadingVideo(slot: HTMLElement, src: string, bookId: string
   const video = ensureReadingVideo();
   const sameSource = sourcesMatch(video, src);
   const continuing = heldBookId === bookId && Boolean(video.currentSrc || video.src);
+  const wasPlaying = (sameSource || continuing) && !video.paused && !video.ended;
   const handoffTime = (sameSource || continuing) && video.currentTime > 0.3 ? video.currentTime : null;
   if (!sameSource && !continuing) {
     if (detached) {
@@ -444,7 +539,7 @@ export function placeReadingVideo(slot: HTMLElement, src: string, bookId: string
     }
     video.src = src;
   }
-  showInSlot(video, slot);
+  showInSlot(video, slot, wasPlaying);
   shownBookId = bookId;
   video.dataset.plipBookId = bookId;
   rememberReadingVideo();
@@ -453,7 +548,7 @@ export function placeReadingVideo(slot: HTMLElement, src: string, bookId: string
     heldBookId = null;
     publish(null);
   }
-  return { video, handoffTime };
+  return { video, handoffTime, wasPlaying };
 }
 
 export interface ParkedVideoRequest {
@@ -482,6 +577,7 @@ export function parkReadingVideo(video: HTMLVideoElement, request: ParkedVideoRe
   if (dropBookId === request.bookId) dropBookId = null;
   const keep = !dropped && request.keep && !video.ended;
   if (!keep) {
+    cancelVideoPlaybackHold();
     video.pause();
     hideHeldVideo(video);
     if (heldBookId === request.bookId) heldBookId = null;
@@ -499,10 +595,7 @@ export function parkReadingVideo(video: HTMLVideoElement, request: ParkedVideoRe
   const src = video.currentSrc || video.src;
   if (src.startsWith('blob:')) retainedBlob = src;
   heldBookId = request.bookId;
-  showHeldVideo(video);
-  // Sliding the reader off screen can pause the element. It was already
-  // allowed to play, so start it again on the same element.
-  if (request.playing && video.paused) void video.play().catch(() => {});
+  showHeldVideo(video, request.playing && !video.ended);
   queueMicrotask(() => {
     if (generation !== parkGeneration) return;
     const session: DetachedVideoSession = {
@@ -601,6 +694,7 @@ function readDesktop(): VideoHandoff | null {
 function applyDesktop(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSession | { session: number }) {
   const video = claimReadingVideo();
   if (kind === 'disarm') {
+    cancelVideoPlaybackHold();
     desktopLive = false;
     heldBookId = null;
     shownBookId = null;
@@ -663,7 +757,8 @@ function applyDesktop(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideo
     });
   } else {
     // A pause from the bar is the user. Don't start the video back up.
-    releaseReadingPageHold();
+    cancelVideoPlaybackHold();
+    activeNativeNotifyPause?.();
     video.pause();
   }
   publishWebNowPlaying(session);
@@ -959,11 +1054,8 @@ function commandBody(session: DetachedVideoSession) {
   };
 }
 
-async function send(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSession | { session: number }) {
-  if (!usesNativeVideoBackground()) {
-    applyDesktop(kind, session);
-    return;
-  }
+async function sendNative(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSession | { session: number }) {
+  if (!usesNativeVideoBackground()) return;
   try {
     if (isAndroidRuntime()) {
       const native = bridge();
@@ -984,12 +1076,20 @@ async function send(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSe
   }
 }
 
+async function sendControl(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSession | { session: number }) {
+  if (isDomControlledSession()) {
+    applyDesktop(kind, session);
+    return;
+  }
+  await sendNative(kind, session);
+}
+
 function patchDetached(patch: Partial<DetachedVideoSession>) {
   const current = detached;
   if (!current) return;
   const next = { ...current, ...patch };
   publish(next);
-  void send('sync', next);
+  void sendControl('sync', next);
 }
 
 /**
@@ -1014,11 +1114,11 @@ export function toggleDetachedVideo(fallback?: DetachedVideoSession | null) {
   adoptDetached(fallback);
   const current = detached;
   if (!current) return;
-  const video = claimReadingVideo();
+  const video = isDomControlledSession() ? claimReadingVideo() : null;
   // The icon follows the session, which can lag the element. Flip whatever is
   // actually paused, and seek from the element's own clock so play() is not
   // aborted by a jump back to a stale position.
-  const playingNow = Boolean(video && !video.paused && !video.ended);
+  const playingNow = video ? (!video.paused && !video.ended) : current.playing;
   const position = video && Number.isFinite(video.currentTime) ? video.currentTime : current.position;
   patchDetached({ playing: !playingNow, position });
 }
@@ -1027,26 +1127,28 @@ export function skipDetachedVideo(delta: number, fallback?: DetachedVideoSession
   adoptDetached(fallback);
   const current = detached;
   if (!current) return;
+  const video = isDomControlledSession() ? claimReadingVideo() : null;
+  const basePosition = video && Number.isFinite(video.currentTime) ? video.currentTime : current.position;
   const limit = current.duration > 0 ? current.duration : Number.POSITIVE_INFINITY;
-  patchDetached({ position: Math.min(limit, Math.max(0, current.position + delta)) });
+  patchDetached({ position: Math.min(limit, Math.max(0, basePosition + delta)) });
 }
 
 export function stopDetachedVideo(fallback?: DetachedVideoSession | null) {
   adoptDetached(fallback);
   const current = detached;
   if (!current) return;
+  if (readerPageParked) {
+    dismissParkedReadingPage();
+    return;
+  }
   if (!usesNativeVideoBackground()) {
-    if (readerPageParked) {
-      dismissParkedReadingPage();
-      return;
-    }
     applyDesktop('disarm', current);
     publish(null);
     return;
   }
   publish(null);
   clearWebNowPlaying();
-  void send('disarm', current);
+  void sendNative('disarm', current);
 }
 
 /**
@@ -1056,15 +1158,19 @@ export function stopDetachedVideo(fallback?: DetachedVideoSession | null) {
 export function releaseDesktopVideoForBook(nextBookId: string) {
   const liveId = shownBookId || heldBookId || detached?.bookId || null;
   if (!liveId || liveId === nextBookId) return;
-  if (usesNativeVideoBackground()) {
+  if (usesNativeVideoBackground() && !readerPageParked) {
     stopDetachedVideo();
     return;
   }
-  releaseReadingPageHold();
+  cancelVideoPlaybackHold();
   const video = readingVideo;
   desktopLive = false;
   heldBookId = null;
   pageBarSession = 0;
+  if (sessionPlayedBookId === liveId) sessionPlayedBookId = null;
+  if (usesNativeVideoBackground() && activeNativeSession) {
+    void sendNative('disarm', { session: activeNativeSession });
+  }
   if (video && video.style.position === 'fixed') {
     video.pause();
     hideHeldVideo(video);
@@ -1082,7 +1188,7 @@ export function releaseDesktopVideoForBook(nextBookId: string) {
 async function refreshDetachedVideo() {
   const current = detached;
   if (!current) return;
-  if (!usesNativeVideoBackground()) {
+  if (isDomControlledSession()) {
     if (desktopApplying) return;
     const snap = readDesktop();
     if (!detached || detached.session !== current.session) return;
@@ -1151,6 +1257,7 @@ export function bindLocalVideoBackground(options: {
 }): () => void {
   const session = ++nextSession;
   const element = options.element;
+  const initialBookId = options.meta().bookId;
   let armed = false;
   let arming = false;
   let unsupported = false;
@@ -1158,15 +1265,25 @@ export function bindLocalVideoBackground(options: {
   let lastPauseAt = 0;
   let ignorePause = false;
   let closed = false;
+  let wasDropped = false;
   // Removal of the element pauses it. That pause is not the user, so the
   // playing intent is tracked here and only cleared once the page is still
   // mounted after the pause.
   let wantsPlayback = !element.paused && !element.ended;
 
+  if (element instanceof HTMLVideoElement) {
+    readingVideo = element;
+    shownBookId = initialBookId;
+    element.dataset.plipBookId = initialBookId;
+    rememberReadingVideo();
+  }
+  if (wantsPlayback) sessionPlayedBookId = initialBookId;
+  activeNativeSession = session;
+
   const pending = detached;
-  if (pending && pending.bookId !== options.meta().bookId) {
+  if (pending && pending.bookId !== initialBookId) {
     publish(null);
-    void send('disarm', pending);
+    void sendNative('disarm', pending);
   }
 
   const clock = (): Clock => ({
@@ -1226,7 +1343,8 @@ export function bindLocalVideoBackground(options: {
             return;
           }
           if (closed || session !== nextSession) {
-            void send('detach', state);
+            if (wasDropped) void sendNative('disarm', { session });
+            else void sendNative('detach', state);
             return;
           }
           armed = true;
@@ -1243,7 +1361,8 @@ export function bindLocalVideoBackground(options: {
         });
         arming = false;
         if (closed || session !== nextSession) {
-          void send('detach', state);
+          if (wasDropped) void sendNative('disarm', { session });
+          else void sendNative('detach', state);
           return;
         }
         armed = true;
@@ -1262,7 +1381,18 @@ export function bindLocalVideoBackground(options: {
   const onPlay = () => {
     if (ignorePause || document.visibilityState === 'hidden') return;
     wantsPlayback = true;
+    sessionPlayedBookId = options.meta().bookId;
     void push(true, true);
+  };
+  activeNativeNotifyPause = () => {
+    if (closed || session !== nextSession) return;
+    wantsPlayback = false;
+    void push(false, true);
+  };
+  const onEnded = () => {
+    wantsPlayback = false;
+    void push(false, true);
+    if (readerPageParked) dismissParkedReadingPage();
   };
   const onPause = () => {
     if (ignorePause) return;
@@ -1304,7 +1434,19 @@ export function bindLocalVideoBackground(options: {
     try {
       const snap = await takeoverNative();
       if (closed || session !== nextSession || !snap?.active) return;
+      if (readerPageParked && element instanceof HTMLVideoElement) keepEngineVisible(element);
+      wantsPlayback = Boolean(snap.playing);
       options.onHandoff(snap);
+      void push(wantsPlayback, true);
+      if (readerPageParked && detached && detached.bookId === options.meta().bookId) {
+        publish({
+          ...detached,
+          position: Number.isFinite(snap.time) ? snap.time : detached.position,
+          playing: Boolean(snap.playing),
+          rate: snap.rate > 0 ? snap.rate : detached.rate,
+          duration: snap.duration && snap.duration > 0 ? snap.duration : detached.duration,
+        });
+      }
     } catch {
       // The page keeps the playhead it already has.
     } finally {
@@ -1323,7 +1465,12 @@ export function bindLocalVideoBackground(options: {
         if (closed || session !== nextSession) return;
         if (detached?.bookId === pending.bookId) publish(null);
         reclaiming = false;
-        if (snap?.active) options.onHandoff(snap);
+        if (snap?.active) {
+          wantsPlayback = Boolean(snap.playing);
+          if (snap.playing) sessionPlayedBookId = options.meta().bookId;
+          options.onHandoff(snap);
+          void push(wantsPlayback, true);
+        }
       } catch {
         if (detached?.bookId === pending.bookId) publish(null);
       } finally {
@@ -1336,6 +1483,7 @@ export function bindLocalVideoBackground(options: {
   bindWebNowPlaying(element);
   element.addEventListener('play', onPlay);
   element.addEventListener('pause', onPause);
+  element.addEventListener('ended', onEnded);
   element.addEventListener('seeked', onSeeked);
   element.addEventListener('ratechange', onRate);
   document.addEventListener('visibilitychange', onVisible);
@@ -1356,8 +1504,24 @@ export function bindLocalVideoBackground(options: {
   return () => {
     closed = true;
     window.clearInterval(timer);
+    if (activeNativeSession === session) {
+      activeNativeSession = 0;
+      activeNativeNotifyPause = null;
+    }
+    const meta = options.meta();
+    const dropped = discardReadingVideo || dropBookId === meta.bookId;
+    wasDropped = dropped;
+    discardReadingVideo = false;
+    if (dropBookId === meta.bookId) dropBookId = null;
+    if (sessionPlayedBookId === meta.bookId) sessionPlayedBookId = null;
+    if (readingVideo === element) {
+      readingVideo = null;
+      if (shownBookId === meta.bookId) shownBookId = null;
+      rememberReadingVideo();
+    }
     element.removeEventListener('play', onPlay);
     element.removeEventListener('pause', onPause);
+    element.removeEventListener('ended', onEnded);
     element.removeEventListener('seeked', onSeeked);
     element.removeEventListener('ratechange', onRate);
     document.removeEventListener('visibilitychange', onVisible);
@@ -1365,13 +1529,17 @@ export function bindLocalVideoBackground(options: {
     window.removeEventListener('pageshow', onVisible);
     void stopResume?.then((unlisten) => unlisten()).catch(() => {});
     void stopHandoff?.then((unlisten) => unlisten()).catch(() => {});
-    if (!armed && !arming) {
+    if (dropped || (!armed && !arming)) {
+      if (armed || arming) void sendNative('disarm', { session });
       clearWebNowPlaying();
       return;
     }
+    desktopLive = false;
+    heldBookId = null;
+    pageBarSession = 0;
     const state = described(clock(), wantsPlayback && !element.ended);
     publish(state);
-    void send('detach', state);
+    void sendNative('detach', state);
   };
 }
 

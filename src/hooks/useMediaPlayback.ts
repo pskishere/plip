@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MEDIA_FORMATS } from '../lib/parsers/bookFormats';
-import { bindLocalVideoBackground, canBackgroundLocalVideo, parkReadingVideo, placeReadingVideo, retainedMediaUrl, syncReadingNowPlaying } from '../lib/media/videoBackground';
+import { bindLocalVideoBackground, canBackgroundLocalVideo, cancelVideoPlaybackHold, isVideoPlaybackHeld, parkReadingVideo, placeReadingVideo, retainedMediaUrl, syncReadingNowPlaying } from '../lib/media/videoBackground';
 import { resolveMediaSource } from '../lib/native/mediaArchive';
 import type { BookMeta, BookMetaUpdate, ChapterData, ReaderDestination } from '../types/book';
 
@@ -638,7 +638,12 @@ export function useMediaPlayback({
         setDuration(element.duration);
       }
     };
-    const onPlayState = () => setPlaying(!element.paused);
+    const onPlayState = () => {
+      const active = !element.paused;
+      setPlaying(active);
+      if (active) wantsPlayRef.current = true;
+      else if (!isVideoPlaybackHeld()) wantsPlayRef.current = false;
+    };
     const onEnded = () => {
       setPlaying(false);
       saveProgressRef.current();
@@ -731,6 +736,7 @@ export function useMediaPlayback({
   const pause = useCallback(() => {
     wantsPlayRef.current = false;
     setStarting(false);
+    cancelVideoPlaybackHold();
     if (youtubeMode) return void ytPlayerInstanceRef.current?.pauseVideo?.();
     mediaRef.current?.pause();
   }, [youtubeMode]);
@@ -803,7 +809,7 @@ export function useMediaPlayback({
     if (!enabled || youtubeMode || embedMode || canBackgroundLocalVideo() || !sourceUrl) return;
     const slot = document.getElementById('plip-video-slot');
     if (!slot) return;
-    const { video, handoffTime } = placeReadingVideo(slot, sourceUrl, book.id);
+    const { video, handoffTime, wasPlaying } = placeReadingVideo(slot, sourceUrl, book.id);
     if (handoffTime != null) handoffTimeRef.current = handoffTime;
     const liveSrc = video.currentSrc || video.src;
     if (objectUrlRef.current && liveSrc && objectUrlRef.current !== liveSrc) {
@@ -811,7 +817,8 @@ export function useMediaPlayback({
       objectUrlRef.current = liveSrc.startsWith('blob:') ? liveSrc : null;
     }
     registerRef.current(video);
-    let started = !video.paused && !video.ended;
+    let started = (!video.paused && !video.ended) || wasPlaying;
+    if (wasPlaying) wantsPlayRef.current = true;
     const nowPlaying = () => {
       const meta = desktopBookRef.current;
       syncReadingNowPlaying(video, {
@@ -878,20 +885,23 @@ export function useMediaPlayback({
   seekRef.current = seek;
   playRef.current = play;
   pauseRef.current = pause;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled || youtubeMode || embedMode || !canBackgroundLocalVideo()) return;
     const element = mediaRef.current;
     if (!element) return;
     return bindLocalVideoBackground({
       element,
-      meta: () => ({
-        bookId: book.id,
-        title: book.title,
-        author: book.author,
-        subtitle: chaptersRef.current[latestPosition.current.chapterIndex]?.title ?? '',
-        coverDataUrl: book.coverDataUrl,
-        privateBook: Boolean(book.isPrivate),
-      }),
+      meta: () => {
+        const meta = desktopBookRef.current;
+        return {
+          bookId: meta.id,
+          title: meta.title,
+          author: meta.author,
+          subtitle: chaptersRef.current[latestPosition.current.chapterIndex]?.title ?? '',
+          coverDataUrl: meta.coverDataUrl,
+          privateBook: Boolean(meta.isPrivate),
+        };
+      },
       rate: () => RATES[rateIndexRef.current] ?? 1,
       duration: () => durationRef.current,
       onHandoff: (snap) => {
@@ -901,7 +911,7 @@ export function useMediaPlayback({
         saveProgressRef.current();
       },
     });
-  }, [book.author, book.coverDataUrl, book.id, book.isPrivate, book.title, embedMode, enabled, sourceUrl, youtubeMode]);
+  }, [book.id, embedMode, enabled, sourceUrl, youtubeMode]);
 
   const setRate = useCallback((rate: number) => {
     const next = Math.max(0, RATES.indexOf(rate) >= 0 ? RATES.indexOf(rate) : 1);
