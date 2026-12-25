@@ -3411,6 +3411,7 @@ html[data-duo-wide] .plip-agent-composer-row {
 [data-ios-back-outgoing],
 [data-ios-back-incoming] {
   will-change: transform;
+  transition: none !important;
 }
 
 [data-ios-back-screen][data-ios-back-outgoing] {
@@ -3465,19 +3466,6 @@ html[data-duo-wide] .plip-agent-composer-row {
 .plip-motion-overlay[data-sheet-dragging],
 .plip-motion-panel[data-sheet-dragging] {
   transition: none !important;
-}
-
-/* Subtle iOS-style sheet depth scaling on underlying mobile workspace */
-@media (max-width: 639px) and (prefers-reduced-motion: no-preference) {
-  .plip-workspace-depth {
-    transition: transform 300ms var(--plip-spring-sheet), border-radius 260ms var(--plip-motion-ease);
-    transform-origin: 50% 0%;
-  }
-
-  html[data-mobile-sheet-open] .plip-workspace-depth {
-    transform: scale(0.968);
-    border-radius: 16px;
-  }
 }
 
 /* Native-style inset grouped settings list */

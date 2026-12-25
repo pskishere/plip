@@ -30,12 +30,6 @@ function updateInertPanels(drawers: HTMLElement[]) {
   for (const drawer of drawers) drawer.inert = drawer !== top;
   const root = document.getElementById('root');
   if (root) root.inert = Boolean(top);
-  const hasBottomSheet = drawers.some((drawer) => drawer.dataset.drawerPlacement !== 'side');
-  if (hasBottomSheet) {
-    document.documentElement.dataset.mobileSheetOpen = '';
-  } else {
-    delete document.documentElement.dataset.mobileSheetOpen;
-  }
   window.dispatchEvent(new Event(DRAWER_STATE_EVENT));
 }
 

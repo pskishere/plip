@@ -1,24 +1,41 @@
 {
   "name": "Plip",
   "short_name": "Plip",
-  "description": "ハイライト、読み上げ、AI読書アシスタントを備えた電子書籍リーダー。",
+  "description": "電子書籍・PDF・コミック対応のリーダー。ハイライト、読み上げ、AI読書アシスタントを搭載。",
   "id": "./plip",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f6f7f9",
-  "theme_color": "#1b88ee",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "background_color": "#f6f6f6",
+  "theme_color": "#ffffff",
   "orientation": "any",
+  "categories": [
+    "books",
+    "education",
+    "productivity"
+  ],
+  "launch_handler": {
+    "client_mode": [
+      "focus-existing",
+      "auto"
+    ]
+  },
   "icons": [
     {
       "src": "./plip-app-icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "./plip-logo-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "./plip-logo-maskable-512.png",
@@ -27,12 +44,70 @@
       "purpose": "maskable"
     }
   ],
+  "screenshots": [
+    {
+      "src": "./pwa-screenshot-wide.webp",
+      "sizes": "1560x825",
+      "type": "image/webp",
+      "form_factor": "wide",
+      "label": "Plip デスクトップ本棚画面"
+    },
+    {
+      "src": "./pwa-screenshot-narrow.webp",
+      "sizes": "780x1240",
+      "type": "image/webp",
+      "form_factor": "narrow",
+      "label": "Plip モバイル本棚画面"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "本棚",
+      "short_name": "本棚",
+      "url": "./#/shelf",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "ノート",
+      "short_name": "ノート",
+      "url": "./#/notes",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "設定",
+      "short_name": "設定",
+      "url": "./#/profile/settings",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
   "file_handlers": [
     {
       "action": "./",
       "accept": {
         "application/epub+zip": [
-          ".epub"
+          ".epub",
+          ".kepub"
+        ],
+        "application/pdf": [
+          ".pdf"
         ],
         "text/plain": [
           ".txt"
@@ -40,6 +115,46 @@
         "text/markdown": [
           ".md",
           ".markdown"
+        ],
+        "application/x-mobipocket-ebook": [
+          ".mobi",
+          ".azw",
+          ".azw3",
+          ".kf8"
+        ],
+        "application/x-fictionbook+xml": [
+          ".fb2",
+          ".fbz"
+        ],
+        "image/vnd.djvu": [
+          ".djvu",
+          ".djv"
+        ],
+        "application/vnd.comicbook+zip": [
+          ".cbz"
+        ],
+        "application/vnd.comicbook-rar": [
+          ".cbr"
+        ],
+        "application/x-cb7": [
+          ".cb7"
+        ],
+        "application/x-cbt": [
+          ".cbt"
+        ],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
+          ".docx"
+        ],
+        "application/rtf": [
+          ".rtf"
+        ],
+        "application/vnd.oasis.opendocument.text": [
+          ".odt"
+        ],
+        "text/html": [
+          ".html",
+          ".htm",
+          ".xhtml"
         ]
       }
     }

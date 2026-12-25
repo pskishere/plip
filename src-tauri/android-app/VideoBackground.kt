@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import androidx.core.app.NotificationCompat
@@ -92,6 +93,7 @@ object VideoBackground {
             val current = armed ?: return
             if (sessionId != current.session) return
             current.position = update.optDouble("position", current.position).coerceAtLeast(0.0)
+            current.positionUpdatedAtMs = SystemClock.elapsedRealtime()
             current.rate = update.optDouble("rate", current.rate.toDouble()).toFloat()
             current.duration = update.optDouble("duration", current.duration).coerceAtLeast(0.0)
             current.playing = update.optBoolean("playing", current.playing)
@@ -117,6 +119,7 @@ object VideoBackground {
             val current = armed ?: return
             if (sessionId != current.session) return
             current.position = update.optDouble("position", current.position).coerceAtLeast(0.0)
+            current.positionUpdatedAtMs = SystemClock.elapsedRealtime()
             current.rate = update.optDouble("rate", current.rate.toDouble()).toFloat().coerceIn(0.5f, 2.5f)
             current.duration = update.optDouble("duration", current.duration).coerceAtLeast(0.0)
             current.playing = update.optBoolean("playing", current.playing)
@@ -210,12 +213,12 @@ object VideoBackground {
         val arm = synchronized(gate) { armed }
         val notification = notification(service, arm)
         startInForeground(service, notification)
-        if (arm == null || !arm.playing || !allowed(service, arm.path)) {
-            releasePlayback(keepHandoff = false)
-            return
-        }
         if (resumed && !detached) {
             releasePlayback(keepHandoff = true)
+            return
+        }
+        if (arm == null || !arm.playing || !allowed(service, arm.path)) {
+            releasePlayback(keepHandoff = false)
             return
         }
         if (nativeActive && player != null) {
@@ -324,7 +327,16 @@ object VideoBackground {
 
     private fun startPrepared(created: MediaPlayer, arm: Arm) {
         val (ms, playing, rate) = synchronized(gate) {
-            Triple((arm.position * 1000.0).toInt().coerceAtLeast(0), arm.playing, arm.rate)
+            val elapsedSec = if (arm.playing && arm.positionUpdatedAtMs > 0L) {
+                ((SystemClock.elapsedRealtime() - arm.positionUpdatedAtMs).coerceAtLeast(0L) / 1000.0).coerceAtMost(1.5)
+            } else {
+                0.0
+            }
+            val projected = arm.position + elapsedSec * arm.rate.toDouble()
+            val clamped = if (arm.duration > 0.0) projected.coerceAtMost(arm.duration) else projected
+            arm.position = clamped
+            arm.positionUpdatedAtMs = SystemClock.elapsedRealtime()
+            Triple((clamped * 1000.0).toInt().coerceAtLeast(0), arm.playing, arm.rate)
         }
         if (ms > 0) created.seekTo(ms)
         if (playing) {
@@ -383,11 +395,11 @@ object VideoBackground {
             }
             requestFocus(context, attributes)
             created.setOnCompletionListener {
-                arm.playing = false
+                synchronized(gate) { arm.playing = false }
                 publishOnHost(arm)
             }
             created.setOnErrorListener { _, _, _ ->
-                arm.playing = false
+                synchronized(gate) { arm.playing = false }
                 releasePlayback(keepHandoff = false)
                 true
             }
@@ -421,7 +433,7 @@ object VideoBackground {
             applyRate(created, arm.rate)
         } else if (!arm.playing && playing) {
             created.pause()
-        } else {
+        } else if (playing) {
             applyRate(created, arm.rate)
         }
         host?.let { publish(it, arm, notification(it, arm)) }
@@ -429,8 +441,9 @@ object VideoBackground {
 
     private fun applyRate(created: MediaPlayer, rate: Float) {
         val speed = rate.coerceIn(0.5f, 2.5f)
-        if (speed == 1f) return
         try {
+            val current = created.playbackParams.speed
+            if (kotlin.math.abs(current - speed) < 0.01f) return
             created.playbackParams = created.playbackParams.setSpeed(speed)
         } catch (_: Throwable) {
             // Some devices reject a speed change until playback has really started.
@@ -741,6 +754,7 @@ object VideoBackground {
         var subtitle: String,
         val cover: String?,
         var playing: Boolean,
+        var positionUpdatedAtMs: Long = SystemClock.elapsedRealtime(),
     )
 }
 

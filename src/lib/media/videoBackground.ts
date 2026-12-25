@@ -70,6 +70,8 @@ interface Clock {
 }
 
 let nextSession = 0;
+/** Monotonic generation solely for `bindLocalVideoBackground` instances, independent of UI bar sessions. */
+let latestBindGeneration = 0;
 let detached: DetachedVideoSession | null = null;
 let detachedAt = 0;
 let pollTimer: number | null = null;
@@ -1256,6 +1258,7 @@ export function bindLocalVideoBackground(options: {
   onHandoff: (snap: VideoHandoff) => void;
 }): () => void {
   const session = ++nextSession;
+  const bindGeneration = ++latestBindGeneration;
   const element = options.element;
   const initialBookId = options.meta().bookId;
   let armed = false;
@@ -1312,7 +1315,7 @@ export function bindLocalVideoBackground(options: {
   };
 
   const push = async (playing: boolean, force = false) => {
-    if (closed || reclaiming || session !== nextSession) return;
+    if (closed || reclaiming || bindGeneration !== latestBindGeneration) return;
     const now = performance.now();
     if (!force && armed && now - lastPush < 800) return;
     lastPush = now;
@@ -1327,7 +1330,7 @@ export function bindLocalVideoBackground(options: {
           const native = bridge();
           if (!native) return;
           const file = await invoke<{ path: string; mime: string }>('video_background_file', { bookId: state.bookId });
-          if (closed || session !== nextSession) return;
+          if (closed || bindGeneration !== latestBindGeneration) return;
           arming = true;
           const accepted = native.arm(JSON.stringify({
             ...commandBody(state),
@@ -1342,7 +1345,7 @@ export function bindLocalVideoBackground(options: {
             unsupported = true;
             return;
           }
-          if (closed || session !== nextSession) {
+          if (closed || bindGeneration !== latestBindGeneration) {
             if (wasDropped) void sendNative('disarm', { session });
             else void sendNative('detach', state);
             return;
@@ -1360,7 +1363,7 @@ export function bindLocalVideoBackground(options: {
           },
         });
         arming = false;
-        if (closed || session !== nextSession) {
+        if (closed || bindGeneration !== latestBindGeneration) {
           if (wasDropped) void sendNative('disarm', { session });
           else void sendNative('detach', state);
           return;
@@ -1385,7 +1388,7 @@ export function bindLocalVideoBackground(options: {
     void push(true, true);
   };
   activeNativeNotifyPause = () => {
-    if (closed || session !== nextSession) return;
+    if (closed || bindGeneration !== latestBindGeneration) return;
     wantsPlayback = false;
     void push(false, true);
   };
@@ -1397,9 +1400,9 @@ export function bindLocalVideoBackground(options: {
   const onPause = () => {
     if (ignorePause) return;
     lastPauseAt = performance.now();
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden' || isVideoPlaybackHeld()) return;
     window.setTimeout(() => {
-      if (closed || document.visibilityState === 'hidden') return;
+      if (closed || document.visibilityState === 'hidden' || isVideoPlaybackHeld()) return;
       if (element.paused) {
         wantsPlayback = false;
         void push(false, true);
@@ -1429,11 +1432,11 @@ export function bindLocalVideoBackground(options: {
   let taking = false;
   let reclaiming = false;
   const take = async () => {
-    if (closed || !armed || taking || session !== nextSession) return;
+    if (closed || !armed || taking || bindGeneration !== latestBindGeneration) return;
     taking = true;
     try {
       const snap = await takeoverNative();
-      if (closed || session !== nextSession || !snap?.active) return;
+      if (closed || bindGeneration !== latestBindGeneration || !snap?.active) return;
       if (readerPageParked && element instanceof HTMLVideoElement) keepEngineVisible(element);
       wantsPlayback = Boolean(snap.playing);
       options.onHandoff(snap);
@@ -1462,7 +1465,7 @@ export function bindLocalVideoBackground(options: {
     void (async () => {
       try {
         const snap = await takeoverNative();
-        if (closed || session !== nextSession) return;
+        if (closed || bindGeneration !== latestBindGeneration) return;
         if (detached?.bookId === pending.bookId) publish(null);
         reclaiming = false;
         if (snap?.active) {

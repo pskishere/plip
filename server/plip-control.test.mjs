@@ -57,6 +57,23 @@ test('the website links to the reader and serves its assets under /app without e
     headers: { 'accept-encoding': 'br', 'if-none-match': etag },
   });
   assert.equal(notModified.status, 304);
+
+  // PWA assets: webmanifest, webp screenshots/textures, and sw.js with no-cache & Service-Worker-Allowed.
+  writeFileSync(join(readerDirectory, 'manifest.webmanifest'), '{"name":"Plip"}');
+  writeFileSync(join(readerDirectory, 'sw.js'), 'self.addEventListener("fetch", () => {});');
+  writeFileSync(join(readerDirectory, 'pwa-screenshot-wide.webp'), Buffer.from('RIFF\0\0\0\0WEBP'));
+  const manifestRes = await request('/app/manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type') ?? '', /application\/manifest\+json/i);
+  assert.equal(manifestRes.headers.get('cache-control'), 'no-cache');
+  const swRes = await request('/app/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.match(swRes.headers.get('content-type') ?? '', /javascript/i);
+  assert.equal(swRes.headers.get('cache-control'), 'no-cache');
+  assert.equal(swRes.headers.get('service-worker-allowed'), '/app/');
+  const webpRes = await request('/app/pwa-screenshot-wide.webp');
+  assert.equal(webpRes.status, 200);
+  assert.equal(webpRes.headers.get('content-type'), 'image/webp');
 });
 
 test('only authenticated same-origin administrators can publish a desktop update', async t => {

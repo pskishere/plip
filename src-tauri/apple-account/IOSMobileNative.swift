@@ -182,6 +182,7 @@ private final class MobileNativeController: NSObject {
     }
 
     func setStatusBarHidden(_ hidden: Bool) {
+        guard statusBarHiddenGlobal != hidden else { return }
         statusBarHiddenGlobal = hidden
         guard let webview, let rootVC = webview.window?.rootViewController else { return }
         installStatusBarHooks(on: type(of: rootVC))

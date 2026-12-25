@@ -150,6 +150,8 @@ import {
   type BookHeroOrigin,
 } from './lib/native/mobileNative';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
+import { usePwa } from './hooks/usePwa';
+import { subscribePwaLaunchFiles } from './lib/pwa';
 import { prepareOriginalPdf } from './components/reader/originalPdfPrep';
 import { startsWithOriginalPdf } from './components/reader/pdfPageLocations';
 import type { ReaderInitialData, ReaderViewHandle } from './components/reader/ReaderView';
@@ -201,6 +203,9 @@ const MiniPlayerBar = lazy(() =>
 );
 const MacSoftwareUpdate = lazy(() =>
   import('./components/profile/MacSoftwareUpdate').then((m) => ({ default: m.MacSoftwareUpdate })),
+);
+const WebAppPwaCard = lazy(() =>
+  import('./components/profile/WebAppPwaCard').then((m) => ({ default: m.WebAppPwaCard })),
 );
 const YoutubePreOpenModal = lazy(() =>
   import('./components/bookshelf/YoutubePreOpenModal').then((m) => ({ default: m.YoutubePreOpenModal })),
@@ -1163,7 +1168,10 @@ export function App() {
 
   // Book-open Cover Hero reveal when launching a non-video book from shelf card on mobile.
   useLayoutEffect(() => {
-    if (!activeReader || readerParked) return;
+    if (!activeReader || readerParked) {
+      setHeroOrigin(null);
+      return;
+    }
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const origin = consumeBookHeroOrigin(activeReader.bookId);
     if (!origin) return;
@@ -1718,6 +1726,18 @@ export function App() {
     audiobook.status !== 'playing' && audiobook.status !== 'loading'
   );
   const androidUpdate = useAndroidUpdate(showToast);
+  const pwa = usePwa();
+
+  useEffect(() => {
+    if (pwa.isStandalone) {
+      document.documentElement.dataset.pwaStandalone = '';
+    } else {
+      delete document.documentElement.dataset.pwaStandalone;
+    }
+    return () => {
+      delete document.documentElement.dataset.pwaStandalone;
+    };
+  }, [pwa.isStandalone]);
 
   function lockPrivateShelf() {
     const attempting = privateAuthAttempt.current !== null;
@@ -2261,6 +2281,15 @@ export function App() {
       unlisten?.();
     };
   }, [handleImportFiles]);
+
+  useEffect(() => {
+    if (inTauri) return;
+    return subscribePwaLaunchFiles((files) => {
+      if (files.length > 0) {
+        void handleImportFiles(files);
+      }
+    });
+  }, [handleImportFiles, inTauri]);
 
   const dropLocalBooks = useCallback(
     async (ids: string[]) => {
@@ -2997,6 +3026,14 @@ export function App() {
       || macUpdate.phase === 'downloadFailed' || macUpdate.phase === 'installFailed' || macUpdate.phase === 'restart')
     && Boolean(activeBookForReader || activeTab !== 'profile' || profileSection !== 'settings');
 
+  const onSettingsIndex = !activeBookForReader && activeTab === 'profile' && profileSection === 'settings';
+  const showPwaUpdateNotice =
+    !showUpdateNotice && pwa.supported && pwa.updateAvailable && !pwa.updateDismissed && !onSettingsIndex;
+  const showPwaInstallNotice =
+    !showUpdateNotice && !showPwaUpdateNotice && pwa.supported && pwa.canInstall && !pwa.isStandalone
+    && !pwa.installDismissed && !activeBookForReader && libraryStatus === 'ready' && !onSettingsIndex;
+  const showAnyFloatingNotice = showUpdateNotice || showPwaUpdateNotice || showPwaInstallNotice;
+
   const appShell = (
     <div
       className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--plip-surface)] sm:bg-[var(--plip-bg)] text-[var(--plip-ink)] select-none"
@@ -3147,7 +3184,7 @@ export function App() {
           key="workspace"
           data-ios-back-reveal={nativeMobileBack && workspaceBehindReader ? '' : undefined}
           inert={workspaceBehindReader}
-          className={`plip-workspace-depth flex min-h-0 overflow-hidden ${
+          className={`flex min-h-0 overflow-hidden ${
             duoWide ? '' : 'plip-safe-x'
           } ${
             isSettingsStage
@@ -3166,7 +3203,7 @@ export function App() {
               data-tauri-drag-region
               className="plip-rail-brand flex items-center justify-center gap-2 px-2 pb-5 lg:justify-start lg:px-4"
             >
-              {!inTauri ? (
+              {!inTauri && !pwa.isStandalone ? (
                 <a
                   href={typeof window !== 'undefined' && window.location.hostname === 'plip.ycheung.cn' ? '/' : 'https://plip.ycheung.cn/'}
                   title="Plip"
@@ -3368,6 +3405,8 @@ export function App() {
                 <ProfileStatsView
                   macUpdate={macUpdate}
                   androidUpdate={androidUpdate}
+                  pwa={pwa}
+                  onToast={showToast}
                   cloudSync={cloudSync}
                   section={profileSection}
                   requestedAiPanel={aiSettingsPanel}
@@ -3495,25 +3534,27 @@ export function App() {
                       const scrub = mobileNavScrubRef.current;
                       const nav = mobileNavRef.current;
                       if (!scrub.active) return;
+                      const didMove = scrub.moved;
                       scrub.active = false;
-                      if (nav) {
+                      scrub.moved = false;
+                      if (didMove && nav) {
                         delete nav.dataset.scrubbing;
                         nav.style.setProperty('--plip-tab-index', String(scrub.lastIdx >= 0 ? scrub.lastIdx : mobileTabIndex));
                       }
-                      if (scrub.moved && scrub.lastIdx >= 0 && scrub.lastIdx < mobileNavItems.length) {
+                      if (didMove && scrub.lastIdx >= 0 && scrub.lastIdx < mobileNavItems.length) {
                         const target = mobileNavItems[scrub.lastIdx];
                         if (target && target.id !== activeTab) {
                           setActiveTab(target.id);
                         }
                       }
-                      scrub.moved = false;
                     }}
                     onTouchCancel={() => {
                       const scrub = mobileNavScrubRef.current;
                       const nav = mobileNavRef.current;
+                      const didMove = scrub.moved;
                       scrub.active = false;
                       scrub.moved = false;
-                      if (nav) {
+                      if (didMove && nav) {
                         delete nav.dataset.scrubbing;
                         nav.style.setProperty('--plip-tab-index', String(mobileTabIndex));
                       }
@@ -3726,6 +3767,16 @@ export function App() {
             <MacSoftwareUpdate update={macUpdate} notice />
           </Suspense>
         )}
+      {showPwaUpdateNotice && (
+        <Suspense fallback={null}>
+          <WebAppPwaCard pwa={pwa} notice="update" onToast={showToast} />
+        </Suspense>
+      )}
+      {showPwaInstallNotice && (
+        <Suspense fallback={null}>
+          <WebAppPwaCard pwa={pwa} notice="install" onToast={showToast} />
+        </Suspense>
+      )}
       {builtinPlugins.ai && PlipAgentComponent && (agentOpen || agentWasOpened) && (
         <PluginErrorBoundary
           pluginId={AI_FEATURE_PLUGIN_ID}
@@ -3925,7 +3976,7 @@ export function App() {
         <DesktopTasksTray
           cloudConnected={Boolean(cloudSync.connected)}
           onOpenProfile={handleOpenTasksProfile}
-          offsetForNotice={showUpdateNotice}
+          offsetForNotice={showAnyFloatingNotice}
         />
       )}
       <div role="status" className="sr-only">{toast}</div>

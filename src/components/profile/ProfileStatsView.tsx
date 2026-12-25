@@ -1,7 +1,9 @@
 import type { MacUpdate } from '../../hooks/useMacUpdate';
 import type { AndroidUpdate } from '../../hooks/useAndroidUpdate';
+import type { PwaController } from '../../hooks/usePwa';
 import { MacSoftwareUpdate } from './MacSoftwareUpdate';
 import { AndroidSoftwareUpdate } from './AndroidSoftwareUpdate';
+import { WebAppPwaCard } from './WebAppPwaCard';
 import { CloudSyncSettings } from './CloudSyncSettings';
 import { DesktopTasksAndOfflineSection } from './DesktopTasksAndOfflineSection';
 import type { useCloudLibrarySync } from '../../hooks/useCloudLibrarySync';
@@ -93,6 +95,8 @@ import { missingChatField } from '../../lib/ai/modelSettings';
 interface ProfileStatsViewProps {
   macUpdate: MacUpdate;
   androidUpdate: AndroidUpdate;
+  pwa?: PwaController;
+  onToast?: (message: string) => void;
   cloudSync: ReturnType<typeof useCloudLibrarySync>;
   section: 'stats' | 'settings';
   requestedAiPanel?: 'chat' | 'knowledge' | 'tasks';
@@ -170,6 +174,8 @@ function readSettingsPageFromHash(): SettingsPage | null {
 export const ProfileStatsView = memo(function ProfileStatsView({
   macUpdate,
   androidUpdate,
+  pwa,
+  onToast,
   cloudSync,
   section: requestedSection,
   requestedAiPanel,
@@ -841,6 +847,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     </nav>
                     <MacSoftwareUpdate update={macUpdate} />
                     <AndroidSoftwareUpdate update={androidUpdate} />
+                    {pwa && <WebAppPwaCard pwa={pwa} onToast={onToast} />}
                   </div>
                 </div>
               </div>

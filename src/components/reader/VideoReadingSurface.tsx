@@ -617,7 +617,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         />
       ) : controller.sourceUrl && !controller.youtubeVideoId && !genericEmbedUrl ? (
         <video
-          ref={(element) => controller.register(element)}
+          ref={controller.register}
           src={controller.sourceUrl}
           title={bookTitle}
           className="h-full w-full object-contain"

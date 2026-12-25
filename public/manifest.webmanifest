@@ -1,24 +1,41 @@
 {
   "name": "Plip",
   "short_name": "Plip",
-  "description": "支持本地 EPUB / TXT / Markdown、自适应分页、划线、AI 听书与 AI 伴读。",
+  "description": "支持本地 EPUB / PDF / TXT / Markdown / 漫画阅读、自适应分页、划线笔记、AI 听书与 AI 伴读。",
   "id": "./plip",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#f6f7f9",
-  "theme_color": "#1b88ee",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "background_color": "#f6f6f6",
+  "theme_color": "#ffffff",
   "orientation": "any",
+  "categories": [
+    "books",
+    "education",
+    "productivity"
+  ],
+  "launch_handler": {
+    "client_mode": [
+      "focus-existing",
+      "auto"
+    ]
+  },
   "icons": [
     {
       "src": "./plip-app-icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "./plip-logo-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "./plip-logo-maskable-512.png",
@@ -27,12 +44,70 @@
       "purpose": "maskable"
     }
   ],
+  "screenshots": [
+    {
+      "src": "./pwa-screenshot-wide.webp",
+      "sizes": "1560x825",
+      "type": "image/webp",
+      "form_factor": "wide",
+      "label": "Plip 桌面书架界面"
+    },
+    {
+      "src": "./pwa-screenshot-narrow.webp",
+      "sizes": "780x1240",
+      "type": "image/webp",
+      "form_factor": "narrow",
+      "label": "Plip 移动书架界面"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "书架",
+      "short_name": "书架",
+      "url": "./#/shelf",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "笔记",
+      "short_name": "笔记",
+      "url": "./#/notes",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "设置",
+      "short_name": "设置",
+      "url": "./#/profile/settings",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
   "file_handlers": [
     {
       "action": "./",
       "accept": {
         "application/epub+zip": [
-          ".epub"
+          ".epub",
+          ".kepub"
+        ],
+        "application/pdf": [
+          ".pdf"
         ],
         "text/plain": [
           ".txt"
@@ -40,6 +115,46 @@
         "text/markdown": [
           ".md",
           ".markdown"
+        ],
+        "application/x-mobipocket-ebook": [
+          ".mobi",
+          ".azw",
+          ".azw3",
+          ".kf8"
+        ],
+        "application/x-fictionbook+xml": [
+          ".fb2",
+          ".fbz"
+        ],
+        "image/vnd.djvu": [
+          ".djvu",
+          ".djv"
+        ],
+        "application/vnd.comicbook+zip": [
+          ".cbz"
+        ],
+        "application/vnd.comicbook-rar": [
+          ".cbr"
+        ],
+        "application/x-cb7": [
+          ".cb7"
+        ],
+        "application/x-cbt": [
+          ".cbt"
+        ],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
+          ".docx"
+        ],
+        "application/rtf": [
+          ".rtf"
+        ],
+        "application/vnd.oasis.opendocument.text": [
+          ".odt"
+        ],
+        "text/html": [
+          ".html",
+          ".htm",
+          ".xhtml"
         ]
       }
     }

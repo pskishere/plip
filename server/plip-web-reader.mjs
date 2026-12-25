@@ -11,13 +11,15 @@ const gzipAsync = promisify(gzip);
 const mime = new Map([
   ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'],
   ['.mjs', 'text/javascript; charset=utf-8'], ['.css', 'text/css; charset=utf-8'],
-  ['.webmanifest', 'application/manifest+json'], ['.png', 'image/png'], ['.wasm', 'application/wasm'],
+  ['.webmanifest', 'application/manifest+json; charset=utf-8'], ['.json', 'application/json; charset=utf-8'],
+  ['.png', 'image/png'], ['.webp', 'image/webp'], ['.svg', 'image/svg+xml'],
+  ['.wasm', 'application/wasm'], ['.woff2', 'font/woff2'],
   ['.ttf', 'font/ttf'], ['.pfb', 'application/octet-stream'], ['.icc', 'application/octet-stream'],
   ['.bcmap', 'application/octet-stream'],
   ['.txt', 'text/plain; charset=utf-8'],
 ]);
 const COMPRESSIBLE_EXTENSIONS = new Set([
-  '.html', '.js', '.mjs', '.css', '.webmanifest', '.wasm', '.txt', '.bcmap',
+  '.html', '.js', '.mjs', '.css', '.webmanifest', '.json', '.svg', '.wasm', '.txt', '.bcmap',
 ]);
 const MIN_COMPRESS_BYTES = 1024;
 const BROTLI_OPTIONS = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } };
@@ -80,6 +82,9 @@ export async function serveWebReader(req, res, root, route) {
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'X-Content-Type-Options': 'nosniff',
     };
+    if (asset === 'sw.js') {
+      headers['Service-Worker-Allowed'] = '/app/';
+    }
     if (encoding) {
       headers['Content-Encoding'] = encoding;
     }

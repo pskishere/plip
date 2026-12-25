@@ -31,6 +31,7 @@ private final class IOSVideoBackground: NSObject {
     private var path = ""
     private var mime = ""
     private var position = 0.0
+    private var positionUpdatedAt: TimeInterval = 0
     private var rate: Float = 1
     private var duration = 0.0
     private var title = ""
@@ -61,6 +62,7 @@ private final class IOSVideoBackground: NSObject {
             path = requestPath
             mime = request.mime ?? ""
             position = max(0, request.position ?? position)
+            positionUpdatedAt = ProcessInfo.processInfo.systemUptime
             rate = clampedRate(request.rate)
             duration = max(0, request.duration ?? duration)
             title = request.title ?? title
@@ -84,6 +86,7 @@ private final class IOSVideoBackground: NSObject {
         case "sync":
             guard request.session == nil || request.session == session else { return }
             position = max(0, request.position ?? position)
+            if !nativeActive { positionUpdatedAt = ProcessInfo.processInfo.systemUptime }
             if let next = request.rate { rate = clampedRate(next) }
             if let next = request.duration, next > 0 { duration = next }
             if let playing = request.playing { wantsPlayback = playing }
@@ -101,6 +104,7 @@ private final class IOSVideoBackground: NSObject {
             // background transition that already happened.
             guard request.session == nil || request.session == session else { return }
             position = max(0, request.position ?? position)
+            if !nativeActive { positionUpdatedAt = ProcessInfo.processInfo.systemUptime }
             if let next = request.rate { rate = clampedRate(next) }
             if let next = request.duration, next > 0 { duration = next }
             if let playing = request.playing { wantsPlayback = playing }
@@ -230,6 +234,17 @@ private final class IOSVideoBackground: NSObject {
         standbyPath = ""
     }
 
+    /// Advance the last reported foreground playhead by the elapsed monotonic
+    /// time since `arm`/`sync`, so OS background handoff lands on the live word
+    /// instead of replaying up to a second of audio.
+    private func projectedPosition() -> Double {
+        guard wantsPlayback, positionUpdatedAt > 0 else { return position }
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - positionUpdatedAt)
+        let advanced = position + min(1.5, elapsed) * Double(rate)
+        if duration > 0 { return min(duration, advanced) }
+        return advanced
+    }
+
     private func beginNativePlayback() {
         let player: AVPlayer
         let item: AVPlayerItem
@@ -253,6 +268,8 @@ private final class IOSVideoBackground: NSObject {
                 }
             }
         }
+        let startPosition = projectedPosition()
+        position = startPosition
         self.player = player
         setNativeActive(true)
         plipYieldAudiobookRemote(true)
@@ -271,8 +288,8 @@ private final class IOSVideoBackground: NSObject {
             self.publishNowPlaying()
             self.startRefresh()
         }
-        if position > 0.05 {
-            let target = CMTime(seconds: position, preferredTimescale: 600)
+        if startPosition > 0.05 {
+            let target = CMTime(seconds: startPosition, preferredTimescale: 600)
             let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
             player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
                 DispatchQueue.main.async { start() }
@@ -287,7 +304,8 @@ private final class IOSVideoBackground: NSObject {
         let current = player.currentTime().seconds
         if current.isFinite, abs(current - position) > 0.4 {
             let target = CMTime(seconds: position, preferredTimescale: 600)
-            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
         }
         if wantsPlayback {
             player.playImmediately(atRate: rate)
@@ -447,7 +465,8 @@ private final class IOSVideoBackground: NSObject {
         let upper = duration > 0 ? duration : time
         position = min(max(0, time), max(upper, 0))
         let target = CMTime(seconds: position, preferredTimescale: 600)
-        player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
+        player?.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
         publishNowPlaying()
     }
 

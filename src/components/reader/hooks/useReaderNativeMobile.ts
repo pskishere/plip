@@ -43,6 +43,7 @@ export function useReaderNativeMobile({
   const brightnessOpacity = nativeMobile ? 0 : Math.max(0, Math.min(0.65, 1 - (settings.brightness ?? 1)));
   const [edgeBrightnessHud, setEdgeBrightnessHud] = useState<number | null>(null);
   const edgeBrightnessTimerRef = useRef<number | null>(null);
+  const statusBarHiddenRef = useRef(false);
   const edgeBrightnessDragRef = useRef<{
     active: boolean;
     startY: number;
@@ -100,11 +101,21 @@ export function useReaderNativeMobile({
     if (!nativeMobile) return;
     const hidden =
       Boolean(settings.hideStatusBar) && !leavingScreen && !showHud && !sourceWebOpen && activePanel === 'none';
-    setMobileStatusBarHidden(hidden);
-    return () => {
-      setMobileStatusBarHidden(false);
-    };
+    if (statusBarHiddenRef.current !== hidden) {
+      statusBarHiddenRef.current = hidden;
+      setMobileStatusBarHidden(hidden);
+    }
   }, [nativeMobile, leavingScreen, settings.hideStatusBar, showHud, sourceWebOpen, activePanel]);
+
+  useEffect(() => {
+    if (!nativeMobile) return;
+    return () => {
+      if (statusBarHiddenRef.current) {
+        statusBarHiddenRef.current = false;
+        setMobileStatusBarHidden(false);
+      }
+    };
+  }, [nativeMobile]);
 
   // Volume button page turn (automatically yielded when audiobook or video is active).
   const volumeTurnActive =

@@ -607,16 +607,29 @@ export function useMediaPlayback({
     }
     mediaRef.current = element;
     if (!element) return;
-    element.playbackRate = RATES[rateIndex]!;
+    element.playbackRate = RATES[rateIndexRef.current]!;
     // Resume the saved position once metadata (duration) is available.
     const onLoaded = () => {
+      if (element.duration && Number.isFinite(element.duration) && Math.abs(element.duration - durationRef.current) > 0.5) {
+        durationRef.current = element.duration;
+        setDuration(element.duration);
+      }
       if (resumedRef.current && resumeTargetRef.current > 0 && resumeTargetRef.current < element.duration) {
-        element.currentTime = resumeTargetRef.current;
-        publishClock(resumeTargetRef.current);
-        latestPosition.current = { ...latestPosition.current, time: resumeTargetRef.current };
+        const target = resumeTargetRef.current;
+        resumeTargetRef.current = 0;
+        element.currentTime = target;
+        publishClock(target);
+        latestPosition.current = { ...latestPosition.current, time: target };
       }
     };
-    element.addEventListener('loadedmetadata', onLoaded, { once: true });
+    if (element.readyState >= 1) {
+      if (element.duration && Number.isFinite(element.duration) && Math.abs(element.duration - durationRef.current) > 0.5) {
+        durationRef.current = element.duration;
+        setDuration(element.duration);
+      }
+    } else {
+      element.addEventListener('loadedmetadata', onLoaded, { once: true });
+    }
     const onTime = () => {
       let time = element.currentTime;
       const loop = abLoopRef.current;
@@ -641,11 +654,16 @@ export function useMediaPlayback({
     const onPlayState = () => {
       const active = !element.paused;
       setPlaying(active);
+      setStarting(false);
       if (active) wantsPlayRef.current = true;
-      else if (!isVideoPlaybackHeld()) wantsPlayRef.current = false;
+      else if (!isVideoPlaybackHeld()) {
+        wantsPlayRef.current = false;
+        saveProgressRef.current();
+      }
     };
     const onEnded = () => {
       setPlaying(false);
+      setStarting(false);
       saveProgressRef.current();
     };
     element.addEventListener('timeupdate', onTime);
@@ -659,7 +677,7 @@ export function useMediaPlayback({
       element.removeEventListener('pause', onPlayState);
       element.removeEventListener('ended', onEnded);
     };
-  }, [embedMode, rateIndex, youtubeMode]);
+  }, [embedMode, youtubeMode]);
 
   const saveProgress = useCallback(() => {
     const { chapterIndex: chapter, blockIndex, time } = latestPosition.current;
@@ -879,17 +897,27 @@ export function useMediaPlayback({
   // handed to the native player (lock screen and Dynamic Island) before that
   // happens. The element is registered by the child during this render, which
   // is why the binding waits until the source URL exists.
+  const setRate = useCallback((rate: number) => {
+    const next = Math.max(0, RATES.indexOf(rate) >= 0 ? RATES.indexOf(rate) : 1);
+    setRateIndex(next);
+    rateIndexRef.current = next;
+    if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(RATES[next]!);
+    else if (mediaRef.current) mediaRef.current.playbackRate = RATES[next]!;
+  }, [youtubeMode]);
+
   const seekRef = useRef(seek);
   const playRef = useRef(play);
   const pauseRef = useRef(pause);
+  const setRateRef = useRef(setRate);
   seekRef.current = seek;
   playRef.current = play;
   pauseRef.current = pause;
+  setRateRef.current = setRate;
   useLayoutEffect(() => {
     if (!enabled || youtubeMode || embedMode || !canBackgroundLocalVideo()) return;
     const element = mediaRef.current;
     if (!element) return;
-    return bindLocalVideoBackground({
+    const unbind = bindLocalVideoBackground({
       element,
       meta: () => {
         const meta = desktopBookRef.current;
@@ -905,21 +933,24 @@ export function useMediaPlayback({
       rate: () => RATES[rateIndexRef.current] ?? 1,
       duration: () => durationRef.current,
       onHandoff: (snap) => {
-        seekRef.current(snap.time);
+        if (Number.isFinite(snap.time) && snap.time >= 0) {
+          resumeTargetRef.current = snap.time;
+          seekRef.current(snap.time);
+        }
+        if (snap.rate > 0) setRateRef.current(snap.rate);
         if (snap.playing) playRef.current();
         else pauseRef.current();
         saveProgressRef.current();
       },
     });
+    return () => {
+      if (Number.isFinite(element.currentTime)) {
+        latestPosition.current = { ...latestPosition.current, time: element.currentTime };
+      }
+      saveProgressRef.current();
+      unbind();
+    };
   }, [book.id, embedMode, enabled, sourceUrl, youtubeMode]);
-
-  const setRate = useCallback((rate: number) => {
-    const next = Math.max(0, RATES.indexOf(rate) >= 0 ? RATES.indexOf(rate) : 1);
-    setRateIndex(next);
-    rateIndexRef.current = next;
-    if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(RATES[next]!);
-    else if (mediaRef.current) mediaRef.current.playbackRate = RATES[next]!;
-  }, [youtubeMode]);
 
   const toggleAbPoint = useCallback(() => {
     const current = latestPosition.current.time;
