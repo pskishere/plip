@@ -11,6 +11,9 @@ interface WebAppPwaCardProps {
 const FLOATING_NOTICE_CLASS =
   'fixed inset-x-4 bottom-[calc(var(--plip-safe-bottom)+5rem)] z-[85] flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--plip-border)] bg-[var(--plip-surface)] p-4 shadow-lg sm:inset-x-auto sm:bottom-5 sm:right-5 sm:max-w-sm';
 
+const PRIMARY_ACTION_CLASS =
+  'plip-press-control min-h-7 shrink-0 rounded-md bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50';
+
 export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
   if (!pwa.supported) return null;
 
@@ -52,7 +55,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
             type="button"
             disabled={applying}
             onClick={() => void pwa.applyUpdate()}
-            className="plip-press-control min-h-7 rounded-md bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9"
+            className={PRIMARY_ACTION_CLASS}
           >
             {applying ? translate('正在应用更新…') : translate('刷新更新')}
           </button>
@@ -86,7 +89,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
             type="button"
             disabled={pwa.installing}
             onClick={handleInstall}
-            className="plip-press-control min-h-7 rounded-md bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9"
+            className={PRIMARY_ACTION_CLASS}
           >
             {pwa.installing ? translate('正在安装…') : translate('安装')}
           </button>
@@ -123,7 +126,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
       : '';
 
   return (
-    <section className="plip-settings-card grid min-w-0 content-start gap-2 py-3" aria-labelledby="profile-pwa-title">
+    <section className="plip-settings-card grid grid-cols-1 min-w-0 content-start gap-2 py-3" aria-labelledby="profile-pwa-title">
       <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
         <h2 id="profile-pwa-title" className="plip-settings-module-title plip-settings-row-label">
           {pwa.updateAvailable
@@ -157,7 +160,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
               type="button"
               disabled={applying}
               onClick={() => void pwa.applyUpdate()}
-              className="plip-press-control min-h-7 rounded-md bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9"
+              className={PRIMARY_ACTION_CLASS}
             >
               {applying ? translate('正在应用更新…') : translate('刷新更新')}
             </button>
@@ -166,7 +169,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
               type="button"
               disabled={pwa.installing}
               onClick={handleInstall}
-              className="plip-press-control min-h-7 rounded-md bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9"
+              className={PRIMARY_ACTION_CLASS}
             >
               {pwa.installing ? translate('正在安装…') : translate('安装应用')}
             </button>
@@ -175,7 +178,7 @@ export function WebAppPwaCard({ pwa, notice, onToast }: WebAppPwaCardProps) {
               type="button"
               disabled={checking}
               onClick={() => void pwa.checkForUpdate()}
-              className="plip-press-control min-h-7 rounded-md bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9"
+              className={PRIMARY_ACTION_CLASS}
             >
               {translate('检查更新')}
             </button>

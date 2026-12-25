@@ -1035,6 +1035,7 @@ html[data-duo-right-rail] .plip-reader-drawer-overlay > aside {
 }
 
 .plip-settings-card {
+  min-width: 0;
   border-radius: 1rem;
   background: var(--plip-surface);
   padding-inline: var(--plip-settings-inset);

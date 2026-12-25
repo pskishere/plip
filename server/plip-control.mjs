@@ -145,7 +145,7 @@ function accountStore(directory, secret) {
 
 export function createPlipControl({
   origin, directory, adminPassword, identityKey, apple, google, dropbox, claude,
-  webOrigins = [], readerDirectory, googleAndDropboxSignInEnabled = false,
+  webOrigins = [], readerDirectory, pluginsDirectory, googleAndDropboxSignInEnabled = false,
 }) {
   if (new URL(origin).origin !== origin || !origin.startsWith('https://')
     || !adminPassword || adminPassword.length < 24 || !identityKey || identityKey.length < 32) {
@@ -237,6 +237,7 @@ export function createPlipControl({
       return pluginProxyApi(req, res, () => reply(res, 404, 'Not found'), {
         basePath: '/app',
         origin,
+        pluginsDir: pluginsDirectory,
       });
     }
     if (readerDirectory && read && (route === '/app' || route.startsWith('/app/'))) {
@@ -495,6 +496,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     identityKey: env.PLIP_IDENTITY_KEY, apple, google, dropbox, claude,
     webOrigins: (env.PLIP_WEB_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean),
     readerDirectory: env.PLIP_READER_DIR || '/var/www/plip-reader/current',
+    pluginsDirectory: env.PLIP_PLUGINS_DIR || (existsSync('/var/www/plip-plugins') ? '/var/www/plip-plugins' : undefined),
   });
   const server = createServer({ requestTimeout: 300000, headersTimeout: 61000, keepAliveTimeout: 72000 }, (req, res) =>
     handler(req, res).catch(() => reply(res, 500, 'Plip is temporarily unavailable.')));

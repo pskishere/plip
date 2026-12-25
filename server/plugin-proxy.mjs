@@ -259,7 +259,7 @@ export async function pluginProxyApi(
   req,
   res,
   notFound,
-  { basePath = '', origin = '', devPackagesDir = '', fetchImpl = fetch, lookup = dns.lookup } = {},
+  { basePath = '', origin = '', devPackagesDir = '', pluginsDir = '', fetchImpl = fetch, lookup = dns.lookup } = {},
 ) {
   const parsed = new URL(req.url || '/', 'http://localhost');
   const prefix = `${basePath}/api/plugin/`;
@@ -321,39 +321,101 @@ export async function pluginProxyApi(
       return sendJson(res, 400, { code: 'invalid_url' });
     }
     const isRegistry = subroute === 'registry';
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), isRegistry ? 20_000 : 30_000);
-    try {
-      const { response } = await fetchWithVerifiedRedirects(targetUrl, {
-        method: 'GET',
-        headers: { accept: isRegistry ? 'application/json' : 'application/octet-stream,*/*' },
-        allowRedirects: true,
-        signal: controller.signal,
-        fetchImpl,
-        lookup,
-      });
-      if (!response.ok) {
-        if (response.body?.cancel) await response.body.cancel().catch(() => {});
-        return sendJson(res, 502, { code: isRegistry ? 'network' : 'download_failed', status: response.status });
+
+    // Serve same-origin official plugin files directly from disk when available
+    // to avoid cloud VPC NAT hairpinning timeouts/refusals.
+    if (pluginsDir && origin && targetUrl.origin === origin) {
+      if (isRegistry && targetUrl.pathname === '/plugins/registry.json') {
+        try {
+          const content = await readFile(join(pluginsDir, 'registry.json'));
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Length': content.byteLength,
+          });
+          res.end(content);
+          return;
+        } catch {
+          // Fall through to HTTP fetch if file is not present locally.
+        }
+      } else if (!isRegistry && targetUrl.pathname.startsWith('/plugins/')) {
+        const fileName = decodeURIComponent(targetUrl.pathname.slice('/plugins/'.length));
+        if (DEV_PACKAGE_NAME_RE.test(fileName)) {
+          try {
+            const bytes = await readFile(join(pluginsDir, fileName));
+            res.writeHead(200, {
+              'Content-Type': 'application/octet-stream',
+              'Cache-Control': 'no-store',
+              'Content-Length': bytes.byteLength,
+            });
+            res.end(bytes);
+            return;
+          } catch {
+            // Fall through to HTTP fetch if file is not present locally.
+          }
+        }
       }
-      const bytes = await readCappedBytes(
-        response,
-        isRegistry ? MAX_REGISTRY_BYTES : MAX_PACKAGE_BYTES,
-        isRegistry ? 'invalid_registry_json' : 'plugin_archive_too_large',
-      );
-      res.writeHead(200, {
-        'Content-Type': isRegistry ? 'application/json; charset=utf-8' : 'application/octet-stream',
-        'Cache-Control': 'no-store',
-        'Content-Length': bytes.byteLength,
-      });
-      res.end(bytes);
-      return;
-    } catch (err) {
-      const mapped = mapAbortOrNetworkError(err);
-      return sendJson(res, mapped.status, { code: mapped.code });
-    } finally {
-      clearTimeout(timer);
     }
+
+    const timeoutMs = isRegistry ? 20_000 : 30_000;
+    let lastMapped = null;
+    for (let attempt = 0; attempt <= 1; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const { response } = await fetchWithVerifiedRedirects(targetUrl, {
+          method: 'GET',
+          headers: { accept: isRegistry ? 'application/json, */*;q=0.1' : 'application/octet-stream, */*;q=0.1' },
+          allowRedirects: true,
+          signal: controller.signal,
+          fetchImpl,
+          lookup,
+        });
+        if (!response.ok) {
+          if (response.body?.cancel) await response.body.cancel().catch(() => {});
+          const retryable = response.status >= 500 || response.status === 408;
+          const code = response.status === 404
+            ? 'not_found'
+            : response.status === 429
+              ? 'rate_limited'
+              : 'download_failed';
+          lastMapped = { status: response.status === 429 ? 429 : 502, code, upstreamStatus: response.status };
+          if (retryable && attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            continue;
+          }
+          return sendJson(res, lastMapped.status, { code: lastMapped.code, status: lastMapped.upstreamStatus });
+        }
+        const bytes = await readCappedBytes(
+          response,
+          isRegistry ? MAX_REGISTRY_BYTES : MAX_PACKAGE_BYTES,
+          isRegistry ? 'invalid_registry_json' : 'plugin_archive_too_large',
+        );
+        res.writeHead(200, {
+          'Content-Type': isRegistry ? 'application/json; charset=utf-8' : 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          'Content-Length': bytes.byteLength,
+        });
+        res.end(bytes);
+        return;
+      } catch (err) {
+        const mapped = mapAbortOrNetworkError(err);
+        lastMapped = mapped;
+        const retryable = mapped.code === 'network' || mapped.code === 'timeout';
+        if (retryable && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          continue;
+        }
+        if (mapped.code === 'network') {
+          const detail = err?.cause?.code || err?.code || err?.message || 'unknown';
+          console.warn(`[plugin-proxy] ${subroute} fetch failed for ${targetUrl.host}: ${detail}`);
+        }
+        return sendJson(res, mapped.status, { code: mapped.code });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return sendJson(res, lastMapped?.status ?? 502, { code: lastMapped?.code ?? 'network' });
   }
 
   if (req.method === 'POST' && subroute === 'fetch') {

@@ -237,7 +237,7 @@ export function PluginDiagnosticsDrawer({
             )}
 
             {/* Metrics */}
-            <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5 sm:grid-cols-4">
               <div className="rounded-lg bg-[var(--plip-surface)] px-2 py-1.5">
                 <div className="text-[10px] text-[var(--plip-ink-muted)]">{translate('调用')}</div>
                 <div className="mt-0.5 text-xs font-semibold tabular-nums text-[var(--plip-ink)]">

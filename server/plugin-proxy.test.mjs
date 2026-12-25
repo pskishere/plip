@@ -146,3 +146,59 @@ test('pluginProxyApi blocks DNS rebinding to private IPs', async (t) => {
   assert.equal(res.status, 400);
   assert.equal((await res.json()).code, 'invalid_url');
 });
+
+test('pluginProxyApi serves same-origin /plugins/ from local pluginsDir without network round-trip and retries transient registry errors', async (t) => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'plip-plugins-proxy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, 'registry.json'),
+    JSON.stringify({ schemaVersion: 1, name: 'Local Official', plugins: [] }),
+  );
+  writeFileSync(join(dir, 'demo-1.0.0.plipx'), Uint8Array.from([0x50, 0x4b, 0x03, 0x04]));
+
+  let externalAttempts = 0;
+  const request = await startProxy(t, {
+    pluginsDir: dir,
+    fetchImpl: async (url) => {
+      if (url.startsWith('https://plip.example.org/')) {
+        throw new Error('hairpin fetch should not happen when pluginsDir has the file');
+      }
+      externalAttempts += 1;
+      if (externalAttempts === 1) {
+        throw new Error('transient reset');
+      }
+      return new Response(JSON.stringify({ schemaVersion: 1, name: 'Remote Retry OK', plugins: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  // Same-origin registry served straight from pluginsDir
+  const localReg = await request(
+    `/app/api/plugin/registry?url=${encodeURIComponent('https://plip.example.org/plugins/registry.json')}`,
+    { headers: { origin: 'https://plip.example.org' } },
+  );
+  assert.equal(localReg.status, 200);
+  assert.equal((await localReg.json()).name, 'Local Official');
+
+  // Same-origin .plipx package served straight from pluginsDir
+  const localPkg = await request(
+    `/app/api/plugin/package?url=${encodeURIComponent('https://plip.example.org/plugins/demo-1.0.0.plipx')}`,
+    { headers: { origin: 'https://plip.example.org' } },
+  );
+  assert.equal(localPkg.status, 200);
+  assert.deepEqual([...new Uint8Array(await localPkg.arrayBuffer())], [0x50, 0x4b, 0x03, 0x04]);
+
+  // Remote registry retries once on transient network error and succeeds
+  const remoteReg = await request(
+    `/app/api/plugin/registry?url=${encodeURIComponent('https://mirror.example.net/registry.json')}`,
+    { headers: { origin: 'https://plip.example.org' } },
+  );
+  assert.equal(remoteReg.status, 200);
+  assert.equal((await remoteReg.json()).name, 'Remote Retry OK');
+  assert.equal(externalAttempts, 2);
+});

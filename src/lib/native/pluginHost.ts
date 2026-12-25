@@ -221,20 +221,63 @@ export function stageDevWorkspacePackage(
   });
 }
 
-export async function fetchPluginRegistry(url: string): Promise<PluginRegistryIndex> {
-  if (!isTauriApp()) return webFetchPluginRegistry(url);
+const REGISTRY_CACHE_TTL_MS = 3 * 60 * 1000;
+const registryCache = new Map<string, { index: PluginRegistryIndex; fetchedAt: number }>();
+const registryInFlight = new Map<string, Promise<PluginRegistryIndex>>();
+
+/** Return a cached plugin registry index if available (even if stale, for instant UI paint). */
+export function getCachedPluginRegistry(url: string): PluginRegistryIndex | undefined {
+  const normalized = normalizePublicHttpsUrl(url);
+  if (!normalized) return undefined;
+  return registryCache.get(normalized)?.index;
+}
+
+export async function fetchPluginRegistry(
+  url: string,
+  options?: { force?: boolean },
+): Promise<PluginRegistryIndex> {
   const normalized = normalizePublicHttpsUrl(url);
   if (!normalized) throw new Error('invalid_url');
-  const rawText = await invoke<string>('plugin_fetch_registry', { url: normalized });
-  let json: unknown;
-  try {
-    json = JSON.parse(rawText);
-  } catch {
-    throw new Error('invalid_registry_json');
+
+  const force = Boolean(options?.force);
+  if (!force) {
+    const cached = registryCache.get(normalized);
+    if (cached && Date.now() - cached.fetchedAt < REGISTRY_CACHE_TTL_MS) {
+      return cached.index;
+    }
+    const existing = registryInFlight.get(normalized);
+    if (existing) return existing;
   }
-  const parsed = parsePluginRegistryIndex(json);
-  if (!parsed.ok) throw new Error(parsed.error);
-  return parsed.index;
+
+  const request = (async () => {
+    if (!isTauriApp()) {
+      const index = await webFetchPluginRegistry(normalized);
+      registryCache.set(normalized, { index, fetchedAt: Date.now() });
+      return index;
+    }
+    const rawText = await invoke<string>('plugin_fetch_registry', { url: normalized });
+    let json: unknown;
+    try {
+      json = JSON.parse(rawText);
+    } catch {
+      throw new Error('invalid_registry_json');
+    }
+    const parsed = parsePluginRegistryIndex(json);
+    if (!parsed.ok) throw new Error(parsed.error);
+    registryCache.set(normalized, { index: parsed.index, fetchedAt: Date.now() });
+    return parsed.index;
+  })();
+
+  if (!force) {
+    registryInFlight.set(normalized, request);
+  }
+  try {
+    return await request;
+  } finally {
+    if (registryInFlight.get(normalized) === request) {
+      registryInFlight.delete(normalized);
+    }
+  }
 }
 
 export function clearPluginSession(pluginId: string): Promise<void> {

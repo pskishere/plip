@@ -391,6 +391,37 @@ function pluginApiPath(subpath: string): string {
   return `./api/plugin/${subpath}`;
 }
 
+function isSameOriginUrl(rawUrl: string): boolean {
+  if (typeof window === 'undefined' || !window.location?.origin) return false;
+  try {
+    return new URL(rawUrl).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(input, {
+      ...init,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      throw new Error('timeout');
+    }
+    throw new Error('network');
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 async function parseProxyErrorCode(res: Response, fallback: string): Promise<string> {
   try {
     const json = (await res.json()) as { code?: unknown };
@@ -399,10 +430,27 @@ async function parseProxyErrorCode(res: Response, fallback: string): Promise<str
     // Non-JSON proxy error
   }
   if (res.status === 401 || res.status === 403) return 'auth_required';
+  if (res.status === 404) return 'not_found';
   if (res.status === 429) return 'rate_limited';
   if (res.status === 413) return 'too_large';
   if (res.status === 504) return 'timeout';
   return fallback;
+}
+
+async function fetchPackageBytesDirect(url: string, sameOrigin: boolean, timeoutMs: number): Promise<Uint8Array> {
+  const res = await fetchWithTimeout(
+    url,
+    sameOrigin
+      ? { credentials: 'same-origin', cache: 'no-cache' }
+      : { mode: 'cors', credentials: 'omit', cache: 'no-cache' },
+    timeoutMs,
+  );
+  if (!res.ok) {
+    if (res.status === 404) throw new Error('not_found');
+    if (res.status === 429) throw new Error('rate_limited');
+    throw new Error('download_failed');
+  }
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 export async function webStagePluginUrl(
@@ -412,16 +460,49 @@ export async function webStagePluginUrl(
 ): Promise<StagedPluginPreview> {
   const normalized = normalizePublicHttpsUrl(url);
   if (!normalized) throw new Error('invalid_url');
-  const res = await fetch(pluginApiPath(`package?url=${encodeURIComponent(normalized)}`), {
-    credentials: 'same-origin',
-  }).catch(() => {
-    throw new Error('network');
-  });
-  if (!res.ok) {
-    throw new Error(await parseProxyErrorCode(res, 'download_failed'));
+
+  const sameOrigin = isSameOriginUrl(normalized);
+  if (sameOrigin) {
+    try {
+      const bytes = await fetchPackageBytesDirect(normalized, true, 45_000);
+      return await webStagePluginArchive(bytes, expectedSha256, signature);
+    } catch (directErr) {
+      const code = directErr instanceof Error ? directErr.message : '';
+      if (code && code !== 'network' && code !== 'timeout') {
+        throw directErr;
+      }
+      // Fall through to proxy on transient direct error.
+    }
   }
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  return webStagePluginArchive(bytes, expectedSha256, signature);
+
+  let proxyError: Error | null = null;
+  try {
+    const res = await fetchWithTimeout(
+      pluginApiPath(`package?url=${encodeURIComponent(normalized)}`),
+      { credentials: 'same-origin', cache: 'no-store' },
+      45_000,
+    );
+    if (!res.ok) {
+      proxyError = new Error(await parseProxyErrorCode(res, 'download_failed'));
+    } else {
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      return await webStagePluginArchive(bytes, expectedSha256, signature);
+    }
+  } catch (err) {
+    proxyError = err instanceof Error ? err : new Error('network');
+  }
+
+  // If the server proxy is unreachable or blocked from upstream (e.g. GitHub), try direct CORS.
+  if (!sameOrigin && proxyError && (proxyError.message === 'network' || proxyError.message === 'timeout' || proxyError.message === 'download_failed' || proxyError.message === 'not_found')) {
+    try {
+      const bytes = await fetchPackageBytesDirect(normalized, false, 30_000);
+      return await webStagePluginArchive(bytes, expectedSha256, signature);
+    } catch {
+      // Preserve the primary proxy error when CORS fallback also fails.
+    }
+  }
+
+  throw proxyError ?? new Error('download_failed');
 }
 
 export async function webCommitStagedPlugin(stageId: string): Promise<SourcePluginManifest> {
@@ -511,17 +592,7 @@ export async function webReadPluginEntry(pluginId: string): Promise<string> {
   return record.entryCode;
 }
 
-export async function webFetchPluginRegistry(url: string): Promise<PluginRegistryIndex> {
-  const normalized = normalizePublicHttpsUrl(url);
-  if (!normalized) throw new Error('invalid_url');
-  const res = await fetch(pluginApiPath(`registry?url=${encodeURIComponent(normalized)}`), {
-    credentials: 'same-origin',
-  }).catch(() => {
-    throw new Error('network');
-  });
-  if (!res.ok) {
-    throw new Error(await parseProxyErrorCode(res, 'network'));
-  }
+async function parseRegistryResponse(res: Response): Promise<PluginRegistryIndex> {
   let json: unknown;
   try {
     json = await res.json();
@@ -531,6 +602,71 @@ export async function webFetchPluginRegistry(url: string): Promise<PluginRegistr
   const parsed = parsePluginRegistryIndex(json);
   if (!parsed.ok) throw new Error(parsed.error);
   return parsed.index;
+}
+
+async function fetchRegistryDirect(
+  url: string,
+  sameOrigin: boolean,
+  timeoutMs: number,
+): Promise<PluginRegistryIndex> {
+  const res = await fetchWithTimeout(
+    url,
+    sameOrigin
+      ? { credentials: 'same-origin', cache: 'no-cache', headers: { accept: 'application/json, */*;q=0.1' } }
+      : { mode: 'cors', credentials: 'omit', cache: 'no-cache', headers: { accept: 'application/json, */*;q=0.1' } },
+    timeoutMs,
+  );
+  if (!res.ok) {
+    if (res.status === 404) throw new Error('not_found');
+    if (res.status === 429) throw new Error('rate_limited');
+    throw new Error('download_failed');
+  }
+  return parseRegistryResponse(res);
+}
+
+export async function webFetchPluginRegistry(url: string): Promise<PluginRegistryIndex> {
+  const normalized = normalizePublicHttpsUrl(url);
+  if (!normalized) throw new Error('invalid_url');
+
+  const sameOrigin = isSameOriginUrl(normalized);
+  if (sameOrigin) {
+    try {
+      return await fetchRegistryDirect(normalized, true, 20_000);
+    } catch (directErr) {
+      const code = directErr instanceof Error ? directErr.message : '';
+      if (code && code !== 'network' && code !== 'timeout') {
+        throw directErr;
+      }
+      // Fall through to proxy on transient direct error.
+    }
+  }
+
+  let proxyError: Error | null = null;
+  try {
+    const res = await fetchWithTimeout(
+      pluginApiPath(`registry?url=${encodeURIComponent(normalized)}`),
+      { credentials: 'same-origin', cache: 'no-store' },
+      20_000,
+    );
+    if (!res.ok) {
+      proxyError = new Error(await parseProxyErrorCode(res, 'network'));
+    } else {
+      return await parseRegistryResponse(res);
+    }
+  } catch (err) {
+    proxyError = err instanceof Error ? err : new Error('network');
+  }
+
+  // If the server proxy fails (e.g. VPS cannot reach upstream), try direct CORS from the browser.
+  if (!sameOrigin && proxyError && (proxyError.message === 'network' || proxyError.message === 'timeout' || proxyError.message === 'not_found' || proxyError.message === 'download_failed')) {
+    try {
+      return await fetchRegistryDirect(normalized, false, 15_000);
+    } catch {
+      // Preserve the primary proxy error when CORS fallback also fails.
+    }
+  }
+
+  throw proxyError ?? new Error('network');
 }
 
 export async function webFetchDevWorkspaceRegistry(): Promise<PluginRegistryIndex | null> {

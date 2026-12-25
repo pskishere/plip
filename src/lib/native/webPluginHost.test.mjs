@@ -6,6 +6,7 @@ import {
   inspectWebPluginArchive,
   isPluginDomainMatch,
   isPluginHttpsUrlAllowed,
+  webFetchPluginRegistry,
 } from './webPluginHost.ts';
 
 test('isPluginDomainMatch and isPluginHttpsUrlAllowed match exact and wildcard HTTPS hosts only', () => {
@@ -74,4 +75,56 @@ test('inspectWebPluginArchive accepts the real packed plip.zlib .plipx package a
     inspectWebPluginArchive(forbidden),
     /plugin_forbidden_syntax/,
   );
+});
+
+test('webFetchPluginRegistry fetches same-origin directly and falls back to direct CORS when proxy fails', async (t) => {
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    if (originalWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+    globalThis.fetch = originalFetch;
+  });
+
+  globalThis.window = { location: { origin: 'https://plip.example.org' } };
+  const calls = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    calls.push(url);
+    if (url === 'https://plip.example.org/plugins/registry.json') {
+      return new Response(JSON.stringify({ schemaVersion: 1, name: 'Same Origin', plugins: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.startsWith('./api/plugin/registry?url=')) {
+      return new Response(JSON.stringify({ code: 'network' }), {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === 'https://raw.githubusercontent.com/org/repo/main/registry.json') {
+      return new Response(JSON.stringify({ schemaVersion: 1, name: 'CORS Fallback', plugins: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error('unexpected url: ' + url);
+  };
+
+  const sameOrigin = await webFetchPluginRegistry('https://plip.example.org/plugins/registry.json');
+  assert.equal(sameOrigin.name, 'Same Origin');
+  assert.deepEqual(calls, ['https://plip.example.org/plugins/registry.json']);
+
+  calls.length = 0;
+  const corsFallback = await webFetchPluginRegistry(
+    'https://raw.githubusercontent.com/org/repo/main/registry.json',
+  );
+  assert.equal(corsFallback.name, 'CORS Fallback');
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].startsWith('./api/plugin/registry?url='));
+  assert.equal(calls[1], 'https://raw.githubusercontent.com/org/repo/main/registry.json');
 });

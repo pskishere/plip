@@ -31,7 +31,7 @@ export function MacSoftwareUpdate({ update, notice = false }: { update: MacUpdat
       )}
       {canUpdate && !downloading && !installing && (
         <button type="button" disabled={phase === 'checking'} onClick={hasInstall ? update.install : update.checkNow}
-          className="plip-press-control min-h-7 rounded-md bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50 pointer-coarse:min-h-9">
+          className="plip-press-control min-h-7 shrink-0 rounded-md bg-[var(--plip-accent-soft)] px-2 text-xs font-medium text-[var(--plip-accent)] enabled:cursor-pointer disabled:opacity-50">
           {action}
         </button>
       )}
@@ -56,7 +56,7 @@ export function MacSoftwareUpdate({ update, notice = false }: { update: MacUpdat
   }
 
   return (
-    <section className="plip-settings-card grid min-w-0 content-start gap-2 py-3" aria-labelledby="profile-update-title">
+    <section className="plip-settings-card grid grid-cols-1 min-w-0 content-start gap-2 py-3" aria-labelledby="profile-update-title">
       <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
         <h2 id="profile-update-title" className="plip-settings-module-title plip-settings-row-label">
           <RefreshCw className="plip-settings-row-icon" aria-hidden="true" />

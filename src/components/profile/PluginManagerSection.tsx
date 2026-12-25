@@ -27,6 +27,7 @@ import {
   discardStagedPlugin,
   fetchDevWorkspaceRegistry,
   fetchPluginRegistry,
+  getCachedPluginRegistry,
   getNativePluginRuntime,
   getPluginDiagnosticsStore,
   loadSavedPluginSources,
@@ -112,7 +113,7 @@ function formatPluginInstallError(err: unknown): string {
   if (code === 'invalid_signature') return translate('插件签名验证失败，安装包可能已被篡改。');
   if (code === 'plugin_forbidden_syntax') return translate('插件脚本包含被沙箱禁止的语法（如动态 import），已拒绝安装。');
   if (code === 'invalid_url') return translate('插件链接必须是公开 HTTPS 地址。');
-  if (code === 'download_failed') return translate('下载插件包失败，请检查链接或稍后重试。');
+  if (code === 'download_failed' || code === 'not_found') return translate('下载插件包失败，请检查链接或稍后重试。');
   if (code === 'network') return translate('网络连接失败，请检查网络后重试。');
   if (code === 'timeout') return translate('下载或校验超时，请重试。');
   if (code === 'invalid_plugin_archive_size' || code === 'plugin_archive_too_large') {
@@ -139,6 +140,14 @@ function formatPluginInstallError(err: unknown): string {
   return code
     ? translate('插件安装失败：{code}', { code })
     : translate('插件安装失败，请检查插件包格式。');
+}
+
+function formatPluginSourceError(err: unknown): string {
+  const code = typeof err === 'string' ? err : err instanceof Error ? err.message : 'network';
+  if (code === 'network') return translate('网络连接失败，请检查网络后重试。');
+  if (code === 'timeout') return translate('下载或校验超时，请重试。');
+  if (code === 'invalid_url') return translate('插件源链接必须是公开 HTTPS 地址。');
+  return translate('读取插件源失败：{code}', { code: code || 'network' });
 }
 
 function entryMatchesCategory(entry: PluginRegistryEntry, category: MarketplaceCategory): boolean {
@@ -218,7 +227,15 @@ export function PluginManagerSection() {
   const [sourceUrlInput, setSourceUrlInput] = useState('');
   const [sourceFeeds, setSourceFeeds] = useState<
     Record<string, { loading: boolean; index?: PluginRegistryIndex; error?: string }>
-  >({});
+  >(() => {
+    const initial: Record<string, { loading: boolean; index?: PluginRegistryIndex; error?: string }> = {};
+    for (const source of loadSavedPluginSources()) {
+      const cached = getCachedPluginRegistry(source.url);
+      if (cached) initial[source.url] = { loading: false, index: cached };
+    }
+    return initial;
+  });
+  const feedSeqRef = useRef<Record<string, number>>({});
   const [devFeed, setDevFeed] = useState<{ loading: boolean; index?: PluginRegistryIndex }>({
     loading: Boolean(import.meta.env.DEV),
   });
@@ -277,11 +294,13 @@ export function PluginManagerSection() {
     setDevFeed({ loading: false, ...(index ? { index } : {}) });
   }, []);
 
-  const loadSourceFeed = useCallback(async (url: string) => {
+  const loadSourceFeed = useCallback(async (url: string, options?: { force?: boolean }) => {
+    const seq = (feedSeqRef.current[url] ?? 0) + 1;
+    feedSeqRef.current[url] = seq;
     setSourceFeeds((prev) => ({ ...prev, [url]: { ...prev[url], loading: true, error: undefined } }));
     try {
-      const index = await fetchPluginRegistry(url);
-      if (!mountedRef.current) return;
+      const index = await fetchPluginRegistry(url, options);
+      if (!mountedRef.current || feedSeqRef.current[url] !== seq) return;
       setSourceFeeds((prev) => ({ ...prev, [url]: { loading: false, index } }));
       setSources((prev) => {
         let changed = false;
@@ -296,11 +315,10 @@ export function PluginManagerSection() {
         return changed ? next : prev;
       });
     } catch (err) {
-      if (!mountedRef.current) return;
-      const code = typeof err === 'string' ? err : err instanceof Error ? err.message : 'network';
+      if (!mountedRef.current || feedSeqRef.current[url] !== seq) return;
       setSourceFeeds((prev) => ({
         ...prev,
-        [url]: { ...prev[url], loading: false, error: translate('读取插件源失败：{code}', { code }) },
+        [url]: { ...prev[url], loading: false, error: formatPluginSourceError(err) },
       }));
     }
   }, []);
@@ -308,7 +326,7 @@ export function PluginManagerSection() {
   const refreshAllFeeds = useCallback(() => {
     if (import.meta.env.DEV) void loadDevWorkspaceFeed();
     for (const source of sources) {
-      void loadSourceFeed(source.url);
+      void loadSourceFeed(source.url, { force: true });
     }
   }, [loadDevWorkspaceFeed, loadSourceFeed, sources]);
 
@@ -511,7 +529,7 @@ export function PluginManagerSection() {
     setError('');
     setNotice('');
     try {
-      const index = await fetchPluginRegistry(normalized);
+      const index = await fetchPluginRegistry(normalized, { force: true });
       const next: SavedPluginSource[] = [
         { url: normalized, name: index.name || derivePluginSourceLabel(normalized), addedAt: Date.now() },
         ...sources,
@@ -522,14 +540,14 @@ export function PluginManagerSection() {
       setSourceUrlInput('');
       setNotice(translate('已添加插件源「{name}」', { name: index.name }));
     } catch (err) {
-      const code = typeof err === 'string' ? err : err instanceof Error ? err.message : 'network';
-      setError(translate('读取插件源失败：{code}', { code }));
+      setError(formatPluginSourceError(err));
     } finally {
       if (mountedRef.current) setBusyId(null);
     }
   };
 
   const handleRemoveSource = (url: string) => {
+    feedSeqRef.current[url] = (feedSeqRef.current[url] ?? 0) + 1;
     const next = sources.filter((item) => item.url !== url);
     setSources(next);
     saveSavedPluginSources(next);
@@ -546,7 +564,7 @@ export function PluginManagerSection() {
     setError('');
     setNotice(translate('已恢复默认市场源（含 GitHub 仓库源）。'));
     for (const source of defaults) {
-      void loadSourceFeed(source.url);
+      void loadSourceFeed(source.url, { force: true });
     }
   };
 
@@ -770,7 +788,7 @@ export function PluginManagerSection() {
         label={translate('插件市场')}
         titleId="plip-settings-plugins"
         action={
-          <div className="inline-flex h-7 items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-[11px]">
+          <div className="flex w-full max-w-full items-center rounded-lg bg-[var(--plip-surface-muted)] p-0.5 text-[11px] sm:inline-flex sm:w-auto">
             {([
               { id: 'market' as MarketplaceTab, label: translate('插件市场') },
               { id: 'installed' as MarketplaceTab, label: `${translate('已安装')} (${installedCount})` },
@@ -782,7 +800,7 @@ export function PluginManagerSection() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`h-6 cursor-pointer rounded-md px-2 font-medium transition-colors ${
+                  className={`inline-flex min-h-7 flex-1 cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-2.5 font-medium transition-colors sm:h-6 sm:min-h-0 sm:flex-initial sm:px-2 ${
                     active
                       ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-xs'
                       : 'text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
@@ -804,35 +822,35 @@ export function PluginManagerSection() {
         />
 
         {error && (
-          <p role="alert" className="rounded-lg bg-[var(--plip-danger-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--plip-danger)]">
+          <p role="alert" className="break-words rounded-lg bg-[var(--plip-danger-soft)] px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[var(--plip-danger)]">
             {error}
           </p>
         )}
         {notice && (
-          <p role="status" className="rounded-lg bg-[var(--plip-accent-soft)]/60 px-2.5 py-1.5 text-[11.5px] text-[var(--plip-accent)]">
+          <p role="status" className="break-words rounded-lg bg-[var(--plip-accent-soft)]/60 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[var(--plip-accent)]">
             {notice}
           </p>
         )}
 
         {/* ==================== Tab 1: Unified Marketplace ==================== */}
         {activeTab === 'market' && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-0 flex-1">
+          <div className="min-w-0 space-y-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="relative min-w-[10rem] flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--plip-ink-muted)]" aria-hidden="true" />
                 <input
                   type="search"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder={translate('搜索插件名称、功能或 ID…')}
-                  className="h-8 w-full rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)] pl-8 pr-2.5 text-xs text-[var(--plip-ink)] outline-none focus:border-[var(--plip-accent)] placeholder:text-[var(--plip-ink-muted)]"
+                  className="h-9 w-full min-w-0 rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)] pl-8 pr-2.5 text-xs text-[var(--plip-ink)] outline-none focus:border-[var(--plip-accent)] placeholder:text-[var(--plip-ink-muted)] sm:h-8"
                 />
               </div>
               <button
                 type="button"
                 disabled={anyFeedLoading}
                 onClick={refreshAllFeeds}
-                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-2.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50 sm:h-8"
               >
                 <RefreshCw className={`size-3.5 ${anyFeedLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
                 <span>{translate('刷新市场')}</span>
@@ -852,7 +870,7 @@ export function PluginManagerSection() {
                     key={pill.id}
                     type="button"
                     onClick={() => setCategory(pill.id)}
-                    className={`h-6 cursor-pointer rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+                    className={`h-7 cursor-pointer rounded-full px-2.5 text-[11px] font-medium transition-colors sm:h-6 ${
                       active
                         ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)]'
                         : 'bg-[var(--plip-surface-muted)]/60 text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)]'
@@ -865,9 +883,20 @@ export function PluginManagerSection() {
             </div>
 
             {allRemoteFailed && (
-              <p className="rounded-lg bg-[var(--plip-surface-muted)]/55 px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
-                {translate('暂时无法连接在线插件市场，当前显示本地可用插件。可在「市场源」中刷新重试。')}
-              </p>
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--plip-surface-muted)]/55 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+                <p className="min-w-0 flex-1 break-words">
+                  {translate('暂时无法连接在线插件市场，当前显示本地可用插件。可在「市场源」中刷新重试。')}
+                </p>
+                <button
+                  type="button"
+                  disabled={anyFeedLoading}
+                  onClick={refreshAllFeeds}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--plip-surface)] px-2 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] disabled:opacity-50"
+                >
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  <span>{translate('重试')}</span>
+                </button>
+              </div>
             )}
 
             {filteredExternalEntries.length === 0 ? (
@@ -894,18 +923,18 @@ export function PluginManagerSection() {
                   return (
                     <div
                       key={entry.id}
-                      className={`rounded-xl border p-3 transition-colors ${
+                      className={`min-w-0 rounded-xl border p-3 transition-colors ${
                         isStagedHere
                           ? 'border-[var(--plip-accent)]/45 bg-[var(--plip-accent-soft)]/15'
                           : 'border-[var(--plip-border)]/70 bg-[var(--plip-surface-muted)]/30'
                       }`}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                         <div className="flex min-w-0 flex-1 items-start gap-2.5">
                           <ExternalPluginLogo iconDataUrl={entryIcon} capabilities={entry.capabilities} />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-semibold text-[var(--plip-ink)]">{entryName}</span>
+                              <span className="break-words text-xs font-semibold text-[var(--plip-ink)]">{entryName}</span>
                               <span className="rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--plip-ink-muted)]">
                                 {hasUpdate && installed ? `v${installed.version} → v${entry.version}` : `v${entry.version}`}
                               </span>
@@ -928,7 +957,7 @@ export function PluginManagerSection() {
                               )}
                             </div>
                             {entryDesc && (
-                              <p className="mt-1 text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
+                              <p className="mt-1 break-words text-[11px] leading-relaxed text-[var(--plip-ink-soft)]">
                                 {entryDesc}
                               </p>
                             )}
@@ -941,13 +970,13 @@ export function PluginManagerSection() {
                                   {formatCapabilityLabel(cap)}
                                 </span>
                               ))}
-                              <span className="text-[10px] text-[var(--plip-ink-muted)]">
+                              <span className="break-words text-[10px] text-[var(--plip-ink-muted)]">
                                 · {sourceName}
                               </span>
                             </div>
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto">
                           {isStagedHere ? (
                             renderInlineConfirmButtons()
                           ) : upToDate && installedRecord ? (
@@ -991,7 +1020,7 @@ export function PluginManagerSection() {
 
         {/* ==================== Tab 2: Installed Plugins ==================== */}
         {activeTab === 'installed' && (
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             {loading ? (
               <p className="text-xs text-[var(--plip-ink-muted)]">{translate('正在加载…')}</p>
             ) : installedCount === 0 ? (
@@ -1020,13 +1049,13 @@ export function PluginManagerSection() {
                   return (
                     <div
                       key={manifest.id}
-                      className={`rounded-xl border px-3 py-2.5 transition-colors ${
+                      className={`min-w-0 rounded-xl border px-3 py-2.5 transition-colors ${
                         isStagedHere
                           ? 'border-[var(--plip-accent)]/45 bg-[var(--plip-accent-soft)]/15'
                           : 'border-[var(--plip-border)]/70 bg-[var(--plip-surface-muted)]/35'
                       }`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
                         <div className={`flex min-w-0 flex-1 items-center gap-2.5 transition-opacity ${enabled ? '' : 'opacity-60'}`}>
                           <ExternalPluginLogo
                             iconDataUrl={entry.iconDataUrl ?? marketIconById.get(manifest.id)}
@@ -1207,52 +1236,52 @@ export function PluginManagerSection() {
 
         {/* ==================== Tab 3: Marketplace Sources & Manual Install ==================== */}
         {activeTab === 'sources' && (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 space-y-4">
+            <div className="min-w-0 space-y-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[var(--plip-ink)]">
                   {translate('插件源（registry.json）')}
                 </div>
                 <button
                   type="button"
                   onClick={handleResetDefaultSources}
-                  className="h-6 cursor-pointer rounded-md px-2 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)]"
+                  className="h-7 shrink-0 cursor-pointer rounded-md px-2 text-[11px] font-medium text-[var(--plip-accent)] hover:bg-[var(--plip-accent-soft)] sm:h-6"
                 >
                   {translate('恢复默认源')}
                 </button>
               </div>
-              <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+              <p className="break-words text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
                 {translate('支持公开 HTTPS 的 registry.json，或直接输入 GitHub 仓库（如 github:owner/repo 或 https://github.com/owner/repo）。')}
               </p>
 
-              <form onSubmit={(event) => void handleAddSource(event)} className="grid gap-1.5 sm:grid-cols-[1fr_auto]">
+              <form onSubmit={(event) => void handleAddSource(event)} className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-1.5">
                 <input
                   type="text"
                   value={sourceUrlInput}
                   onChange={(event) => setSourceUrlInput(event.target.value)}
                   placeholder={translate('输入 GitHub 仓库（github:owner/repo）或 registry.json 链接')}
                   spellCheck={false}
-                  className="h-8 min-w-0 rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] outline-none focus:border-[var(--plip-accent)] placeholder:text-[var(--plip-ink-muted)]"
+                  className="h-9 w-full min-w-0 rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] outline-none focus:border-[var(--plip-accent)] placeholder:text-[var(--plip-ink-muted)] sm:h-8"
                 />
                 <button
                   type="submit"
                   disabled={busyId !== null || !sourceUrlInput.trim()}
-                  className="inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-3 text-xs font-medium text-[var(--plip-ink)] transition hover:bg-[var(--plip-surface-hover)] disabled:opacity-50"
+                  className="inline-flex h-9 w-full shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg bg-[var(--plip-surface-muted)] px-3 text-xs font-medium text-[var(--plip-ink)] transition hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 sm:h-8 sm:w-auto"
                 >
                   <Plus className="size-3.5" aria-hidden="true" />
                   <span>{translate('添加插件源')}</span>
                 </button>
               </form>
 
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 {import.meta.env.DEV && devFeed.index && (
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--plip-accent)]/30 bg-[var(--plip-accent-soft)]/15 p-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--plip-accent)]/30 bg-[var(--plip-accent-soft)]/15 p-3 sm:p-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-xs font-semibold text-[var(--plip-ink)]">
                           {translate('本地开发市场')}
                         </span>
-                        <span className="rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] text-[var(--plip-accent)]">
+                        <span className="shrink-0 rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] text-[var(--plip-accent)]">
                           {translate('共 {count} 个插件', { count: devFeed.index.plugins.length })}
                         </span>
                       </div>
@@ -1261,7 +1290,7 @@ export function PluginManagerSection() {
                       type="button"
                       disabled={devFeed.loading}
                       onClick={() => void loadDevWorkspaceFeed()}
-                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50 sm:h-6"
                     >
                       <RefreshCw className={`size-3 ${devFeed.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
                       <span>{translate('刷新')}</span>
@@ -1270,7 +1299,7 @@ export function PluginManagerSection() {
                 )}
 
                 {sources.length === 0 ? (
-                  <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+                  <p className="break-words text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
                     {translate('尚未添加插件源。可添加第三方托管的 registry.json 以浏览并一键更新插件。')}
                   </p>
                 ) : (
@@ -1280,26 +1309,23 @@ export function PluginManagerSection() {
                     return (
                       <div
                         key={source.url}
-                        className="space-y-1.5 rounded-xl border border-[var(--plip-border)]/70 bg-[var(--plip-surface-muted)]/25 p-2.5"
+                        className="min-w-0 space-y-1.5 rounded-xl border border-[var(--plip-border)]/70 bg-[var(--plip-surface-muted)]/25 p-3 sm:p-2.5"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-xs font-semibold text-[var(--plip-ink)]">{title}</span>
-                              {feed?.index && (
-                                <span className="shrink-0 rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] text-[var(--plip-ink-muted)]">
-                                  {translate('共 {count} 个插件', { count: feed.index.plugins.length })}
-                                </span>
-                              )}
-                            </div>
-                            <div className="truncate font-mono text-[10px] text-[var(--plip-ink-muted)]">{source.url}</div>
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-[var(--plip-ink)]">{title}</span>
+                            {feed?.index && (
+                              <span className="shrink-0 rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] text-[var(--plip-ink-muted)]">
+                                {translate('共 {count} 个插件', { count: feed.index.plugins.length })}
+                              </span>
+                            )}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
                               disabled={feed?.loading}
-                              onClick={() => void loadSourceFeed(source.url)}
-                              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50"
+                              onClick={() => void loadSourceFeed(source.url, { force: true })}
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-50 sm:h-6"
                             >
                               <RefreshCw className={`size-3 ${feed?.loading ? 'animate-spin' : ''}`} aria-hidden="true" />
                               <span>{translate('刷新')}</span>
@@ -1307,14 +1333,20 @@ export function PluginManagerSection() {
                             <button
                               type="button"
                               onClick={() => handleRemoveSource(source.url)}
-                              className="inline-flex h-6 cursor-pointer items-center rounded-md px-2 text-[11px] text-[var(--plip-danger)] hover:bg-[var(--plip-danger-soft)]"
+                              className="inline-flex h-7 cursor-pointer items-center rounded-md px-2 text-[11px] text-[var(--plip-danger)] hover:bg-[var(--plip-danger-soft)] sm:h-6"
                             >
                               {translate('移除')}
                             </button>
                           </div>
                         </div>
+                        <div
+                          title={source.url}
+                          className="break-all font-mono text-[10px] leading-relaxed text-[var(--plip-ink-muted)] sm:truncate"
+                        >
+                          {source.url}
+                        </div>
                         {feed?.error && (
-                          <p className="text-[11px] text-[var(--plip-danger)]">{feed.error}</p>
+                          <p className="break-words text-[11px] leading-relaxed text-[var(--plip-danger)]">{feed.error}</p>
                         )}
                       </div>
                     );
@@ -1323,8 +1355,8 @@ export function PluginManagerSection() {
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-[var(--plip-border)]/70 pt-3">
-              <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 space-y-2 border-t border-[var(--plip-border)]/70 pt-3">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[var(--plip-ink)]">
                   {translate('手动安装')}
                 </div>
@@ -1332,28 +1364,28 @@ export function PluginManagerSection() {
                   type="button"
                   disabled={busyId !== null}
                   onClick={() => inputRef.current?.click()}
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white disabled:opacity-50"
+                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[var(--plip-accent-soft)] px-2.5 text-xs font-medium text-[var(--plip-accent)] transition hover:bg-[var(--plip-accent)] hover:text-white disabled:opacity-50 sm:h-7"
                 >
                   <Upload className="size-3.5" aria-hidden="true" />
                   <span>{busyId === '__stage__' || busyId === '__install__' ? translate('安装中…') : translate('安装插件包')}</span>
                 </button>
               </div>
-              <p className="text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
+              <p className="break-words text-[11px] leading-relaxed text-[var(--plip-ink-muted)]">
                 {translate('仅运行经过校验的 .plipx 插件包，插件无法直接访问私钥、数据库或私密书架。')}
               </p>
-              <form onSubmit={(event) => void handleStageUrl(event)} className="grid gap-1.5 sm:grid-cols-[1fr_auto]">
+              <form onSubmit={(event) => void handleStageUrl(event)} className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-1.5">
                 <input
                   type="url"
                   value={installUrl}
                   onChange={(event) => setInstallUrl(event.target.value)}
                   placeholder={translate('或输入 https://…/*.plipx 链接下载安装')}
                   spellCheck={false}
-                  className="h-8 min-w-0 rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] outline-none focus:border-[var(--plip-accent)] placeholder:text-[var(--plip-ink-muted)]"
+                  className="h-9 w-full min-w-0 rounded-lg border border-[var(--plip-border)] bg-[var(--plip-surface)] px-2.5 text-xs text-[var(--plip-ink)] outline-none focus:border-[var(--plip-accent)] placeholder:text-[var(--plip-ink-muted)] sm:h-8"
                 />
                 <button
                   type="submit"
                   disabled={busyId !== null || !installUrl.trim()}
-                  className="h-8 shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface-muted)] px-3 text-xs font-medium text-[var(--plip-ink)] transition hover:bg-[var(--plip-surface-hover)] disabled:opacity-50"
+                  className="h-9 w-full shrink-0 cursor-pointer rounded-lg bg-[var(--plip-surface-muted)] px-3 text-xs font-medium text-[var(--plip-ink)] transition hover:bg-[var(--plip-surface-hover)] disabled:opacity-50 sm:h-8 sm:w-auto"
                 >
                   {translate('从链接安装')}
                 </button>
@@ -1362,8 +1394,8 @@ export function PluginManagerSection() {
                 const prevManifest = installedById.get(staged.manifest.id)?.manifest;
                 const isFeature = isFeaturePluginManifest(staged.manifest);
                 return (
-                  <div className="rounded-xl border border-[var(--plip-accent)]/45 bg-[var(--plip-accent-soft)]/15 p-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 rounded-xl border border-[var(--plip-accent)]/45 bg-[var(--plip-accent-soft)]/15 p-3">
+                    <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                       <div className="flex min-w-0 flex-1 items-start gap-2.5">
                         <ExternalPluginLogo
                           iconDataUrl={staged.iconDataUrl ?? marketIconById.get(staged.manifest.id)}
@@ -1371,7 +1403,7 @@ export function PluginManagerSection() {
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-semibold text-[var(--plip-ink)]">
+                            <span className="break-words text-xs font-semibold text-[var(--plip-ink)]">
                               {resolvePluginDisplayName(staged.manifest, locale)}
                             </span>
                             <span className="rounded bg-[var(--plip-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--plip-ink-muted)]">
@@ -1397,7 +1429,7 @@ export function PluginManagerSection() {
                           </div>
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto">
                         {renderInlineConfirmButtons()}
                       </div>
                     </div>

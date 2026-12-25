@@ -1565,61 +1565,115 @@ pub fn plugin_stage_zip(
     )
 }
 
-async fn fetch_public_https_bytes(
-    raw_url: &str,
+const PLUGIN_HTTP_USER_AGENT: &str = concat!("Plip/", env!("CARGO_PKG_VERSION"));
+
+async fn fetch_public_https_bytes_once(
+    initial_url: &Url,
     max_bytes: usize,
     timeout_secs: u64,
+    accept: &str,
     oversize_error: &'static str,
-) -> Result<Vec<u8>, String> {
-    let mut current = Url::parse(raw_url.trim()).map_err(|_| "invalid_url".to_owned())?;
-    if !is_safe_public_https_url(&current) {
-        return Err("invalid_url".into());
-    }
-    let client = crate::http_client::https_only_no_redirect(10, timeout_secs)
-        .map_err(|_| "network".to_owned())?;
+) -> Result<Vec<u8>, (String, bool)> {
+    let mut current = initial_url.clone();
+    let client = crate::http_client::https_only_no_redirect(8, timeout_secs)
+        .map_err(|_| ("network".to_owned(), true))?;
     for hop in 0..=MAX_PLUGIN_DOWNLOAD_REDIRECTS {
         let mut response = client
             .get(current.clone())
+            .header(reqwest::header::USER_AGENT, PLUGIN_HTTP_USER_AGENT)
+            .header(reqwest::header::ACCEPT, accept)
             .send()
             .await
-            .map_err(|err| if err.is_timeout() { "timeout".to_owned() } else { "network".to_owned() })?;
-        if response.status().is_redirection() {
+            .map_err(|err| {
+                let code = if err.is_timeout() {
+                    "timeout".to_owned()
+                } else {
+                    "network".to_owned()
+                };
+                (code, true)
+            })?;
+        let status = response.status();
+        if status.is_redirection() {
             if hop == MAX_PLUGIN_DOWNLOAD_REDIRECTS {
-                return Err("download_failed".into());
+                return Err(("download_failed".into(), false));
             }
             let Some(loc) = response
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
             else {
-                return Err("download_failed".into());
+                return Err(("download_failed".into(), false));
             };
-            let next = current.join(loc).map_err(|_| "invalid_url".to_owned())?;
+            let next = current
+                .join(loc)
+                .map_err(|_| ("invalid_url".to_owned(), false))?;
             if !is_safe_public_https_url(&next) {
-                return Err("invalid_url".into());
+                return Err(("invalid_url".into(), false));
             }
             current = next;
             continue;
         }
-        if !response.status().is_success() {
-            return Err("download_failed".into());
+        if !status.is_success() {
+            let code = match status.as_u16() {
+                404 => "not_found",
+                429 => "rate_limited",
+                _ => "download_failed",
+            };
+            let retryable = status.is_server_error() || status.as_u16() == 408;
+            return Err((code.into(), retryable));
         }
         if response
             .content_length()
             .is_some_and(|n| n > max_bytes as u64)
         {
-            return Err(oversize_error.into());
+            return Err((oversize_error.into(), false));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| "network".to_owned())? {
+        while let Some(chunk) = response.chunk().await.map_err(|err| {
+            let code = if err.is_timeout() {
+                "timeout".to_owned()
+            } else {
+                "network".to_owned()
+            };
+            (code, true)
+        })? {
             if bytes.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(oversize_error.into());
+                return Err((oversize_error.into(), false));
             }
             bytes.extend_from_slice(&chunk);
         }
         return Ok(bytes);
     }
-    Err("download_failed".into())
+    Err(("download_failed".into(), false))
+}
+
+async fn fetch_public_https_bytes(
+    raw_url: &str,
+    max_bytes: usize,
+    timeout_secs: u64,
+    accept: &str,
+    oversize_error: &'static str,
+) -> Result<Vec<u8>, String> {
+    let initial = Url::parse(raw_url.trim()).map_err(|_| "invalid_url".to_owned())?;
+    if !is_safe_public_https_url(&initial) {
+        return Err("invalid_url".into());
+    }
+    let mut last_err = "network".to_owned();
+    for attempt in 0..=1 {
+        match fetch_public_https_bytes_once(&initial, max_bytes, timeout_secs, accept, oversize_error)
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err((code, retryable)) => {
+                last_err = code;
+                if !retryable || attempt == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+    }
+    Err(last_err)
 }
 
 /// Download a `.plipx` archive over HTTPS (blocking SSRF targets), verify its manifest and
@@ -1636,6 +1690,7 @@ pub async fn plugin_stage_url(
         &url,
         MAX_PLUGIN_ARCHIVE_BYTES,
         45,
+        "application/octet-stream, */*;q=0.1",
         "invalid_plugin_archive_size",
     )
     .await?;
@@ -1656,7 +1711,8 @@ pub async fn plugin_fetch_registry(url: String) -> Result<String, String> {
     let bytes = fetch_public_https_bytes(
         &url,
         MAX_PLUGIN_REGISTRY_BYTES,
-        15,
+        20,
+        "application/json, */*;q=0.1",
         "registry_too_large",
     )
     .await?;

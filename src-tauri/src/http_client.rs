@@ -96,6 +96,46 @@ pub(crate) fn is_blocked_hostname(host: &str) -> bool {
     false
 }
 
+/// Check whether an IP returned by OS DNS resolution for a validated public hostname
+/// should be blocked.
+///
+/// Compared with `is_blocked_ip` (which also blocks raw IP literals), DNS resolution on
+/// real user devices legitimately produces two special translated ranges:
+/// - `198.18.0.0/15` (RFC 2544): used as virtual Fake-IP by iOS/macOS/Android/desktop
+///   TUN VPN proxies (Surge, Shadowrocket, Clash/Mihomo, Stash, Quantumult X, Loon).
+/// - `64:ff9b::/96` (RFC 6052 Well-Known Prefix): synthesized by cellular 5G/LTE DNS64
+///   for IPv4-only hosts; allowed only when the embedded IPv4 address itself is not blocked.
+pub(crate) fn is_blocked_resolved_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            if o[0] == 198 && (o[1] & 0xfe) == 18 {
+                return false;
+            }
+            is_blocked_ip(ip)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let is_nat64_well_known = s[0] == 0x0064
+                && s[1] == 0xff9b
+                && s[2] == 0
+                && s[3] == 0
+                && s[4] == 0
+                && s[5] == 0;
+            if is_nat64_well_known {
+                let embedded = Ipv4Addr::new(
+                    (s[6] >> 8) as u8,
+                    s[6] as u8,
+                    (s[7] >> 8) as u8,
+                    s[7] as u8,
+                );
+                return is_blocked_resolved_ip(IpAddr::V4(embedded));
+            }
+            is_blocked_ip(ip)
+        }
+    }
+}
+
 pub(crate) fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<(), std::io::Error> {
     if addrs.is_empty() {
         return Err(std::io::Error::new(
@@ -103,7 +143,7 @@ pub(crate) fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<(), std::i
             "dns_no_records",
         ));
     }
-    if addrs.iter().any(|addr| is_blocked_ip(addr.ip())) {
+    if addrs.iter().any(|addr| is_blocked_resolved_ip(addr.ip())) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "blocked_ip",
@@ -321,5 +361,24 @@ mod tests {
         assert!(validate_resolved_addrs(&[public]).is_ok());
         assert!(validate_resolved_addrs(&[public, private]).is_err());
         assert!(validate_resolved_addrs(&[]).is_err());
+    }
+
+    #[test]
+    fn dns_validation_allows_fake_ip_and_public_nat64_while_blocking_private_nat64() {
+        let fake_ip = SocketAddr::new(IpAddr::from_str("198.18.18.68").unwrap(), 443);
+        let nat64_public = SocketAddr::new(IpAddr::from_str("64:ff9b::93.184.216.34").unwrap(), 443);
+        let nat64_loopback = SocketAddr::new(IpAddr::from_str("64:ff9b::127.0.0.1").unwrap(), 443);
+        let nat64_private = SocketAddr::new(IpAddr::from_str("64:ff9b::10.0.0.1").unwrap(), 443);
+        let nat64_metadata = SocketAddr::new(IpAddr::from_str("64:ff9b::169.254.169.254").unwrap(), 443);
+
+        assert!(validate_resolved_addrs(&[fake_ip]).is_ok());
+        assert!(validate_resolved_addrs(&[nat64_public]).is_ok());
+        assert!(validate_resolved_addrs(&[nat64_loopback]).is_err());
+        assert!(validate_resolved_addrs(&[nat64_private]).is_err());
+        assert!(validate_resolved_addrs(&[nat64_metadata]).is_err());
+
+        // Raw URL IP literals remain blocked.
+        assert!(is_blocked_hostname("198.18.18.68"));
+        assert!(is_blocked_hostname("[64:ff9b::93.184.216.34]"));
     }
 }
