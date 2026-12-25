@@ -80,6 +80,7 @@ import {
 import { isExternalFeaturePluginsMode } from '../../lib/native/featurePluginRuntime';
 import { speechModelDownload, translationModelDownload } from '../../hooks/useOfflineModelDownload';
 import { isIosDevice } from '../../lib/iosKeyboard';
+import { cancelIosBackGesture } from '../../hooks/useIosBackGesture';
 import { triggerHaptic } from '../../lib/native/haptics';
 import { isAndroidRuntime } from '../../lib/native/tauriBridge';
 import { isHandheldDevice } from '../../lib/mobilePerf';
@@ -454,19 +455,14 @@ export const ProfileStatsView = memo(function ProfileStatsView({
   const retainStats = READING_STATS_ENABLED && mobileBackNative && section === 'settings';
   const chatModuleRef = useRef<HTMLElement>(null);
   const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(() => readSettingsPageFromHash());
-  // The settings list stays mounted once a subpage has been opened, so it can
-  // slide back in when the reader leaves the subpage.
-  const [settingsIndexVisited, setSettingsIndexVisited] = useState(false);
   const shownSettingsPage =
     (settingsPage === 'tasks' && !cloudSignedIn) || (settingsPage === 'library' && !builtinPlugins.ai)
       ? null
       : settingsPage;
   const retainSettingsIndex = mobileBackNative && section === 'settings' && shownSettingsPage !== null;
-  useEffect(() => {
-    if (shownSettingsPage !== null) setSettingsIndexVisited(true);
-  }, [shownSettingsPage]);
 
   const openSettingsPage = (page: SettingsPage | null) => {
+    if (page === null) cancelIosBackGesture();
     setSettingsPage(page);
     if (typeof window !== 'undefined') {
       const hash = page ? `#/profile/settings/${page}` : '#/profile/settings';
@@ -755,15 +751,14 @@ export const ProfileStatsView = memo(function ProfileStatsView({
             data-ios-back-screen={retainStats ? '' : undefined}
             className={`${retainStats ? 'plip-motion-screen relative z-10' : 'relative'} plip-settings-module plip-settings-stage flex min-h-0 flex-1 flex-col overflow-hidden`}
           >
-            {(shownSettingsPage === null || retainSettingsIndex || settingsIndexVisited) && (
-              <div
-                key="settings-index"
-                data-ios-back-reveal={retainSettingsIndex ? '' : undefined}
-                inert={retainSettingsIndex || shownSettingsPage !== null}
-                className={`${pageTopInset} plip-settings-stage plip-settings-index flex min-h-0 flex-col overflow-hidden ${
-                  retainSettingsIndex ? 'plip-ios-back-retained absolute inset-0' : 'flex-1'
-                } ${shownSettingsPage !== null && !retainSettingsIndex ? 'plip-underlay-parked' : ''}`}
-              >
+            <div
+              key="settings-index"
+              data-ios-back-reveal={retainSettingsIndex ? '' : undefined}
+              inert={retainSettingsIndex || shownSettingsPage !== null}
+              className={`${pageTopInset} plip-settings-stage plip-settings-index flex min-h-0 flex-1 flex-col overflow-hidden ${
+                retainSettingsIndex ? 'plip-ios-back-retained' : ''
+              } ${shownSettingsPage !== null && !retainSettingsIndex ? 'plip-underlay-parked' : ''}`}
+            >
                 <div className="plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5">
                   <div className="flex min-h-7 items-center gap-2">
                     <h1 className="text-[18.5px] leading-7 font-bold tracking-tight text-[var(--plip-ink)]">
@@ -854,14 +849,13 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                     {pwa && <WebAppPwaCard pwa={pwa} onToast={onToast} />}
                   </div>
                 </div>
-              </div>
-            )}
+            </div>
 
             <ScreenPresence>{shownSettingsPage !== null && (
               <div
                 key={`settings-${shownSettingsPage}`}
                 data-ios-back-screen={retainSettingsIndex ? '' : undefined}
-                className={`${retainSettingsIndex ? 'plip-motion-screen relative z-10 flex-1' : 'absolute inset-0 z-10'} ${pageTopInset} plip-settings-stage flex min-h-0 flex-col overflow-hidden`}
+                className={`absolute inset-0 z-10 ${pageTopInset} plip-settings-stage flex min-h-0 flex-col overflow-hidden`}
               >
                 <div className="plip-page-gutter shrink-0 pt-0.5 pb-2 page-desktop:pt-3 page-desktop:pb-2.5">
                   <div className="flex min-h-7 items-center gap-2">

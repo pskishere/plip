@@ -453,7 +453,7 @@ export function App() {
       setActiveTabState(next);
       setProfileSection(readProfileSection());
       setAiSettingsPanel(readAiSettingsPanel());
-      leaveReaderRef.current();
+      if (activeReaderRef.current) leaveReaderRef.current();
     };
     redirectUnavailableRoute();
     window.addEventListener('hashchange', handleNavigation);
@@ -1118,6 +1118,10 @@ export function App() {
   }, [readerParked]);
 
   const [settingsSubpage, setSettingsSubpage] = useState<string | null>(null);
+  const handleSettingsSubpageChange = useCallback((subpage: string | null) => {
+    setSettingsSubpage(subpage);
+    if (subpage === null) setAiSettingsPanel(undefined);
+  }, []);
   const closeSettingsSubpageRef = useRef<(() => void) | null>(null);
   const [openCollectionId, setOpenCollectionId] = useState<string | null>(null);
   const closeCollectionRef = useRef<(() => void) | null>(null);
@@ -3361,7 +3365,7 @@ export function App() {
                   accent={settings.accent}
                   appearance={settings.appAppearance}
                   onAccentChange={(accent) => handleUpdateSettings({ accent })}
-                  onSettingsSubpageChange={setSettingsSubpage}
+                  onSettingsSubpageChange={handleSettingsSubpageChange}
                   closeSettingsSubpageRef={closeSettingsSubpageRef}
                 />
               </DeferredView>
