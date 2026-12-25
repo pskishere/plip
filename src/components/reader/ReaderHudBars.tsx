@@ -1,4 +1,4 @@
-import React, { type RefObject } from 'react';
+import React, { useRef, type RefObject } from 'react';
 import { translate } from '../../lib/i18n';
 import { triggerHaptic } from '../../lib/native/haptics';
 import { chapterTitle } from '../../lib/utils/chapterTitles';
@@ -227,6 +227,14 @@ export const ReaderBottomHud = React.memo(function ReaderBottomHud({
   onStepNav,
 }: ReaderBottomHudProps) {
   const showScrubber = navCount > 1 || (isPageNavigation && navCount === 1);
+  const lastScrubHapticRef = useRef(0);
+  const triggerScrubTick = () => {
+    const now = performance.now();
+    if (now - lastScrubHapticRef.current >= 38) {
+      lastScrubHapticRef.current = now;
+      triggerHaptic('selection');
+    }
+  };
 
   return (
     <>
@@ -316,6 +324,17 @@ export const ReaderBottomHud = React.memo(function ReaderBottomHud({
         }`}
       >
         <FloatingPlayerSlot />
+        {showScrubber && scrubPreviewChapter !== null && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none max-w-[min(22rem,calc(100vw-2rem))] truncate rounded-full bg-[var(--plip-popover-bg)]/94 px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--plip-popover-text)] shadow-xl backdrop-blur-md"
+          >
+            {isPageNavigation
+              ? pageLabel
+              : `${toc[scrubPreviewChapter]?.title ?? chapterTitle(scrubPreviewChapter)}（${scrubPreviewChapter + 1}/${totalChapters}）`}
+          </div>
+        )}
         <nav
           aria-label={translate('移动端阅读工具栏')}
           className={`${showHud ? 'pointer-events-auto' : 'pointer-events-none'} ${
@@ -358,7 +377,7 @@ export const ReaderBottomHud = React.memo(function ReaderBottomHud({
                   }}
                   onChange={(event) => {
                     const next = event.currentTarget.valueAsNumber;
-                    triggerHaptic('selection');
+                    triggerScrubTick();
                     if (mobileChapterScrubbingRef.current) onSetScrubPreview(next);
                     else if (next !== navIndex) onSetNavIndex(next, true);
                   }}
@@ -402,7 +421,10 @@ export const ReaderBottomHud = React.memo(function ReaderBottomHud({
                 return (
                   <button
                     key={action.id}
-                    onClick={action.onClick}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      action.onClick();
+                    }}
                     disabled={action.disabled}
                     className={`flex flex-col items-center gap-1 rounded-[16px] py-1.5 transition ${
                       action.accent
@@ -440,7 +462,10 @@ export const ReaderBottomHud = React.memo(function ReaderBottomHud({
               return (
                 <button
                   key={action.id}
-                  onClick={action.onClick}
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    action.onClick();
+                  }}
                   disabled={action.disabled}
                   className={`flex h-[50px] w-full flex-col items-center justify-center gap-1 rounded-[18px] transition ${
                     action.accent

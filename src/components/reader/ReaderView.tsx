@@ -1204,6 +1204,8 @@ export const ReaderView = React.memo(function ReaderView({
     hasOriginalPdfText,
     isPaginatedMode,
     comicDirection: comicOptions?.direction,
+    mediaToggle: mediaEnabled && media ? media.toggle : undefined,
+    mediaSkip: mediaEnabled && media ? media.skip : undefined,
     isDark,
     notesEnabled,
     isPluginEnabled,
@@ -1475,6 +1477,7 @@ export const ReaderView = React.memo(function ReaderView({
     handleSurfaceTouchStart,
     handleSurfaceTouchMove,
     commitEdgeBrightnessDrag,
+    handleSurfaceClickCapture,
   } = useReaderNativeMobile({
     leavingScreen,
     bookFormat: book.format,
@@ -1482,6 +1485,7 @@ export const ReaderView = React.memo(function ReaderView({
     showHud,
     sourceWebOpen,
     activePanel,
+    allowEdgeBrightness: isPaginatedMode && book.format !== 'video' && !sourceWebOpen,
     isAudioPlayingForThisBook,
     pdfOriginalOpen,
     turnPdfPage,
@@ -1563,6 +1567,7 @@ export const ReaderView = React.memo(function ReaderView({
       onTouchMove={handleSurfaceTouchMove}
       onTouchEnd={commitEdgeBrightnessDrag}
       onTouchCancel={commitEdgeBrightnessDrag}
+      onClickCapture={handleSurfaceClickCapture}
       onClick={() => {
         if (editingAnnotation) setEditingAnnotation(null);
         if (activeFootnote) setActiveFootnote(null);

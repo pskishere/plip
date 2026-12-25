@@ -13,6 +13,7 @@ export interface PwaLaunchFileHandle {
 }
 
 export interface PwaLaunchParams {
+  targetURL?: string;
   files?: ReadonlyArray<PwaLaunchFileHandle>;
 }
 
@@ -93,6 +94,28 @@ export async function resolveLaunchFiles(params: PwaLaunchParams | null | undefi
   return files;
 }
 
+export function resolveLaunchHash(
+  targetURL: string | undefined,
+  currentOrigin: string,
+  currentPathname: string,
+): string | null {
+  if (!targetURL) return null;
+  try {
+    const parsed = new URL(targetURL, `${currentOrigin}${currentPathname}`);
+    if (parsed.origin !== currentOrigin) return null;
+    const normalizedCurrent = currentPathname.endsWith('/index.html')
+      ? currentPathname.slice(0, -'index.html'.length)
+      : currentPathname;
+    const normalizedTarget = parsed.pathname.endsWith('/index.html')
+      ? parsed.pathname.slice(0, -'index.html'.length)
+      : parsed.pathname;
+    if (normalizedTarget !== normalizedCurrent) return null;
+    return parsed.hash.startsWith('#/') ? parsed.hash : null;
+  } catch {
+    return null;
+  }
+}
+
 function getServiceWorkerContainer(): ServiceWorkerContainer | null {
   if (typeof navigator === 'undefined') return null;
   try {
@@ -155,10 +178,13 @@ let swRegistration: ServiceWorkerRegistration | null = null;
 let waitingWorker: ServiceWorker | null = null;
 let reloadingForUpdate = false;
 let applyUpdateTimer: number | null = null;
+let activeUpdateCheck: Promise<'available' | 'current' | 'unavailable' | 'failed'> | null = null;
+let persistenceRequested = false;
 let lastUpdateCheckAt = 0;
 
 const listeners = new Set<() => void>();
 const launchFileListeners = new Set<(files: File[]) => void>();
+const trackedInstallingWorkers = new WeakSet<ServiceWorker>();
 let pendingLaunchFiles: File[] = [];
 
 function clearApplyUpdateTimer(): void {
@@ -166,6 +192,14 @@ function clearApplyUpdateTimer(): void {
     window.clearTimeout(applyUpdateTimer);
     applyUpdateTimer = null;
   }
+}
+
+function requestPersistentStorage(): void {
+  if (persistenceRequested || typeof navigator === 'undefined') return;
+  const persist = navigator.storage?.persist;
+  if (typeof persist !== 'function') return;
+  persistenceRequested = true;
+  void persist.call(navigator.storage).catch(() => {});
 }
 
 function updateSnapshot(patch: Partial<PwaRuntimeSnapshot>): void {
@@ -193,6 +227,7 @@ function syncStandaloneFlag(): void {
     iosInstallGuide: detectIosInstallable(ua, touchPoints, isStandalone),
     ...(isStandalone ? { canInstall: false } : {}),
   });
+  if (isStandalone) requestPersistentStorage();
 }
 
 function dispatchLaunchFiles(files: File[]): void {
@@ -214,6 +249,46 @@ function currentWaitingWorker(): ServiceWorker | null {
     return waitingWorker;
   }
   return null;
+}
+
+function trackInstallingWorker(
+  installing: ServiceWorker | null,
+  registration: ServiceWorkerRegistration,
+  sw: ServiceWorkerContainer,
+): void {
+  if (!installing || trackedInstallingWorkers.has(installing)) return;
+  trackedInstallingWorkers.add(installing);
+
+  const handleState = () => {
+    if (installing.state === 'installed') {
+      if (sw.controller) {
+        waitingWorker = registration.waiting ?? installing;
+        updateSnapshot({
+          offlineReady: true,
+          updateAvailable: true,
+          updateDismissed: false,
+          updateStatus: 'available',
+        });
+      } else {
+        updateSnapshot({ offlineReady: true });
+      }
+    } else if (installing.state === 'activated') {
+      if (waitingWorker === installing) waitingWorker = null;
+      updateSnapshot({ offlineReady: true });
+    } else if (installing.state === 'redundant' && waitingWorker === installing) {
+      waitingWorker = null;
+      const nextWaiting = currentWaitingWorker();
+      updateSnapshot({
+        updateAvailable: Boolean(nextWaiting),
+        updateStatus: nextWaiting ? 'available' : 'idle',
+      });
+    }
+  };
+
+  installing.addEventListener('statechange', handleState);
+  if (installing.state !== 'installing') {
+    handleState();
+  }
 }
 
 function bindRegistration(registration: ServiceWorkerRegistration, sw: ServiceWorkerContainer): void {
@@ -239,34 +314,13 @@ function bindRegistration(registration: ServiceWorkerRegistration, sw: ServiceWo
     });
   }
 
+  // Catch any update that already started installing before `load` / `register()` resolved.
+  if (registration.installing) {
+    trackInstallingWorker(registration.installing, registration, sw);
+  }
+
   registration.addEventListener('updatefound', () => {
-    const installing = registration.installing;
-    if (!installing) return;
-    installing.addEventListener('statechange', () => {
-      if (installing.state === 'installed') {
-        if (sw.controller) {
-          waitingWorker = registration.waiting ?? installing;
-          updateSnapshot({
-            offlineReady: true,
-            updateAvailable: true,
-            updateDismissed: false,
-            updateStatus: 'available',
-          });
-        } else {
-          updateSnapshot({ offlineReady: true });
-        }
-      } else if (installing.state === 'activated') {
-        if (waitingWorker === installing) waitingWorker = null;
-        updateSnapshot({ offlineReady: true });
-      } else if (installing.state === 'redundant' && waitingWorker === installing) {
-        waitingWorker = null;
-        const nextWaiting = currentWaitingWorker();
-        updateSnapshot({
-          updateAvailable: Boolean(nextWaiting),
-          updateStatus: nextWaiting ? 'available' : 'idle',
-        });
-      }
-    });
+    trackInstallingWorker(registration.installing, registration, sw);
   });
 }
 
@@ -315,6 +369,7 @@ export function initPwaRuntime(): void {
     installDismissed: readInstallDismissed(),
     isOnline: navigator.onLine !== false,
   });
+  if (isStandalone) requestPersistentStorage();
 
   try {
     window.matchMedia('(display-mode: standalone)').addEventListener?.('change', syncStandaloneFlag);
@@ -344,6 +399,7 @@ export function initPwaRuntime(): void {
   window.addEventListener('appinstalled', () => {
     deferredPrompt = null;
     clearInstallDismissed();
+    requestPersistentStorage();
     updateSnapshot({
       installed: true,
       canInstall: false,
@@ -353,9 +409,22 @@ export function initPwaRuntime(): void {
     });
   });
 
+  window.addEventListener('vite:preloadError', () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    void checkForPwaUpdate();
+  });
+
   const launchQueue = (window as Window & { launchQueue?: LaunchQueueLike }).launchQueue;
   if (launchQueue && typeof launchQueue.setConsumer === 'function') {
     launchQueue.setConsumer((params) => {
+      const targetHash = resolveLaunchHash(
+        params?.targetURL,
+        window.location.origin,
+        window.location.pathname,
+      );
+      if (targetHash && window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
       void resolveLaunchFiles(params).then((files) => {
         dispatchLaunchFiles(files);
       });
@@ -437,15 +506,16 @@ export function subscribePwaLaunchFiles(handler: (files: File[]) => void): () =>
 }
 
 export async function promptPwaInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
-  if (!deferredPrompt) return 'unavailable';
+  if (snapshot.installing || !deferredPrompt) return 'unavailable';
   const promptEvent = deferredPrompt;
-  updateSnapshot({ installing: true });
+  deferredPrompt = null;
+  updateSnapshot({ installing: true, canInstall: false });
   try {
     await promptEvent.prompt();
     const choice = await promptEvent.userChoice;
-    deferredPrompt = null;
     if (choice.outcome === 'accepted') {
       clearInstallDismissed();
+      requestPersistentStorage();
       updateSnapshot({
         installed: true,
         canInstall: false,
@@ -462,7 +532,6 @@ export async function promptPwaInstall(): Promise<'accepted' | 'dismissed' | 'un
     });
     return 'dismissed';
   } catch {
-    deferredPrompt = null;
     updateSnapshot({
       canInstall: false,
       installing: false,
@@ -481,6 +550,7 @@ export function dismissPwaUpdateNotice(): void {
 }
 
 export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'unavailable' | 'failed'> {
+  if (activeUpdateCheck) return activeUpdateCheck;
   if (!swRegistration) return 'unavailable';
   const existingWaiting = currentWaitingWorker();
   if (existingWaiting) {
@@ -496,47 +566,15 @@ export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'un
     updateSnapshot({ updateStatus: 'failed' });
     return 'failed';
   }
-  updateSnapshot({ updateStatus: 'checking' });
-  lastUpdateCheckAt = Date.now();
-  try {
-    await swRegistration.update();
-    const waiting = currentWaitingWorker();
-    if (waiting) {
-      waitingWorker = waiting;
-      updateSnapshot({
-        updateAvailable: true,
-        updateDismissed: false,
-        updateStatus: 'available',
-      });
-      return 'available';
-    }
-    const installing = swRegistration.installing;
-    if (installing) {
-      let installFailed = false;
-      await new Promise<void>((resolve) => {
-        let settled = false;
-        let timer: number | undefined;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          if (timer !== undefined) window.clearTimeout(timer);
-          installing.removeEventListener('statechange', onStateChange);
-          if (installing.state === 'redundant') installFailed = true;
-          resolve();
-        };
-        const onStateChange = () => {
-          if (installing.state !== 'installing') finish();
-        };
-        installing.addEventListener('statechange', onStateChange);
-        if (installing.state !== 'installing') {
-          finish();
-          return;
-        }
-        timer = window.setTimeout(finish, 15_000);
-      });
-      const readyWaiting = currentWaitingWorker();
-      if (readyWaiting) {
-        waitingWorker = readyWaiting;
+
+  const run = (async (): Promise<'available' | 'current' | 'unavailable' | 'failed'> => {
+    updateSnapshot({ updateStatus: 'checking' });
+    lastUpdateCheckAt = Date.now();
+    try {
+      await swRegistration!.update();
+      const waiting = currentWaitingWorker();
+      if (waiting) {
+        waitingWorker = waiting;
         updateSnapshot({
           updateAvailable: true,
           updateDismissed: false,
@@ -544,20 +582,61 @@ export async function checkForPwaUpdate(): Promise<'available' | 'current' | 'un
         });
         return 'available';
       }
-      if (installFailed) {
-        updateSnapshot({ updateStatus: 'failed' });
-        return 'failed';
+      const installing = swRegistration!.installing;
+      if (installing) {
+        let installFailed = false;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          let timer: number | undefined;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+            installing.removeEventListener('statechange', onStateChange);
+            if (installing.state === 'redundant') installFailed = true;
+            resolve();
+          };
+          const onStateChange = () => {
+            if (installing.state !== 'installing') finish();
+          };
+          installing.addEventListener('statechange', onStateChange);
+          if (installing.state !== 'installing') {
+            finish();
+            return;
+          }
+          timer = window.setTimeout(finish, 15_000);
+        });
+        const readyWaiting = currentWaitingWorker();
+        if (readyWaiting) {
+          waitingWorker = readyWaiting;
+          updateSnapshot({
+            updateAvailable: true,
+            updateDismissed: false,
+            updateStatus: 'available',
+          });
+          return 'available';
+        }
+        if (installFailed) {
+          updateSnapshot({ updateStatus: 'failed' });
+          return 'failed';
+        }
       }
+      updateSnapshot({ updateStatus: 'current' });
+      return 'current';
+    } catch {
+      updateSnapshot({ updateStatus: 'failed' });
+      return 'failed';
+    } finally {
+      activeUpdateCheck = null;
     }
-    updateSnapshot({ updateStatus: 'current' });
-    return 'current';
-  } catch {
-    updateSnapshot({ updateStatus: 'failed' });
-    return 'failed';
-  }
+  })();
+
+  activeUpdateCheck = run;
+  return run;
 }
 
 export async function applyPwaUpdate(): Promise<boolean> {
+  if (reloadingForUpdate) return true;
   const worker = currentWaitingWorker();
   if (!worker) {
     waitingWorker = null;
@@ -596,6 +675,14 @@ export async function applyPwaUpdate(): Promise<boolean> {
     });
   }, APPLY_UPDATE_TIMEOUT_MS);
 
-  worker.postMessage({ type: 'SKIP_WAITING' });
-  return true;
+  try {
+    worker.postMessage({ type: 'SKIP_WAITING' });
+    return true;
+  } catch {
+    worker.removeEventListener('statechange', onStateChange);
+    clearApplyUpdateTimer();
+    reloadingForUpdate = false;
+    updateSnapshot({ updateStatus: 'failed' });
+    return false;
+  }
 }

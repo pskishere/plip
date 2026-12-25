@@ -10,7 +10,7 @@ import { localizeNativeError } from './lib/native/localizedErrors';
 import { discardMediaArchive, hasLocalMediaCopy, importNativeMedia, storeWebMediaFile } from './lib/native/mediaArchive';
 import type { BookPageFiles } from './lib/native/bookAssets';
 import { localizeLabel, syncDocumentLanguage, useLocale, translate } from './lib/i18n';
-import { armReadingPageHold, desktopReadingVideoBook, detachedVideo, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, stopDetachedVideo, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
+import { armReadingPageHold, cancelVideoPlaybackHold, desktopReadingVideoBook, detachedVideo, hideReadingPageBar, releaseDesktopVideoForBook, setDesktopReaderParked, setDetachedVideoOpener, showReadingPageBar, stopDetachedVideo, subscribeDetachedVideo, takeParkedReaderClose, type DetachedVideoSession } from './lib/media/videoBackground';
 import { READING_STATS_ENABLED } from './lib/distribution';
 import { buildCommandRegistry, splitWorkspaceNav } from './core/plugins/workspaceNav';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react';
@@ -142,12 +142,10 @@ import { BookAssetRevisionContext } from './components/reader/BookAssetRevisionC
 import { DISMISS_DRAWER_EVENT, useIosBackGesture } from './hooks/useIosBackGesture';
 import { triggerHaptic } from './lib/native/haptics';
 import {
-  consumeBookHeroOrigin,
   isNativeMobileApp,
   mobileNativeShare,
   notifyMobileAppReady,
   scrollActiveViewToTop,
-  type BookHeroOrigin,
 } from './lib/native/mobileNative';
 import { usePersistedSettings } from './hooks/usePersistedSettings';
 import { usePwa } from './hooks/usePwa';
@@ -384,8 +382,6 @@ export function App() {
   const dailyStats = readingStats && readingStats.key === readingStatsKey ? readingStats.days : EMPTY_DAILY_STATS;
 
   const [activeReader, setActiveReader] = useState<ActiveReader | null>(null);
-  const [heroOrigin, setHeroOrigin] = useState<BookHeroOrigin | null>(null);
-  const heroOverlayRef = useRef<HTMLDivElement>(null);
   const mobileNavRef = useRef<HTMLElement>(null);
   const mobileNavScrubRef = useRef<{ active: boolean; moved: boolean; startX: number; lastIdx: number }>({
     active: false,
@@ -1040,7 +1036,7 @@ export function App() {
       root.style.removeProperty('--plip-accent-hover');
       root.style.removeProperty('--plip-accent-soft');
     }
-    const page = paperStage.current;
+    const page = readerOpen ? paperStage.current : null;
     const workspace = workspaceStage.current;
     const rawColor = page
       ? getComputedStyle(page).getPropertyValue('--plip-paper').trim()
@@ -1130,12 +1126,13 @@ export function App() {
       void refreshAnnotations().catch(error => console.error('Could not reload annotations', error));
       return;
     }
+    cancelVideoPlaybackHold();
     setReaderParked(false);
     setActiveReader(null);
     void refreshAnnotations().catch(error => console.error('Could not reload annotations', error));
   }, [cancelOpenBook, refreshAnnotations]);
   leaveReaderRef.current = returnToBookshelf;
-  useEffect(() => {
+  useLayoutEffect(() => {
     setDesktopReaderParked(readerParked);
     return () => setDesktopReaderParked(false);
   }, [readerParked]);
@@ -1166,49 +1163,6 @@ export function App() {
     return () => window.removeEventListener('plip:status-bar-tap', onStatusBarTap);
   }, []);
 
-  // Book-open Cover Hero reveal when launching a non-video book from shelf card on mobile.
-  useLayoutEffect(() => {
-    if (!activeReader || readerParked) {
-      setHeroOrigin(null);
-      return;
-    }
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const origin = consumeBookHeroOrigin(activeReader.bookId);
-    if (!origin) return;
-    setHeroOrigin(origin);
-  }, [activeReader?.bookId, readerParked]);
-
-  useLayoutEffect(() => {
-    const el = heroOverlayRef.current;
-    if (!heroOrigin || !el) return;
-    const { rect } = heroOrigin;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const sx = Math.max(0.05, rect.width / Math.max(1, vw));
-    const sy = Math.max(0.05, rect.height / Math.max(1, vh));
-    const anim = el.animate(
-      [
-        {
-          transform: `translate3d(${rect.left}px, ${rect.top}px, 0) scale(${sx}, ${sy})`,
-          borderRadius: '4px',
-          opacity: 0.96,
-        },
-        {
-          transform: 'translate3d(0px, 0px, 0) scale(1, 1)',
-          borderRadius: '0px',
-          opacity: 0,
-        },
-      ],
-      { duration: 260, easing: 'cubic-bezier(0.22, 0.72, 0.28, 1)', fill: 'forwards' },
-    );
-    let cancelled = false;
-    void anim.finished.then(() => { if (!cancelled) setHeroOrigin(null); }, () => { if (!cancelled) setHeroOrigin(null); });
-    return () => {
-      cancelled = true;
-      anim.cancel();
-    };
-  }, [heroOrigin]);
-
   useIosBackGesture(backRoute, () => readerViewRef.current?.isLeavingReader() ?? true, () => {
     if (activeReader && !readerParked) {
       if (readerViewRef.current) readerViewRef.current.goBack();
@@ -1220,7 +1174,9 @@ export function App() {
     } else if (openCollectionId) {
       closeCollectionRef.current?.();
     }
-  }, () => Boolean(importReport || commandPaletteOpen || mindMapTarget || agentDrawerOpen || activeTab !== 'shelf'));
+  }, () => Boolean(importReport || commandPaletteOpen || mindMapTarget || agentDrawerOpen || activeTab !== 'shelf'), () => {
+    if (activeReaderRef.current && !readerParkedRef.current) armReadingPageHold();
+  });
 
   const handleAndroidBack = useEffectEvent(() => {
     const topDrawer = Array.from(document.querySelectorAll<HTMLElement>('[data-app-drawer]')).at(-1);
@@ -2571,6 +2527,7 @@ export function App() {
       title: readerBook.title,
       author: readerBook.author || '',
       subtitle: '',
+      coverDataUrl: readerBook.coverDataUrl,
       privateBook: Boolean(readerBook.isPrivate),
     });
     // Progress ticks replace the book object. The bar only needs the name.
@@ -3087,18 +3044,6 @@ export function App() {
           </p>
         </div>
       )}
-      {heroOrigin && (
-        <div
-          ref={heroOverlayRef}
-          aria-hidden="true"
-          className="plip-book-hero-layer inset-0 origin-top-left"
-          style={{ background: heroOrigin.background || 'var(--plip-paper)' }}
-        >
-          {heroOrigin.coverSrc && (
-            <img src={heroOrigin.coverSrc} alt="" className="h-full w-full object-cover" />
-          )}
-        </div>
-      )}
       <ScreenPresence key={privateLockRevision} exitMs={260}>{activeBookForReader && activeReader && ReaderView && (() => {
         const activeCustomTheme = settings.customThemeId
           ? registeredReaderThemes.find((t) => t.id === settings.customThemeId) ?? null
@@ -3190,7 +3135,7 @@ export function App() {
             isSettingsStage
               ? 'plip-settings-stage'
               : 'bg-[var(--plip-surface)]'
-          } ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : 'relative flex-1'} ${
+          } ${workspaceBehindReader ? 'plip-ios-back-retained absolute inset-0' : readerParked ? 'relative z-[1] flex-1' : 'relative flex-1'} ${
             !nativeMobileBack ? 'plip-reader-backstage' : ''
           } ${workspaceBehindReader && !nativeMobileBack && (readerBook ?? activeBookForReader)?.format !== 'video' ? 'plip-reader-backstage-parked' : ''}`}
         >

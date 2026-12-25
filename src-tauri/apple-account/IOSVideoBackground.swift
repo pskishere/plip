@@ -27,6 +27,9 @@ private final class IOSVideoBackground: NSObject {
     private var standbyPlayer: AVPlayer?
     private var standbyPath = ""
     private var standbyStatusObserver: NSKeyValueObservation?
+    private var standbyTargetTime: Double = -1
+    private var standbySeeking = false
+    private var audioCategoryPrepared = false
     private var session: UInt64 = 0
     private var path = ""
     private var mime = ""
@@ -48,6 +51,7 @@ private final class IOSVideoBackground: NSObject {
     private var configured = false
     private var handoff: String?
     private var artwork: MPMediaItemArtwork?
+    private var artworkPath = ""
     private var endObserver: NSObjectProtocol?
     private var refreshTimer: Timer?
     private var handoffTask: UIBackgroundTaskIdentifier = .invalid
@@ -73,11 +77,17 @@ private final class IOSVideoBackground: NSObject {
             privateBook = request.privateBook ?? false
             wantsPlayback = request.playing ?? false
             detached = false
-            if sessionChanged { artwork = makeArtwork(coverDataUrl) }
+            if sessionChanged {
+                artwork = makeArtwork(coverDataUrl)
+                artworkPath = artwork != nil ? path : ""
+                if artwork == nil { extractFallbackArtwork(for: path, mime: mime, at: position) }
+            }
             if nativeActive {
                 applyToLivePlayer()
             } else {
+                if wantsPlayback { prepareAudioCategoryIfNeeded() }
                 prepareStandby()
+                warmSeekStandby(to: position, force: sessionChanged)
                 if wantsPlayback && UIApplication.shared.applicationState == .background {
                     // The page reported the playhead after the app had already left
                     // the foreground, so the background notification was missed.
@@ -98,6 +108,9 @@ private final class IOSVideoBackground: NSObject {
                 applyToLivePlayer()
             } else if detached, wantsPlayback, !path.isEmpty, !plipAudiobookOwnsPlayback() {
                 beginNativePlayback()
+            } else if wantsPlayback {
+                prepareAudioCategoryIfNeeded()
+                warmSeekStandby(to: position)
             }
         case "detach":
             // The reader closed. Keep this session and start now, while the
@@ -123,11 +136,22 @@ private final class IOSVideoBackground: NSObject {
             detached = false
             if nativeActive { stopNative(keepHandoff: false, keepAudioSession: false) }
             else { deactivateAudioSessionIfNeeded(notifyOthers: true) }
+            audioCategoryPrepared = false
             clearStandby()
             path = ""
         default:
             break
         }
+    }
+
+    /// The user started leaving the app (switcher / home / lock). Keep the
+    /// standby player silent, but pre-seek ~250ms ahead of the live playhead
+    /// while WebView is still playing so didEnterBackground can start immediately.
+    func applicationWillResignActive() {
+        guard wantsPlayback, !path.isEmpty, !nativeActive else { return }
+        guard !plipAudiobookOwnsPlayback() else { return }
+        prepareAudioCategoryIfNeeded()
+        warmSeekStandby(to: projectedPosition() + 0.25 * Double(rate), force: true)
     }
 
     /// The app left the foreground. The WebView video is about to be suspended,
@@ -178,6 +202,7 @@ private final class IOSVideoBackground: NSObject {
         path = ""
         if nativeActive { stopNative(keepHandoff: false, keepAudioSession: true) }
         else { audioSessionActive = false }
+        audioCategoryPrepared = false
         clearStandby()
     }
 
@@ -217,7 +242,7 @@ private final class IOSVideoBackground: NSObject {
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
-        item.preferredForwardBufferDuration = 2.0
+        item.preferredForwardBufferDuration = 6.0
         let created = AVPlayer(playerItem: item)
         created.automaticallyWaitsToMinimizeStalling = false
         disableVideoTracks(of: item)
@@ -235,6 +260,46 @@ private final class IOSVideoBackground: NSObject {
         if let item = player?.currentItem { disableVideoTracks(of: item) }
     }
 
+    private func standbyBecameReady() {
+        disableActiveVideoTracks()
+        if !nativeActive, wantsPlayback {
+            warmSeekStandby(to: projectedPosition(), force: true)
+        }
+    }
+
+    /// Keep the paused standby player pre-positioned near the live playhead so
+    /// its forward audio buffer stays hot in RAM across background handoff.
+    private func warmSeekStandby(to targetSeconds: Double, force: Bool = false) {
+        guard !nativeActive,
+              let standby = standbyPlayer,
+              let item = standby.currentItem,
+              item.status == .readyToPlay else { return }
+        let upper = duration > 0 ? duration : targetSeconds
+        let clamped = min(max(0, targetSeconds), max(upper, 0))
+        if !force {
+            if standbySeeking { return }
+            if standbyTargetTime >= 0,
+               clamped >= standbyTargetTime - 0.5,
+               clamped <= standbyTargetTime + 3.5 {
+                return
+            }
+        }
+        standbySeeking = true
+        standbyTargetTime = clamped
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        let tolerance = CMTime(seconds: force ? 0.15 : 0.35, preferredTimescale: 600)
+        standby.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak standby] _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let shared = IOSVideoBackground.shared
+                    if shared.standbyPlayer === standby {
+                        shared.standbySeeking = false
+                    }
+                }
+            }
+        }
+    }
+
     /// Pre-load the container and disable video tracks while the WebView is still
     /// playing, so background handoff only needs an audio-only seek instead of a
     /// cold asset load plus GOP keyframe decode.
@@ -249,7 +314,7 @@ private final class IOSVideoBackground: NSObject {
             guard observed.status == .readyToPlay else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    IOSVideoBackground.shared.disableActiveVideoTracks()
+                    IOSVideoBackground.shared.standbyBecameReady()
                 }
             }
         }
@@ -258,6 +323,8 @@ private final class IOSVideoBackground: NSObject {
     private func clearStandby() {
         standbyStatusObserver?.invalidate()
         standbyStatusObserver = nil
+        standbyTargetTime = -1
+        standbySeeking = false
         standbyPlayer?.pause()
         standbyPlayer?.replaceCurrentItem(with: nil)
         standbyPlayer = nil
@@ -278,13 +345,21 @@ private final class IOSVideoBackground: NSObject {
     private func beginNativePlayback() {
         let player: AVPlayer
         let item: AVPlayerItem
+        let wasWarmed: Bool
+        let wasSeeking: Bool
         if standbyPath == path, let warmed = standbyPlayer, let warmedItem = warmed.currentItem {
             player = warmed
             item = warmedItem
+            wasWarmed = true
+            wasSeeking = standbySeeking
             standbyPlayer = nil
             standbyPath = ""
+            standbyTargetTime = -1
+            standbySeeking = false
             disableVideoTracks(of: item)
         } else {
+            wasWarmed = false
+            wasSeeking = false
             clearStandby()
             guard let built = buildAudioOnlyPlayer(for: path, mime: mime) else { return }
             player = built.0
@@ -321,14 +396,24 @@ private final class IOSVideoBackground: NSObject {
             self.publishNowPlaying()
             self.startRefresh()
         }
-        if startPosition > 0.05 {
+        let current = player.currentTime().seconds
+        let alreadyAligned = wasWarmed
+            && item.status == .readyToPlay
+            && !wasSeeking
+            && current.isFinite
+            && abs(current - startPosition) <= 0.35
+        if startPosition <= 0.05 || alreadyAligned {
+            start()
+        } else {
             let target = CMTime(seconds: startPosition, preferredTimescale: 600)
             let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
             player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
-                DispatchQueue.main.async { start() }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { start() }
+                } else {
+                    DispatchQueue.main.async { start() }
+                }
             }
-        } else {
-            start()
         }
     }
 
@@ -383,10 +468,14 @@ private final class IOSVideoBackground: NSObject {
             return self?.remote { $0.seek(event.positionTime) } ?? .commandFailed
         }
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(willResignActive), name: UIScene.willDeactivateNotification, object: nil)
         center.addObserver(self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(enteredBackground), name: UIScene.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(becameActive), name: UIScene.didActivateNotification, object: nil)
+        center.addObserver(self, selector: #selector(routeChanged(_:)), name: AVAudioSession.routeChangeNotification, object: audioSession)
+        center.addObserver(self, selector: #selector(mediaServicesReset), name: AVAudioSession.mediaServicesWereResetNotification, object: audioSession)
         #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             center.addObserver(self, selector: #selector(becameInactive(_:)), name: AVAudioSession.didBecomeInactiveNotification, object: audioSession)
@@ -430,12 +519,47 @@ private final class IOSVideoBackground: NSObject {
         configureControls()
     }
 
+    @objc private nonisolated func willResignActive() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { IOSVideoBackground.shared.applicationWillResignActive() }
+        } else {
+            DispatchQueue.main.async { IOSVideoBackground.shared.applicationWillResignActive() }
+        }
+    }
+
     @objc private nonisolated func enteredBackground() {
-        DispatchQueue.main.async { IOSVideoBackground.shared.applicationDidEnterBackground() }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { IOSVideoBackground.shared.applicationDidEnterBackground() }
+        } else {
+            DispatchQueue.main.async { IOSVideoBackground.shared.applicationDidEnterBackground() }
+        }
     }
 
     @objc private nonisolated func becameActive() {
         DispatchQueue.main.async { IOSVideoBackground.shared.applicationDidBecomeActive() }
+    }
+
+    @objc private nonisolated func routeChanged(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+              reason == .oldDeviceUnavailable else { return }
+        DispatchQueue.main.async {
+            let player = IOSVideoBackground.shared
+            guard player.nativeActive, player.wantsPlayback else { return }
+            player.pauseNativeKeepSession()
+        }
+    }
+
+    @objc private nonisolated func mediaServicesReset() {
+        DispatchQueue.main.async {
+            let player = IOSVideoBackground.shared
+            player.audioSessionActive = false
+            player.audioCategoryPrepared = false
+            player.clearStandby()
+            guard player.nativeActive else { return }
+            player.pauseNativeKeepSession()
+            player.stopNative(keepHandoff: false, keepAudioSession: false)
+        }
     }
 
     @objc private nonisolated func interrupted(_ notification: Notification) {
@@ -593,9 +717,20 @@ private final class IOSVideoBackground: NSObject {
         json.withCString { emitVideoBackgroundEvent($0) }
     }
 
+    private func prepareAudioCategoryIfNeeded() {
+        guard !audioCategoryPrepared, !plipAudiobookOwnsPlayback() else { return }
+        if audioSession.category != .playback || audioSession.mode != .default {
+            try? audioSession.setCategory(.playback, mode: .default)
+        }
+        audioCategoryPrepared = true
+    }
+
     private func activateAudioSession() throws {
         if !audioSessionActive {
-            try audioSession.setCategory(.playback, mode: .default)
+            if !audioCategoryPrepared || audioSession.category != .playback || audioSession.mode != .default {
+                try audioSession.setCategory(.playback, mode: .default)
+                audioCategoryPrepared = true
+            }
             try audioSession.setActive(true)
             audioSessionActive = true
         }
@@ -612,12 +747,47 @@ private final class IOSVideoBackground: NSObject {
               let comma = url.firstIndex(of: ","),
               let data = Data(base64Encoded: String(url[url.index(after: comma)...])),
               let image = UIImage(data: data) else { return nil }
+        return makeArtwork(from: image)
+    }
+
+    private func makeArtwork(from image: UIImage) -> MPMediaItemArtwork? {
         let maxDimension = max(image.size.width, image.size.height)
         guard maxDimension > 0 else { return nil }
         let factor = min(1, 512 / maxDimension)
         let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
-        let artwork = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        return MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        let rendered = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        return MPMediaItemArtwork(boundsSize: rendered.size) { _ in rendered }
+    }
+
+    /// Extract a still frame directly from the local video file so the Lock Screen
+    /// and Dynamic Island show real artwork even when WebView canvas capture is tainted.
+    private func extractFallbackArtwork(for filePath: String, mime fileMime: String, at seconds: Double) {
+        guard !filePath.isEmpty, artworkPath != filePath else { return }
+        artworkPath = filePath
+        let targetSeconds = max(0, seconds)
+        DispatchQueue.global(qos: .utility).async {
+            guard FileManager.default.fileExists(atPath: filePath) else { return }
+            let url = URL(fileURLWithPath: filePath)
+            let options: [String: Any] = fileMime.isEmpty || fileMime == "application/octet-stream"
+                ? [:]
+                : ["AVURLAssetOutOfBandMIMETypeKey": fileMime]
+            let asset = AVURLAsset(url: url, options: options)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 512, height: 512)
+            let time = CMTime(seconds: targetSeconds > 0.3 ? targetSeconds : 1.0, preferredTimescale: 600)
+            guard let cgImage = (try? generator.copyCGImage(at: time, actualTime: nil))
+                ?? (try? generator.copyCGImage(at: .zero, actualTime: nil)) else { return }
+            let uiImage = UIImage(cgImage: cgImage)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let shared = IOSVideoBackground.shared
+                    guard shared.path == filePath, shared.artwork == nil else { return }
+                    shared.artwork = shared.makeArtwork(from: uiImage)
+                    if shared.nativeActive { shared.publishNowPlaying() }
+                }
+            }
+        }
     }
 
     /// Lifecycle observers have to exist before the first background transition,

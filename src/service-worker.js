@@ -72,7 +72,7 @@ self.addEventListener('fetch', (event) => {
     caches.open(CACHE_NAME).then((cache) => cache.match(request)).then((cached) => {
       if (cached) return cached;
       return fetch(request).then((res) => {
-        if (res.ok && res.type === 'basic') {
+        if (res.status === 200 && res.type === 'basic') {
           const clone = res.clone();
           event.waitUntil(
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {})

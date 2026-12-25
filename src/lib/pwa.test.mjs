@@ -5,9 +5,14 @@ import vm from 'node:vm';
 import {
   detectIosInstallable,
   detectStandaloneMode,
+  getPwaSnapshot,
+  initPwaRuntime,
   INSTALL_DISMISS_TTL_MS,
   isInstallDismissedAt,
+  promptPwaInstall,
   resolveLaunchFiles,
+  resolveLaunchHash,
+  subscribePwaLaunchFiles,
 } from './pwa.ts';
 
 test('detectStandaloneMode detects display-mode standalone, minimal-ui, and iOS navigator.standalone', () => {
@@ -67,6 +72,16 @@ test('resolveLaunchFiles extracts File instances and skips unreadable handles', 
   assert.deepEqual(await resolveLaunchFiles(undefined), []);
 });
 
+test('resolveLaunchHash extracts safe in-scope shortcut hashes for focus-existing launches', () => {
+  assert.equal(resolveLaunchHash('https://plip.example.org/app/#/notes', 'https://plip.example.org', '/app/'), '#/notes');
+  assert.equal(resolveLaunchHash('https://plip.example.org/app/index.html#/profile/settings', 'https://plip.example.org', '/app/'), '#/profile/settings');
+  assert.equal(resolveLaunchHash('https://plip.example.org/app/#/shelf', 'https://plip.example.org', '/app/index.html'), '#/shelf');
+  assert.equal(resolveLaunchHash('https://evil.example.org/app/#/notes', 'https://plip.example.org', '/app/'), null);
+  assert.equal(resolveLaunchHash('https://plip.example.org/#/notes', 'https://plip.example.org', '/app/'), null);
+  assert.equal(resolveLaunchHash('https://plip.example.org/app/#section', 'https://plip.example.org', '/app/'), null);
+  assert.equal(resolveLaunchHash(undefined, 'https://plip.example.org', '/app/'), null);
+});
+
 test('all localized PWA webmanifests are valid JSON with matching core fields and file handlers', () => {
   const manifests = [
     ['../../public/manifest.webmanifest', 'zh-CN'],
@@ -91,6 +106,7 @@ test('all localized PWA webmanifests are valid JSON with matching core fields an
     assert.ok(accept['application/epub+zip']?.includes('.epub'));
     assert.ok(accept['application/pdf']?.includes('.pdf'));
     assert.ok(accept['application/vnd.comicbook+zip']?.includes('.cbz'));
+    assert.equal(accept['text/html'], undefined);
   }
 });
 
@@ -166,7 +182,8 @@ test('service-worker precaches shell with reload, honors SKIP_WAITING, serves ap
     async fetch(req) {
       const url = resolveUrl(req);
       fetchCalls.push(url);
-      return { ok: true, type: 'basic', body: `network:${url}`, clone() { return { ...this }; } };
+      const status = url.endsWith('.mp4') ? 206 : 200;
+      return { ok: true, status, type: 'basic', body: `network:${url}`, clone() { return { ...this }; } };
     },
   };
 
@@ -235,4 +252,113 @@ test('service-worker precaches shell with reload, honors SKIP_WAITING, serves ap
   await Promise.all(waitPromises);
   assert.equal(lazyRes.body, `network:${scopeUrl}assets/lazy-chunk.js`);
   assert.equal(store.get('plip-assets-build123').get(`${scopeUrl}assets/lazy-chunk.js`)?.body, `network:${scopeUrl}assets/lazy-chunk.js`);
+
+  // 7. Partial 206 responses are returned without attempting to write into CacheStorage.
+  let partialPromise;
+  listeners.get('fetch')({
+    request: { method: 'GET', mode: 'cors', url: `${scopeUrl}assets/clip.mp4` },
+    respondWith(p) { partialPromise = p; },
+    waitUntil(p) { waitPromises.push(p); },
+  });
+  const partialRes = await partialPromise;
+  await Promise.all(waitPromises);
+  assert.equal(partialRes.status, 206);
+  assert.equal(store.get('plip-assets-build123').has(`${scopeUrl}assets/clip.mp4`), false);
+});
+
+test('initPwaRuntime handles beforeinstallprompt, storage.persist, and launchQueue targetURL + buffered files', async (t) => {
+  const prevWindow = globalThis.window;
+  const prevNavigator = globalThis.navigator;
+  const prevDocument = globalThis.document;
+
+  const winListeners = new Map();
+  let launchConsumer = null;
+  let persistCalls = 0;
+  const storageMap = new Map();
+
+  const mockWindow = {
+    location: { origin: 'https://plip.example.org', pathname: '/app/', hash: '#/shelf', reload() {} },
+    localStorage: {
+      getItem: (k) => storageMap.get(k) ?? null,
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    setInterval: () => 1,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+    launchQueue: {
+      setConsumer(fn) { launchConsumer = fn; },
+    },
+  };
+  const mockNavigator = {
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0',
+    maxTouchPoints: 0,
+    onLine: true,
+    storage: {
+      async persist() {
+        persistCalls += 1;
+        return true;
+      },
+    },
+  };
+  const mockDocument = {
+    readyState: 'complete',
+    visibilityState: 'visible',
+    addEventListener() {},
+  };
+
+  Object.defineProperty(globalThis, 'window', { value: mockWindow, configurable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: mockNavigator, configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: mockDocument, configurable: true });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+    Object.defineProperty(globalThis, 'navigator', { value: prevNavigator, configurable: true });
+    Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true });
+  });
+
+  initPwaRuntime();
+  assert.equal(getPwaSnapshot().supported, true);
+  assert.equal(getPwaSnapshot().canInstall, false);
+  assert.equal(persistCalls, 0);
+
+  // launchQueue buffers files before a subscriber attaches AND updates hash from targetURL.
+  assert.equal(typeof launchConsumer, 'function');
+  const launchedBook = new File(['epub'], 'demo.epub', { type: 'application/epub+zip' });
+  launchConsumer({
+    targetURL: 'https://plip.example.org/app/#/notes',
+    files: [{ kind: 'file', name: 'demo.epub', getFile: async () => launchedBook }],
+  });
+  assert.equal(mockWindow.location.hash, '#/notes');
+  await new Promise((r) => setTimeout(r, 0));
+  const received = [];
+  const unsubscribe = subscribePwaLaunchFiles((files) => received.push(...files));
+  assert.deepEqual(received, [launchedBook]);
+  unsubscribe();
+
+  // beforeinstallprompt enables installation; promptPwaInstall guards against double-click and persists storage.
+  let promptCalls = 0;
+  let prevented = false;
+  for (const fn of winListeners.get('beforeinstallprompt') ?? []) {
+    fn({
+      preventDefault() { prevented = true; },
+      platforms: ['web'],
+      async prompt() { promptCalls += 1; },
+      userChoice: Promise.resolve({ outcome: 'accepted', platform: 'web' }),
+    });
+  }
+  assert.equal(prevented, true);
+  assert.equal(getPwaSnapshot().canInstall, true);
+
+  const [first, second] = await Promise.all([promptPwaInstall(), promptPwaInstall()]);
+  assert.equal(first, 'accepted');
+  assert.equal(second, 'unavailable');
+  assert.equal(promptCalls, 1);
+  assert.equal(getPwaSnapshot().installed, true);
+  assert.equal(getPwaSnapshot().canInstall, false);
+  assert.equal(persistCalls, 1);
 });

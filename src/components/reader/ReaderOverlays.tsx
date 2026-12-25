@@ -62,12 +62,20 @@ function MobileImageLightbox({
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dismissY, setDismissY] = useState(0);
+  const [dismissing, setDismissing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const dismissTimerRef = useRef<number | null>(null);
   const gestureRef = useRef<{
     mode: 'none' | 'pan' | 'pinch' | 'dismiss';
     startX: number;
     startY: number;
+    lastY: number;
+    lastTime: number;
+    velocityY: number;
     startOffsetX: number;
     startOffsetY: number;
     startDist: number;
@@ -78,6 +86,9 @@ function MobileImageLightbox({
     mode: 'none',
     startX: 0,
     startY: 0,
+    lastY: 0,
+    lastTime: 0,
+    velocityY: 0,
     startOffsetX: 0,
     startOffsetY: 0,
     startDist: 0,
@@ -86,15 +97,50 @@ function MobileImageLightbox({
     moved: false,
   });
 
+  const getPanBounds = (nextScale: number) => {
+    const stage = stageRef.current;
+    const img = imgRef.current;
+    if (!stage || !img || nextScale <= 1) return { maxX: 0, maxY: 0 };
+    const maxX = Math.max(0, (img.offsetWidth * nextScale - stage.clientWidth) / 2);
+    const maxY = Math.max(0, (img.offsetHeight * nextScale - stage.clientHeight) / 2);
+    return { maxX, maxY };
+  };
+
+  const clampPan = (x: number, y: number, nextScale: number, rubberBand = false) => {
+    const { maxX, maxY } = getPanBounds(nextScale);
+    const clampAxis = (val: number, limit: number) => {
+      if (Math.abs(val) <= limit) return val;
+      if (!rubberBand) return Math.sign(val) * limit;
+      const excess = Math.abs(val) - limit;
+      return Math.sign(val) * (limit + 36 * (1 - Math.exp(-excess / 120)));
+    };
+    return { x: clampAxis(x, maxX), y: clampAxis(y, maxY) };
+  };
+
+  const triggerDismiss = () => {
+    if (dismissing) return;
+    setDismissing(true);
+    setDragging(false);
+    setDismissY(Math.max(260, window.innerHeight * 0.55));
+    dismissTimerRef.current = window.setTimeout(() => {
+      dismissTimerRef.current = null;
+      onClose();
+    }, 170);
+  };
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
+      if (dismissTimerRef.current !== null) window.clearTimeout(dismissTimerRef.current);
+    };
   }, [onClose]);
 
-  const bgOpacity = Math.max(0.25, 1 - Math.abs(dismissY) / 360);
+  const bgOpacity = dismissing ? 0 : Math.max(0.2, 1 - Math.abs(dismissY) / 340);
 
   return createPortal(
     <div
@@ -102,11 +148,20 @@ function MobileImageLightbox({
       aria-modal="true"
       aria-label={caption || translate('插图预览')}
       className="plip-lightbox"
-      style={{ backgroundColor: `rgba(0, 0, 0, ${bgOpacity.toFixed(3)})` }}
+      style={{
+        backgroundColor: `rgba(0, 0, 0, ${bgOpacity.toFixed(3)})`,
+        transition: dragging ? 'none' : 'background-color 180ms ease-out',
+      }}
       onTouchStart={(event) => {
+        if (dismissing) return;
         const g = gestureRef.current;
         g.moved = false;
+        const now = performance.now();
         if (event.touches.length === 2) {
+          if (singleTapTimerRef.current !== null) {
+            window.clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = null;
+          }
           const [a, b] = [event.touches[0], event.touches[1]];
           g.mode = 'pinch';
           g.startDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
@@ -116,13 +171,16 @@ function MobileImageLightbox({
           const t = event.touches[0];
           g.startX = t.clientX;
           g.startY = t.clientY;
+          g.lastY = t.clientY;
+          g.lastTime = now;
+          g.velocityY = 0;
           g.startOffsetX = offset.x;
           g.startOffsetY = offset.y;
           g.mode = scale > 1.05 ? 'pan' : 'dismiss';
-          setDragging(true);
         }
       }}
       onTouchMove={(event) => {
+        if (dismissing) return;
         const g = gestureRef.current;
         if (g.mode === 'pinch' && event.touches.length === 2) {
           g.moved = true;
@@ -130,66 +188,117 @@ function MobileImageLightbox({
           const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
           const nextScale = Math.max(1, Math.min(4, g.startScale * (dist / g.startDist)));
           setScale(nextScale);
-          if (nextScale <= 1.02) setOffset({ x: 0, y: 0 });
+          setOffset((prev) => (nextScale <= 1.02 ? { x: 0, y: 0 } : clampPan(prev.x, prev.y, nextScale)));
           return;
         }
-        if (event.touches.length !== 1) return;
+        if (event.touches.length !== 1 || g.mode === 'pinch') return;
         const t = event.touches[0];
+        const now = performance.now();
         const dx = t.clientX - g.startX;
         const dy = t.clientY - g.startY;
-        if (Math.hypot(dx, dy) > 6) g.moved = true;
+        if (!g.moved && Math.hypot(dx, dy) > 6) {
+          g.moved = true;
+          setDragging(true);
+          if (singleTapTimerRef.current !== null) {
+            window.clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = null;
+          }
+        }
+        if (!g.moved) return;
+        const dt = Math.max(4, now - g.lastTime);
+        g.velocityY = g.velocityY * 0.45 + ((t.clientY - g.lastY) / dt) * 0.55;
+        g.lastY = t.clientY;
+        g.lastTime = now;
         if (g.mode === 'pan') {
-          setOffset({ x: g.startOffsetX + dx, y: g.startOffsetY + dy });
+          setOffset(clampPan(g.startOffsetX + dx, g.startOffsetY + dy, scale, true));
         } else if (g.mode === 'dismiss' && dy > 0) {
           setDismissY(dy);
         }
       }}
       onTouchEnd={(event) => {
+        if (dismissing) return;
         const g = gestureRef.current;
-        setDragging(false);
+        if (event.touches.length === 1 && g.mode === 'pinch') {
+          // Smooth handoff when lifting one finger after pinch
+          const t = event.touches[0];
+          g.mode = scale > 1.05 ? 'pan' : 'none';
+          g.startX = t.clientX;
+          g.startY = t.clientY;
+          g.startOffsetX = offset.x;
+          g.startOffsetY = offset.y;
+          return;
+        }
         if (event.touches.length > 0) return;
+        setDragging(false);
         if (!g.moved) {
           const now = performance.now();
-          if (now - g.lastTapAt < 280) {
+          const tap = event.changedTouches[0];
+          if (now - g.lastTapAt < 250) {
             g.lastTapAt = 0;
+            if (singleTapTimerRef.current !== null) {
+              window.clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = null;
+            }
             triggerHaptic('selection');
             if (scale > 1.1) {
               setScale(1);
               setOffset({ x: 0, y: 0 });
             } else {
-              setScale(2.4);
+              const targetScale = 2.4;
+              const stage = stageRef.current;
+              if (stage && tap) {
+                const rect = stage.getBoundingClientRect();
+                const cx = rect.left + rect.width / 2;
+                const cy = rect.top + rect.height / 2;
+                const nextOffset = clampPan(
+                  (cx - tap.clientX) * (targetScale - 1),
+                  (cy - tap.clientY) * (targetScale - 1),
+                  targetScale,
+                );
+                setOffset(nextOffset);
+              }
+              setScale(targetScale);
             }
           } else {
             g.lastTapAt = now;
-            setChromeVisible((visible) => !visible);
+            singleTapTimerRef.current = window.setTimeout(() => {
+              singleTapTimerRef.current = null;
+              setChromeVisible((visible) => !visible);
+            }, 230);
           }
           g.mode = 'none';
           return;
         }
         if (g.mode === 'dismiss') {
-          if (dismissY > 110) {
+          if (dismissY > 105 || (dismissY > 32 && g.velocityY > 0.42)) {
             triggerHaptic('light');
-            onClose();
+            triggerDismiss();
+            g.mode = 'none';
             return;
           }
           setDismissY(0);
+        } else if (g.mode === 'pan') {
+          setOffset((prev) => clampPan(prev.x, prev.y, scale));
         }
         if (scale < 1.05) {
           setScale(1);
           setOffset({ x: 0, y: 0 });
+        } else {
+          setOffset((prev) => clampPan(prev.x, prev.y, scale));
         }
         g.mode = 'none';
       }}
       onTouchCancel={() => {
         setDragging(false);
         setDismissY(0);
+        setOffset((prev) => clampPan(prev.x, prev.y, scale));
         gestureRef.current.mode = 'none';
       }}
     >
       {/* Top translucent bar */}
       <div
         className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-3 bg-gradient-to-b from-black/75 to-transparent px-4 pt-[max(14px,var(--plip-top-inset,env(safe-area-inset-top,0px)))] pb-4 transition-opacity duration-200 ${
-          chromeVisible && dismissY < 10 ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          chromeVisible && !dismissing && dismissY < 10 ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onTouchStart={(e) => e.stopPropagation()}
       >
@@ -207,15 +316,21 @@ function MobileImageLightbox({
       </div>
 
       {/* Image stage */}
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2">
+      <div ref={stageRef} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2">
         <img
+          ref={imgRef}
           src={src}
           alt={caption || translate('书中插图')}
           decoding="async"
           className="max-h-full max-w-full select-none object-contain"
           style={{
-            transform: `translate3d(${offset.x}px, ${offset.y + dismissY}px, 0) scale(${scale})`,
-            transition: dragging ? 'none' : 'transform 240ms var(--plip-spring-sheet)',
+            transform: `translate3d(${offset.x}px, ${offset.y + dismissY}px, 0) scale(${dismissing ? Math.max(0.86, scale * 0.9) : scale})`,
+            opacity: dismissing ? 0 : 1,
+            transition: dragging
+              ? 'none'
+              : dismissing
+                ? 'transform 170ms ease-out, opacity 170ms ease-out'
+                : 'transform 240ms var(--plip-spring-sheet)',
           }}
         />
       </div>
@@ -223,7 +338,7 @@ function MobileImageLightbox({
       {/* Bottom floating actions */}
       <div
         className={`pointer-events-auto absolute inset-x-0 bottom-0 z-10 flex items-center justify-center gap-2.5 bg-gradient-to-t from-black/80 to-transparent px-4 pt-6 pb-[max(18px,var(--plip-safe-bottom))] transition-opacity duration-200 ${
-          chromeVisible && dismissY < 10 ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          chromeVisible && !dismissing && dismissY < 10 ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onTouchStart={(e) => e.stopPropagation()}
       >

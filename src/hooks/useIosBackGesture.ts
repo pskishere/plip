@@ -108,6 +108,7 @@ export function useIosBackGesture(
   canAnimateScreen: () => boolean,
   onBack: () => void,
   canHandleAndroidNonStackBack?: () => boolean,
+  onCommitStart?: () => void,
 ) {
   const armedEdgeWidth = useRef<number | null>(null);
   const active = useRef<BackSession | null>(null);
@@ -193,7 +194,10 @@ export function useIosBackGesture(
     }
 
     const finished = phase === 'finished';
-    if (finished) triggerHaptic('light');
+    if (finished) {
+      triggerHaptic('light');
+      onCommitStart?.();
+    }
     session.settling = true;
     window.clearTimeout(session.idleTimer);
     const reset = () => {

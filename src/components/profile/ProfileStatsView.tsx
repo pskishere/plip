@@ -574,7 +574,10 @@ export const ProfileStatsView = memo(function ProfileStatsView({
       <button
         type="button"
         aria-pressed={shownSection === 'stats'}
-        onClick={() => onSectionChange('stats')}
+        onClick={() => {
+          if (shownSection !== 'stats') triggerHaptic('selection');
+          onSectionChange('stats');
+        }}
         className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold transition cursor-pointer @[520px]/page:px-3 @[520px]/page:py-1.5 ${
           shownSection === 'stats'
             ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] shadow-xs'
@@ -588,6 +591,7 @@ export const ProfileStatsView = memo(function ProfileStatsView({
         type="button"
         aria-pressed={shownSection === 'settings'}
         onClick={() => {
+          if (shownSection !== 'settings') triggerHaptic('selection');
           openSettingsPage(null);
           onSectionChange('settings');
         }}
@@ -863,9 +867,12 @@ export const ProfileStatsView = memo(function ProfileStatsView({
                   <div className="flex min-h-7 items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => openSettingsPage(null)}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        openSettingsPage(null);
+                      }}
                       aria-label={translate('返回设置')}
-                      className="-ml-1.5 inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
+                      className="-ml-1.5 inline-flex size-9 page-desktop:size-7 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:bg-[var(--plip-surface-muted)] hover:text-[var(--plip-ink)]"
                     >
                       <ChevronLeft className="size-4.5" aria-hidden="true" />
                     </button>

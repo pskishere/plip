@@ -1,8 +1,7 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { translate, type Locale } from '../../lib/i18n';
 import { formatBookAuthor } from '../../lib/i18n/libraryLabels';
 import { triggerHaptic } from '../../lib/native/haptics';
-import { captureBookHeroOrigin } from '../../lib/native/mobileNative';
 import { formatCharCount, formatDuration, formatFileSize, formatRelativeTime } from '../../lib/utils';
 import type { BookMeta } from '../../types/book';
 import { BookCover } from '../common/BookCover';
@@ -141,6 +140,8 @@ export const ShelfBookCard = memo(function ShelfBookCard({
     setCharging(false);
   };
 
+  useEffect(() => clearLongPress, []);
+
   return (
     <div
       ref={cardRef}
@@ -205,7 +206,6 @@ export const ShelfBookCard = memo(function ShelfBookCard({
           triggerHaptic('selection');
           onToggleSelect(book.id);
         } else {
-          captureBookHeroOrigin(book.id, cardRef.current, book.coverDataUrl);
           onOpenBook(book);
         }
       }}
@@ -305,17 +305,89 @@ export const ShelfBookRow = memo(function ShelfBookRow({
   const pct = Math.round(book.progress.percent);
   const finished = book.finished || pct >= 99;
   const author = formatBookAuthor(book.author);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const chargeTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [charging, setCharging] = useState(false);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (chargeTimerRef.current !== null) {
+      window.clearTimeout(chargeTimerRef.current);
+      chargeTimerRef.current = null;
+    }
+    setCharging(false);
+  };
+
+  useEffect(() => clearLongPress, []);
+
   return (
     <div
-      className={`group flex items-center gap-1 rounded-lg px-1 transition hover:bg-[var(--plip-surface-hover)]/60 page-desktop:gap-3.5 page-desktop:px-4 ${deferred ? '[content-visibility:auto] [contain-intrinsic-block-size:auto_84px]' : ''}`}
+      ref={rowRef}
+      onTouchStart={(e) => {
+        if (manageMode || e.touches.length !== 1) return;
+        const target = e.target;
+        if (target instanceof Element && target.closest('[data-row-action]')) return;
+        const touch = e.touches[0];
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+        longPressTriggeredRef.current = false;
+        clearLongPress();
+        chargeTimerRef.current = window.setTimeout(() => setCharging(true), 110);
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressTimerRef.current = null;
+          setCharging(false);
+          longPressTriggeredRef.current = true;
+          triggerHaptic('medium');
+          const row = rowRef.current;
+          const anchor = row?.querySelector<HTMLElement>('[data-book-menu-trigger]') ?? row;
+          if (anchor) onBookMenu(book.id, anchor, false);
+        }, 360);
+      }}
+      onTouchMove={(e) => {
+        if (!touchStartRef.current || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        if (Math.hypot(touch.clientX - touchStartRef.current.x, touch.clientY - touchStartRef.current.y) > 8) {
+          touchStartRef.current = null;
+          clearLongPress();
+        }
+      }}
+      onTouchEnd={() => {
+        touchStartRef.current = null;
+        clearLongPress();
+      }}
+      onTouchCancel={() => {
+        touchStartRef.current = null;
+        clearLongPress();
+      }}
+      onContextMenu={(e) => {
+        if (manageMode) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const anchor = e.currentTarget.querySelector<HTMLElement>('[data-book-menu-trigger]') ?? e.currentTarget;
+        onBookMenu(book.id, anchor, false);
+      }}
+      className={`plip-press-surface group relative flex items-center gap-1 rounded-lg px-1 transition hover:bg-[var(--plip-surface-hover)]/60 page-desktop:gap-3.5 page-desktop:px-4 ${deferred ? '[content-visibility:auto] [contain-intrinsic-block-size:auto_84px]' : ''} ${charging ? 'plip-card-charging' : ''}`}
     >
       <button
         type="button"
         aria-label={translate("打开《{title}》", { title: book.title })}
         aria-pressed={manageMode ? selected : undefined}
         onClick={() => {
-          if (manageMode) onToggleSelect(book.id);
-          else onOpenBook(book);
+          if (longPressTriggeredRef.current) {
+            longPressTriggeredRef.current = false;
+            return;
+          }
+          if (manageMode) {
+            triggerHaptic('selection');
+            onToggleSelect(book.id);
+          } else {
+            onOpenBook(book);
+          }
         }}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-2.5 text-left page-desktop:gap-3.5 page-desktop:py-3"
       >
@@ -376,7 +448,7 @@ export const ShelfBookRow = memo(function ShelfBookRow({
         </span>
       </button>
       {!manageMode && (
-        <div className="flex shrink-0 items-center page-desktop:gap-1.5">
+        <div data-row-action="" className="flex shrink-0 items-center page-desktop:gap-1.5">
           <button
             type="button"
             onClick={() => onOpenMindMap(book)}
@@ -405,6 +477,7 @@ export const ShelfBookRow = memo(function ShelfBookRow({
           </button>
           <button
             type="button"
+            data-book-menu-trigger=""
             onClick={(e) => onBookMenu(book.id, e.currentTarget)}
             aria-label={translate("《{title}》更多操作", { title: book.title })}
             aria-expanded={Boolean(expandedMenuId)}

@@ -434,14 +434,18 @@ fn simple_response(status: StatusCode) -> Response<Vec<u8>> {
 /// app icon instead of the picture.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn video_now_playing_frame(app: AppHandle, book_id: String, seconds: f64) -> Result<String, String> {
-    let file = playback_file(&app, &book_id)?;
-    let jpeg = macos_video_frame(&file.path, file.mime, seconds).ok_or(READ_FAILED)?;
-    use base64::Engine;
-    Ok(format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(jpeg)
-    ))
+pub async fn video_now_playing_frame(app: AppHandle, book_id: String, seconds: f64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = playback_file(&app, &book_id)?;
+        let jpeg = macos_video_frame(&file.path, file.mime, seconds).ok_or(READ_FAILED)?;
+        use base64::Engine;
+        Ok(format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(jpeg)
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(target_os = "macos")]

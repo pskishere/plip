@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, type RefObject } from 'react';
+import { triggerHaptic } from '../../../lib/native/haptics';
 import { bouncePaperBoundary, type PaperDragController } from '../paperTurn';
 import { completedReaderSwipe, readerSwipeDirection } from '../readerSwipe';
 import { isIosReaderBackEdge } from '../../../hooks/useIosBackGesture';
@@ -89,6 +90,9 @@ export function useReaderPageGestures({
   const touchStartRef = useRef<{
     x: number;
     y: number;
+    lastX: number;
+    lastTime: number;
+    velocity: number;
     id: number;
     time: number;
     direction?: 'next' | 'prev';
@@ -473,11 +477,15 @@ export function useReaderPageGestures({
     ) {
       return;
     }
+    const now = performance.now();
     touchStartRef.current = {
       x: touch.clientX,
       y: touch.clientY,
+      lastX: touch.clientX,
+      lastTime: now,
+      velocity: 0,
       id: touch.identifier,
-      time: performance.now(),
+      time: now,
     };
   }, [cancelTouch, isPaginatedMode]);
 
@@ -494,18 +502,28 @@ export function useReaderPageGestures({
       cancelTouch();
       return;
     }
+    const now = performance.now();
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
     if (!start.direction) {
       const direction = readerSwipeDirection(dx, dy);
       if (!direction) return;
       start.direction = direction;
+      start.lastX = touch.clientX;
+      start.lastTime = now;
+      start.velocity = 0;
       start.paper = startInteractivePageDrag(direction, start.y);
     }
+    const dt = Math.max(4, now - start.lastTime);
+    const stepSigned = start.direction === 'next' ? -(touch.clientX - start.lastX) : (touch.clientX - start.lastX);
+    start.velocity = start.velocity * 0.45 + (stepSigned / dt) * 0.55;
+    start.lastX = touch.clientX;
+    start.lastTime = now;
     if (!start.paper) return;
     const sheetWidth = viewportMetrics.width || pagedSheetRef.current?.clientWidth || 400;
     const dragWidth = computePhysicalDragWidth(sheetWidth);
-    start.paper.move((start.direction === 'next' ? -dx : dx) / dragWidth, touch.clientY);
+    const signed = start.direction === 'next' ? -dx : dx;
+    start.paper.move(Math.max(0, signed / dragWidth), touch.clientY);
   }, [activePanel, cancelTouch, pagedSheetRef, startInteractivePageDrag, viewportMetrics.width]);
 
   const handleTouchEnd = useCallback((e: React.TouchEvent) => {
@@ -521,24 +539,35 @@ export function useReaderPageGestures({
     const dy = touch.clientY - start.y;
 
     const elapsed = performance.now() - start.time;
-    const dir = isPaginatedMode ? completedReaderSwipe(dx, dy, elapsed) : undefined;
-    const commit =
-      dir !== undefined &&
-      (!start.direction || start.direction === dir) &&
-      (window.getSelection()?.isCollapsed ?? true);
     const sheetWidth = viewportMetrics.width || pagedSheetRef.current?.clientWidth || 400;
     const dragWidth = computePhysicalDragWidth(sheetWidth);
-    const touchVelocity = Math.abs(dx) / Math.max(1, elapsed);
-    const progress = Math.max(0, start.direction === 'next' ? -dx : dx) / dragWidth;
+    const dir = start.direction ?? (isPaginatedMode ? completedReaderSwipe(dx, dy, elapsed) : undefined);
+    const signed = dir === 'next' ? -dx : dir === 'prev' ? dx : 0;
+    const progress = Math.max(0, signed / dragWidth);
+    const avgVelocity = Math.abs(dx) / Math.max(1, elapsed);
+    const releaseVel = Math.max(0, start.direction ? start.velocity : avgVelocity);
+    const fastFlick = signed >= 22 && (releaseVel > 0.32 || avgVelocity > 0.42);
+    const fallbackSwipe = isPaginatedMode ? completedReaderSwipe(dx, dy, elapsed) : undefined;
+    const commit =
+      dir !== undefined &&
+      (window.getSelection()?.isCollapsed ?? true) &&
+      (start.direction
+        ? start.velocity >= -0.08 && (progress >= 0.18 || fastFlick)
+        : fallbackSwipe !== undefined);
     start.paper?.move(progress, touch.clientY);
-    const useDrag = start.paper?.release(commit, touchVelocity) ?? false;
+    const useDrag = start.paper?.release(commit, releaseVel) ?? false;
     if (commit || start.direction) {
       swipeClickUntil.current = performance.now() + 300;
     }
     if (commit) {
-      if (isPageBoundary(dir)) bouncePaperBoundary(pagedSheetRef.current, dir);
-      else if (pageDirection(dir) === 'next') nextPageOrChapter(touch.clientY, useDrag);
-      else prevPageOrChapter(touch.clientY, useDrag);
+      if (isPageBoundary(dir)) {
+        triggerHaptic('light');
+        bouncePaperBoundary(pagedSheetRef.current, dir);
+      } else if (pageDirection(dir) === 'next') {
+        nextPageOrChapter(touch.clientY, useDrag);
+      } else {
+        prevPageOrChapter(touch.clientY, useDrag);
+      }
     }
   }, [
     activePanel,

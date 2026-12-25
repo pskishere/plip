@@ -17,6 +17,7 @@ export interface UseReaderNativeMobileOptions {
   showHud: boolean;
   sourceWebOpen: boolean;
   activePanel: ActivePanel;
+  allowEdgeBrightness: boolean;
   isAudioPlayingForThisBook: boolean;
   pdfOriginalOpen: boolean;
   turnPdfPage: (step: number) => void;
@@ -32,6 +33,7 @@ export function useReaderNativeMobile({
   showHud,
   sourceWebOpen,
   activePanel,
+  allowEdgeBrightness,
   isAudioPlayingForThisBook,
   pdfOriginalOpen,
   turnPdfPage,
@@ -44,12 +46,14 @@ export function useReaderNativeMobile({
   const [edgeBrightnessHud, setEdgeBrightnessHud] = useState<number | null>(null);
   const edgeBrightnessTimerRef = useRef<number | null>(null);
   const statusBarHiddenRef = useRef(false);
+  const suppressClickUntilRef = useRef(0);
   const edgeBrightnessDragRef = useRef<{
     active: boolean;
     startY: number;
     startX: number;
     startVal: number;
     lastVal: number;
+    hitLimit: boolean;
     dragging: boolean;
   }>({
     active: false,
@@ -57,6 +61,7 @@ export function useReaderNativeMobile({
     startX: 0,
     startVal: 1,
     lastVal: 1,
+    hitLimit: false,
     dragging: false,
   });
 
@@ -151,10 +156,14 @@ export function useReaderNativeMobile({
 
   const handleSurfaceTouchStart = useCallback(
     (event: React.TouchEvent<HTMLDivElement>) => {
-      if (!nativeMobile || event.touches.length !== 1 || activePanel !== 'none') return;
+      if (!nativeMobile || !allowEdgeBrightness || event.touches.length !== 1 || activePanel !== 'none') return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('button, a, input, select, textarea, nav, header, [role="dialog"]')) {
+        return;
+      }
       const touch = event.touches[0];
-      // Safe strip inside left margin (16..46px) so iOS 14px back-edge is untouched.
-      if (touch.clientX >= 16 && touch.clientX <= 46 && touch.clientY > 90 && touch.clientY < window.innerHeight - 100) {
+      // Safe strip inside left margin (16..42px) so iOS 14px back-edge is untouched.
+      if (touch.clientX >= 16 && touch.clientX <= 42 && touch.clientY > 90 && touch.clientY < window.innerHeight - 100) {
         const currentBrightness = settings.brightness ?? 1;
         edgeBrightnessDragRef.current = {
           active: true,
@@ -162,11 +171,12 @@ export function useReaderNativeMobile({
           startY: touch.clientY,
           startVal: currentBrightness,
           lastVal: currentBrightness,
+          hitLimit: false,
           dragging: false,
         };
       }
     },
-    [activePanel, nativeMobile, settings.brightness],
+    [activePanel, allowEdgeBrightness, nativeMobile, settings.brightness],
   );
 
   const handleSurfaceTouchMove = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
@@ -190,6 +200,13 @@ export function useReaderNativeMobile({
     const next = Math.round(Math.max(0.05, Math.min(1, drag.startVal + delta)) * 100) / 100;
     if (next !== drag.lastVal) {
       drag.lastVal = next;
+      const atLimit = next <= 0.05 || next >= 1;
+      if (atLimit && !drag.hitLimit) {
+        drag.hitLimit = true;
+        triggerHaptic('selection');
+      } else if (!atLimit) {
+        drag.hitLimit = false;
+      }
       // Drive native hardware brightness & HUD immediately during drag; persist once on release.
       setMobileBrightness(next);
       setEdgeBrightnessHud(next);
@@ -200,14 +217,27 @@ export function useReaderNativeMobile({
 
   const commitEdgeBrightnessDrag = useCallback(() => {
     const drag = edgeBrightnessDragRef.current;
-    const shouldPersist = drag.dragging && drag.lastVal !== drag.startVal;
+    const wasDragging = drag.dragging;
+    const shouldPersist = wasDragging && drag.lastVal !== drag.startVal;
     const finalVal = drag.lastVal;
     drag.active = false;
     drag.dragging = false;
+    drag.hitLimit = false;
+    if (wasDragging) {
+      suppressClickUntilRef.current = performance.now() + 260;
+    }
     if (shouldPersist) {
       onUpdateSettings({ brightness: finalVal });
     }
   }, [onUpdateSettings]);
+
+  const handleSurfaceClickCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (performance.now() < suppressClickUntilRef.current) {
+      suppressClickUntilRef.current = 0;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, []);
 
   return {
     brightnessOpacity,
@@ -215,5 +245,6 @@ export function useReaderNativeMobile({
     handleSurfaceTouchStart,
     handleSurfaceTouchMove,
     commitEdgeBrightnessDrag,
+    handleSurfaceClickCapture,
   };
 }

@@ -5,13 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -51,11 +55,16 @@ object VideoBackground {
     private var standbyPlayer: MediaPlayer? = null
     private var standbySource: FileInputStream? = null
     private var standbyPath: String? = null
-    private var standbyReady = false
+    @Volatile private var standbyReady = false
+    @Volatile private var standbySeekedMs = -1
     private var session: MediaSession? = null
     private var host: Service? = null
     private var focusRequest: AudioFocusRequest? = null
     private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var noisyReceiver: BroadcastReceiver? = null
+    private var noisyContext: Context? = null
+    private var extractedArtworkPath: String? = null
+    private var extractedArtwork: Bitmap? = null
     private var handoff: String? = null
     private var nativeActive = false
     private var ready = false
@@ -77,6 +86,7 @@ object VideoBackground {
         }
         appContext?.let { ctx ->
             main.post { prepareStandbyOnMain(ctx, next.path) }
+            if (next.cover.isNullOrEmpty()) extractFallbackArtwork(ctx, next.path, next.position)
         }
         if (next.playing) continueIfBackground()
         return true
@@ -89,7 +99,7 @@ object VideoBackground {
             return
         }
         val sessionId = update.optLong("session", -1)
-        synchronized(gate) {
+        val (isPlaying, targetMs) = synchronized(gate) {
             val current = armed ?: return
             if (sessionId != current.session) return
             current.position = update.optDouble("position", current.position).coerceAtLeast(0.0)
@@ -101,9 +111,16 @@ object VideoBackground {
             val nextTitle = update.optString("title")
             if (nextTitle.isNotEmpty()) current.title = nextTitle
             if (update.has("author")) current.author = update.optString("author")
+            current.playing to (current.position * 1000.0).toInt().coerceAtLeast(0)
         }
-        if (nativeActive) main.post { applyToLivePlayer() }
-        else if (update.optBoolean("playing", false)) continueIfNeeded()
+        if (nativeActive) {
+            main.post { applyToLivePlayer() }
+        } else if (isPlaying) {
+            continueIfNeeded()
+            if (standbyReady && (standbySeekedMs < 0 || kotlin.math.abs(targetMs - standbySeekedMs) >= 4000)) {
+                main.post { warmSeekStandbyOnMain(force = false) }
+            }
+        }
     }
 
     /** The reader closed. Start now if it was playing; a paused session stays
@@ -291,7 +308,10 @@ object VideoBackground {
             created.setAudioAttributes(audioAttributes())
             created.setDataSource(stream.fd)
             created.setOnPreparedListener {
-                if (standbyPlayer === created) standbyReady = true
+                if (standbyPlayer === created) {
+                    standbyReady = true
+                    warmSeekStandbyOnMain(force = true)
+                }
             }
             created.setOnErrorListener { _, _, _ ->
                 if (standbyPlayer === created) releaseStandby()
@@ -303,8 +323,35 @@ object VideoBackground {
         }
     }
 
+    private fun warmSeekStandbyOnMain(force: Boolean = false) {
+        if (nativeActive || !standbyReady) return
+        val standby = standbyPlayer ?: return
+        val targetMs = synchronized(gate) {
+            val current = armed ?: return
+            if (standbyPath != current.path) return
+            val sec = if (current.duration > 0.0) {
+                current.position.coerceIn(0.0, current.duration)
+            } else {
+                current.position.coerceAtLeast(0.0)
+            }
+            (sec * 1000.0).toInt().coerceAtLeast(0)
+        }
+        if (!force && standbySeekedMs >= 0 && kotlin.math.abs(targetMs - standbySeekedMs) < 4000) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                standby.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
+            } else {
+                standby.seekTo(targetMs)
+            }
+            standbySeekedMs = targetMs
+        } catch (_: Throwable) {
+            // ignore standby pre-seek failures
+        }
+    }
+
     private fun releaseStandby() {
         standbyReady = false
+        standbySeekedMs = -1
         standbyPath = null
         try {
             standbyPlayer?.reset()
@@ -325,7 +372,7 @@ object VideoBackground {
         standbySource = null
     }
 
-    private fun startPrepared(created: MediaPlayer, arm: Arm) {
+    private fun startPrepared(created: MediaPlayer, arm: Arm, preSeekedMs: Int = -1) {
         val (ms, playing, rate) = synchronized(gate) {
             val elapsedSec = if (arm.playing && arm.positionUpdatedAtMs > 0L) {
                 ((SystemClock.elapsedRealtime() - arm.positionUpdatedAtMs).coerceAtLeast(0L) / 1000.0).coerceAtMost(1.5)
@@ -338,7 +385,8 @@ object VideoBackground {
             arm.positionUpdatedAtMs = SystemClock.elapsedRealtime()
             Triple((clamped * 1000.0).toInt().coerceAtLeast(0), arm.playing, arm.rate)
         }
-        if (ms > 0) created.seekTo(ms)
+        val alreadyAligned = preSeekedMs >= 0 && kotlin.math.abs(ms - preSeekedMs) <= 350
+        if (ms > 0 && !alreadyAligned) created.seekTo(ms)
         if (playing) {
             created.start()
             applyRate(created, rate)
@@ -355,11 +403,13 @@ object VideoBackground {
         val warmed = standbyPlayer?.takeIf { standbyPath == arm.path }
         val warmedStream = if (warmed != null) standbySource else null
         val warmedReady = if (warmed != null) standbyReady else false
+        val warmedSeekedMs = if (warmed != null && warmedReady) standbySeekedMs else -1
         if (warmed != null) {
             standbyPlayer = null
             standbySource = null
             standbyPath = null
             standbyReady = false
+            standbySeekedMs = -1
         } else {
             releaseStandby()
         }
@@ -394,6 +444,7 @@ object VideoBackground {
                 created.setDataSource(stream.fd)
             }
             requestFocus(context, attributes)
+            registerNoisyReceiver(context)
             created.setOnCompletionListener {
                 synchronized(gate) { arm.playing = false }
                 publishOnHost(arm)
@@ -404,7 +455,7 @@ object VideoBackground {
                 true
             }
             if (warmedReady) {
-                startPrepared(created, arm)
+                startPrepared(created, arm, warmedSeekedMs)
                 publishOnHost(arm)
             } else {
                 created.setOnPreparedListener {
@@ -528,7 +579,9 @@ object VideoBackground {
             .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, arm.subtitle.ifEmpty { arm.author })
             .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, arm.author)
             .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, (arm.duration * 1000.0).toLong())
-        artwork(arm.cover)?.let { builder.putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+        val coverBitmap = artwork(arm.cover)
+            ?: synchronized(gate) { extractedArtwork?.takeIf { extractedArtworkPath == arm.path } }
+        coverBitmap?.let { builder.putBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
         return builder.build()
     }
 
@@ -563,6 +616,7 @@ object VideoBackground {
         val service = host
         val focusContext = service ?: appContext
         if (focusContext != null) abandonFocus(focusContext)
+        unregisterNoisyReceiver()
         host = null
         if (!keepHandoff) {
             handoff = null
@@ -705,7 +759,107 @@ object VideoBackground {
         focusListener = null
     }
 
-    private fun artwork(cover: String?): android.graphics.Bitmap? {
+    private fun registerNoisyReceiver(context: Context) {
+        if (noisyReceiver != null) return
+        val app = context.applicationContext
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+                main.post {
+                    synchronized(gate) { armed?.playing = false }
+                    val created = player
+                    if (created != null && playingNow(created)) created.pause()
+                    val current = synchronized(gate) { armed }
+                    if (current != null) publishOnHost(current)
+                }
+            }
+        }
+        try {
+            ContextCompat.registerReceiver(
+                app,
+                receiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiver = receiver
+            noisyContext = app
+        } catch (_: Throwable) {
+            // ignore registration failures on restricted contexts
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        val receiver = noisyReceiver ?: return
+        val ctx = noisyContext
+        noisyReceiver = null
+        noisyContext = null
+        try {
+            ctx?.unregisterReceiver(receiver)
+        } catch (_: Throwable) {
+            // already unregistered
+        }
+    }
+
+    private fun extractFallbackArtwork(context: Context, path: String, seconds: Double) {
+        val already = synchronized(gate) { extractedArtworkPath == path }
+        if (already || !allowed(context, path)) return
+        synchronized(gate) {
+            extractedArtworkPath = path
+            extractedArtwork = null
+        }
+        Thread {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(path)
+                val targetUs = ((if (seconds > 0.3) seconds else 1.0) * 1_000_000.0).toLong()
+                val raw = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: return@Thread
+                val longest = maxOf(raw.width, raw.height)
+                val scaled = if (longest > 512) {
+                    val scale = 512f / longest.toFloat()
+                    val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                    val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(raw, w, h, true).also {
+                        if (it !== raw) raw.recycle()
+                    }
+                } else {
+                    raw
+                }
+                val stillMatches = synchronized(gate) {
+                    if (extractedArtworkPath == path) {
+                        extractedArtwork = scaled
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!stillMatches) {
+                    scaled.recycle()
+                    return@Thread
+                }
+                main.post {
+                    val current = synchronized(gate) { armed }
+                    if (nativeActive && current != null && current.path == path) {
+                        publishOnHost(current)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Leave default icon when frame extraction is unsupported.
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Throwable) {
+                    // ignore
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun artwork(cover: String?): Bitmap? {
         if (cover.isNullOrEmpty() || !cover.startsWith("data:image/") || cover.length > 2_000_000) return null
         val comma = cover.indexOf(',')
         if (comma < 0) return null

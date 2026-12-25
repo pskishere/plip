@@ -205,8 +205,8 @@ function isDomControlledSession(): boolean {
  * the element while applying that hide, and by then `paused` is already true.
  */
 export function armReadingPageHold() {
-  const video = readingVideo;
-  holdPlaying = Boolean(video && !video.paused && !video.ended);
+  const video = claimReadingVideo();
+  if (video && !video.paused && !video.ended) holdPlaying = true;
 }
 
 function releaseMoveHold() {
@@ -295,9 +295,6 @@ function keepEngineVisible(video: HTMLVideoElement) {
   if (!(float instanceof HTMLElement)) return;
   if (getComputedStyle(float).visibility !== 'hidden') return;
   float.style.setProperty('visibility', 'visible', 'important');
-  if (getComputedStyle(float).opacity !== '0') {
-    float.style.setProperty('opacity', '0', 'important');
-  }
 }
 
 /** Drop a shelf-only hide once the reading page is on screen again. */
@@ -306,7 +303,6 @@ function releaseEngineHide() {
   const float = document.querySelector('.plip-video-float');
   if (!(float instanceof HTMLElement)) return;
   float.style.removeProperty('visibility');
-  float.style.removeProperty('opacity');
 }
 
 /** Start the element again if hiding the page paused it. A user pause cancels this. */
@@ -416,6 +412,7 @@ function ensureReadingVideo(): HTMLVideoElement {
 
 function hideHeldVideo(video: HTMLVideoElement) {
   video.onclick = null;
+  delete video.dataset.plipHeld;
   // The reading-page window is the player. Taking that element out of the
   // document stops it. Only the old corner thumbnail is removed here.
   if (video.style.position !== 'fixed') return;
@@ -442,12 +439,13 @@ export function repositionHeldVideo() {
 }
 
 function showHeldVideo(video: HTMLVideoElement, shouldPlay = !video.paused && !video.ended) {
-  // The shelf bar is the way back. A corner picture is a second player, and
-  // the reading page is the only place the picture belongs.
+  // The shelf bar is the way back. Keep the element at opacity: 1 behind #root
+  // (z-index: 1) so WebKit never culls its compositing layer and pauses playback.
   video.onclick = null;
   video.controls = false;
+  video.dataset.plipHeld = '1';
   video.setAttribute('aria-hidden', 'true');
-  video.style.cssText = 'position:fixed;left:0;top:0;width:320px;height:180px;opacity:0;pointer-events:none;';
+  video.style.cssText = 'position:fixed;left:0;top:0;width:320px;height:180px;z-index:0;pointer-events:none;';
   reparentVideo(video, document.body);
   preservePlaybackAcrossMove(video, shouldPlay);
 }
@@ -479,6 +477,7 @@ function showInSlot(video: HTMLVideoElement, slot: HTMLElement, shouldPlay: bool
   video.controls = false;
   video.playsInline = true;
   video.dataset.plipReading = '1';
+  delete video.dataset.plipHeld;
   video.removeAttribute('aria-hidden');
   video.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000;';
   reparentVideo(video, slot);
@@ -605,7 +604,7 @@ export function parkReadingVideo(video: HTMLVideoElement, request: ParkedVideoRe
       title: playbackTitle(request.title, request.subtitle),
       author: request.author,
       subtitle: request.subtitle,
-      coverDataUrl: playbackArtwork(video, request.bookId),
+      coverDataUrl: playbackArtwork(video, request.bookId, request.coverDataUrl),
       privateBook: request.privateBook,
       position: Number.isFinite(video.currentTime) ? video.currentTime : 0,
       duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : request.duration,
@@ -634,6 +633,7 @@ export function showReadingPageBar(meta: {
   title: string;
   author: string;
   subtitle: string;
+  coverDataUrl?: string;
   privateBook: boolean;
 }) {
   const video = claimReadingVideo();
@@ -653,7 +653,7 @@ export function showReadingPageBar(meta: {
     title: playbackTitle(meta.title, meta.subtitle),
     author: meta.author,
     subtitle: meta.subtitle,
-    coverDataUrl: playbackArtwork(video, meta.bookId),
+    coverDataUrl: playbackArtwork(video, meta.bookId, meta.coverDataUrl),
     privateBook: meta.privateBook,
     position: Number.isFinite(video.currentTime) ? video.currentTime : 0,
     duration,
@@ -778,8 +778,22 @@ function playbackTitle(title: string, subtitle: string): string {
   return subtitle.trim();
 }
 
+const MAX_FRAME_CACHE = 24;
 const frameCache = new Map<string, string>();
 const frameSizes = new Map<string, string>();
+
+function storeFrame(bookId: string, url: string, size: string) {
+  if (frameCache.has(bookId)) frameCache.delete(bookId);
+  frameCache.set(bookId, url);
+  frameSizes.set(bookId, size);
+  while (frameCache.size > MAX_FRAME_CACHE) {
+    const oldest = frameCache.keys().next().value;
+    if (oldest === undefined) break;
+    frameCache.delete(oldest);
+    frameSizes.delete(oldest);
+    fileFrameAsked.delete(oldest);
+  }
+}
 
 /**
  * One still from this element. The system card was showing the book cover,
@@ -812,8 +826,7 @@ function captureElementFrame(video: HTMLVideoElement, bookId: string): string | 
     // Leave it uncached so the next tick can take a real one.
     if (!frameHasPicture(context, canvas.width, canvas.height)) return undefined;
     const url = canvas.toDataURL('image/jpeg', 0.72);
-    frameCache.set(bookId, url);
-    frameSizes.set(bookId, `${canvas.width}x${canvas.height}`);
+    storeFrame(bookId, url, `${canvas.width}x${canvas.height}`);
     return url;
   } catch {
     return undefined;
@@ -823,6 +836,7 @@ function captureElementFrame(video: HTMLVideoElement, bookId: string): string | 
 const fileFrameAsked = new Set<string>();
 
 function requestFileFrame(video: HTMLVideoElement, bookId: string) {
+  if (usesNativeVideoBackground()) return;
   if (fileFrameAsked.has(bookId)) return;
   if (!video.videoWidth || !video.videoHeight) return;
   if (video.currentTime < 0.35 && !video.paused) return;
@@ -832,8 +846,12 @@ function requestFileFrame(video: HTMLVideoElement, bookId: string) {
     .then(({ invoke }) => invoke<string>('video_now_playing_frame', { bookId, seconds }))
     .then((url) => {
       if (!url.startsWith('data:image/')) return;
-      frameCache.set(bookId, url);
-      frameSizes.set(bookId, '512x512');
+      storeFrame(bookId, url, '512x512');
+      if (detached?.bookId === bookId && detached.coverDataUrl !== url) {
+        const updated = { ...detached, coverDataUrl: url };
+        publish(updated);
+        publishWebNowPlaying(updated);
+      }
     })
     .catch(() => {
       // One miss leaves the app icon. Asking on every tick would decode the
@@ -841,9 +859,9 @@ function requestFileFrame(video: HTMLVideoElement, bookId: string) {
     });
 }
 
-/** The system card shows this element's frame, never the book cover. */
-function playbackArtwork(video: HTMLVideoElement | null, bookId: string): string | undefined {
-  return video ? videoFrame(video, bookId) : undefined;
+/** Prefer a captured frame from the video; fall back to the book cover when canvas capture is tainted. */
+function playbackArtwork(video: HTMLVideoElement | null, bookId: string, fallbackCover?: string): string | undefined {
+  return (video ? videoFrame(video, bookId) : undefined) || fallbackCover || undefined;
 }
 
 /** Letterboxed black bars are fine. A frame with no picture at all is not. */
@@ -963,7 +981,7 @@ export function syncReadingNowPlaying(video: HTMLVideoElement, meta: VideoMeta, 
     title,
     author: meta.author,
     subtitle: meta.subtitle,
-    coverDataUrl: playbackArtwork(video, meta.bookId),
+    coverDataUrl: playbackArtwork(video, meta.bookId, meta.coverDataUrl),
     privateBook: meta.privateBook,
     position: Number.isFinite(video.currentTime) ? video.currentTime : 0,
     duration,
@@ -1304,7 +1322,7 @@ export function bindLocalVideoBackground(options: {
       title: playbackTitle(meta.title, meta.subtitle),
       author: meta.author,
       subtitle: meta.subtitle,
-      coverDataUrl: playbackArtwork(element instanceof HTMLVideoElement ? element : null, meta.bookId),
+      coverDataUrl: playbackArtwork(element instanceof HTMLVideoElement ? element : null, meta.bookId, meta.coverDataUrl),
       privateBook: meta.privateBook,
       position: timing.position,
       duration: timing.duration,

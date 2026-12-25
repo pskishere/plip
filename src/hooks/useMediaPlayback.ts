@@ -64,6 +64,27 @@ export interface MediaPlaybackController {
 }
 
 const RATES = [0.75, 1, 1.25, 1.5, 2, 2.5];
+const RATE_STORAGE_KEY = 'plip.media.playbackRate.v1';
+
+function readSavedRateIndex(): number {
+  if (typeof window === 'undefined' || !window.localStorage) return 1;
+  try {
+    const raw = Number(window.localStorage.getItem(RATE_STORAGE_KEY));
+    const idx = RATES.indexOf(raw);
+    return idx >= 0 ? idx : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeSavedRate(rate: number) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(RATE_STORAGE_KEY, String(rate));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 /**
  * How often the playback clock reaches React state.
@@ -248,8 +269,9 @@ export function useMediaPlayback({
   const publishTimeRef = useRef<number | null>(null);
   const publishedTimeRef = useRef(0);
   const [duration, setDuration] = useState(book.mediaDuration ?? 0);
-  const [rateIndex, setRateIndex] = useState(1);
-  const rateIndexRef = useRef(1);
+  const [rateIndex, setRateIndex] = useState(readSavedRateIndex);
+  const rateIndexRef = useRef(rateIndex);
+  rateIndexRef.current = rateIndex;
   const [activeCueIndex, setActiveCueIndex] = useState<number | null>(null);
   const [chapterIndex, setChapterIndex] = useState(book.progress.chapterIndex);
   // AB loop: first press sets A, second sets B and enables looping; third clears.
@@ -607,9 +629,14 @@ export function useMediaPlayback({
     }
     mediaRef.current = element;
     if (!element) return;
-    element.playbackRate = RATES[rateIndexRef.current]!;
+    const desiredRate = RATES[rateIndexRef.current]!;
+    element.defaultPlaybackRate = desiredRate;
+    element.playbackRate = desiredRate;
     // Resume the saved position once metadata (duration) is available.
     const onLoaded = () => {
+      const rate = RATES[rateIndexRef.current]!;
+      element.defaultPlaybackRate = rate;
+      if (Math.abs(element.playbackRate - rate) > 0.01) element.playbackRate = rate;
       if (element.duration && Number.isFinite(element.duration) && Math.abs(element.duration - durationRef.current) > 0.5) {
         durationRef.current = element.duration;
         setDuration(element.duration);
@@ -916,10 +943,15 @@ export function useMediaPlayback({
   // is why the binding waits until the source URL exists.
   const setRate = useCallback((rate: number) => {
     const next = Math.max(0, RATES.indexOf(rate) >= 0 ? RATES.indexOf(rate) : 1);
+    const applied = RATES[next]!;
     setRateIndex(next);
     rateIndexRef.current = next;
-    if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(RATES[next]!);
-    else if (mediaRef.current) mediaRef.current.playbackRate = RATES[next]!;
+    writeSavedRate(applied);
+    if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(applied);
+    else if (mediaRef.current) {
+      mediaRef.current.defaultPlaybackRate = applied;
+      mediaRef.current.playbackRate = applied;
+    }
   }, [youtubeMode]);
 
   const seekRef = useRef(seek);

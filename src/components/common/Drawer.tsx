@@ -67,11 +67,16 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
     let dragging = false;
     let startX = 0;
     let startY = 0;
-    let startTime = 0;
+    let lastY = 0;
+    let lastTime = 0;
+    let velocity = 0;
     let lastDy = 0;
+    let lastAlpha = obscureBackground ? 0.3 : 0.22;
     let crossedThreshold = false;
     let scrollEl: HTMLElement | null = null;
     let startedOnGrabber = false;
+
+    const baseAlpha = obscureBackground ? 0.3 : 0.22;
 
     const resetVisuals = () => {
       delete panel.dataset.sheetDragging;
@@ -94,14 +99,18 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
       dragging = false;
       startX = touch.clientX;
       startY = touch.clientY;
-      startTime = performance.now();
+      lastY = touch.clientY;
+      lastTime = performance.now();
+      velocity = 0;
       lastDy = 0;
+      lastAlpha = baseAlpha;
       crossedThreshold = false;
     };
 
     const onTouchMove = (event: TouchEvent) => {
       if (!tracking || event.touches.length !== 1) return;
       const touch = event.touches[0];
+      const now = performance.now();
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
 
@@ -118,16 +127,25 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
           dragging = true;
           panel.dataset.sheetDragging = '';
           overlay.dataset.sheetDragging = '';
+          lastY = touch.clientY;
+          lastTime = now;
         } else if (dy < -8 && startedOnGrabber) {
           dragging = true;
           panel.dataset.sheetDragging = '';
           overlay.dataset.sheetDragging = '';
+          lastY = touch.clientY;
+          lastTime = now;
         } else {
           return;
         }
       }
 
       if (event.cancelable) event.preventDefault();
+      const dt = Math.max(4, now - lastTime);
+      const instantVel = (touch.clientY - lastY) / dt;
+      velocity = velocity * 0.45 + instantVel * 0.55;
+      lastY = touch.clientY;
+      lastTime = now;
       lastDy = dy;
       const height = Math.max(panel.offsetHeight, 240);
       const threshold = Math.min(136, height * 0.28);
@@ -135,8 +153,14 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
       if (dy >= 0) {
         panel.style.transform = `translate3d(0, ${dy}px, 0)`;
         const progress = Math.min(1, dy / height);
-        const alpha = (obscureBackground ? 0.3 : 0.22) * (1 - progress * 0.85);
+        const alpha = baseAlpha * (1 - progress * 0.85);
+        lastAlpha = alpha;
         overlay.style.backgroundColor = `rgba(0, 0, 0, ${alpha.toFixed(3)})`;
+        if (!obscureBackground) {
+          const blurPx = (2 * (1 - progress)).toFixed(2);
+          overlay.style.backdropFilter = `blur(${blurPx}px)`;
+          overlay.style.setProperty('-webkit-backdrop-filter', `blur(${blurPx}px)`);
+        }
         const nowCrossed = dy >= threshold;
         if (nowCrossed && !crossedThreshold) {
           crossedThreshold = true;
@@ -145,9 +169,9 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
           crossedThreshold = false;
         }
       } else {
-        // Gentle upward rubber-band resistance
-        const damped = dy * 0.14;
-        panel.style.transform = `translate3d(0, ${damped}px, 0)`;
+        // Logarithmic upward rubber-band resistance
+        const damped = -24 * (1 - Math.exp(dy / 140));
+        panel.style.transform = `translate3d(0, ${damped.toFixed(1)}px, 0)`;
       }
     };
 
@@ -157,16 +181,19 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
       if (!dragging) return;
       dragging = false;
 
-      const elapsed = Math.max(16, performance.now() - startTime);
-      const velocity = lastDy / elapsed;
       const height = Math.max(panel.offsetHeight, 240);
       const threshold = Math.min(136, height * 0.28);
-      const shouldDismiss = !cancelled && (lastDy >= threshold || (lastDy > 28 && velocity > 0.45));
+      const releaseVel = Math.max(0, velocity);
+      const shouldDismiss =
+        !cancelled &&
+        lastDy > 0 &&
+        velocity >= -0.08 &&
+        (lastDy >= threshold || (lastDy > 24 && releaseVel > 0.42));
 
       if (shouldDismiss) {
         triggerHaptic('light');
         const remaining = Math.max(0, height - lastDy);
-        const duration = Math.max(120, Math.min(220, remaining / Math.max(0.9, velocity + 0.8)));
+        const duration = Math.max(115, Math.min(220, remaining / Math.max(0.95, releaseVel + 0.85)));
         const anim = panel.animate(
           [
             { transform: `translate3d(0, ${Math.max(0, lastDy)}px, 0)` },
@@ -175,7 +202,10 @@ export function Drawer({ label, descriptionId, onClose, toggleKey, width, placem
           { duration, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', fill: 'forwards' },
         );
         overlay.animate(
-          [{ opacity: 1 }, { opacity: 0 }],
+          [
+            { backgroundColor: `rgba(0, 0, 0, ${lastAlpha.toFixed(3)})` },
+            { backgroundColor: 'rgba(0, 0, 0, 0)' },
+          ],
           { duration, easing: 'ease-out', fill: 'forwards' },
         );
         void anim.finished.then(() => {
@@ -325,9 +355,9 @@ export function DrawerCloseButton({ onClose }: { onClose?: () => void }) {
       onClick={onClose}
       disabled={!onClose}
       aria-label={translate("关闭")}
-      className="plip-close-button plip-press-control flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:cursor-default disabled:opacity-50"
+      className="plip-close-button plip-press-control -mr-1.5 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:cursor-default disabled:opacity-50 sm:mr-0 sm:size-6 sm:rounded-md"
     >
-      <X className="size-3.5" />
+      <X className="size-4 sm:size-3.5" />
     </button>
   );
 }

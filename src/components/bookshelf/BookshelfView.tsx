@@ -264,6 +264,7 @@ export const BookshelfView = memo(function BookshelfView({
   const [importSheetOpen, setImportSheetOpen] = useState(false);
   const [shelfScrolled, setShelfScrolled] = useState(false);
   const [ptrPull, setPtrPull] = useState(0);
+  const [ptrDragging, setPtrDragging] = useState(false);
   const [ptrRefreshing, setPtrRefreshing] = useState(false);
   const ptrStateRef = useRef<{ active: boolean; startY: number; startX: number; crossed: boolean; distance: number }>({
     active: false,
@@ -940,6 +941,7 @@ export const BookshelfView = memo(function BookshelfView({
           if (!state.active || event.touches.length !== 1) return;
           if ((shelfScrollRef.current?.scrollTop ?? 0) > 1) {
             state.active = false;
+            setPtrDragging(false);
             setPtrPull(0);
             return;
           }
@@ -950,10 +952,11 @@ export const BookshelfView = memo(function BookshelfView({
             if (state.distance === 0 && Math.abs(dx) > 10) state.active = false;
             return;
           }
-          const damped = Math.min(72, Math.round(dy * 0.45));
+          if (!ptrDragging) setPtrDragging(true);
+          const damped = Math.round(76 * (1 - Math.exp(-dy / 160)));
           state.distance = damped;
           setPtrPull(damped);
-          const crossed = damped >= 50;
+          const crossed = damped >= 48;
           if (crossed && !state.crossed) {
             state.crossed = true;
             triggerHaptic('light');
@@ -964,12 +967,13 @@ export const BookshelfView = memo(function BookshelfView({
         onTouchEnd={() => {
           const state = ptrStateRef.current;
           if (!state.active) return;
-          const shouldRefresh = state.distance >= 50 && Boolean(onRefreshShelf);
+          const shouldRefresh = state.distance >= 48 && Boolean(onRefreshShelf);
           state.active = false;
           state.distance = 0;
           state.crossed = false;
+          setPtrDragging(false);
           if (shouldRefresh && onRefreshShelf) {
-            setPtrPull(44);
+            setPtrPull(40);
             setPtrRefreshing(true);
             void onRefreshShelf()
               .then(() => triggerHaptic('success'))
@@ -985,30 +989,33 @@ export const BookshelfView = memo(function BookshelfView({
         onTouchCancel={() => {
           ptrStateRef.current.active = false;
           ptrStateRef.current.distance = 0;
+          ptrStateRef.current.crossed = false;
+          setPtrDragging(false);
           setPtrPull(0);
         }}
         className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-y-contain pt-1"
       >
-        {(ptrPull > 0 || ptrRefreshing) && (
+        {onRefreshShelf && (
           <div
             role="status"
             aria-live="polite"
-            className="plip-ptr-indicator"
+            aria-hidden={!ptrRefreshing && ptrPull === 0 ? true : undefined}
+            className="plip-ptr-indicator pointer-events-none"
             style={{
               height: `${ptrRefreshing ? 40 : ptrPull}px`,
-              opacity: ptrRefreshing ? 1 : Math.min(1, ptrPull / 44),
-              transition: ptrStateRef.current.active ? 'none' : 'height 220ms var(--plip-motion-ease), opacity 180ms ease',
+              opacity: ptrRefreshing ? 1 : ptrPull > 0 ? Math.min(1, ptrPull / 42) : 0,
+              transition: ptrDragging ? 'none' : 'height 220ms var(--plip-motion-ease), opacity 180ms ease',
             }}
           >
             <RefreshCw
               className={`size-3.5 ${ptrRefreshing ? 'animate-spin text-[var(--plip-accent)]' : ''}`}
-              style={!ptrRefreshing ? { transform: `rotate(${Math.min(180, ptrPull * 3.4)}deg)` } : undefined}
+              style={!ptrRefreshing ? { transform: `rotate(${Math.min(180, ptrPull * 3.5)}deg)` } : undefined}
               aria-hidden="true"
             />
             <span>
               {ptrRefreshing
                 ? translate("正在同步…")
-                : ptrPull >= 50
+                : ptrPull >= 48
                   ? translate("松开立即同步")
                   : translate("下拉刷新书架")}
             </span>
@@ -1121,7 +1128,10 @@ export const BookshelfView = memo(function BookshelfView({
                               key={id}
                               type="button"
                               aria-pressed={activeTab === id}
-                              onClick={() => setActiveTab(id)}
+                              onClick={() => {
+                                if (activeTab !== id) triggerHaptic('selection');
+                                setActiveTab(id);
+                              }}
                               className="plip-shelf-status-tab"
                             >
                               <span>{label}</span>
@@ -1155,7 +1165,10 @@ export const BookshelfView = memo(function BookshelfView({
                               <button
                                 key={grp ?? ""}
                                 aria-pressed={activeGroup === grp}
-                                onClick={() => setActiveGroup(grp)}
+                                onClick={() => {
+                                  if (activeGroup !== grp) triggerHaptic('selection');
+                                  setActiveGroup(grp);
+                                }}
                                 className={`rounded-lg px-2 py-1 text-[11.5px] @[640px]/shelf:text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                                   activeGroup === grp
                                     ? 'bg-[var(--plip-accent-soft)] text-[var(--plip-accent)] font-semibold'
@@ -1224,7 +1237,10 @@ export const BookshelfView = memo(function BookshelfView({
                         {/* Single-Tap Mobile View Toggle (<640px) */}
                         <button
                           type="button"
-                          onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
+                          onClick={() => {
+                            triggerHaptic('selection');
+                            setViewMode((v) => (v === 'grid' ? 'list' : 'grid'));
+                          }}
                           aria-label={viewMode === 'grid' ? translate("切换列表视图") : translate("切换网格视图")}
                           className="group flex size-11 cursor-pointer items-center justify-center rounded-lg text-[var(--plip-ink-soft)] hover:text-[var(--plip-ink)] page-desktop:hidden"
                         >
@@ -1330,8 +1346,11 @@ export const BookshelfView = memo(function BookshelfView({
           <header data-tauri-drag-region className="plip-page-gutter shrink-0 border-b border-[var(--plip-border)]/70 pt-0.5 pb-3 page-desktop:pt-3">
             <button
               type="button"
-              onClick={closeCollection}
-              className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)]"
+              onClick={() => {
+                triggerHaptic('light');
+                closeCollection();
+              }}
+              className="-ml-1.5 inline-flex min-h-9 cursor-pointer items-center gap-0.5 rounded-lg px-1.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:text-[var(--plip-ink)] page-desktop:min-h-0 page-desktop:py-0.5"
             >
               <ChevronLeft aria-hidden="true" className="size-4" />
               {translate("书架")}
@@ -1386,7 +1405,10 @@ export const BookshelfView = memo(function BookshelfView({
                     key={id}
                     type="button"
                     aria-pressed={activeTab === id}
-                    onClick={() => setActiveTab(id)}
+                    onClick={() => {
+                      if (activeTab !== id) triggerHaptic('selection');
+                      setActiveTab(id);
+                    }}
                     className="plip-shelf-status-tab"
                   >
                     <span>{label}</span>

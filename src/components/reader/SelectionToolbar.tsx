@@ -13,6 +13,7 @@ import {
 import type { HighlightColor, HighlightStyle } from '../../types/book';
 import { HIGHLIGHT_COLORS, HIGHLIGHT_STYLES } from '../../lib/annotations/highlightMarks';
 import { readSafeAreaInsets } from '../../lib/foldable';
+import { triggerHaptic } from '../../lib/native/haptics';
 import { useMotionClosing } from '../common/MotionPresence';
 import {
   resolveSelectionActions,
@@ -235,7 +236,10 @@ export const SelectionToolbar = memo(function SelectionToolbar({
             <button
               key={action.id}
               type="button"
-              onClick={action.onSelect}
+              onClick={() => {
+                triggerHaptic('selection');
+                action.onSelect();
+              }}
               title={action.title}
               className="flex flex-col items-center gap-1 rounded-xl py-1.5 transition hover:bg-white/10 cursor-pointer"
             >
@@ -256,8 +260,11 @@ export const SelectionToolbar = memo(function SelectionToolbar({
               <button
                 key={st.id}
                 type="button"
-                onClick={() => onApplyMark(st.id, activeColor)}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] transition cursor-pointer ${
+                onClick={() => {
+                  triggerHaptic('selection');
+                  onApplyMark(st.id, activeColor);
+                }}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 pointer-fine:py-0.5 text-[10.5px] transition cursor-pointer ${
                   active
                     ? 'bg-white/20 text-white font-semibold'
                     : 'text-white/70 hover:bg-white/10 hover:text-white'
@@ -286,7 +293,10 @@ export const SelectionToolbar = memo(function SelectionToolbar({
           {canSnapSentence && onSnapToSentence && !isEditingExisting && (
             <button
               type="button"
-              onClick={onSnapToSentence}
+              onClick={() => {
+                triggerHaptic('selection');
+                onSnapToSentence();
+              }}
               title={translate("自动选中完整句子")}
               className="plip-selection-snap mr-0.5 inline-flex items-center gap-0.5 whitespace-nowrap rounded-md bg-[#1b88ee]/25 px-1.5 py-0.5 text-[10px] font-medium text-[#7cc4ff] hover:bg-[#1b88ee]/40 cursor-pointer"
             >
@@ -304,8 +314,11 @@ export const SelectionToolbar = memo(function SelectionToolbar({
                 title={localizeLabel(c.label)}
                 aria-label={localizeLabel(c.label)}
                 aria-pressed={selected}
-                onClick={() => onApplyMark(activeStyle, c.id)}
-                className="plip-selection-color grid size-4 cursor-pointer place-items-center rounded-full transition-transform hover:scale-115"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  onApplyMark(activeStyle, c.id);
+                }}
+                className="plip-selection-color grid size-6 pointer-fine:size-4 cursor-pointer place-items-center rounded-full transition-transform hover:scale-115"
               >
                 <span
                   aria-hidden="true"
@@ -321,7 +334,10 @@ export const SelectionToolbar = memo(function SelectionToolbar({
           {isEditingExisting && onDelete && (
             <button
               type="button"
-              onClick={onDelete}
+              onClick={() => {
+                triggerHaptic('light');
+                onDelete();
+              }}
               title={translate("删除划线")}
               aria-label={translate("删除划线")}
               className="ml-0.5 rounded-md p-1 text-red-400 transition hover:bg-red-500/20 cursor-pointer"

@@ -2656,12 +2656,12 @@ html[data-duo-wide] .plip-agent-composer-row {
       0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
     );
     --plip-spring-sheet: linear(
-      0, 0.008, 0.032 2%, 0.125, 0.251 6.4%, 0.658 14%, 0.862 20.5%,
-      0.957 26.8%, 0.994 33.4%, 1.007 41.2%, 1.005 51.8%, 1.001 66.5%, 1
+      0, 0.011, 0.043 2.2%, 0.165, 0.319 6.6%, 0.594 12.6%, 0.779 18.8%,
+      0.892 25.4%, 0.953 32.8%, 0.982 41.5%, 0.994 52.4%, 0.999 68%, 1
     );
     --plip-spring-pill: linear(
-      0, 0.011, 0.044 2.2%, 0.172, 0.341 6.8%, 0.788 14.2%, 0.968 19.6%,
-      1.031 24.5%, 1.041 28.9%, 1.028 35.6%, 1.005 46.2%, 0.997 58.1%, 1
+      0, 0.012, 0.048 2.2%, 0.184, 0.362 6.8%, 0.782 14.4%, 0.964 20.5%,
+      1.016 26.8%, 1.021 31.8%, 1.011 40.2%, 1.002 52.8%, 1
     );
   }
 }
@@ -2839,6 +2839,30 @@ html[data-duo-wide] .plip-agent-composer-row {
   background: var(--plip-surface);
 }
 
+/* Keep parked and mini-mode videos at opacity: 1 and visibility: visible inside
+   the viewport, occluded behind the opaque workspace / #root instead of hidden
+   with opacity: 0 or visibility: hidden. Apple WebKit can auto-pause a <video>
+   when its ancestor drops to opacity: 0, causing an audible pause-then-resume
+   when switching out of the video reading page. Declared outside reduced-motion
+   so parking works regardless of OS motion preferences. */
+.plip-reader-screen.plip-reader-held {
+  z-index: 0 !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+body:has(.plip-reader-held, .plip-video-float-mini, video[data-plip-held="1"]) #root {
+  position: relative;
+  z-index: 1;
+}
+
+body:has(.plip-reader-held) > .plip-video-float {
+  position: fixed;
+  inset: 0;
+  z-index: 0 !important;
+  pointer-events: none !important;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .plip-motion-overlay {
     transition: opacity 190ms var(--plip-motion-ease);
@@ -2962,21 +2986,6 @@ html[data-duo-wide] .plip-agent-composer-row {
     transition: opacity 180ms var(--plip-motion-exit-ease), translate 180ms var(--plip-motion-exit-ease);
   }
 
-  /* The page leaves. The video window is portaled outside this screen, so it
-     stays mounted and keeps playing, but the shelf is not a second player.
-     Opacity, not visibility: a visibility:hidden video has no compositing
-     layer, and WebKit pauses it. The shelf play button then calls play()
-     and the pause lands again in the same turn, so the click does nothing. */
-  .plip-reader-screen.plip-reader-held {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  body:has(.plip-reader-held) .plip-video-float {
-    opacity: 0 !important;
-    pointer-events: none !important;
-  }
-
   .plip-reader-backstage {
     transition: translate 260ms var(--plip-motion-ease);
   }
@@ -3074,7 +3083,7 @@ html[data-duo-wide] .plip-agent-composer-row {
   }
 
   .plip-tab-highlight {
-    transition: transform 340ms var(--plip-spring-pill), scale 180ms var(--plip-motion-ease);
+    transition: transform 290ms var(--plip-spring-pill), scale 160ms var(--plip-motion-ease);
   }
 
   .plip-mobile-navigation[data-scrubbing] .plip-tab-highlight {
@@ -3163,9 +3172,11 @@ html[data-duo-wide] .plip-agent-composer-row {
   }
 
   .plip-settings-nav-row:not(:disabled):active,
-  .plip-settings-card button:not(:disabled):active {
+  .plip-settings-card button:not(:disabled):active,
+  .plip-action-sheet-item:not(:disabled):active {
+    scale: none;
     background-color: var(--plip-surface-hover);
-    transition-duration: 60ms;
+    transition-duration: 55ms;
   }
 
   .plip-motion-state-icon {
@@ -3537,16 +3548,6 @@ html[data-duo-wide] .plip-agent-composer-row {
   font-size: 0.75rem;
   font-weight: 500;
   will-change: height, opacity;
-}
-
-/* Book-open Cover Hero transition layer */
-.plip-book-hero-layer {
-  position: fixed;
-  z-index: 60;
-  pointer-events: none;
-  overflow: hidden;
-  box-shadow: 0 18px 46px rgb(15 23 42 / 24%);
-  will-change: transform, opacity, border-radius;
 }
 
 /* Fullscreen immersive image lightbox on mobile */

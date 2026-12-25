@@ -150,11 +150,6 @@
         ],
         "application/vnd.oasis.opendocument.text": [
           ".odt"
-        ],
-        "text/html": [
-          ".html",
-          ".htm",
-          ".xhtml"
         ]
       }
     }

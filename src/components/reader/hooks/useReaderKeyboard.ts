@@ -21,6 +21,8 @@ export interface UseReaderKeyboardOptions {
   hasOriginalPdfText: boolean;
   isPaginatedMode: boolean;
   comicDirection?: 'ltr' | 'rtl';
+  mediaToggle?: () => void;
+  mediaSkip?: (delta: number) => void;
   isDark: boolean;
   notesEnabled: boolean;
   isPluginEnabled: PluginEnabledPredicate;
@@ -100,7 +102,8 @@ export function useReaderKeyboard(opts: UseReaderKeyboardOptions): void {
       case 'J':
       case 'PageDown':
         e.preventDefault();
-        if (opts.pdfOriginalOpen) opts.turnPdfPage(1);
+        if (e.key === 'ArrowRight' && opts.mediaSkip) opts.mediaSkip(5);
+        else if (opts.pdfOriginalOpen) opts.turnPdfPage(1);
         else if (e.key === 'ArrowRight' && opts.comicDirection === 'rtl' && opts.isPaginatedMode) opts.prevPageOrChapter();
         else opts.nextPageOrChapter();
         break;
@@ -109,14 +112,16 @@ export function useReaderKeyboard(opts: UseReaderKeyboardOptions): void {
       case 'K':
       case 'PageUp':
         e.preventDefault();
-        if (opts.pdfOriginalOpen) opts.turnPdfPage(-1);
+        if (e.key === 'ArrowLeft' && opts.mediaSkip) opts.mediaSkip(-5);
+        else if (opts.pdfOriginalOpen) opts.turnPdfPage(-1);
         else if (e.key === 'ArrowLeft' && opts.comicDirection === 'rtl' && opts.isPaginatedMode) opts.nextPageOrChapter();
         else opts.prevPageOrChapter();
         break;
       case ' ':
         if (target?.closest('button, a[href]')) return;
         e.preventDefault();
-        if (opts.pdfOriginalOpen) opts.turnPdfPage(e.shiftKey ? -1 : 1);
+        if (opts.mediaToggle) opts.mediaToggle();
+        else if (opts.pdfOriginalOpen) opts.turnPdfPage(e.shiftKey ? -1 : 1);
         else if (opts.autoScrollActive) opts.setAutoScrollPaused((p) => !p);
         else if (e.shiftKey) opts.prevPageOrChapter();
         else opts.nextPageOrChapter();

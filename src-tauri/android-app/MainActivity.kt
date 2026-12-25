@@ -124,8 +124,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
-    super.onPause()
     VideoBackground.onHostPause(this)
+    super.onPause()
   }
 
   override fun onResume() {

@@ -58,14 +58,20 @@ export function ReaderSlideDrawer({
     let dragging = false;
     let startX = 0;
     let startY = 0;
-    let startTime = 0;
+    let lastX = 0;
+    let lastTime = 0;
+    let velocity = 0;
     let lastDx = 0;
+    let lastAlpha = 0.22;
+    let crossedThreshold = false;
 
     const reset = () => {
       delete panel.dataset.sheetDragging;
       delete overlay.dataset.sheetDragging;
       panel.style.removeProperty('transform');
       overlay.style.removeProperty('background-color');
+      overlay.style.removeProperty('backdrop-filter');
+      overlay.style.removeProperty('-webkit-backdrop-filter');
     };
 
     const onTouchStart = (event: TouchEvent) => {
@@ -78,13 +84,18 @@ export function ReaderSlideDrawer({
       dragging = false;
       startX = touch.clientX;
       startY = touch.clientY;
-      startTime = performance.now();
+      lastX = touch.clientX;
+      lastTime = performance.now();
+      velocity = 0;
       lastDx = 0;
+      lastAlpha = 0.22;
+      crossedThreshold = false;
     };
 
     const onTouchMove = (event: TouchEvent) => {
       if (!tracking || event.touches.length !== 1) return;
       const touch = event.touches[0];
+      const now = performance.now();
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
       const towardDismiss = isLeft ? -dx : dx;
@@ -98,18 +109,38 @@ export function ReaderSlideDrawer({
           dragging = true;
           panel.dataset.sheetDragging = '';
           overlay.dataset.sheetDragging = '';
+          lastX = touch.clientX;
+          lastTime = now;
         } else {
           return;
         }
       }
 
       if (event.cancelable) event.preventDefault();
+      const dt = Math.max(4, now - lastTime);
+      const signedStep = isLeft ? -(touch.clientX - lastX) : (touch.clientX - lastX);
+      velocity = velocity * 0.45 + (signedStep / dt) * 0.55;
+      lastX = touch.clientX;
+      lastTime = now;
       const clamped = isLeft ? Math.min(0, dx) : Math.max(0, dx);
       lastDx = clamped;
       const width = Math.max(panel.offsetWidth, 260);
-      const progress = Math.min(1, Math.abs(clamped) / width);
+      const distance = Math.abs(clamped);
+      const progress = Math.min(1, distance / width);
+      const alpha = 0.22 * (1 - progress * 0.85);
+      lastAlpha = alpha;
       panel.style.transform = `translate3d(${clamped}px, 0, 0)`;
-      overlay.style.backgroundColor = `rgba(0, 0, 0, ${(0.22 * (1 - progress * 0.85)).toFixed(3)})`;
+      overlay.style.backgroundColor = `rgba(0, 0, 0, ${alpha.toFixed(3)})`;
+      const blurPx = (2 * (1 - progress)).toFixed(2);
+      overlay.style.backdropFilter = `blur(${blurPx}px)`;
+      overlay.style.setProperty('-webkit-backdrop-filter', `blur(${blurPx}px)`);
+      const nowCrossed = distance >= width * 0.28;
+      if (nowCrossed && !crossedThreshold) {
+        crossedThreshold = true;
+        triggerHaptic('selection');
+      } else if (!nowCrossed && crossedThreshold) {
+        crossedThreshold = false;
+      }
     };
 
     const finish = (cancelled: boolean) => {
@@ -120,14 +151,17 @@ export function ReaderSlideDrawer({
 
       const distance = Math.abs(lastDx);
       const width = Math.max(panel.offsetWidth, 260);
-      const elapsed = Math.max(16, performance.now() - startTime);
-      const velocity = distance / elapsed;
-      const shouldDismiss = !cancelled && (distance >= width * 0.28 || (distance > 30 && velocity > 0.45));
+      const releaseVel = Math.max(0, velocity);
+      const shouldDismiss =
+        !cancelled &&
+        distance > 0 &&
+        velocity >= -0.08 &&
+        (distance >= width * 0.28 || (distance > 26 && releaseVel > 0.42));
 
       if (shouldDismiss) {
         triggerHaptic('light');
         const endX = isLeft ? -width : width;
-        const duration = Math.max(120, Math.min(220, (width - distance) / Math.max(0.9, velocity + 0.8)));
+        const duration = Math.max(115, Math.min(220, (width - distance) / Math.max(0.95, releaseVel + 0.85)));
         const anim = panel.animate(
           [
             { transform: `translate3d(${lastDx}px, 0, 0)` },
@@ -135,7 +169,13 @@ export function ReaderSlideDrawer({
           ],
           { duration, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', fill: 'forwards' },
         );
-        overlay.animate([{ opacity: 1 }, { opacity: 0 }], { duration, easing: 'ease-out', fill: 'forwards' });
+        overlay.animate(
+          [
+            { backgroundColor: `rgba(0, 0, 0, ${lastAlpha.toFixed(3)})` },
+            { backgroundColor: 'rgba(0, 0, 0, 0)' },
+          ],
+          { duration, easing: 'ease-out', fill: 'forwards' },
+        );
         void anim.finished.then(() => {
           panel.dataset.motionGestureExit = '';
           closeRef.current();

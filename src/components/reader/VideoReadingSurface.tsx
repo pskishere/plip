@@ -109,16 +109,30 @@ function PipGlyph({ corner }: { corner: 'br' | 'bl' }) {
 }
 
 function ProgressBar({
-  currentTime, duration, abLoop, onSeek,
+  currentTime, duration, abLoop, onSeek, onScrubChange,
 }: {
   currentTime: number;
   duration: number;
   abLoop: { start: number; end: number } | null;
   onSeek: (seconds: number) => void;
+  onScrubChange?: (seconds: number | null) => void;
 }) {
-  const ratio = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+  const pendingValueRef = useRef<number | null>(null);
+  const shownTime = scrubTime ?? currentTime;
+  const ratio = duration > 0 ? Math.min(100, (shownTime / duration) * 100) : 0;
   const abStart = abLoop && duration > 0 ? (abLoop.start / duration) * 100 : null;
   const abEnd = abLoop && duration > 0 ? (abLoop.end / duration) * 100 : null;
+  const finishScrub = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    const target = pendingValueRef.current;
+    pendingValueRef.current = null;
+    setScrubTime(null);
+    onScrubChange?.(null);
+    if (target !== null) onSeek(target);
+  };
   return (
     <div className="group relative flex h-5 w-full items-center">
       <div className="pointer-events-none absolute inset-x-0 h-0.5 overflow-hidden rounded-full bg-white/25 transition-[height] group-hover:h-1">
@@ -132,18 +146,37 @@ function ProgressBar({
       </div>
       {/* Small thumb that scales on hover — no giant blob. */}
       <div
-        className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 rounded-full bg-white shadow transition-transform group-hover:scale-125"
+        className={`pointer-events-none absolute h-2 w-2 -translate-x-1/2 rounded-full bg-white shadow transition-transform ${
+          scrubTime !== null ? 'scale-125' : 'group-hover:scale-125'
+        }`}
         style={{ left: `${ratio}%` }}
       />
       <input
         type="range"
-        className="plip-media-range absolute inset-0 z-10 h-full w-full cursor-pointer"
+        className="plip-media-range absolute inset-0 z-10 h-full w-full cursor-pointer touch-none"
         min={0}
         max={Math.max(duration, 0.1)}
         step={0.1}
-        value={Math.min(currentTime, duration || 0)}
+        value={Math.min(shownTime, duration || 0)}
         aria-label={translate('播放进度')}
-        onChange={(event) => onSeek(Number(event.target.value))}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          draggingRef.current = true;
+          pendingValueRef.current = null;
+        }}
+        onPointerUp={finishScrub}
+        onPointerCancel={finishScrub}
+        onLostPointerCapture={finishScrub}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          if (draggingRef.current) {
+            pendingValueRef.current = next;
+            setScrubTime(next);
+            onScrubChange?.(next);
+          } else {
+            onSeek(next);
+          }
+        }}
       />
     </div>
   );
@@ -179,6 +212,7 @@ const Hud = memo(function Hud({
   onDownloadLocal?: () => void;
 }) {
   const [rateMenuOpen, setRateMenuOpen] = useState(false);
+  const [scrubPreview, setScrubPreview] = useState<number | null>(null);
   useEffect(() => {
     if (!visible && rateMenuOpen) setRateMenuOpen(false);
   }, [visible, rateMenuOpen]);
@@ -194,6 +228,7 @@ const Hud = memo(function Hud({
         duration={controller.duration}
         abLoop={controller.abLoop}
         onSeek={controller.seek}
+        onScrubChange={setScrubPreview}
       />
       {/* Play sits on the left with the elapsed time; the speed pill and the
           PiP button sit on the right with the total. All three buttons share
@@ -203,7 +238,7 @@ const Hud = memo(function Hud({
           <PlayGlyph playing={controller.playing} starting={controller.starting} />
         </button>
         <span className="plip-video-hud-time shrink-0 tabular-nums text-white/60">
-          {formatDuration(controller.currentTime)}
+          {formatDuration(scrubPreview ?? controller.currentTime)}
         </span>
         <div className="flex flex-1 items-center justify-end gap-1.5">
           <div className="relative flex shrink-0">
@@ -872,8 +907,8 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
           onMouseMove={revealHud}
           onMouseLeave={hideHudSoon}
           onPointerDownCapture={revealHud}
-          className={`fixed z-40 overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
-            miniModeRef.current ? 'pointer-events-none opacity-0' : ''
+          className={`fixed overflow-hidden rounded-xl bg-black shadow-[0_10px_36px_rgba(0,0,0,0.45)] ring-1 ring-black/20 ${
+            miniModeRef.current ? 'plip-video-float-mini pointer-events-none z-0' : 'z-40'
           }`}
           style={{ left: floatBounds.left, top: floatBounds.top, width: floatBounds.width, height: floatBounds.height }}
         >
@@ -906,7 +941,7 @@ export const VideoReadingSurface = memo(function VideoReadingSurface({
         the video lives in a draggable PiP-style window pinned to a corner. Collapsible
         so it fully disappears when you just want to read.
       */}
-      <div className={`flex min-h-0 flex-1 flex-col transition-[padding] duration-200 ${
+      <div className={`relative z-[1] flex min-h-0 flex-1 flex-col bg-[var(--plip-surface)] transition-[padding] duration-200 ${
         macOverlayTitlebar
           ? (controlsVisible !== false ? 'pointer-fine:pt-9' : 'pointer-fine:pt-1')
           : (controlsVisible ? 'pt-[calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+2.75rem)]' : '')

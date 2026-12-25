@@ -209,37 +209,3 @@ export function scrollActiveViewToTop(): boolean {
   }
   return false;
 }
-
-export interface BookHeroOrigin {
-  bookId: string;
-  rect: DOMRect;
-  coverSrc?: string;
-  background?: string;
-  capturedAt: number;
-}
-
-let pendingBookHero: BookHeroOrigin | null = null;
-
-export function captureBookHeroOrigin(bookId: string, element: HTMLElement | null, coverSrc?: string): void {
-  if (!element || typeof window === 'undefined') return;
-  const cover = element.querySelector<HTMLElement>('.plip-book-cover') ?? element;
-  const rect = cover.getBoundingClientRect();
-  if (rect.width < 12 || rect.height < 12) return;
-  const img = cover.querySelector<HTMLImageElement>('img');
-  const style = window.getComputedStyle(cover);
-  pendingBookHero = {
-    bookId,
-    rect,
-    coverSrc: img?.currentSrc || coverSrc,
-    background: style.background || style.backgroundColor,
-    capturedAt: performance.now(),
-  };
-}
-
-export function consumeBookHeroOrigin(bookId: string): BookHeroOrigin | null {
-  const current = pendingBookHero;
-  pendingBookHero = null;
-  if (!current || current.bookId !== bookId) return null;
-  if (performance.now() - current.capturedAt > 1200) return null;
-  return current;
-}

@@ -1,5 +1,6 @@
 import React, { type RefObject } from 'react';
 import { translate } from '../../lib/i18n';
+import { triggerHaptic } from '../../lib/native/haptics';
 import { formatDuration } from '../../lib/utils';
 import { ChevronLeft, LoaderCircle, Type } from '../icons/IconfontIcons';
 import type { BookFormat } from '../../types/book';
@@ -90,12 +91,15 @@ export const ReaderTopBar = React.memo(function ReaderTopBar({
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
             <button
-              onClick={onBack}
+              onClick={() => {
+                triggerHaptic('light');
+                onBack();
+              }}
               title={translate('返回书架')}
               aria-label={translate('返回书架')}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg px-1.5 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:px-2"
+              className="-ml-1.5 inline-flex h-10 min-w-10 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-lg px-2 text-xs font-medium text-[var(--plip-ink-soft)] transition hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] sm:ml-0 sm:h-8 sm:min-w-0 sm:px-2"
             >
-              <ChevronLeft aria-hidden="true" className="size-4" />
+              <ChevronLeft aria-hidden="true" className="size-4.5 sm:size-4" />
               <span className="hidden sm:inline">{translate('书架')}</span>
             </button>
             <div className="hidden h-4 w-px shrink-0 bg-[var(--plip-border)] sm:block" />
