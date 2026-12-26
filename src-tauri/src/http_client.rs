@@ -185,6 +185,18 @@ fn cache() -> &'static Mutex<HashMap<ClientKey, Client>> {
     CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(not(target_os = "android"))]
+fn platform_tls_config() -> Option<rustls::ClientConfig> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_platform_verifier()
+        .ok()
+        .map(|builder| builder.with_no_client_auth())
+}
+
 fn get_or_build(key: ClientKey) -> Result<Client, reqwest::Error> {
     if let Ok(guard) = cache().lock() {
         if let Some(existing) = guard.get(&key) {
@@ -194,6 +206,10 @@ fn get_or_build(key: ClientKey) -> Result<Client, reqwest::Error> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(key.connect_timeout_secs))
         .timeout(Duration::from_secs(key.timeout_secs));
+    #[cfg(not(target_os = "android"))]
+    if let Some(tls) = platform_tls_config() {
+        builder = builder.use_preconfigured_tls(tls);
+    }
     if key.no_redirect {
         builder = builder.redirect(Policy::none());
     }

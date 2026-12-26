@@ -35,7 +35,6 @@ fn build_apple_bridges() {
         sources.push("apple-account/IOSModelDownloads.swift");
         sources.push("apple-account/IOSPrivateShelf.swift");
         sources.push("apple-account/IOSGoogleSignIn.swift");
-        sources.push("apple-account/IOSDropboxSignIn.swift");
         sources.push("apple-account/IOSChatGptSignIn.swift");
         if env::var_os("CARGO_FEATURE_APP_STORE").is_none() {
             sources.push("apple-account/IOSYoutubeSignIn.swift");

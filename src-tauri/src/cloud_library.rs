@@ -1,22 +1,23 @@
-//! The Dropbox library sync.
+//! The WebDAV library sync.
 //!
-//! Dropbox works on every platform the app runs on: it stores one sidecar per
-//! book plus the book's original and offline assets, and it is reached over
-//! plain HTTP.
+//! WebDAV works on every platform the app runs on: it stores one sidecar per
+//! book plus the book's original and offline assets inside the user's chosen
+//! WebDAV folder over standard HTTP/HTTPS (including custom ports and
+//! self-hosted servers such as Synology DSM, Nextcloud, Alist, or Jianguoyun).
 //!
-//! The sign-in is a PKCE flow in the system browser (the in-app browser on
-//! Android) that comes back to the loopback server. The tokens live in the
-//! system keyring and are refreshed on their own afterwards.
+//! Credentials live in the system keyring (or encrypted app credential store on
+//! macOS) and never leave the device except as Basic Auth to the configured
+//! WebDAV endpoint.
 
 use crate::cloud_paths;
 use crate::db::DbState;
-use crate::dropbox_oauth;
 use crate::library_sync::{self, CloudInventoryDelta, SyncTarget, Transport, CONFLICT};
-use crate::oauth_common::{self, now_secs};
-use keyring::Entry;
+use crate::oauth_common;
+use percent_encoding::percent_decode_str;
+use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -25,39 +26,40 @@ use tauri::{AppHandle, Emitter};
 
 const FAILED: &str = "cloudSyncFailed";
 const EXPIRED: &str = "cloudExpired";
-const NOT_CONFIGURED: &str = "cloudNotConfigured";
+const AUTH_FAILED: &str = "cloudAuthFailed";
+const FORBIDDEN: &str = "cloudForbidden";
+const INVALID_URL: &str = "cloudInvalidUrl";
+const UNWRITABLE: &str = "cloudDirectoryUnwritable";
 const NOT_CONNECTED: &str = "cloudNotConnected";
 const STORAGE: &str = "cloudStorageUnavailable";
-const CANCELLED: &str = "cancelled";
-const UNKNOWN_PROVIDER: &str = "cloudUnknownProvider";
 
-const DROPBOX_API_URL: &str = "https://api.dropboxapi.com/2";
-const DROPBOX_CONTENT_URL: &str = "https://content.dropboxapi.com/2";
+/// Uploads up to this size are buffered in memory so transient network errors
+/// can be retried automatically. Larger files stream straight from disk so
+/// mobile devices never have to hold a whole comic archive or video in RAM.
+const BUFFERED_UPLOAD_LIMIT: u64 = 32 * 1024 * 1024;
 
-/// The size of one part of an asset that is too big for a single upload.
-///
-/// Dropbox refuses a single upload long before a big comic archive is a
-/// problem (it stops at 150 MB), so an asset above this size travels as
-/// several parts plus a manifest that names them.
-const ASSET_PART_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum concurrent `PROPFIND Depth: 1` requests when traversing a WebDAV
+/// server that disallows `Depth: infinity` (e.g. Synology Apache `mod_dav` or
+/// Jianguoyun).
+const LIST_CONCURRENCY: usize = 6;
+
+/// Maximum directory nesting depth scanned under the configured WebDAV root.
+/// Plip stores files at depth 0 (root), 1 (`global/`, `tmp/`), or 2
+/// (`books/<hash>/`), so 4 gives headroom while preventing symlink cycles.
+const MAX_TRAVERSAL_DEPTH: usize = 4;
+
+const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getetag/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>"#;
 
 /// The cloud the library is kept in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Provider {
-    Dropbox,
+    WebDav,
 }
 
 impl Provider {
-    fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "dropbox" => Ok(Self::Dropbox),
-            _ => Err(UNKNOWN_PROVIDER.to_owned()),
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
-            Self::Dropbox => "dropbox",
+            Self::WebDav => "webdav",
         }
     }
 }
@@ -66,8 +68,10 @@ impl Provider {
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudLibraryStatus {
-    pub dropbox_supported: bool,
+    pub webdav_supported: bool,
     pub provider: Option<String>,
+    pub server_url: Option<String>,
+    pub username: Option<String>,
     pub account: Option<String>,
     pub account_id: Option<String>,
     pub connected: bool,
@@ -75,143 +79,98 @@ pub struct CloudLibraryStatus {
     pub library_changed: bool,
 }
 
-/// The token of one cloud, as it is kept in the keyring.
+/// The WebDAV connection stored in the system keyring.
 #[derive(Clone, Deserialize, Serialize)]
 struct Credential {
     provider: String,
     subject: String,
     label: Option<String>,
-    access_token: String,
-    refresh_token: Option<String>,
-    expires_at: Option<u64>,
+    url: String,
+    username: String,
+    password: String,
 }
 
-/// The token of one cloud, together with the place it is refreshed into.
+/// An active WebDAV session.
+#[derive(Clone)]
 struct Session {
-    entry: Entry,
-    credential: Mutex<Credential>,
-    /// Serializes OAuth refreshes across concurrent sidecar transfers so 6
-    /// in-flight tasks never trigger a refresh stampede or Keychain write race.
-    refresh_lock: tokio::sync::Mutex<()>,
+    subject: String,
+    /// Normalized base URL with no trailing slash (e.g. `https://host:5006/home/Plip`).
+    base_url: String,
+    /// Decoded path prefix of `base_url` without trailing slash (e.g. `/home/Plip` or `""`).
+    base_path: String,
+    username: String,
+    password: String,
 }
 
 impl Session {
-    fn new(entry: Entry, credential: Credential) -> Self {
-        Self {
-            entry,
-            credential: Mutex::new(credential),
-            refresh_lock: tokio::sync::Mutex::new(()),
+    fn from_credential(credential: &Credential) -> Result<Self, String> {
+        let parsed = Url::parse(&credential.url).map_err(|_| INVALID_URL.to_owned())?;
+        let base_url = credential.url.trim_end_matches('/').to_owned();
+        let base_path = decode_url_path(parsed.path());
+        Ok(Self {
+            subject: credential.subject.clone(),
+            base_url,
+            base_path,
+            username: credential.username.clone(),
+            password: credential.password.clone(),
+        })
+    }
+
+    fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    fn item_url(&self, relative_path: &str, trailing_slash: bool) -> String {
+        let trimmed = relative_path.trim_matches('/');
+        if trimmed.is_empty() {
+            if trailing_slash {
+                format!("{}/", self.base_url)
+            } else {
+                self.base_url.clone()
+            }
+        } else if trailing_slash {
+            format!("{}/{trimmed}/", self.base_url)
+        } else {
+            format!("{}/{trimmed}", self.base_url)
         }
     }
 
-    fn subject(&self) -> String {
-        self.credential
-            .lock()
-            .map(|credential| credential.subject.clone())
-            .unwrap_or_default()
-    }
-
-    /// The token to call the cloud with, refreshed when it is about to expire.
-    async fn access_token(&self) -> Result<String, String> {
-        {
-            let credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
-            let expired = credential
-                .expires_at
-                .map(|at| at <= now_secs() + 60)
-                .unwrap_or(false);
-            if !expired {
-                return Ok(credential.access_token.clone());
-            }
+    fn apply_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.username.is_empty() && self.password.is_empty() {
+            builder
+        } else {
+            builder.basic_auth(&self.username, Some(&self.password))
         }
-        let _guard = self.refresh_lock.lock().await;
-        // Double-check after acquiring the lock: another concurrent task may
-        // have just finished refreshing the token.
-        let refresh = {
-            let credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
-            let expired = credential
-                .expires_at
-                .map(|at| at <= now_secs() + 60)
-                .unwrap_or(false);
-            if !expired {
-                return Ok(credential.access_token.clone());
-            }
-            credential.refresh_token.clone()
-        };
-        let Some(refresh) = refresh else {
-            return Err(EXPIRED.to_owned());
-        };
-        let (token, expires_in) = refresh_dropbox(&refresh).await?;
-        {
-            let mut credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
-            credential.access_token = token.clone();
-            credential.expires_at = Some(now_secs() + expires_in);
-            let value = credential.clone();
-            drop(credential);
-            oauth_common::save_secret(&self.entry, &value).map_err(|_| STORAGE.to_owned())?;
-        }
-        Ok(token)
-    }
-
-    /// Force a single serialized refresh when Dropbox returns HTTP 401 on a
-    /// token whose local `expires_at` had not elapsed yet.
-    async fn force_refresh(&self, rejected_token: &str) -> Result<String, String> {
-        let _guard = self.refresh_lock.lock().await;
-        let refresh = {
-            let credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
-            if credential.access_token != rejected_token {
-                return Ok(credential.access_token.clone());
-            }
-            credential.refresh_token.clone()
-        };
-        let Some(refresh) = refresh else {
-            return Err(EXPIRED.to_owned());
-        };
-        let (token, expires_in) = refresh_dropbox(&refresh).await?;
-        {
-            let mut credential = self.credential.lock().map_err(|_| FAILED.to_owned())?;
-            credential.access_token = token.clone();
-            credential.expires_at = Some(now_secs() + expires_in);
-            let value = credential.clone();
-            drop(credential);
-            oauth_common::save_secret(&self.entry, &value).map_err(|_| STORAGE.to_owned())?;
-        }
-        Ok(token)
     }
 }
 
-/// The Dropbox transport.
-///
-/// Book sidecars and their assets live in the app folder of the account, which
-/// only this app can see.
-struct DropboxTransport {
-    session: Session,
-}
-
-#[derive(Deserialize)]
-struct DropboxEntry {
+/// One resource reported by a WebDAV `PROPFIND` response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WebDavEntry {
     name: String,
+    relative_path: String,
+    is_dir: bool,
     rev: Option<String>,
-    /// The path of the entry inside the app folder, e.g. `/books/<hash>/file.json`.
-    #[serde(default)]
-    path_lower: Option<String>,
-    /// The same path with the original case of every name in it.
-    #[serde(default)]
-    path_display: Option<String>,
-    #[serde(rename = ".tag", default)]
-    tag: Option<String>,
-    #[serde(default)]
     size: u64,
-    #[serde(default)]
-    server_modified: Option<String>,
+    modified: String,
 }
 
-#[derive(Deserialize)]
-struct DropboxFile {
-    rev: String,
+/// The WebDAV transport.
+struct WebDavTransport {
+    session: Session,
+    /// Optional initial full-tree listing captured during sync pre-check so we
+    /// never scan the WebDAV tree twice when there are no legacy files to move.
+    prefetched: Mutex<Option<Vec<WebDavEntry>>>,
 }
 
-impl DropboxTransport {
-    /// The account the sync runs with has to be the one that is connected.
+impl WebDavTransport {
+    fn new(session: Session, prefetched: Option<Vec<WebDavEntry>>) -> Self {
+        Self {
+            session,
+            prefetched: Mutex::new(prefetched),
+        }
+    }
+
     fn check_account(&self, target: &SyncTarget<'_>) -> Result<(), String> {
         if target.account != self.session.subject() {
             return Err(FAILED.to_owned());
@@ -219,17 +178,21 @@ impl DropboxTransport {
         Ok(())
     }
 
+    async fn list_entries(&self) -> Result<Vec<WebDavEntry>, String> {
+        if let Ok(mut guard) = self.prefetched.lock() {
+            if let Some(entries) = guard.take() {
+                return Ok(entries);
+            }
+        }
+        webdav_list_entries(&self.session).await
+    }
 }
 
-/// One entry per asset name, the copy in a folder beating the flat root.
-///
-/// A drive that is being reorganised can hold the same asset twice for a
-/// moment: in the folder it belongs to now, and at the flat root an older
-/// build left it in. The foldered copy is the one that counts.
-fn newest_entries(entries: Vec<DropboxEntry>) -> BTreeMap<String, DropboxEntry> {
-    let mut map: BTreeMap<String, DropboxEntry> = BTreeMap::new();
+/// One file entry per asset name, the copy in a folder beating the flat root.
+fn newest_entries(entries: Vec<WebDavEntry>) -> BTreeMap<String, WebDavEntry> {
+    let mut map: BTreeMap<String, WebDavEntry> = BTreeMap::new();
     for entry in entries {
-        if entry.tag.as_deref() == Some("deleted") {
+        if entry.is_dir {
             continue;
         }
         let depth = folder_depth(&entry);
@@ -244,34 +207,20 @@ fn newest_entries(entries: Vec<DropboxEntry>) -> BTreeMap<String, DropboxEntry> 
     map
 }
 
-/// How deep in the app folder an entry lives; the root counts as one.
-fn folder_depth(entry: &DropboxEntry) -> usize {
-    entry
-        .path_lower
-        .as_deref()
-        .map(|path| path.matches('/').count())
-        .unwrap_or(1)
+/// How deep inside the WebDAV root an entry lives; root files count as 1.
+fn folder_depth(entry: &WebDavEntry) -> usize {
+    entry.relative_path.matches('/').count() + 1
 }
 
-impl Transport for DropboxTransport {
+impl Transport for WebDavTransport {
     async fn list_cloud_inventory_delta(
         &self,
         target: &SyncTarget<'_>,
-        cursor: Option<&str>,
+        _cursor: Option<&str>,
     ) -> Result<CloudInventoryDelta, String> {
         self.check_account(target)?;
-        let (entries, next_cursor, reset) =
-            dropbox_list_named_entries_delta(&self.session, cursor).await?;
-        let mut deleted_names = Vec::new();
-        for entry in &entries {
-            if entry.tag.as_deref() == Some("deleted") {
-                deleted_names.push(entry.name.clone());
-            }
-        }
+        let entries = self.list_entries().await?;
         let live = newest_entries(entries);
-        // A file that moved into its folder is reported as removed and as added
-        // in the same scan. It is still there, so it is not a removal.
-        deleted_names.retain(|name| !live.contains_key(name));
         let mut upserted_sidecars = Vec::new();
         let mut upserted_names = Vec::new();
         for (name, entry) in live {
@@ -283,11 +232,11 @@ impl Transport for DropboxTransport {
             upserted_names.push(name);
         }
         Ok(CloudInventoryDelta {
-            reset,
-            cursor: next_cursor,
+            reset: true,
+            cursor: None,
             upserted_sidecars,
             upserted_names,
-            deleted_names,
+            deleted_names: Vec::new(),
         })
     }
 
@@ -296,7 +245,7 @@ impl Transport for DropboxTransport {
         target: &SyncTarget<'_>,
     ) -> Result<(Vec<(String, String)>, Option<BTreeSet<String>>), String> {
         self.check_account(target)?;
-        let (entries, _, _) = dropbox_list_named_entries_delta(&self.session, None).await?;
+        let entries = self.list_entries().await?;
         let mut sidecars = Vec::new();
         let mut all_names = BTreeSet::new();
         for (name, entry) in newest_entries(entries) {
@@ -323,7 +272,7 @@ impl Transport for DropboxTransport {
         asset_name: &str,
     ) -> Result<Option<Vec<u8>>, String> {
         self.check_account(target)?;
-        dropbox_download_named(&self.session, asset_name).await
+        webdav_download_named(&self.session, asset_name).await
     }
 
     async fn save_book_sidecar(
@@ -334,7 +283,7 @@ impl Transport for DropboxTransport {
         version: Option<&str>,
     ) -> Result<String, String> {
         self.check_account(target)?;
-        dropbox_upload_sidecar(&self.session, asset_name, bytes, version).await
+        webdav_upload_sidecar(&self.session, asset_name, bytes, version).await
     }
 
     async fn fetch_shard(
@@ -406,20 +355,24 @@ impl Transport for DropboxTransport {
     }
 }
 
-/// Turn an answer of the cloud into a reason to give up.
-fn check_status(status: reqwest::StatusCode, conflict: bool) -> Result<(), String> {
+fn webdav_method(name: &'static str) -> Method {
+    Method::from_bytes(name.as_bytes()).expect("valid WebDAV method")
+}
+
+/// Turn an HTTP status from WebDAV into a reason to give up.
+fn check_status(status: StatusCode, conflict: bool) -> Result<(), String> {
     match status.as_u16() {
         200..=299 => Ok(()),
         401 | 403 => Err(EXPIRED.to_owned()),
         409 | 412 if conflict => Err(CONFLICT.to_owned()),
         code => {
-            eprintln!("[cloud-sync] Dropbox request failed with HTTP {code}");
+            eprintln!("[cloud-sync] WebDAV request failed with HTTP {code}");
             Err(FAILED.to_owned())
         }
     }
 }
 
-fn is_retryable_dropbox_status(status: reqwest::StatusCode) -> bool {
+fn is_retryable_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504)
 }
 
@@ -435,33 +388,24 @@ fn retry_delay_for(attempt: usize, response: Option<&reqwest::Response>) -> Dura
     Duration::from_millis(BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)])
 }
 
-/// Retry transient Dropbox failures (network hiccups, 429 rate limits, 5xx)
-/// with bounded exponential backoff while respecting `Retry-After`, and refresh
-/// the OAuth token once automatically if Dropbox responds with HTTP 401.
-async fn send_authed_with_retry<F, Fut>(
-    session: &Session,
+/// Retry transient WebDAV failures (network hiccups, 429 rate limits, 5xx)
+/// with bounded exponential backoff while respecting `Retry-After`.
+async fn send_with_retry<F, Fut>(
     op: &str,
     mut build_and_send: F,
 ) -> Result<reqwest::Response, String>
 where
-    F: FnMut(String) -> Fut,
+    F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
     const MAX_ATTEMPTS: usize = 4;
-    let mut token = session.access_token().await?;
-    let mut refreshed_on_401 = false;
     for attempt in 0..MAX_ATTEMPTS {
-        match build_and_send(token.clone()).await {
+        match build_and_send().await {
             Ok(response) => {
-                if response.status().as_u16() == 401 && !refreshed_on_401 {
-                    refreshed_on_401 = true;
-                    token = session.force_refresh(&token).await?;
-                    continue;
-                }
-                if attempt + 1 < MAX_ATTEMPTS && is_retryable_dropbox_status(response.status()) {
+                if attempt + 1 < MAX_ATTEMPTS && is_retryable_status(response.status()) {
                     let delay = retry_delay_for(attempt, Some(&response));
                     eprintln!(
-                        "[cloud-sync] Dropbox {op} returned HTTP {}, retrying in {}ms",
+                        "[cloud-sync] WebDAV {op} returned HTTP {}, retrying in {}ms",
                         response.status().as_u16(),
                         delay.as_millis()
                     );
@@ -474,13 +418,13 @@ where
                 if attempt + 1 < MAX_ATTEMPTS {
                     let delay = retry_delay_for(attempt, None);
                     eprintln!(
-                        "[cloud-sync] Dropbox {op} transport error ({error}), retrying in {}ms",
+                        "[cloud-sync] WebDAV {op} transport error ({error}), retrying in {}ms",
                         delay.as_millis()
                     );
                     tokio::time::sleep(delay).await;
                     continue;
                 }
-                eprintln!("[cloud-sync] Dropbox {op} failed after retries: {error}");
+                eprintln!("[cloud-sync] WebDAV {op} failed after retries: {error:?}");
                 return Err(FAILED.to_owned());
             }
         }
@@ -488,40 +432,100 @@ where
     Err(FAILED.to_owned())
 }
 
-/// A new Dropbox token for an account that signed in before.
-async fn refresh_dropbox(refresh_token: &str) -> Result<(String, u64), String> {
-    let client_id = dropbox_oauth::app_key().ok_or(NOT_CONFIGURED.to_owned())?;
-    #[derive(Deserialize)]
-    struct Refreshed {
-        access_token: String,
-        expires_in: Option<u64>,
+/// Normalize a user-provided WebDAV server URL and optional remote directory
+/// into a canonical base URL without a trailing slash, plus a display label.
+fn normalize_webdav_base_url(
+    raw_url: &str,
+    remote_path: Option<&str>,
+) -> Result<(String, String), String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(INVALID_URL.to_owned());
     }
-    let http = oauth_common::http_client(30, FAILED)?;
-    let response = http
-        .post(dropbox_oauth::TOKEN_URL)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", client_id.as_str()),
-        ])
-        .send()
-        .await
-        .map_err(|_| FAILED.to_owned())?;
-    if !response.status().is_success() {
-        return Err(EXPIRED.to_owned());
+    let mut parsed = Url::parse(trimmed).map_err(|_| INVALID_URL.to_owned())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(INVALID_URL.to_owned());
     }
-    let token: Refreshed = response.json().await.map_err(|_| FAILED.to_owned())?;
-    Ok((token.access_token, token.expires_in.unwrap_or(14_400)))
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| INVALID_URL.to_owned())?
+        .to_owned();
+    let port = parsed.port();
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+
+    let mut segments: Vec<String> = Vec::new();
+    if let Some(existing) = parsed.path_segments() {
+        for segment in existing {
+            if segment.is_empty() {
+                continue;
+            }
+            let decoded = percent_decode_str(segment).decode_utf8_lossy().into_owned();
+            if decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\')
+            {
+                return Err(INVALID_URL.to_owned());
+            }
+            segments.push(decoded);
+        }
+    }
+    if let Some(extra) = remote_path {
+        for segment in extra.trim().split(['/', '\\']) {
+            if segment.is_empty() {
+                continue;
+            }
+            if segment == "." || segment == ".." {
+                return Err(INVALID_URL.to_owned());
+            }
+            segments.push(segment.to_owned());
+        }
+    }
+
+    parsed.set_path("/");
+    if !segments.is_empty() {
+        let mut path_mut = parsed.path_segments_mut().map_err(|_| INVALID_URL.to_owned())?;
+        path_mut.clear();
+        for seg in &segments {
+            path_mut.push(seg);
+        }
+    }
+    let base_url = parsed.as_str().trim_end_matches('/').to_owned();
+    let display_host = match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host,
+    };
+    let display_path = if segments.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", segments.join("/"))
+    };
+    Ok((base_url, format!("{display_host}{display_path}")))
 }
 
-/// The keyring entry the token of one cloud is kept in.
-fn credential_entry(app: &AppHandle, provider: Provider) -> Result<Entry, String> {
+fn decode_url_path(raw: &str) -> String {
+    let decoded = percent_decode_str(raw).decode_utf8_lossy();
+    let trimmed = decoded.trim_end_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+/// The keyring entry the credential of one cloud is kept in.
+fn credential_entry(app: &AppHandle, provider: Provider) -> Result<keyring::Entry, String> {
     oauth_common::keyring_entry(app, "cloud-library", provider.name()).map_err(|_| STORAGE.to_owned())
 }
 
 /// The cloud that is connected, if there is one.
 fn connected_provider(app: &AppHandle) -> Result<Option<(Provider, Credential)>, String> {
-    let provider = Provider::Dropbox;
+    let provider = Provider::WebDav;
     let entry = credential_entry(app, provider)?;
     let credential =
         oauth_common::load_secret::<Credential>(&entry).map_err(|_| STORAGE.to_owned())?;
@@ -531,18 +535,20 @@ fn connected_provider(app: &AppHandle) -> Result<Option<(Provider, Credential)>,
 /// The state of the cloud sync.
 async fn status(app: &AppHandle, db: &DbState) -> Result<CloudLibraryStatus, String> {
     let mut status = CloudLibraryStatus {
-        dropbox_supported: dropbox_oauth::app_key().is_some(),
+        webdav_supported: true,
         ..Default::default()
     };
     let Some((provider, credential)) = connected_provider(app)? else {
         return Ok(status);
     };
     status.provider = Some(provider.name().to_owned());
+    status.server_url = Some(credential.url.clone());
+    status.username = (!credential.username.is_empty()).then(|| credential.username.clone());
     status.account = Some(
         credential
             .label
             .clone()
-            .unwrap_or_else(|| credential.subject.clone()),
+            .unwrap_or_else(|| credential.url.clone()),
     );
     status.account_id = Some(credential.subject.clone());
     status.connected = true;
@@ -555,7 +561,7 @@ async fn status(app: &AppHandle, db: &DbState) -> Result<CloudLibraryStatus, Str
     Ok(status)
 }
 
-/// Resolve a shared device-event channel credential using the authenticated Dropbox folder,
+/// Resolve a shared device-event channel credential using the authenticated WebDAV folder,
 /// caching it in the system keyring per account so launches connect to SSE immediately.
 #[tauri::command]
 pub async fn cloud_library_device_secret(app: AppHandle) -> Result<String, String> {
@@ -563,7 +569,11 @@ pub async fn cloud_library_device_secret(app: AppHandle) -> Result<String, Strin
     let Some((provider, credential)) = connected_provider(&app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
-    let cache_key = format!("{}-device-secret-{}", provider.name(), digest_bytes(credential.subject.as_bytes()));
+    let cache_key = format!(
+        "{}-device-secret-{}",
+        provider.name(),
+        digest_bytes(credential.subject.as_bytes())
+    );
     let cache_entry = oauth_common::keyring_entry(&app, "cloud-library", &cache_key).ok();
     if let Some(entry) = cache_entry.as_ref() {
         if let Ok(Some(cached)) = oauth_common::load_secret::<String>(entry) {
@@ -572,9 +582,9 @@ pub async fn cloud_library_device_secret(app: AppHandle) -> Result<String, Strin
             }
         }
     }
-    let session = Session::new(credential_entry(&app, provider)?, credential);
+    let session = Session::from_credential(&credential)?;
     for _ in 0..3 {
-        if let Some(bytes) = dropbox_download_named(&session, ASSET).await? {
+        if let Some(bytes) = webdav_download_named(&session, ASSET).await? {
             let secret = String::from_utf8(bytes).map_err(|_| FAILED.to_owned())?;
             if secret.len() != 64 || !secret.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err(FAILED.to_owned());
@@ -584,8 +594,12 @@ pub async fn cloud_library_device_secret(app: AppHandle) -> Result<String, Strin
             }
             return Ok(secret);
         }
-        let secret = format!("{}{}", oauth_common::random_hex_16(FAILED)?, oauth_common::random_hex_16(FAILED)?);
-        match dropbox_upload_sidecar(&session, ASSET, secret.as_bytes().to_vec(), None).await {
+        let secret = format!(
+            "{}{}",
+            oauth_common::random_hex_16(FAILED)?,
+            oauth_common::random_hex_16(FAILED)?
+        );
+        match webdav_upload_sidecar(&session, ASSET, secret.as_bytes().to_vec(), None).await {
             Ok(_) => {
                 if let Some(entry) = cache_entry.as_ref() {
                     let _ = oauth_common::save_secret(entry, &secret);
@@ -608,41 +622,202 @@ pub async fn cloud_library_status(
     status(&app, &db).await
 }
 
-/// Connect a cloud to the library.
+/// Connect a WebDAV folder to the library, verifying authentication, creating
+/// the target directory if missing, and confirming read/write/delete access.
 #[tauri::command]
 pub async fn cloud_library_connect(
     app: AppHandle,
     db: tauri::State<'_, DbState>,
-    provider: String,
+    url: String,
+    remote_path: Option<String>,
+    username: String,
+    password: String,
 ) -> Result<CloudLibraryStatus, String> {
-    let provider = Provider::parse(&provider)?;
-    let credential = sign_in_dropbox(&app).await?;
-    let entry = credential_entry(&app, provider)?;
+    let (base_url, display_endpoint) = normalize_webdav_base_url(&url, remote_path.as_deref())?;
+    let trimmed_user = username.trim().to_owned();
+    let subject = digest_bytes(format!("{base_url}\0{trimmed_user}").as_bytes());
+    let label = if trimmed_user.is_empty() {
+        display_endpoint
+    } else {
+        format!("{trimmed_user}@{display_endpoint}")
+    };
+    let credential = Credential {
+        provider: Provider::WebDav.name().to_owned(),
+        subject,
+        label: Some(label),
+        url: base_url.clone(),
+        username: trimmed_user,
+        password,
+    };
+    let session = Session::from_credential(&credential)?;
+    verify_webdav_connection(&session).await?;
+    clear_folder_cache_for(&session.base_url);
+    let entry = credential_entry(&app, Provider::WebDav)?;
     oauth_common::save_secret(&entry, &credential).map_err(|_| STORAGE.to_owned())?;
     status(&app, &db).await
 }
 
-/// Cancel an in-flight cloud OAuth browser sign-in so the UI never stays blocked.
-#[tauri::command]
-pub async fn cloud_library_cancel_connect(app: AppHandle) {
-    dropbox_oauth::cancel_authorize(&app);
-}
-
-/// Let go of the cloud the library is kept in.
+/// Let go of the WebDAV folder the library is kept in.
 #[tauri::command]
 pub async fn cloud_library_disconnect(
     app: AppHandle,
     db: tauri::State<'_, DbState>,
 ) -> Result<CloudLibraryStatus, String> {
+    library_sync::clear_all_failed_shard_backoffs();
     if let Some((provider, credential)) = connected_provider(&app)? {
+        clear_folder_cache_for(&credential.url);
         let entry = credential_entry(&app, provider)?;
         oauth_common::delete_secret(&entry).map_err(|_| STORAGE.to_owned())?;
-        let cache_key = format!("{}-device-secret-{}", provider.name(), digest_bytes(credential.subject.as_bytes()));
+        let cache_key = format!(
+            "{}-device-secret-{}",
+            provider.name(),
+            digest_bytes(credential.subject.as_bytes())
+        );
         if let Ok(secret_entry) = oauth_common::keyring_entry(&app, "cloud-library", &cache_key) {
             let _ = oauth_common::delete_secret(&secret_entry);
         }
     }
     status(&app, &db).await
+}
+
+/// Verify credentials, ensure the target WebDAV folder exists, and verify it is
+/// writable (which immediately catches read-only roots such as Synology `/`).
+async fn verify_webdav_connection(session: &Session) -> Result<(), String> {
+    let http = oauth_common::http_client(20, FAILED)?;
+    let root_url = session.item_url("", true);
+    let response = send_with_retry("connect-propfind", || {
+        session
+            .apply_auth(http.request(webdav_method("PROPFIND"), &root_url))
+            .header("Depth", "0")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(PROPFIND_BODY)
+            .send()
+    })
+    .await?;
+
+    match response.status().as_u16() {
+        401 => return Err(AUTH_FAILED.to_owned()),
+        403 => return Err(FORBIDDEN.to_owned()),
+        404 => {
+            create_base_collection(session, &http).await?;
+        }
+        200..=299 => {
+            let body = response.text().await.unwrap_or_default();
+            let parsed = parse_multistatus_xml(&body, &session.base_path);
+            if let Some(root) = parsed.into_iter().find(|entry| entry.relative_path.is_empty()) {
+                if !root.is_dir {
+                    return Err(UNWRITABLE.to_owned());
+                }
+            }
+        }
+        405 => return Err(UNWRITABLE.to_owned()),
+        code => {
+            eprintln!("[cloud-sync] WebDAV connect PROPFIND returned HTTP {code}");
+            return Err(FAILED.to_owned());
+        }
+    }
+
+    // Confirm write + delete permission inside the configured directory so a
+    // read-only share root (e.g. Synology `/`) fails fast with a clear message.
+    let probe_name = format!(
+        ".plip-probe-{}.tmp",
+        oauth_common::random_hex_16(FAILED)?
+    );
+    let probe_url = session.item_url(&probe_name, false);
+    let put_res = send_with_retry("connect-probe-put", || {
+        session
+            .apply_auth(http.put(&probe_url))
+            .header("Content-Type", "application/octet-stream")
+            .body(b"plip".to_vec())
+            .send()
+    })
+    .await?;
+    match put_res.status().as_u16() {
+        200..=299 => {
+            let _ = session.apply_auth(http.delete(&probe_url)).send().await;
+            Ok(())
+        }
+        401 => Err(AUTH_FAILED.to_owned()),
+        403 | 405 | 409 => Err(UNWRITABLE.to_owned()),
+        code => {
+            eprintln!("[cloud-sync] WebDAV connect probe PUT returned HTTP {code}");
+            Err(FAILED.to_owned())
+        }
+    }
+}
+
+/// Create the target WebDAV base collection (and any missing intermediate
+/// parents) when the user configured a subfolder that does not exist yet.
+async fn create_base_collection(session: &Session, http: &reqwest::Client) -> Result<(), String> {
+    let target_url = session.item_url("", true);
+    let direct = session
+        .apply_auth(http.request(webdav_method("MKCOL"), &target_url))
+        .send()
+        .await
+        .map_err(|_| FAILED.to_owned())?;
+    match direct.status().as_u16() {
+        200 | 201 | 204 | 405 => return Ok(()),
+        401 => return Err(AUTH_FAILED.to_owned()),
+        403 => return Err(UNWRITABLE.to_owned()),
+        409 => {
+            // Intermediate parent does not exist yet; create missing ancestors top-down.
+        }
+        code => {
+            eprintln!("[cloud-sync] WebDAV MKCOL base returned HTTP {code}");
+            return Err(FAILED.to_owned());
+        }
+    }
+
+    let parsed = Url::parse(&session.base_url).map_err(|_| INVALID_URL.to_owned())?;
+    let origin = format!(
+        "{}://{}{}",
+        parsed.scheme(),
+        parsed.host_str().unwrap_or_default(),
+        parsed.port().map(|p| format!(":{p}")).unwrap_or_default()
+    );
+    let segments: Vec<&str> = parsed
+        .path()
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return Err(UNWRITABLE.to_owned());
+    }
+
+    // Walk upwards to find the deepest existing ancestor so we never MKCOL
+    // read-only top-level shares.
+    let mut existing_prefix = 0usize;
+    for depth in (1..segments.len()).rev() {
+        let candidate = format!("{}/{}/", origin, segments[..depth].join("/"));
+        let res = session
+            .apply_auth(http.request(webdav_method("PROPFIND"), &candidate))
+            .header("Depth", "0")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(PROPFIND_BODY)
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?;
+        if res.status().is_success() {
+            existing_prefix = depth;
+            break;
+        }
+    }
+
+    for depth in (existing_prefix + 1)..=segments.len() {
+        let dir_url = format!("{}/{}/", origin, segments[..depth].join("/"));
+        let res = session
+            .apply_auth(http.request(webdav_method("MKCOL"), &dir_url))
+            .send()
+            .await
+            .map_err(|_| FAILED.to_owned())?;
+        match res.status().as_u16() {
+            200 | 201 | 204 | 405 => {}
+            401 => return Err(AUTH_FAILED.to_owned()),
+            403 | 409 => return Err(UNWRITABLE.to_owned()),
+            _ => return Err(FAILED.to_owned()),
+        }
+    }
+    Ok(())
 }
 
 /// How far one book's page-pack download has gotten.
@@ -655,19 +830,15 @@ struct BookPageDownloadProgress {
 }
 
 /// Download this book's page pictures, if the cloud has them.
-///
-/// A library sync does not say how far along one file is. This fetches only
-/// that pack and reports the bytes already read. A book with no pack returns
-/// false and leaves whatever is already on the device alone.
 #[tauri::command]
 pub async fn download_book_page_pack(app: AppHandle, book_id: String) -> Result<bool, String> {
     if !crate::book_id::valid_book_id(&book_id) {
         return Err("bad_asset_request".to_owned());
     }
-    let Some((provider, credential)) = connected_provider(&app)? else {
+    let Some((_, credential)) = connected_provider(&app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
-    let session = Session::new(credential_entry(&app, provider)?, credential);
+    let session = Session::from_credential(&credential)?;
     let asset = library_sync::page_pack_asset_name(&book_id);
     let emit_app = app.clone();
     let emit_id = book_id.clone();
@@ -695,10 +866,6 @@ pub async fn download_book_page_pack(app: AppHandle, book_id: String) -> Result<
 /// Download one book's cloud-synced video/audio media file into
 /// `MediaArchive/{bookId}.bin` using resumable 4 MB Range chunks and live
 /// progress events (`book-media-download`).
-///
-/// Interrupted downloads keep their `.partial` file on disk so a retry resumes
-/// from the last flushed chunk instead of restarting a multi-hundred-MB file
-/// from byte 0.
 #[tauri::command]
 pub async fn download_book_media(
     app: AppHandle,
@@ -762,7 +929,6 @@ pub async fn download_book_media(
     let dest = dir.join(format!("{book_id}.bin"));
     let temp = dir.join(format!("{book_id}.bin.partial"));
 
-    // Fast path: already present on disk with matching hash (or non-empty if unpinned).
     let already_present = {
         let dest_clone = dest.clone();
         let expected_hash_clone = expected_hash.clone();
@@ -774,7 +940,9 @@ pub async fn download_book_media(
                 return false;
             }
             match expected_hash_clone.as_deref() {
-                Some(expected) => library_sync::file_digest(&dest_clone).ok().as_deref() == Some(expected),
+                Some(expected) => {
+                    library_sync::file_digest(&dest_clone).ok().as_deref() == Some(expected)
+                }
                 None => true,
             }
         })
@@ -794,10 +962,10 @@ pub async fn download_book_media(
         return Ok(true);
     }
 
-    let Some((provider, credential)) = connected_provider(&app)? else {
+    let Some((_, credential)) = connected_provider(&app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
-    let session = Session::new(credential_entry(&app, provider)?, credential);
+    let session = Session::from_credential(&credential)?;
     let emit_app = app.clone();
     let emit_id = book_id.clone();
     let mut report = move |received: u64, total: u64| {
@@ -812,7 +980,7 @@ pub async fn download_book_media(
     };
 
     let Some(total) =
-        dropbox_download_file_resumable(&session, &expected_asset, &temp, &mut report).await?
+        webdav_download_file_resumable(&session, &expected_asset, &temp, &mut report).await?
     else {
         let _ = std::fs::remove_file(&temp);
         return Ok(false);
@@ -851,7 +1019,7 @@ async fn load_named_asset_reporting(
 ) -> Result<Option<Vec<u8>>, String> {
     validate_named_asset_name(asset_name)?;
     let manifest_name = asset_manifest_name(asset_name);
-    if let Some(manifest_bytes) = dropbox_download_named(session, &manifest_name).await? {
+    if let Some(manifest_bytes) = webdav_download_named(session, &manifest_name).await? {
         let manifest: AssetPartsManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|_| FAILED.to_owned())?;
         if manifest.version != 1
@@ -882,10 +1050,6 @@ async fn load_named_asset_reporting(
 }
 
 /// Append one named file to `into`.
-///
-/// `overall` is the size of the whole asset when this file is one part of it.
-/// Zero means this file is the whole asset, so its own length is the total.
-/// A missing file returns false.
 async fn append_named_download(
     session: &Session,
     asset_name: &str,
@@ -894,20 +1058,15 @@ async fn append_named_download(
     report: &mut impl FnMut(u64, u64),
 ) -> Result<bool, String> {
     validate_named_asset_name(asset_name)?;
+    let http = oauth_common::http_client(180, FAILED)?;
     for path in cloud_paths::candidate_paths(asset_name) {
         cloud_paths::validate_asset_path(&path)?;
-        let token = session.access_token().await?;
-        let argument = serde_json::json!({ "path": format!("/{path}") });
-        let http = oauth_common::http_client(180, FAILED)?;
-        let mut response = http
-            .post(format!("{DROPBOX_CONTENT_URL}/files/download"))
-            .bearer_auth(&token)
-            .header("Dropbox-API-Arg", argument.to_string())
-            .send()
-            .await
-            .map_err(|_| FAILED.to_owned())?;
-        if response.status().as_u16() == 409 {
-            // Not in this folder; the flat root is the other place it can be.
+        let url = session.item_url(&path, false);
+        let mut response = send_with_retry("download-reporting", || {
+            session.apply_auth(http.get(&url)).send()
+        })
+        .await?;
+        if response.status().as_u16() == 404 {
             continue;
         }
         check_status(response.status(), false)?;
@@ -939,74 +1098,76 @@ async fn append_named_download(
     Ok(false)
 }
 
-/// Sync the library with the cloud it is kept in.
+/// Sync the library with the connected WebDAV folder.
 #[tauri::command]
 pub async fn cloud_library_sync(
     app: AppHandle,
     db: tauri::State<'_, DbState>,
+    manual: Option<bool>,
 ) -> Result<CloudLibraryStatus, String> {
+    if manual == Some(true) {
+        library_sync::clear_all_failed_shard_backoffs();
+    }
     let Some((provider, credential)) = connected_provider(&app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
     let subject = credential.subject.clone();
-    let entry = credential_entry(&app, provider)?;
     let guard = || -> Result<(), String> { Ok(()) };
-    // Phones keep the translations they generate as a temporary reading
-    // aid only: they still receive every translation the cloud carries,
-    // but they never upload their own. The desktop remains the device
-    // that produces the authoritative whole-book translations.
     let publish_translations = !(cfg!(target_os = "ios") || cfg!(target_os = "android"));
-    // Mobile devices download large MediaArchive videos on demand via
-    // `download_book_media` (resumable 4 MB Range chunks with live UI progress)
-    // so regular cloud sync completes in seconds instead of blocking on 200+ MB files.
     let auto_download_media = !(cfg!(target_os = "ios") || cfg!(target_os = "android"));
-    // The books' comic archives live beside the database; the sync hands
-    // downloaded archives back to this folder and reads the local ones from
-    // here when uploading.
     let archives = crate::comic_archive::archives_root(&app).unwrap_or_default();
     let changed = {
-            let session = Session::new(entry, credential);
-            // Files an older build left at the root move into the folder of
-            // their book. A failure here does not stop the sync itself.
-            if let Err(error) = reorganize_app_folder(&session).await {
+        let session = Session::from_credential(&credential)?;
+        let initial_entries = webdav_list_entries(&session).await?;
+        let has_legacy_flat = initial_entries.iter().any(|entry| {
+            !entry.is_dir
+                && !entry.relative_path.contains('/')
+                && entry.name.starts_with("plip-")
+                && entry.name != "plip-device-channel-v1.key"
+        });
+        let prefetched = if has_legacy_flat {
+            if let Err(error) = reorganize_app_folder(&session, &initial_entries).await {
                 eprintln!("[cloud-sync] could not tidy the drive into folders: {error}");
             }
-            let transport = DropboxTransport { session };
-            library_sync::sync_book_sidecars_with_media(
-                &transport,
-                &db,
-                &subject,
-                provider.name(),
-                &guard,
-                library_sync::SidecarSyncOptions {
-                    archives_dir: Some(archives.as_path()),
-                    publish_translations,
-                    auto_download_media,
-                },
-            )
-            .await?
+            None
+        } else {
+            Some(initial_entries)
         };
+        let transport = WebDavTransport::new(session, prefetched);
+        library_sync::sync_book_sidecars_with_media(
+            &transport,
+            &db,
+            &subject,
+            provider.name(),
+            &guard,
+            library_sync::SidecarSyncOptions {
+                archives_dir: Some(archives.as_path()),
+                publish_translations,
+                auto_download_media,
+            },
+        )
+        .await?
+    };
     let mut status = status(&app, &db).await?;
     status.library_changed = changed;
     Ok(status)
 }
 
-/// Move the files an older build left at the root into the folder they belong to.
-///
-/// A book's offline translation and offline voice end up next to the book.
-/// A flat copy is deleted only when the folder already holds the same bytes.
-async fn reorganize_app_folder(session: &Session) -> Result<(), String> {
-    let entries = dropbox_list_named_entries(session).await?;
+/// Move any legacy flat files at the root into their book folders.
+async fn reorganize_app_folder(
+    session: &Session,
+    entries: &[WebDavEntry],
+) -> Result<(), String> {
     let rows: Vec<(String, String, u64, String)> = entries
         .iter()
-        .filter(|entry| entry.tag.as_deref() == Some("file"))
+        .filter(|entry| !entry.is_dir)
         .filter(|entry| entry.name.starts_with("plip-"))
         .map(|entry| {
             (
                 entry.name.clone(),
-                relative_path_of(entry),
+                entry.relative_path.clone(),
                 entry.size,
-                entry.server_modified.clone().unwrap_or_default(),
+                entry.modified.clone(),
             )
         })
         .collect();
@@ -1026,7 +1187,7 @@ async fn reorganize_app_folder(session: &Session) -> Result<(), String> {
         if voice_folders.contains_key(&pack_id) {
             continue;
         }
-        let Some(bytes) = dropbox_download_path(session, &path).await? else {
+        let Some(bytes) = webdav_download_path(session, &path).await? else {
             continue;
         };
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -1053,7 +1214,11 @@ async fn reorganize_app_folder(session: &Session) -> Result<(), String> {
         })
         .collect();
     let plan = cloud_paths::plan_layout(&listed, &voice_folders);
-    if plan.moves.is_empty() && plan.replaces.is_empty() && plan.merges.is_empty() && plan.removals.is_empty() {
+    if plan.moves.is_empty()
+        && plan.replaces.is_empty()
+        && plan.merges.is_empty()
+        && plan.removals.is_empty()
+    {
         return Ok(());
     }
     eprintln!(
@@ -1063,26 +1228,33 @@ async fn reorganize_app_folder(session: &Session) -> Result<(), String> {
         plan.merges.len(),
         plan.removals.len()
     );
-    dropbox_move_paths(session, &plan.moves).await?;
-    let replaced: Vec<String> = plan.replaces.iter().map(|(_, to)| to.clone()).collect();
-    dropbox_delete_paths(session, &replaced).await?;
-    dropbox_move_paths(session, &plan.replaces).await?;
+    for (from, to) in &plan.moves {
+        if let Err(err) = webdav_move_path(session, from, to, false).await {
+            eprintln!("[cloud-sync] a drive tidy move was skipped ({from} -> {to}): {err}");
+        }
+    }
+    for (from, to) in &plan.replaces {
+        if let Err(err) = webdav_move_path(session, from, to, true).await {
+            eprintln!("[cloud-sync] a drive tidy replace was skipped ({from} -> {to}): {err}");
+        }
+    }
     for (from, to) in &plan.merges {
         merge_book_record_copies(session, from, to).await?;
     }
-    dropbox_delete_paths(session, &plan.removals).await?;
+    for path in &plan.removals {
+        if cloud_paths::validate_asset_path(path).is_ok() {
+            let _ = webdav_delete_path(session, path).await;
+        }
+    }
     Ok(())
 }
 
 /// Keep the edits from both copies of one book's record, then drop the flat one.
-///
-/// The copy in the folder and the copy an older build left at the root can
-/// each hold a change the other does not. Per record, the higher revision wins.
 async fn merge_book_record_copies(session: &Session, from: &str, to: &str) -> Result<(), String> {
-    let Some(home_bytes) = dropbox_download_path(session, to).await? else {
+    let Some(home_bytes) = webdav_download_path(session, to).await? else {
         return Ok(());
     };
-    let Some(flat_bytes) = dropbox_download_path(session, from).await? else {
+    let Some(flat_bytes) = webdav_download_path(session, from).await? else {
         return Ok(());
     };
     let Ok(home) = serde_json::from_slice::<serde_json::Value>(&home_bytes) else {
@@ -1093,12 +1265,11 @@ async fn merge_book_record_copies(session: &Session, from: &str, to: &str) -> Re
     };
     let merged = merge_book_record_json(home, flat);
     let bytes = serde_json::to_vec(&merged).map_err(|_| FAILED.to_owned())?;
-    dropbox_upload_path(session, to, bytes).await?;
-    dropbox_delete_path(session, from).await?;
+    webdav_upload_path(session, to, bytes).await?;
+    webdav_delete_path(session, from).await?;
     Ok(())
 }
 
-/// Combine two copies of a book record. The higher revision of each entry wins.
 fn merge_book_record_json(home: serde_json::Value, flat: serde_json::Value) -> serde_json::Value {
     let mut out = home.clone();
     let Some(object) = out.as_object_mut() else {
@@ -1108,7 +1279,10 @@ fn merge_book_record_json(home: serde_json::Value, flat: serde_json::Value) -> s
         if home.get(field).is_none() && flat.get(field).is_none() {
             continue;
         }
-        object.insert(field.to_owned(), merge_revision_maps(home.get(field), flat.get(field)));
+        object.insert(
+            field.to_owned(),
+            merge_revision_maps(home.get(field), flat.get(field)),
+        );
     }
     let newer = |value: &serde_json::Value| {
         value
@@ -1125,7 +1299,10 @@ fn merge_book_record_json(home: serde_json::Value, flat: serde_json::Value) -> s
     out
 }
 
-fn merge_revision_maps(home: Option<&serde_json::Value>, flat: Option<&serde_json::Value>) -> serde_json::Value {
+fn merge_revision_maps(
+    home: Option<&serde_json::Value>,
+    flat: Option<&serde_json::Value>,
+) -> serde_json::Value {
     let mut out = home
         .and_then(serde_json::Value::as_object)
         .cloned()
@@ -1134,8 +1311,15 @@ fn merge_revision_maps(home: Option<&serde_json::Value>, flat: Option<&serde_jso
         return serde_json::Value::Object(out);
     };
     for (key, value) in extra {
-        let revision = |item: &serde_json::Value| item.get("revision").and_then(serde_json::Value::as_u64).unwrap_or(0);
-        let replace = out.get(key).map(|home| revision(value) > revision(home)).unwrap_or(true);
+        let revision = |item: &serde_json::Value| {
+            item.get("revision")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let replace = out
+            .get(key)
+            .map(|home| revision(value) > revision(home))
+            .unwrap_or(true);
         if replace {
             out.insert(key.clone(), value.clone());
         }
@@ -1143,109 +1327,31 @@ fn merge_revision_maps(home: Option<&serde_json::Value>, flat: Option<&serde_jso
     serde_json::Value::Object(out)
 }
 
-/// Move many files, making the folders they land in first.
-///
-/// One file that is already at the destination does not stop the others.
-async fn dropbox_move_paths(session: &Session, moves: &[(String, String)]) -> Result<(), String> {
-    let mut ready = Vec::new();
-    for (from, to) in moves {
-        if cloud_paths::validate_asset_path(from).is_err() || cloud_paths::validate_asset_path(to).is_err() {
-            continue;
-        }
-        dropbox_ensure_folders(session, to).await?;
-        ready.push((from.clone(), to.clone()));
-    }
-    for chunk in ready.chunks(200) {
-        let entries: Vec<serde_json::Value> = chunk
-            .iter()
-            .map(|(from, to)| serde_json::json!({ "from_path": format!("/{from}"), "to_path": format!("/{to}") }))
-            .collect();
-        let body = serde_json::json!({ "entries": entries, "autorename": false }).to_string();
-        dropbox_batch(session, "files/move_batch_v2", "files/move_batch/check_v2", body).await?;
-    }
-    Ok(())
-}
-
-/// Remove many files. A file that is already gone is not an error.
-async fn dropbox_delete_paths(session: &Session, paths: &[String]) -> Result<(), String> {
-    let paths: Vec<&String> = paths
-        .iter()
-        .filter(|path| cloud_paths::validate_asset_path(path).is_ok())
-        .collect();
-    for chunk in paths.chunks(200) {
-        let entries: Vec<serde_json::Value> = chunk
-            .iter()
-            .map(|path| serde_json::json!({ "path": format!("/{path}") }))
-            .collect();
-        let body = serde_json::json!({ "entries": entries }).to_string();
-        dropbox_batch(session, "files/delete_batch", "files/delete_batch/check", body).await?;
-    }
-    Ok(())
-}
-
-/// Run one Dropbox batch call, waiting when Dropbox does the work in the background.
-async fn dropbox_batch(
+async fn webdav_move_path(
     session: &Session,
-    endpoint: &str,
-    check_endpoint: &str,
-    body: String,
+    from: &str,
+    to: &str,
+    overwrite: bool,
 ) -> Result<(), String> {
+    cloud_paths::validate_asset_path(from)?;
+    cloud_paths::validate_asset_path(to)?;
+    webdav_ensure_folders(session, to).await?;
     let http = oauth_common::http_client(60, FAILED)?;
-    let url = format!("{DROPBOX_API_URL}/{endpoint}");
-    let response = send_authed_with_retry(session, endpoint, |token| {
-        http.post(&url)
-            .bearer_auth(token)
-            .header("Content-Type", "application/json")
-            .body(body.clone())
+    let from_url = session.item_url(from, false);
+    let to_url = session.item_url(to, false);
+    let overwrite_flag = if overwrite { "T" } else { "F" };
+    let response = send_with_retry("move", || {
+        session
+            .apply_auth(http.request(webdav_method("MOVE"), &from_url))
+            .header("Destination", &to_url)
+            .header("Overwrite", overwrite_flag)
             .send()
     })
     .await?;
-    check_status(response.status(), false)?;
-    let mut value: serde_json::Value = response.json().await.map_err(|_| FAILED.to_owned())?;
-    if value.get(".tag").and_then(serde_json::Value::as_str) == Some("async_job_id") {
-        let job = value
-            .get("async_job_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| FAILED.to_owned())?
-            .to_owned();
-        value = dropbox_await_batch(session, check_endpoint, &job).await?;
+    if response.status().as_u16() == 404 {
+        return Ok(());
     }
-    if let Some(entries) = value.get("entries").and_then(serde_json::Value::as_array) {
-        for entry in entries {
-            if entry.get(".tag").and_then(serde_json::Value::as_str) == Some("failure") {
-                eprintln!("[cloud-sync] a drive tidy step was skipped: {entry}");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Wait until a batch Dropbox accepted in the background has finished.
-async fn dropbox_await_batch(
-    session: &Session,
-    check_endpoint: &str,
-    job: &str,
-) -> Result<serde_json::Value, String> {
-    let http = oauth_common::http_client(30, FAILED)?;
-    let url = format!("{DROPBOX_API_URL}/{check_endpoint}");
-    let body = serde_json::json!({ "async_job_id": job }).to_string();
-    for _ in 0..60 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let response = send_authed_with_retry(session, check_endpoint, |token| {
-            http.post(&url)
-                .bearer_auth(token)
-                .header("Content-Type", "application/json")
-                .body(body.clone())
-                .send()
-        })
-        .await?;
-        check_status(response.status(), false)?;
-        let value: serde_json::Value = response.json().await.map_err(|_| FAILED.to_owned())?;
-        if value.get(".tag").and_then(serde_json::Value::as_str) != Some("in_progress") {
-            return Ok(value);
-        }
-    }
-    Err(FAILED.to_owned())
+    check_status(response.status(), !overwrite)
 }
 
 fn validate_named_asset_name(name: &str) -> Result<(), String> {
@@ -1275,17 +1381,32 @@ fn validate_named_asset_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The folders that were already created in the connected app folder.
-///
-/// Dropbox has no "write this file and create the folders on the way" mode,
-/// so the folders are made once and then remembered for the rest of the run.
-fn created_folders() -> &'static Mutex<HashSet<String>> {
-    static FOLDERS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+/// Folders already known to exist, keyed by `(base_url, folder)`.
+fn created_folders() -> &'static Mutex<HashSet<(String, String)>> {
+    static FOLDERS: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
     FOLDERS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// Make sure every folder a path lives in exists.
-async fn dropbox_ensure_folders(session: &Session, path: &str) -> Result<(), String> {
+/// Base URLs known to reject `PROPFIND Depth: infinity` (e.g. Synology Apache
+/// `DAVDepthInfinity Off` or Jianguoyun) so subsequent syncs skip the extra
+/// round-trip and go straight to concurrent `Depth: 1` traversal.
+fn finite_depth_bases() -> &'static Mutex<HashSet<String>> {
+    static BASES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    BASES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn clear_folder_cache_for(base_url: &str) {
+    let normalized = base_url.trim_end_matches('/');
+    if let Ok(mut guard) = created_folders().lock() {
+        guard.retain(|(base, _)| base != normalized);
+    }
+    if let Ok(mut guard) = finite_depth_bases().lock() {
+        guard.remove(normalized);
+    }
+}
+
+/// Make sure every parent collection of `path` exists via `MKCOL`.
+async fn webdav_ensure_folders(session: &Session, path: &str) -> Result<(), String> {
     let mut prefix = String::new();
     let segments: Vec<&str> = path.split('/').collect();
     for segment in segments.iter().take(segments.len().saturating_sub(1)) {
@@ -1294,162 +1415,129 @@ async fn dropbox_ensure_folders(session: &Session, path: &str) -> Result<(), Str
         } else {
             prefix = format!("{prefix}/{segment}");
         }
-        let folder = prefix.clone();
-        if created_folders().lock().map_err(|_| FAILED.to_owned())?.contains(&folder) {
+        let cache_key = (session.base_url.clone(), prefix.clone());
+        if created_folders()
+            .lock()
+            .map_err(|_| FAILED.to_owned())?
+            .contains(&cache_key)
+        {
             continue;
         }
-        dropbox_create_folder(session, &folder).await?;
+        webdav_create_folder(session, &prefix).await?;
         created_folders()
             .lock()
             .map_err(|_| FAILED.to_owned())?
-            .insert(folder);
+            .insert(cache_key);
     }
     Ok(())
 }
 
-/// Create one folder, ignoring the answer that says it is already there.
-async fn dropbox_create_folder(session: &Session, folder: &str) -> Result<(), String> {
+/// Create one WebDAV collection, treating `405 Method Not Allowed` (RFC 4918
+/// "collection already exists") as success.
+async fn webdav_create_folder(session: &Session, folder: &str) -> Result<(), String> {
     cloud_paths::validate_asset_path(folder)?;
-    let token = session.access_token().await?;
     let http = oauth_common::http_client(30, FAILED)?;
-    let response = http
-        .post(format!("{DROPBOX_API_URL}/files/create_folder_v2"))
-        .bearer_auth(&token)
-        .header("Content-Type", "application/json")
-        .body(
-            serde_json::json!({ "path": format!("/{folder}"), "autorename": false }).to_string(),
-        )
-        .send()
-        .await
-        .map_err(|_| FAILED.to_owned())?;
-    let status = response.status();
-    // A conflict here only means the folder is already there.
-    if status.as_u16() == 409 {
-        return Ok(());
+    let url = session.item_url(folder, true);
+    let response = send_with_retry("mkcol", || {
+        session
+            .apply_auth(http.request(webdav_method("MKCOL"), &url))
+            .send()
+    })
+    .await?;
+    match response.status().as_u16() {
+        200 | 201 | 204 | 405 => Ok(()),
+        status => check_status(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), false),
     }
-    check_status(status, false)?;
-    Ok(())
 }
 
 /// The path an asset lives at and the revision it has there.
-///
-/// An asset that an older build left at the flat root is still found there,
-/// so a drive that predates the folders keeps working.
-async fn dropbox_existing_asset(
+async fn webdav_existing_asset(
     session: &Session,
     asset_name: &str,
 ) -> Result<Option<(String, Option<String>)>, String> {
     for path in cloud_paths::candidate_paths(asset_name) {
-        match dropbox_asset_metadata(session, &path).await? {
-            Some((_, rev)) => return Ok(Some((path, rev))),
-            None => continue,
+        match webdav_asset_metadata(session, &path).await? {
+            Some(entry) if !entry.is_dir => return Ok(Some((path, entry.rev))),
+            _ => continue,
         }
     }
     Ok(None)
 }
 
-/// The revision of the file at one path, or `None` when it is not there.
-///
-/// `Err` means the answer could not be read, which the caller must not
-/// mistake for "the file is gone".
-async fn dropbox_asset_metadata(
+/// Metadata of the resource at one path via `PROPFIND Depth: 0`, or `None` when 404.
+async fn webdav_asset_metadata(
     session: &Session,
     path: &str,
-) -> Result<Option<(String, Option<String>)>, String> {
+) -> Result<Option<WebDavEntry>, String> {
     cloud_paths::validate_asset_path(path)?;
-    let token = session.access_token().await?;
     let http = oauth_common::http_client(30, FAILED)?;
-    let response = http
-        .post(format!("{DROPBOX_API_URL}/files/get_metadata"))
-        .bearer_auth(&token)
-        .header("Content-Type", "application/json")
-        .body(serde_json::json!({ "path": format!("/{path}") }).to_string())
-        .send()
-        .await
-        .map_err(|_| FAILED.to_owned())?;
+    let url = session.item_url(path, false);
+    let response = send_with_retry("propfind-item", || {
+        session
+            .apply_auth(http.request(webdav_method("PROPFIND"), &url))
+            .header("Depth", "0")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(PROPFIND_BODY)
+            .send()
+    })
+    .await?;
     match response.status().as_u16() {
-        200 => {
-            let file: DropboxFile = response.json().await.map_err(|_| FAILED.to_owned())?;
-            Ok(Some((path.to_owned(), Some(file.rev))))
+        404 => Ok(None),
+        200..=299 => {
+            let body = response.text().await.map_err(|_| FAILED.to_owned())?;
+            let entries = parse_multistatus_xml(&body, &session.base_path);
+            let matched = entries
+                .into_iter()
+                .find(|entry| entry.relative_path == path);
+            Ok(matched)
         }
-        409 => {
-            let missing = response
-                .text()
-                .await
-                .map(|body| body.contains("not_found"))
-                .unwrap_or(false);
-            if missing {
-                Ok(None)
-            } else {
-                Err(FAILED.to_owned())
-            }
+        status => {
+            check_status(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                false,
+            )?;
+            Ok(None)
         }
-        _ => Err(FAILED.to_owned()),
     }
 }
 
-
 /// The folder an asset lives in on the drive, found by looking the drive over.
-///
-/// The offline voice of a book sits in the folder of that book, and the folder
-/// is what tells a device where to look for it.
 pub(crate) async fn find_named_asset_folder(
     app: &AppHandle,
     asset_name: &str,
 ) -> Result<Option<String>, String> {
-    let Some((provider, credential)) = connected_provider(app)? else {
+    let Some((_, credential)) = connected_provider(app)? else {
         return Ok(None);
     };
-    let entry = credential_entry(app, provider)?;
-    let session = Session::new(entry, credential);
-    let entries = dropbox_list_named_entries(&session).await?;
+    let session = Session::from_credential(&credential)?;
+    let entries = webdav_list_entries(&session).await?;
     for entry in entries {
-        if entry.tag.as_deref() == Some("deleted") || entry.name != asset_name {
+        if entry.is_dir || entry.name != asset_name {
             continue;
         }
-        let path = relative_path_of(&entry);
-        return Ok(Some(cloud_paths::folder_of(&path).to_owned()));
+        return Ok(Some(cloud_paths::folder_of(&entry.relative_path).to_owned()));
     }
     Ok(None)
 }
 
-/// Remove one file that lives at a path inside the app folder.
+/// Remove one file that lives at a path inside the WebDAV folder.
 pub(crate) async fn delete_named_asset_path(app: &AppHandle, path: &str) -> Result<(), String> {
     cloud_paths::validate_asset_path(path)?;
-    let Some((provider, credential)) = connected_provider(app)? else {
+    let Some((_, credential)) = connected_provider(app)? else {
         return Ok(());
     };
-    let entry = credential_entry(app, provider)?;
-    let session = Session::new(entry, credential);
-    dropbox_delete_path(&session, path).await
+    let session = Session::from_credential(&credential)?;
+    webdav_delete_path(&session, path).await
 }
 
-/// The path of an entry inside the app folder, without the leading slash.
-fn relative_path_of(entry: &DropboxEntry) -> String {
-    entry
-        .path_display
-        .as_deref()
-        .or(entry.path_lower.as_deref())
-        .map(|path| path.trim_start_matches('/').to_owned())
-        .unwrap_or_else(|| entry.name.clone())
-}
-
-/// The manifest that lists the parts one big asset was split into.
-///
-/// The manifest travels under its own name; each part under a name that
-/// carries the index of the part, so a download knows how many parts to
-/// expect and can refuse a manifest that does not match them.
+/// The manifest that lists the parts one legacy split asset was divided into.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AssetPartsManifest {
     version: u8,
-    /// The name of the asset the parts belong to.
     asset: String,
-    /// The digest of the whole asset, so a download can check the parts.
     digest: String,
-    /// The size of the whole asset in bytes.
     size: u64,
-    /// The names of the parts, in order.
     parts: Vec<String>,
 }
 
@@ -1462,173 +1550,138 @@ fn digest_bytes(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-/// The Dropbox argument that finishes an upload as one file.
-///
-/// The pieces already sent belong to `session_id`. Finishing commits them to
-/// `asset_name` itself, not to a part file.
-fn upload_commit_argument(asset_path: &str, session_id: &str, offset: u64) -> serde_json::Value {
-    serde_json::json!({
-        "cursor": { "session_id": session_id, "offset": offset },
-        "commit": {
-            "path": format!("/{asset_path}"),
-            "mode": "overwrite",
-            "autorename": false,
-            "mute": true,
-        }
-    })
-}
-
-/// Upload bytes as one file.
-///
-/// Dropbox refuses a single request once the body is too large, so a big file
-/// is appended to one upload session and then committed under its own name.
-/// The drive shows one file either way.
-async fn dropbox_upload_whole(
-    session: &Session,
-    asset_name: &str,
-    size: u64,
-    read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
-) -> Result<(), String> {
-    validate_named_asset_name(asset_name)?;
-    let path = cloud_paths::asset_path(asset_name);
-    dropbox_ensure_folders(session, &path).await?;
-    if size == 0 {
-        return Err(FAILED.to_owned());
-    }
-    if size <= ASSET_PART_BYTES as u64 {
-        let bytes = read(0, size as usize)?;
-        if bytes.len() as u64 != size {
-            return Err(FAILED.to_owned());
-        }
-        return dropbox_upload_path(session, &path, bytes).await;
-    }
-    const CHUNK: usize = 8 * 1024 * 1024;
-    let token = session.access_token().await?;
-    let first_len = CHUNK.min(size as usize);
-    let first = read(0, first_len)?;
-    if first.len() != first_len {
-        return Err(FAILED.to_owned());
-    }
-    let started = oauth_common::http_client(300, FAILED)?
-        .post(format!("{DROPBOX_CONTENT_URL}/files/upload_session/start"))
-        .bearer_auth(&token)
-        .header("Dropbox-API-Arg", r#"{"close":false}"#)
-        .header("Content-Type", "application/octet-stream")
-        .body(first)
-        .send()
-        .await
-        .map_err(|_| FAILED.to_owned())?;
-    check_status(started.status(), false)?;
-    let started: serde_json::Value = started.json().await.map_err(|_| FAILED.to_owned())?;
-    let session_id = started
-        .get("session_id")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| FAILED.to_owned())?
-        .to_owned();
-    let mut offset = first_len as u64;
-    while offset < size {
-        let want = CHUNK.min((size - offset) as usize);
-        let chunk = read(offset as usize, want)?;
-        if chunk.len() != want {
-            return Err(FAILED.to_owned());
-        }
-        let finishing = offset + want as u64 >= size;
-        let argument = if finishing {
-            upload_commit_argument(&path, &session_id, offset)
-        } else {
-            serde_json::json!({
-                "cursor": { "session_id": session_id, "offset": offset },
-                "close": false,
-            })
-        };
-        let url = if finishing {
-            format!("{DROPBOX_CONTENT_URL}/files/upload_session/finish")
-        } else {
-            format!("{DROPBOX_CONTENT_URL}/files/upload_session/append_v2")
-        };
-        let response = oauth_common::http_client(300, FAILED)?
-            .post(url)
-            .bearer_auth(&token)
-            .header("Dropbox-API-Arg", argument.to_string())
-            .header("Content-Type", "application/octet-stream")
-            .body(chunk)
-            .send()
-            .await
-            .map_err(|_| FAILED.to_owned())?;
-        check_status(response.status(), false)?;
-        offset += want as u64;
-    }
-    Ok(())
-}
-
-/// Store one asset as one cloud file.
-///
-/// A large file is sent in pieces, but those pieces belong to one upload and
-/// the drive ends up with a single file under `asset_name`. Older files that
-/// were stored as separate parts are still read by the download path.
+/// Store one asset as one WebDAV file.
 async fn store_named_asset(
     session: &Session,
     asset_name: &str,
     bytes: Vec<u8>,
 ) -> Result<(), String> {
-    let size = bytes.len() as u64;
-    dropbox_upload_whole(session, asset_name, size, &|offset, length| {
-        let end = offset.saturating_add(length).min(bytes.len());
-        if offset >= bytes.len() {
-            return Ok(Vec::new());
-        }
-        Ok(bytes[offset..end].to_vec())
-    })
-    .await
+    validate_named_asset_name(asset_name)?;
+    if bytes.is_empty() {
+        return Err(FAILED.to_owned());
+    }
+    let path = cloud_paths::asset_path(asset_name);
+    webdav_upload_path(session, &path, bytes).await
 }
 
-/// Store one file from disk as one cloud file.
-///
-/// The file is read in pieces, so it does not have to fit in memory, and the
-/// drive still shows a single file.
+/// Store one file from disk as one WebDAV file, streaming large files so mobile
+/// devices never have to hold them whole in memory.
 async fn store_named_asset_file(
     session: &Session,
     asset_name: &str,
     path: &Path,
 ) -> Result<(), String> {
+    validate_named_asset_name(asset_name)?;
     let size = std::fs::metadata(path)
         .map_err(|_| FAILED.to_owned())?
         .len();
-    let file = Mutex::new(std::fs::File::open(path).map_err(|_| FAILED.to_owned())?);
-    dropbox_upload_whole(session, asset_name, size, &|offset, length| {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut file = file.lock().map_err(|_| FAILED.to_owned())?;
-        file.seek(SeekFrom::Start(offset as u64))
-            .map_err(|_| FAILED.to_owned())?;
-        let mut buf = vec![0u8; length];
-        file.read_exact(&mut buf).map_err(|_| FAILED.to_owned())?;
-        Ok(buf)
-    })
-    .await
+    if size == 0 {
+        return Err(FAILED.to_owned());
+    }
+    let remote_path = cloud_paths::asset_path(asset_name);
+    if size <= BUFFERED_UPLOAD_LIMIT {
+        let bytes = std::fs::read(path).map_err(|_| FAILED.to_owned())?;
+        return webdav_upload_path(session, &remote_path, bytes).await;
+    }
+    webdav_upload_file_stream(session, &remote_path, path, size).await
 }
 
-/// Store one asset whose bytes are read on demand as one cloud file.
-///
-/// The original PDF of a book can be far larger than the memory of the device,
-/// so the caller hands over a reader that serves one chunk at a time. The
-/// chunks belong to one file on the drive.
+/// Store one asset whose bytes are read on demand as one WebDAV file.
 async fn store_named_asset_reader(
     session: &Session,
     asset_name: &str,
     size: u64,
     read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
 ) -> Result<(), String> {
-    dropbox_upload_whole(session, asset_name, size, read).await
+    validate_named_asset_name(asset_name)?;
+    if size == 0 {
+        return Err(FAILED.to_owned());
+    }
+    let remote_path = cloud_paths::asset_path(asset_name);
+    if size <= BUFFERED_UPLOAD_LIMIT {
+        let bytes = read(0, size as usize)?;
+        if bytes.len() as u64 != size {
+            return Err(FAILED.to_owned());
+        }
+        return webdav_upload_path(session, &remote_path, bytes).await;
+    }
+    // Stream chunks into a temporary file so memory stays bounded to 4 MB while
+    // uploading as a single WebDAV file.
+    let mut temp = tempfile::NamedTempFile::new().map_err(|_| FAILED.to_owned())?;
+    const CHUNK: usize = 4 * 1024 * 1024;
+    let mut offset = 0usize;
+    while (offset as u64) < size {
+        let want = CHUNK.min((size - offset as u64) as usize);
+        let chunk = read(offset, want)?;
+        if chunk.len() != want {
+            return Err(FAILED.to_owned());
+        }
+        temp.write_all(&chunk).map_err(|_| FAILED.to_owned())?;
+        offset += want;
+    }
+    temp.flush().map_err(|_| FAILED.to_owned())?;
+    webdav_upload_file_stream(session, &remote_path, temp.path(), size).await
 }
 
-/// Read one asset back, joining the parts when it was split.
+/// Stream a file from disk to WebDAV via `PUT` with bounded memory and retries.
+async fn webdav_upload_file_stream(
+    session: &Session,
+    remote_path: &str,
+    local_path: &Path,
+    size: u64,
+) -> Result<(), String> {
+    cloud_paths::validate_asset_path(remote_path)?;
+    webdav_ensure_folders(session, remote_path).await?;
+    let http = oauth_common::http_client(900, FAILED)?;
+    let url = session.item_url(remote_path, false);
+    const MAX_ATTEMPTS: usize = 3;
+    for attempt in 0..MAX_ATTEMPTS {
+        let file = tokio::fs::File::open(local_path)
+            .await
+            .map_err(|_| FAILED.to_owned())?;
+        let body = reqwest::Body::from(file);
+        match session
+            .apply_auth(http.put(&url))
+            .header("Content-Type", "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(body)
+            .send()
+            .await
+        {
+            Ok(response) => {
+                if attempt + 1 < MAX_ATTEMPTS && is_retryable_status(response.status()) {
+                    let delay = retry_delay_for(attempt, Some(&response));
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                check_status(response.status(), false)?;
+                return Ok(());
+            }
+            Err(error) => {
+                if attempt + 1 < MAX_ATTEMPTS {
+                    let delay = retry_delay_for(attempt, None);
+                    eprintln!(
+                        "[cloud-sync] WebDAV stream PUT error ({error}), retrying in {}ms",
+                        delay.as_millis()
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(FAILED.to_owned());
+            }
+        }
+    }
+    Err(FAILED.to_owned())
+}
+
+/// Read one asset back, joining parts when it was split by an older build.
 async fn load_named_asset(
     session: &Session,
     asset_name: &str,
 ) -> Result<Option<Vec<u8>>, String> {
     validate_named_asset_name(asset_name)?;
     let manifest_name = asset_manifest_name(asset_name);
-    let manifest_bytes = dropbox_download_named(session, &manifest_name).await?;
+    let manifest_bytes = webdav_download_named(session, &manifest_name).await?;
     if let Some(manifest_bytes) = manifest_bytes {
         let manifest: AssetPartsManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|_| FAILED.to_owned())?;
@@ -1637,8 +1690,7 @@ async fn load_named_asset(
         }
         let mut bytes = Vec::with_capacity(manifest.size as usize);
         for part in &manifest.parts {
-            let part_bytes = dropbox_download_named(session, part).await?;
-            let Some(part_bytes) = part_bytes else {
+            let Some(part_bytes) = webdav_download_named(session, part).await? else {
                 return Err(FAILED.to_owned());
             };
             bytes.extend_from_slice(&part_bytes);
@@ -1648,45 +1700,34 @@ async fn load_named_asset(
         }
         return Ok(Some(bytes));
     }
-    dropbox_download_named(session, asset_name).await
+    webdav_download_named(session, asset_name).await
 }
 
 /// Remove an asset and, when it was split, its parts and its manifest.
 async fn remove_named_asset(session: &Session, asset_name: &str) -> Result<(), String> {
     validate_named_asset_name(asset_name)?;
     let manifest_name = asset_manifest_name(asset_name);
-    let manifest_bytes = dropbox_download_named(session, &manifest_name).await?;
-    if let Some(manifest_bytes) = manifest_bytes {
-        if let Ok(manifest) =
-            serde_json::from_slice::<AssetPartsManifest>(&manifest_bytes)
-        {
+    if let Some(manifest_bytes) = webdav_download_named(session, &manifest_name).await? {
+        if let Ok(manifest) = serde_json::from_slice::<AssetPartsManifest>(&manifest_bytes) {
             for part in &manifest.parts {
-                dropbox_delete_named(session, part).await?;
+                webdav_delete_named(session, part).await?;
             }
         }
-        dropbox_delete_named(session, &manifest_name).await?;
+        webdav_delete_named(session, &manifest_name).await?;
     }
-    dropbox_delete_named(session, asset_name).await?;
+    webdav_delete_named(session, asset_name).await?;
     Ok(())
 }
 
-/// Upload one file to one path, making the folders it lives in first.
-async fn dropbox_upload_path(session: &Session, path: &str, bytes: Vec<u8>) -> Result<(), String> {
+/// Upload one file to one path, creating its parent folders first.
+async fn webdav_upload_path(session: &Session, path: &str, bytes: Vec<u8>) -> Result<(), String> {
     cloud_paths::validate_asset_path(path)?;
-    dropbox_ensure_folders(session, path).await?;
-    let argument = serde_json::json!({
-        "path": format!("/{path}"),
-        "mode": "overwrite",
-        "autorename": false,
-        "mute": true,
-    })
-    .to_string();
+    webdav_ensure_folders(session, path).await?;
     let http = oauth_common::http_client(180, FAILED)?;
-    let url = format!("{DROPBOX_CONTENT_URL}/files/upload");
-    let response = send_authed_with_retry(session, "upload", |token| {
-        http.post(&url)
-            .bearer_auth(token)
-            .header("Dropbox-API-Arg", &argument)
+    let url = session.item_url(path, false);
+    let response = send_with_retry("upload", || {
+        session
+            .apply_auth(http.put(&url))
             .header("Content-Type", "application/octet-stream")
             .body(bytes.clone())
             .send()
@@ -1696,11 +1737,6 @@ async fn dropbox_upload_path(session: &Session, path: &str, bytes: Vec<u8>) -> R
     Ok(())
 }
 
-/// The mode an upload has to use to keep the revision the caller read.
-///
-/// A file that now lives in a folder is written in place; a file that an older
-/// build left at the flat root is moved into its folder and the old copy is
-/// removed once the new one is there.
 fn sidecar_upload_target(
     asset_name: &str,
     existing: Option<(String, Option<String>)>,
@@ -1725,82 +1761,86 @@ fn sidecar_upload_target(
     }
 }
 
-/// How one sidecar upload keeps the revision it was based on.
 enum SidecarUploadMode {
-    /// The file is not there yet.
     Create,
-    /// The file is there and its revision is the one the caller read.
     Update,
-    /// The file is at the flat root and moves into its folder.
     Move,
 }
 
-async fn dropbox_upload_sidecar(
+fn is_strong_etag(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"')
+}
+
+async fn webdav_upload_sidecar(
     session: &Session,
     asset_name: &str,
     bytes: Vec<u8>,
     version: Option<&str>,
 ) -> Result<String, String> {
-    let existing = dropbox_existing_asset(session, asset_name).await?;
+    let existing = webdav_existing_asset(session, asset_name).await?;
     let (path, mode) = sidecar_upload_target(asset_name, existing, version)?;
-    let upload_mode = match mode {
-        // Nothing is there yet, so the file is created.
-        SidecarUploadMode::Create => serde_json::json!("add"),
-        // The revision the caller read is the one the file still has.
-        SidecarUploadMode::Update => serde_json::json!({ ".tag": "update", "update": version }),
-        // The file moves into its folder, where nothing is in the way.
-        SidecarUploadMode::Move => serde_json::json!("overwrite"),
-    };
     cloud_paths::validate_asset_path(&path)?;
-    dropbox_ensure_folders(session, &path).await?;
-    let argument = serde_json::json!({
-        "path": format!("/{path}"),
-        "mode": upload_mode,
-        "autorename": false,
-        "mute": true,
-    })
-    .to_string();
+    webdav_ensure_folders(session, &path).await?;
     let http = oauth_common::http_client(180, FAILED)?;
-    let url = format!("{DROPBOX_CONTENT_URL}/files/upload");
-    let response = send_authed_with_retry(session, "upload_sidecar", |token| {
-        http.post(&url)
-            .bearer_auth(token)
-            .header("Dropbox-API-Arg", &argument)
-            .header("Content-Type", "application/octet-stream")
-            .body(bytes.clone())
-            .send()
+    let url = session.item_url(&path, false);
+    let if_none_match = matches!(mode, SidecarUploadMode::Create);
+    let if_match = match mode {
+        SidecarUploadMode::Update => version.filter(|v| is_strong_etag(v)).map(str::to_owned),
+        _ => None,
+    };
+    let response = send_with_retry("upload_sidecar", || {
+        let mut req = session
+            .apply_auth(http.put(&url))
+            .header("Content-Type", "application/octet-stream");
+        if if_none_match {
+            req = req.header("If-None-Match", "*");
+        } else if let Some(ref etag) = if_match {
+            req = req.header("If-Match", etag);
+        }
+        req.body(bytes.clone()).send()
     })
     .await?;
-    if response.status().as_u16() == 409 {
+    if matches!(response.status().as_u16(), 409 | 412) {
         return Err(CONFLICT.to_owned());
     }
     check_status(response.status(), false)?;
-    let file: DropboxFile = response.json().await.map_err(|_| FAILED.to_owned())?;
+    let header_etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     if matches!(mode, SidecarUploadMode::Move) {
-        // The file now lives in its folder; the flat copy can go.
         if let Some(legacy) = cloud_paths::legacy_path(asset_name) {
-            dropbox_delete_path(session, &legacy).await?;
+            let _ = webdav_delete_path(session, &legacy).await;
         }
     }
-    Ok(file.rev)
+    if let Some(etag) = header_etag {
+        return Ok(etag);
+    }
+    if let Ok(Some(meta)) = webdav_asset_metadata(session, &path).await {
+        if let Some(rev) = meta.rev {
+            return Ok(rev);
+        }
+    }
+    Ok(format!("sha256:{}", digest_bytes(&bytes)))
 }
 
-/// Whether a named asset is stored. A large one lives as parts plus a
-/// manifest, not under its own name. `Ok(None)` means the answer could not
-/// be read; the caller must not upload again just in case.
 async fn named_asset_stored(session: &Session, asset_name: &str) -> Result<Option<bool>, String> {
     validate_named_asset_name(asset_name)?;
-    match dropbox_path_exists(session, &asset_manifest_name(asset_name)).await? {
+    match webdav_path_exists(session, &asset_manifest_name(asset_name)).await? {
         Some(true) => return Ok(Some(true)),
         Some(false) => {}
         None => return Ok(None),
     }
-    dropbox_path_exists(session, asset_name).await
+    webdav_path_exists(session, asset_name).await
 }
 
-async fn dropbox_path_exists(session: &Session, asset_name: &str) -> Result<Option<bool>, String> {
+async fn webdav_path_exists(session: &Session, asset_name: &str) -> Result<Option<bool>, String> {
     for path in cloud_paths::candidate_paths(asset_name) {
-        match dropbox_path_exists_at(session, &path).await? {
+        match webdav_path_exists_at(session, &path).await? {
             Some(true) => return Ok(Some(true)),
             Some(false) => continue,
             None => return Ok(None),
@@ -1809,114 +1849,83 @@ async fn dropbox_path_exists(session: &Session, asset_name: &str) -> Result<Opti
     Ok(Some(false))
 }
 
-/// Whether one path holds a file, or nothing when the answer could not be read.
-async fn dropbox_path_exists_at(session: &Session, path: &str) -> Result<Option<bool>, String> {
+async fn webdav_path_exists_at(session: &Session, path: &str) -> Result<Option<bool>, String> {
     cloud_paths::validate_asset_path(path)?;
-    let token = session.access_token().await?;
     let http = oauth_common::http_client(30, FAILED)?;
-    let response = http
-        .post(format!("{DROPBOX_API_URL}/files/get_metadata"))
-        .bearer_auth(token)
-        .header("Content-Type", "application/json")
-        .body(serde_json::json!({ "path": format!("/{path}") }).to_string())
-        .send()
-        .await
-        .map_err(|_| FAILED.to_owned())?;
+    let url = session.item_url(path, false);
+    let response = send_with_retry("head", || session.apply_auth(http.head(&url)).send()).await?;
     match response.status().as_u16() {
-        200 => Ok(Some(true)),
-        409 => {
-            let missing = response
-                .text()
-                .await
-                .map(|body| body.contains("not_found"))
-                .unwrap_or(false);
-            if missing { Ok(Some(false)) } else { Ok(None) }
-        }
+        200..=299 => Ok(Some(true)),
+        404 => Ok(Some(false)),
+        401 | 403 => Err(EXPIRED.to_owned()),
         _ => Ok(None),
     }
 }
 
-async fn dropbox_download_named(session: &Session, asset_name: &str) -> Result<Option<Vec<u8>>, String> {
+async fn webdav_download_named(
+    session: &Session,
+    asset_name: &str,
+) -> Result<Option<Vec<u8>>, String> {
     for path in cloud_paths::candidate_paths(asset_name) {
-        if let Some(bytes) = dropbox_download_path(session, &path).await? {
+        if let Some(bytes) = webdav_download_path(session, &path).await? {
             return Ok(Some(bytes));
         }
     }
     Ok(None)
 }
 
-/// Download the file at one path, or nothing when it is not there.
-async fn dropbox_download_path(session: &Session, path: &str) -> Result<Option<Vec<u8>>, String> {
+async fn webdav_download_path(session: &Session, path: &str) -> Result<Option<Vec<u8>>, String> {
     cloud_paths::validate_asset_path(path)?;
-    let argument = serde_json::json!({ "path": format!("/{path}") }).to_string();
     let http = oauth_common::http_client(180, FAILED)?;
-    let url = format!("{DROPBOX_CONTENT_URL}/files/download");
-    let response = send_authed_with_retry(session, "download", |token| {
-        http.post(&url)
-            .bearer_auth(token)
-            .header("Dropbox-API-Arg", &argument)
-            .send()
-    })
-    .await?;
-    let status = response.status();
-    if status.as_u16() == 409 {
+    let url = session.item_url(path, false);
+    let response =
+        send_with_retry("download", || session.apply_auth(http.get(&url)).send()).await?;
+    if response.status().as_u16() == 404 {
         return Ok(None);
     }
-    check_status(status, false)?;
+    check_status(response.status(), false)?;
     let bytes = response.bytes().await.map_err(|_| FAILED.to_owned())?;
     Ok(Some(bytes.to_vec()))
 }
 
-/// The size of the file at one path, or nothing when it is not there.
-async fn dropbox_file_size_at(session: &Session, path: &str) -> Result<Option<u64>, String> {
+async fn webdav_file_size_at(session: &Session, path: &str) -> Result<Option<u64>, String> {
     cloud_paths::validate_asset_path(path)?;
     let http = oauth_common::http_client(30, FAILED)?;
-    let url = format!("{DROPBOX_API_URL}/files/get_metadata");
-    let body = serde_json::json!({ "path": format!("/{path}") }).to_string();
-    let response = send_authed_with_retry(session, "get_metadata", |token| {
-        http.post(&url)
-            .bearer_auth(token)
-            .header("Content-Type", "application/json")
-            .body(body.clone())
-            .send()
-    })
-    .await?;
-    let status = response.status();
-    if status.as_u16() == 409 {
-        let missing = response
-            .text()
-            .await
-            .map(|text| text.contains("not_found"))
-            .unwrap_or(false);
-        return if missing { Ok(None) } else { Err(FAILED.to_owned()) };
+    let url = session.item_url(path, false);
+    let response = send_with_retry("head-size", || session.apply_auth(http.head(&url)).send())
+        .await?;
+    if response.status().as_u16() == 404 {
+        return Ok(None);
     }
-    check_status(status, false)?;
-    let value: serde_json::Value = response.json().await.map_err(|_| FAILED.to_owned())?;
-    Ok(value.get("size").and_then(|v| v.as_u64()))
+    check_status(response.status(), false)?;
+    if let Some(len) = response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Ok(Some(len));
+    }
+    Ok(webdav_asset_metadata(session, path)
+        .await?
+        .filter(|e| !e.is_dir)
+        .map(|e| e.size))
 }
 
-/// The path an asset lives at and the size of the file there.
-///
-/// The folder the asset belongs to is tried first; the flat root an older
-/// build left it in comes second.
-async fn dropbox_resolve_size(
+async fn webdav_resolve_size(
     session: &Session,
     asset_name: &str,
 ) -> Result<Option<(String, u64)>, String> {
     for path in cloud_paths::candidate_paths(asset_name) {
-        if let Some(size) = dropbox_file_size_at(session, &path).await? {
+        if let Some(size) = webdav_file_size_at(session, &path).await? {
             return Ok(Some((path, size)));
         }
     }
     Ok(None)
 }
 
-/// Download a large cloud asset in resumable 4 MB `Range` chunks into `temp_path`.
-///
-/// Progress is reported continuously and each completed chunk is flushed to disk;
-/// transient errors leave `.partial` intact so the next attempt resumes at the
-/// last completed byte offset.
-async fn dropbox_download_file_resumable(
+/// Download a large WebDAV asset in resumable 4 MB `Range` chunks into `temp_path`.
+async fn webdav_download_file_resumable(
     session: &Session,
     asset_name: &str,
     temp_path: &Path,
@@ -1925,7 +1934,7 @@ async fn dropbox_download_file_resumable(
     const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
     const CHUNK_RETRIES: usize = 3;
     validate_named_asset_name(asset_name)?;
-    let Some((path, total)) = dropbox_resolve_size(session, asset_name).await? else {
+    let Some((path, total)) = webdav_resolve_size(session, asset_name).await? else {
         return Ok(None);
     };
     if total == 0 {
@@ -1952,8 +1961,7 @@ async fn dropbox_download_file_resumable(
         .map_err(|_| FAILED.to_owned())?;
     report(offset, total);
 
-    let argument = serde_json::json!({ "path": format!("/{path}") }).to_string();
-    let url = format!("{DROPBOX_CONTENT_URL}/files/download");
+    let url = session.item_url(&path, false);
     let http = oauth_common::http_client(120, FAILED)?;
 
     while offset < total {
@@ -1967,22 +1975,20 @@ async fn dropbox_download_file_resumable(
             file.seek(SeekFrom::Start(offset))
                 .map_err(|_| FAILED.to_owned())?;
 
-            let response = send_authed_with_retry(session, "download-range", |token| {
-                http.post(&url)
-                    .bearer_auth(token)
-                    .header("Dropbox-API-Arg", &argument)
+            let response = send_with_retry("download-range", || {
+                session
+                    .apply_auth(http.get(&url))
                     .header("Range", &range_header)
                     .send()
             })
             .await?;
             let status = response.status();
-            if status.as_u16() == 409 {
+            if status.as_u16() == 404 {
                 return Ok(None);
             }
             check_status(status, false)?;
             let is_full_body = status.as_u16() == 200;
             if is_full_body && offset > 0 {
-                // Server ignored Range header; restart cleanly from 0.
                 offset = 0;
                 file.set_len(0).map_err(|_| FAILED.to_owned())?;
                 file.seek(SeekFrom::Start(0))
@@ -2039,30 +2045,22 @@ async fn dropbox_download_file_resumable(
     Ok(Some(total))
 }
 
-/// Stream one download onto disk. A large page pack never has to sit whole in
-/// memory; each chunk is written and dropped.
-async fn dropbox_download_to_file(
+/// Stream one download straight onto disk.
+async fn webdav_download_to_file(
     session: &Session,
     asset_name: &str,
     file: &mut std::fs::File,
     mut hasher: Option<&mut Sha256>,
 ) -> Result<Option<u64>, String> {
     let http = oauth_common::http_client(900, FAILED)?;
-    let url = format!("{DROPBOX_CONTENT_URL}/files/download");
     let mut last_missing = false;
     for path in cloud_paths::candidate_paths(asset_name) {
         cloud_paths::validate_asset_path(&path)?;
-        let argument = serde_json::json!({ "path": format!("/{path}") }).to_string();
-        let response = send_authed_with_retry(session, "download-file", |token| {
-            http.post(&url)
-                .bearer_auth(token)
-                .header("Dropbox-API-Arg", &argument)
-                .send()
-        })
-        .await?;
+        let url = session.item_url(&path, false);
+        let response =
+            send_with_retry("download-file", || session.apply_auth(http.get(&url)).send()).await?;
         let status = response.status();
-        if status.as_u16() == 409 {
-            // Not in this folder; the flat root is the other place it can be.
+        if status.as_u16() == 404 {
             last_missing = true;
             continue;
         }
@@ -2087,10 +2085,7 @@ async fn dropbox_download_to_file(
     Err(FAILED.to_owned())
 }
 
-/// Read one asset onto disk, joining parts when it was split.
-///
-/// The chapter text is small enough to pass through memory. A page pack is
-/// not: it is streamed into `path` and checked against the manifest there.
+/// Read one asset onto disk, joining parts when it was split by an older build.
 async fn load_named_asset_file(
     session: &Session,
     asset_name: &str,
@@ -2098,7 +2093,7 @@ async fn load_named_asset_file(
 ) -> Result<Option<()>, String> {
     validate_named_asset_name(asset_name)?;
     let manifest_name = asset_manifest_name(asset_name);
-    if let Some(manifest_bytes) = dropbox_download_named(session, &manifest_name).await? {
+    if let Some(manifest_bytes) = webdav_download_named(session, &manifest_name).await? {
         let manifest: AssetPartsManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|_| FAILED.to_owned())?;
         if manifest.version != 1 || manifest.asset != asset_name {
@@ -2109,7 +2104,7 @@ async fn load_named_asset_file(
         let mut size = 0u64;
         for part in &manifest.parts {
             let Some(part_size) =
-                dropbox_download_to_file(session, part, &mut file, Some(&mut hasher)).await?
+                webdav_download_to_file(session, part, &mut file, Some(&mut hasher)).await?
             else {
                 return Err(FAILED.to_owned());
             };
@@ -2122,7 +2117,7 @@ async fn load_named_asset_file(
         return Ok(Some(()));
     }
     let mut file = std::fs::File::create(path).map_err(|_| FAILED.to_owned())?;
-    let Some(_) = dropbox_download_to_file(session, asset_name, &mut file, None).await? else {
+    let Some(_) = webdav_download_to_file(session, asset_name, &mut file, None).await? else {
         drop(file);
         let _ = std::fs::remove_file(path);
         return Ok(None);
@@ -2131,39 +2126,27 @@ async fn load_named_asset_file(
     Ok(Some(()))
 }
 
-async fn dropbox_delete_named(session: &Session, asset_name: &str) -> Result<(), String> {
+async fn webdav_delete_named(session: &Session, asset_name: &str) -> Result<(), String> {
     for path in cloud_paths::candidate_paths(asset_name) {
-        dropbox_delete_path(session, &path).await?;
+        webdav_delete_path(session, &path).await?;
     }
     Ok(())
 }
 
-/// Remove one file, ignoring the answer that says it is not there.
-async fn dropbox_delete_path(session: &Session, path: &str) -> Result<(), String> {
+async fn webdav_delete_path(session: &Session, path: &str) -> Result<(), String> {
     cloud_paths::validate_asset_path(path)?;
     let http = oauth_common::http_client(60, FAILED)?;
-    let url = format!("{DROPBOX_API_URL}/files/delete_v2");
-    let body = serde_json::json!({ "path": format!("/{path}") }).to_string();
-    let response = send_authed_with_retry(session, "delete", |token| {
-        http.post(&url)
-            .bearer_auth(token)
-            .header("Content-Type", "application/json")
-            .body(body.clone())
-            .send()
-    })
-    .await?;
-    let status = response.status();
-    if status.as_u16() == 409 {
+    let url = session.item_url(path, false);
+    let response =
+        send_with_retry("delete", || session.apply_auth(http.delete(&url)).send()).await?;
+    if response.status().as_u16() == 404 {
         return Ok(());
     }
-    check_status(status, false)?;
+    check_status(response.status(), false)?;
     Ok(())
 }
 
-/// Upload one file to a folder of the app folder.
-///
-/// The offline voice of a book belongs to the folder of that book, so the
-/// caller knows the folder and the name of the file inside it.
+/// Upload one file to a folder inside the WebDAV directory.
 pub(crate) async fn upload_named_asset_in(
     app: &AppHandle,
     folder: &str,
@@ -2173,15 +2156,14 @@ pub(crate) async fn upload_named_asset_in(
     validate_named_asset_name(asset_name)?;
     let path = cloud_paths::folder_path(folder, asset_name);
     cloud_paths::validate_asset_path(&path)?;
-    let Some((provider, credential)) = connected_provider(app)? else {
+    let Some((_, credential)) = connected_provider(app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
-    let entry = credential_entry(app, provider)?;
-    let session = Session::new(entry, credential);
-    dropbox_upload_path(&session, &path, bytes).await
+    let session = Session::from_credential(&credential)?;
+    webdav_upload_path(&session, &path, bytes).await
 }
 
-/// Download one file from a folder of the app folder.
+/// Download one file from a folder inside the WebDAV directory.
 pub(crate) async fn download_named_asset_in(
     app: &AppHandle,
     folder: &str,
@@ -2189,119 +2171,1123 @@ pub(crate) async fn download_named_asset_in(
 ) -> Result<Option<Vec<u8>>, String> {
     let path = cloud_paths::folder_path(folder, asset_name);
     cloud_paths::validate_asset_path(&path)?;
-    let Some((provider, credential)) = connected_provider(app)? else {
+    let Some((_, credential)) = connected_provider(app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
-    let entry = credential_entry(app, provider)?;
-    let session = Session::new(entry, credential);
-    dropbox_download_path(&session, &path).await
+    let session = Session::from_credential(&credential)?;
+    webdav_download_path(&session, &path).await
 }
 
-/// List the names of every independent offline asset the connected cloud
-/// holds, so a device can discover results another device left behind
-/// (an audiobook manifest, a comic shard) without guessing their names.
-///
-/// Part files (`plip-part-v1-*`) and part manifests (`plip-parts-v1-*`) are
-/// internal machinery and never surface here.
+/// List every independent offline asset inside the connected WebDAV directory.
 pub(crate) async fn list_named_assets(app: &AppHandle) -> Result<Vec<String>, String> {
-    let Some((provider, credential)) = connected_provider(app)? else {
+    let Some((_, credential)) = connected_provider(app)? else {
         return Err(NOT_CONNECTED.to_owned());
     };
-    let entry = credential_entry(app, provider)?;
-    let session = Session::new(entry, credential);
-    let entries = dropbox_list_named_entries(&session).await?;
+    let session = Session::from_credential(&credential)?;
+    let entries = webdav_list_entries(&session).await?;
     Ok(entries
         .into_iter()
-        .filter(|entry| entry.tag.as_deref() != Some("deleted"))
+        .filter(|entry| !entry.is_dir)
         .filter(|entry| {
             !entry.name.starts_with("plip-part-v1-") && !entry.name.starts_with("plip-parts-v1-")
         })
-        .map(|entry| relative_path_of(&entry))
+        .map(|entry| entry.relative_path)
         .collect())
 }
 
-async fn dropbox_list_named_entries(session: &Session) -> Result<Vec<DropboxEntry>, String> {
-    Ok(dropbox_list_named_entries_delta(session, None).await?.0)
+fn should_skip_dir_name(name: &str) -> bool {
+    name.is_empty()
+        || name.starts_with('.')
+        || name.starts_with('@')
+        || name.starts_with('#')
 }
 
-/// List folder entries either incrementally from a persisted Dropbox `cursor`
-/// (`list_folder/continue`) or from scratch (`list_folder`), automatically
-/// falling back to a full scan (`reset = true`) if Dropbox invalidates an old cursor.
-async fn dropbox_list_named_entries_delta(
-    session: &Session,
-    initial_cursor: Option<&str>,
-) -> Result<(Vec<DropboxEntry>, Option<String>, bool), String> {
+/// List all Plip files recursively under the WebDAV base URL.
+///
+/// Uses a single `PROPFIND Depth: infinity` request when supported, and
+/// automatically falls back to bounded-concurrency `Depth: 1` BFS traversal on
+/// servers that require finite depth (such as Synology Apache `mod_dav` or
+/// Jianguoyun) or silently clamp `Depth: infinity` to `Depth: 1`.
+async fn webdav_list_entries(session: &Session) -> Result<Vec<WebDavEntry>, String> {
     let http = oauth_common::http_client(60, FAILED)?;
-    let mut entries = Vec::new();
-    let mut cursor: Option<String> = initial_cursor.map(str::to_owned);
-    let mut reset = cursor.is_none();
-    let mut last_cursor: Option<String> = None;
-    for _ in 0..1000 {
-        let using_cursor = cursor.is_some();
-        let (endpoint, body) = match &cursor {
-            Some(cursor) => (
-                format!("{DROPBOX_API_URL}/files/list_folder/continue"),
-                serde_json::json!({ "cursor": cursor }).to_string(),
-            ),
-            None => (
-                format!("{DROPBOX_API_URL}/files/list_folder"),
-                serde_json::json!({ "path": "", "recursive": true }).to_string(),
-            ),
-        };
-        let response = send_authed_with_retry(session, "list_folder", |token| {
-            http.post(&endpoint)
-                .bearer_auth(token)
-                .header("Content-Type", "application/json")
-                .body(body.clone())
+    let known_finite = finite_depth_bases()
+        .lock()
+        .map(|set| set.contains(&session.base_url))
+        .unwrap_or(false);
+
+    if !known_finite {
+        let root_url = session.item_url("", true);
+        let response = send_with_retry("propfind-infinity", || {
+            session
+                .apply_auth(http.request(webdav_method("PROPFIND"), &root_url))
+                .header("Depth", "infinity")
+                .header("Content-Type", "application/xml; charset=utf-8")
+                .body(PROPFIND_BODY)
                 .send()
         })
         .await?;
-        // Dropbox returns HTTP 409 (`reset`) when an old cursor expired: restart cleanly from root.
-        if using_cursor && response.status().as_u16() == 409 && !reset {
-            eprintln!("[cloud-sync] Dropbox cursor expired, falling back to full folder listing");
-            entries.clear();
-            cursor = None;
-            last_cursor = None;
-            reset = true;
-            continue;
-        }
-        check_status(response.status(), false)?;
-        let page: DropboxNamePage = response.json().await.map_err(|_| FAILED.to_owned())?;
-        entries.extend(page.entries);
-        if !page.cursor.is_empty() {
-            last_cursor = Some(page.cursor.clone());
-        }
-        cursor = page.has_more.then_some(page.cursor);
-        if cursor.is_none() {
-            break;
+        let status = response.status().as_u16();
+        if matches!(status, 400 | 403 | 501) {
+            if let Ok(mut set) = finite_depth_bases().lock() {
+                set.insert(session.base_url.clone());
+            }
+        } else if status == 404 {
+            return Ok(Vec::new());
+        } else {
+            check_status(response.status(), false)?;
+            let body = response.text().await.map_err(|_| FAILED.to_owned())?;
+            let entries = parse_multistatus_xml(&body, &session.base_path);
+            let mut files = Vec::new();
+            let mut depth1_dirs = Vec::new();
+            let mut saw_nested = false;
+            for entry in entries {
+                if entry.relative_path.is_empty() {
+                    continue;
+                }
+                if entry.relative_path.contains('/') {
+                    saw_nested = true;
+                }
+                if entry.is_dir {
+                    if !entry.relative_path.contains('/') && !should_skip_dir_name(&entry.name) {
+                        depth1_dirs.push(entry.relative_path);
+                    }
+                } else if cloud_paths::validate_asset_path(&entry.relative_path).is_ok() {
+                    files.push(entry);
+                }
+            }
+            if saw_nested || depth1_dirs.is_empty() {
+                return Ok(files);
+            }
+            // Server may have silently clamped `Depth: infinity` to `Depth: 1`:
+            // traverse the discovered top-level directories with `Depth: 1`.
+            let nested = webdav_list_bfs(session, &http, depth1_dirs).await?;
+            files.extend(nested);
+            return Ok(files);
         }
     }
-    Ok((entries, last_cursor, reset))
+
+    webdav_list_bfs(session, &http, vec![String::new()]).await
 }
 
-#[derive(Deserialize)]
-struct DropboxNamePage {
-    entries: Vec<DropboxEntry>,
-    #[serde(default)]
-    cursor: String,
-    #[serde(default)]
-    has_more: bool,
+/// Bounded-concurrency BFS listing using `PROPFIND Depth: 1`.
+async fn webdav_list_bfs(
+    session: &Session,
+    http: &reqwest::Client,
+    initial_dirs: Vec<String>,
+) -> Result<Vec<WebDavEntry>, String> {
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    for dir in initial_dirs {
+        let normalized = dir.trim_matches('/').to_owned();
+        if visited.insert(normalized.clone()) {
+            queue.push_back(normalized);
+        }
+    }
+
+    let mut files = Vec::new();
+    while !queue.is_empty() {
+        let mut batch = Vec::with_capacity(LIST_CONCURRENCY);
+        while batch.len() < LIST_CONCURRENCY {
+            let Some(dir) = queue.pop_front() else {
+                break;
+            };
+            batch.push(dir);
+        }
+        let mut join_set = tokio::task::JoinSet::new();
+        for dir in batch {
+            let session_clone = session.clone();
+            let http_clone = http.clone();
+            join_set.spawn(async move {
+                let entries = webdav_propfind_depth1(&session_clone, &http_clone, &dir).await?;
+                Ok::<(String, Vec<WebDavEntry>), String>((dir, entries))
+            });
+        }
+        while let Some(joined) = join_set.join_next().await {
+            let (parent_dir, entries) = joined.map_err(|_| FAILED.to_owned())??;
+            let parent_depth = if parent_dir.is_empty() {
+                0
+            } else {
+                parent_dir.matches('/').count() + 1
+            };
+            for entry in entries {
+                if entry.relative_path.is_empty() || entry.relative_path == parent_dir {
+                    continue;
+                }
+                if entry.is_dir {
+                    if parent_depth + 1 < MAX_TRAVERSAL_DEPTH
+                        && !should_skip_dir_name(&entry.name)
+                        && cloud_paths::validate_asset_path(&entry.relative_path).is_ok()
+                        && visited.insert(entry.relative_path.clone())
+                    {
+                        queue.push_back(entry.relative_path);
+                    }
+                } else if cloud_paths::validate_asset_path(&entry.relative_path).is_ok() {
+                    files.push(entry);
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
-/// Sign in to Dropbox and keep a token that can call the files API.
-async fn sign_in_dropbox(app: &AppHandle) -> Result<Credential, String> {
-    let token = dropbox_oauth::authorize(app)
-        .await
-        .map_err(|error| match error {
-            "cancelled" => CANCELLED.to_owned(),
-            _ => FAILED.to_owned(),
-        })?;
-    Ok(Credential {
-        provider: Provider::Dropbox.name().to_owned(),
-        subject: token.account_id.clone(),
-        label: Some(token.account_id),
-        access_token: token.access_token,
-        refresh_token: token.refresh_token,
-        expires_at: token.expires_in.map(|seconds| now_secs() + seconds),
+async fn webdav_propfind_depth1(
+    session: &Session,
+    http: &reqwest::Client,
+    dir: &str,
+) -> Result<Vec<WebDavEntry>, String> {
+    let url = session.item_url(dir, true);
+    let response = send_with_retry("propfind-depth1", || {
+        session
+            .apply_auth(http.request(webdav_method("PROPFIND"), &url))
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(PROPFIND_BODY)
+            .send()
     })
+    .await?;
+    if response.status().as_u16() == 404 {
+        return Ok(Vec::new());
+    }
+    check_status(response.status(), false)?;
+    let body = response.text().await.map_err(|_| FAILED.to_owned())?;
+    Ok(parse_multistatus_xml(&body, &session.base_path))
+}
+
+// ============================================================================
+// WebDAV XML Multistatus Parser (RFC 4918)
+// ============================================================================
+
+/// Strip XML namespace prefix (`D:href`, `lp1:getetag`, `href` -> `href`).
+fn xml_local_name(raw_name: &str) -> &str {
+    raw_name.rsplit(':').next().unwrap_or(raw_name)
+}
+
+/// Decode standard XML character & named entities.
+fn decode_xml_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..semi];
+        match entity {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                if let Some(ch) = u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                {
+                    out.push(ch);
+                }
+            }
+            _ if entity.starts_with('#') => {
+                if let Some(ch) = entity[1..].parse::<u32>().ok().and_then(char::from_u32) {
+                    out.push(ch);
+                }
+            }
+            _ => {
+                out.push('&');
+                out.push_str(entity);
+                out.push(';');
+            }
+        }
+        rest = &after[semi + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Convert an HTTP-date (`Fri, 27 Nov 2026 22:07:03 GMT`) or ISO-8601 timestamp
+/// into sortable UTC ISO-8601 (`2026-11-27T22:07:03Z`).
+fn normalize_modified_timestamp(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    // Already ISO-8601 (`2026-11-27T22:07:03Z` or similar).
+    if trimmed.len() >= 19
+        && trimmed.as_bytes().get(4) == Some(&b'-')
+        && trimmed.as_bytes().get(7) == Some(&b'-')
+        && trimmed.as_bytes().get(10) == Some(&b'T')
+    {
+        return trimmed.to_owned();
+    }
+    // RFC 1123: `Fri, 27 Nov 2026 22:07:03 GMT`
+    let after_comma = trimmed.split_once(',').map(|(_, r)| r.trim()).unwrap_or(trimmed);
+    let parts: Vec<&str> = after_comma.split_whitespace().collect();
+    if parts.len() >= 4 {
+        let day = parts[0].parse::<u32>().ok();
+        let month = match parts[1].to_ascii_lowercase().as_str() {
+            "jan" => Some(1u32),
+            "feb" => Some(2),
+            "mar" => Some(3),
+            "apr" => Some(4),
+            "may" => Some(5),
+            "jun" => Some(6),
+            "jul" => Some(7),
+            "aug" => Some(8),
+            "sep" => Some(9),
+            "oct" => Some(10),
+            "nov" => Some(11),
+            "dec" => Some(12),
+            _ => None,
+        };
+        let year = parts[2].parse::<u32>().ok();
+        let time = parts[3];
+        if let (Some(day), Some(month), Some(year)) = (day, month, year) {
+            if time.len() == 8 && time.as_bytes()[2] == b':' && time.as_bytes()[5] == b':' {
+                return format!("{year:04}-{month:02}-{day:02}T{time}Z");
+            }
+        }
+    }
+    String::new()
+}
+
+fn href_to_relative_path(href: &str, base_path: &str) -> Option<String> {
+    let trimmed = href.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_path = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Url::parse(trimmed).ok()?.path().to_owned()
+    } else {
+        trimmed.split('?').next().unwrap_or(trimmed).to_owned()
+    };
+    let decoded = decode_url_path(&raw_path);
+    if base_path.is_empty() {
+        return Some(decoded.trim_matches('/').to_owned());
+    }
+    if decoded == base_path {
+        return Some(String::new());
+    }
+    let prefix = format!("{base_path}/");
+    decoded
+        .strip_prefix(&prefix)
+        .map(|rest| rest.trim_matches('/').to_owned())
+}
+
+#[derive(Default)]
+struct PropStatAcc {
+    status: String,
+    is_dir: bool,
+    etag: Option<String>,
+    size: Option<u64>,
+    last_modified: Option<String>,
+}
+
+/// Parse a WebDAV `207 Multi-Status` XML body into normalized `WebDavEntry` items.
+///
+/// Namespace-agnostic: works identically with Apache/Synology (`D:`/`lp1:`),
+/// Nextcloud/sabre (`d:`), Jianguoyun, nginx, Caddy, rclone, and Alist.
+fn parse_multistatus_xml(xml: &str, base_path: &str) -> Vec<WebDavEntry> {
+    let mut entries = Vec::new();
+    let bytes = xml.as_bytes();
+    let mut pos = 0usize;
+    let mut stack: Vec<String> = Vec::new();
+
+    let mut in_response = false;
+    let mut href = String::new();
+    let mut resp_is_dir = false;
+    let mut resp_etag: Option<String> = None;
+    let mut resp_size: u64 = 0;
+    let mut resp_modified = String::new();
+
+    let mut in_propstat = false;
+    let mut propstat = PropStatAcc::default();
+    let mut text_buf = String::new();
+
+    while pos < bytes.len() {
+        if bytes[pos] == b'<' {
+            // Comments: <!-- ... -->
+            if xml[pos..].starts_with("<!--") {
+                if let Some(end) = xml[pos + 4..].find("-->") {
+                    pos = pos + 4 + end + 3;
+                    continue;
+                }
+                break;
+            }
+            // Processing instructions / XML declaration: <? ... ?>
+            if xml[pos..].starts_with("<?") {
+                if let Some(end) = xml[pos + 2..].find("?>") {
+                    pos = pos + 2 + end + 2;
+                    continue;
+                }
+                break;
+            }
+            // CDATA: <![CDATA[ ... ]]>
+            if xml[pos..].starts_with("<![CDATA[") {
+                if let Some(end) = xml[pos + 9..].find("]]>") {
+                    text_buf.push_str(&xml[pos + 9..pos + 9 + end]);
+                    pos = pos + 9 + end + 3;
+                    continue;
+                }
+                break;
+            }
+            let Some(rel_end) = xml[pos + 1..].find('>') else {
+                break;
+            };
+            let tag_inner = xml[pos + 1..pos + 1 + rel_end].trim();
+            pos = pos + 1 + rel_end + 1;
+            if tag_inner.is_empty() || tag_inner.starts_with('!') {
+                continue;
+            }
+
+            let is_closing = tag_inner.starts_with('/');
+            let is_self_closing = !is_closing && tag_inner.ends_with('/');
+            let raw_name = tag_inner
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            let local = xml_local_name(raw_name).to_ascii_lowercase();
+
+            if !is_closing {
+                if local == "response" {
+                    in_response = true;
+                    href.clear();
+                    resp_is_dir = false;
+                    resp_etag = None;
+                    resp_size = 0;
+                    resp_modified.clear();
+                } else if in_response && local == "propstat" {
+                    in_propstat = true;
+                    propstat = PropStatAcc::default();
+                } else if in_propstat
+                    && local == "collection"
+                    && stack.last().map(String::as_str) == Some("resourcetype")
+                {
+                    propstat.is_dir = true;
+                }
+
+                if !is_self_closing {
+                    stack.push(local);
+                    text_buf.clear();
+                }
+            } else {
+                let text = decode_xml_entities(text_buf.trim());
+                if in_response {
+                    match local.as_str() {
+                        "href" if stack.len() >= 2 && stack[stack.len() - 2] == "response" => {
+                            if href.is_empty() {
+                                href = text;
+                            }
+                        }
+                        "status" if in_propstat => {
+                            propstat.status = text;
+                        }
+                        "getetag" if in_propstat => {
+                            if !text.is_empty() {
+                                propstat.etag = Some(text);
+                            }
+                        }
+                        "getcontentlength" if in_propstat => {
+                            if let Ok(n) = text.parse::<u64>() {
+                                propstat.size = Some(n);
+                            }
+                        }
+                        "getlastmodified" if in_propstat => {
+                            if !text.is_empty() {
+                                propstat.last_modified = Some(text);
+                            }
+                        }
+                        "propstat" if in_propstat => {
+                            let ok = propstat.status.is_empty()
+                                || propstat.status.contains(" 200 ");
+                            if ok {
+                                if propstat.is_dir {
+                                    resp_is_dir = true;
+                                }
+                                if let Some(etag) = propstat.etag.take() {
+                                    resp_etag = Some(etag);
+                                }
+                                if let Some(size) = propstat.size {
+                                    resp_size = size;
+                                }
+                                if let Some(lm) = propstat.last_modified.take() {
+                                    resp_modified = normalize_modified_timestamp(&lm);
+                                }
+                            }
+                            in_propstat = false;
+                        }
+                        "response" => {
+                            if let Some(rel_path) = href_to_relative_path(&href, base_path) {
+                                let name = rel_path
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_owned();
+                                let rev = resp_etag.take().or_else(|| {
+                                    if !resp_modified.is_empty() || resp_size > 0 {
+                                        Some(format!("m:{resp_modified}:{resp_size}"))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                entries.push(WebDavEntry {
+                                    name,
+                                    relative_path: rel_path,
+                                    is_dir: resp_is_dir,
+                                    rev,
+                                    size: resp_size,
+                                    modified: std::mem::take(&mut resp_modified),
+                                });
+                            }
+                            in_response = false;
+                            in_propstat = false;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(idx) = stack.iter().rposition(|tag| tag == &local) {
+                    stack.truncate(idx);
+                }
+                text_buf.clear();
+            }
+        } else {
+            let next_lt = xml[pos..].find('<').map(|i| pos + i).unwrap_or(bytes.len());
+            text_buf.push_str(&xml[pos..next_lt]);
+            pos = next_lt;
+        }
+    }
+
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_urls_with_custom_ports_and_remote_paths() {
+        let (url, label) =
+            normalize_webdav_base_url("https://dav.example.com:5006", Some("/home/Plip/")).unwrap();
+        assert_eq!(url, "https://dav.example.com:5006/home/Plip");
+        assert_eq!(label, "dav.example.com:5006/home/Plip");
+
+        let (url2, label2) =
+            normalize_webdav_base_url("https://dav.example.com:5006/home/Plip/", None).unwrap();
+        assert_eq!(url2, url);
+        assert_eq!(label2, label);
+
+        let (url3, _) =
+            normalize_webdav_base_url("http://192.168.1.10:5244/dav", Some("书籍/Plip")).unwrap();
+        assert_eq!(url3, "http://192.168.1.10:5244/dav/%E4%B9%A6%E7%B1%8D/Plip");
+
+        assert!(normalize_webdav_base_url("ftp://example.com/dav", None).is_err());
+        assert!(normalize_webdav_base_url("https://example.com", Some("../etc")).is_err());
+        assert!(normalize_webdav_base_url("", None).is_err());
+    }
+
+    #[test]
+    fn parses_synology_apache_multistatus_xml() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+<D:response xmlns:lp1="DAV:" xmlns:lp2="http://apache.org/dav/props/">
+<D:href>/home/Plip</D:href>
+<D:propstat>
+<D:prop>
+<lp1:resourcetype><D:collection/></lp1:resourcetype>
+<lp1:getlastmodified>Fri, 27 Nov 2026 22:07:03 GMT</lp1:getlastmodified>
+<lp1:getetag>"1000-6614947b4ea01"</lp1:getetag>
+</D:prop>
+<D:status>HTTP/1.1 200 OK</D:status>
+</D:propstat>
+<D:propstat>
+<D:prop><D:getcontentlength/></D:prop>
+<D:status>HTTP/1.1 404 Not Found</D:status>
+</D:propstat>
+</D:response>
+<D:response xmlns:lp1="DAV:">
+<D:href>/home/Plip/books/0123456789abcdef0123456789abcdef/plip-book-v2-0123456789abcdef0123456789abcdef.json</D:href>
+<D:propstat>
+<D:prop>
+<lp1:resourcetype/>
+<lp1:getetag>&quot;abc-123&quot;</lp1:getetag>
+<lp1:getcontentlength>4096</lp1:getcontentlength>
+<lp1:getlastmodified>Sat, 26 Dec 2026 12:30:05 GMT</lp1:getlastmodified>
+</D:prop>
+<D:status>HTTP/1.1 200 OK</D:status>
+</D:propstat>
+</D:response>
+</D:multistatus>"#;
+
+        let parsed = parse_multistatus_xml(xml, "/home/Plip");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].relative_path, "");
+        assert!(parsed[0].is_dir);
+
+        assert_eq!(
+            parsed[1].relative_path,
+            "books/0123456789abcdef0123456789abcdef/plip-book-v2-0123456789abcdef0123456789abcdef.json"
+        );
+        assert_eq!(
+            parsed[1].name,
+            "plip-book-v2-0123456789abcdef0123456789abcdef.json"
+        );
+        assert!(!parsed[1].is_dir);
+        assert_eq!(parsed[1].rev.as_deref(), Some("\"abc-123\""));
+        assert_eq!(parsed[1].size, 4096);
+        assert_eq!(parsed[1].modified, "2026-12-26T12:30:05Z");
+    }
+
+    #[test]
+    fn parses_default_namespace_and_full_url_href() {
+        let xml = r#"<multistatus xmlns="DAV:">
+          <response>
+            <href>https://dav.example.com:5006/%E4%B9%A6%E5%BA%93/Plip/global/plip-agent-v1.json</href>
+            <propstat>
+              <prop>
+                <resourcetype></resourcetype>
+                <getetag>W/"weak-etag-1"</getetag>
+                <getcontentlength>128</getcontentlength>
+              </prop>
+              <status>HTTP/1.1 200 OK</status>
+            </propstat>
+          </response>
+        </multistatus>"#;
+
+        let parsed = parse_multistatus_xml(xml, "/书库/Plip");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].relative_path, "global/plip-agent-v1.json");
+        assert_eq!(parsed[0].name, "plip-agent-v1.json");
+        assert_eq!(parsed[0].rev.as_deref(), Some("W/\"weak-etag-1\""));
+        assert_eq!(parsed[0].size, 128);
+        assert!(!is_strong_etag(parsed[0].rev.as_deref().unwrap()));
+        assert!(is_strong_etag("\"abc-123\""));
+    }
+
+    #[test]
+    fn strong_etag_detection_and_skip_dir_rules() {
+        assert!(is_strong_etag("\"12345\""));
+        assert!(!is_strong_etag("W/\"12345\""));
+        assert!(!is_strong_etag("m:2026-12-26T00:00:00Z:100"));
+        assert!(should_skip_dir_name("@eaDir"));
+        assert!(should_skip_dir_name("#recycle"));
+        assert!(should_skip_dir_name(".Trash"));
+        assert!(!should_skip_dir_name("books"));
+        assert!(!should_skip_dir_name("global"));
+    }
+
+    #[tokio::test]
+    #[ignore = "live WebDAV smoke test; set PLIP_TEST_WEBDAV_URL, PLIP_TEST_WEBDAV_PATH, PLIP_TEST_WEBDAV_USER, PLIP_TEST_WEBDAV_PASS"]
+    async fn live_webdav_roundtrip() {
+        let raw_url = std::env::var("PLIP_TEST_WEBDAV_URL").expect("PLIP_TEST_WEBDAV_URL");
+        let remote_path = std::env::var("PLIP_TEST_WEBDAV_PATH").ok();
+        let username = std::env::var("PLIP_TEST_WEBDAV_USER").unwrap_or_default();
+        let password = std::env::var("PLIP_TEST_WEBDAV_PASS").unwrap_or_default();
+
+        // 1. Read-only root check (if remote_path is provided, verify root behavior separately is optional)
+        let (base_url, _) =
+            normalize_webdav_base_url(&raw_url, remote_path.as_deref()).expect("valid url");
+        let cred = Credential {
+            provider: Provider::WebDav.name().to_owned(),
+            subject: digest_bytes(format!("{base_url}\0{username}").as_bytes()),
+            label: None,
+            url: base_url.clone(),
+            username,
+            password,
+        };
+        let session = Session::from_credential(&cred).expect("session");
+
+        // 2. Connect (auto-MKCOL + write/delete probe)
+        verify_webdav_connection(&session)
+            .await
+            .expect("verify_webdav_connection");
+
+        // 3. Sidecar create, conflict, update, stale-ETag conflict
+        let asset = "plip-book-v2-0123456789abcdef0123456789abcdef.json";
+        let rev1 = webdav_upload_sidecar(&session, asset, br#"{"v":1}"#.to_vec(), None)
+            .await
+            .expect("create sidecar");
+        assert!(!rev1.is_empty(), "expected non-empty ETag/rev");
+        let dup_err = webdav_upload_sidecar(&session, asset, br#"{"v":2}"#.to_vec(), None)
+            .await
+            .expect_err("duplicate create must conflict");
+        assert_eq!(dup_err, CONFLICT);
+
+        let rev2 = webdav_upload_sidecar(&session, asset, br#"{"v":2}"#.to_vec(), Some(&rev1))
+            .await
+            .expect("update sidecar");
+        assert_ne!(rev1, rev2, "expected ETag to change after update");
+        let stale_err =
+            webdav_upload_sidecar(&session, asset, br#"{"v":3}"#.to_vec(), Some(&rev1))
+                .await
+                .expect_err("stale update must conflict");
+        assert_eq!(stale_err, CONFLICT);
+
+        // 4. Listing (Depth: infinity or BFS Depth: 1 fallback) finds nested sidecar with matching rev2
+        let listed = webdav_list_entries(&session)
+            .await
+            .expect("webdav_list_entries");
+        let found = listed
+            .iter()
+            .find(|e| e.name == asset)
+            .expect("listed entries should include sidecar");
+        assert_eq!(found.rev.as_deref(), Some(rev2.as_str()));
+
+        // 5. Download + Range resumable download
+        let downloaded = webdav_download_named(&session, asset)
+            .await
+            .expect("download")
+            .expect("exists");
+        assert_eq!(downloaded, br#"{"v":2}"#);
+
+        let media_asset = "plip-media-v1-0123456789abcdef0123456789abcdef.bin";
+        let payload = vec![0x5Au8; 65_536];
+        store_named_asset(&session, media_asset, payload.clone())
+            .await
+            .expect("store media");
+        let tmp = tempfile::NamedTempFile::new().expect("tmp");
+        let mut last_reported = 0u64;
+        let total = webdav_download_file_resumable(
+            &session,
+            media_asset,
+            tmp.path(),
+            &mut |r, _| last_reported = r,
+        )
+        .await
+        .expect("resumable")
+        .expect("media exists");
+        assert_eq!(total, payload.len() as u64);
+        assert_eq!(last_reported, payload.len() as u64);
+        assert_eq!(std::fs::read(tmp.path()).unwrap(), payload);
+
+        // 6. Delete files and clean up temporary test root directory
+        webdav_delete_named(&session, asset).await.expect("delete sidecar");
+        webdav_delete_named(&session, media_asset).await.expect("delete media");
+        let http = oauth_common::http_client(30, FAILED).unwrap();
+        let del_root = session
+            .apply_auth(http.delete(session.item_url("", true)))
+            .send()
+            .await
+            .expect("delete test folder");
+        assert!(del_root.status().is_success() || del_root.status().as_u16() == 404);
+    }
+
+    #[tokio::test]
+    #[ignore = "live two-device library_sync E2E test; set PLIP_TEST_WEBDAV_URL, PLIP_TEST_WEBDAV_PATH, PLIP_TEST_WEBDAV_USER, PLIP_TEST_WEBDAV_PASS"]
+    async fn live_webdav_full_library_sync_e2e() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingTransport {
+            inner: WebDavTransport,
+            sidecar_uploads: AtomicUsize,
+            sidecar_downloads: AtomicUsize,
+            shard_uploads: AtomicUsize,
+        }
+
+        impl CountingTransport {
+            fn new(session: Session) -> Self {
+                Self {
+                    inner: WebDavTransport::new(session, None),
+                    sidecar_uploads: AtomicUsize::new(0),
+                    sidecar_downloads: AtomicUsize::new(0),
+                    shard_uploads: AtomicUsize::new(0),
+                }
+            }
+            fn counts(&self) -> (usize, usize, usize) {
+                (
+                    self.sidecar_uploads.load(Ordering::SeqCst),
+                    self.sidecar_downloads.load(Ordering::SeqCst),
+                    self.shard_uploads.load(Ordering::SeqCst),
+                )
+            }
+            fn reset(&self) {
+                self.sidecar_uploads.store(0, Ordering::SeqCst);
+                self.sidecar_downloads.store(0, Ordering::SeqCst);
+                self.shard_uploads.store(0, Ordering::SeqCst);
+            }
+        }
+
+        impl Transport for CountingTransport {
+            async fn list_cloud_inventory_delta(
+                &self,
+                target: &SyncTarget<'_>,
+                cursor: Option<&str>,
+            ) -> Result<CloudInventoryDelta, String> {
+                self.inner.list_cloud_inventory_delta(target, cursor).await
+            }
+            async fn list_cloud_inventory(
+                &self,
+                target: &SyncTarget<'_>,
+            ) -> Result<(Vec<(String, String)>, Option<BTreeSet<String>>), String> {
+                self.inner.list_cloud_inventory(target).await
+            }
+            async fn list_book_sidecars(
+                &self,
+                target: &SyncTarget<'_>,
+            ) -> Result<Vec<(String, String)>, String> {
+                self.inner.list_book_sidecars(target).await
+            }
+            async fn fetch_book_sidecar(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+            ) -> Result<Option<Vec<u8>>, String> {
+                self.sidecar_downloads.fetch_add(1, Ordering::SeqCst);
+                self.inner.fetch_book_sidecar(target, asset_name).await
+            }
+            async fn save_book_sidecar(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+                bytes: Vec<u8>,
+                version: Option<&str>,
+            ) -> Result<String, String> {
+                self.sidecar_uploads.fetch_add(1, Ordering::SeqCst);
+                self.inner
+                    .save_book_sidecar(target, asset_name, bytes, version)
+                    .await
+            }
+            async fn fetch_shard(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+            ) -> Result<Option<Vec<u8>>, String> {
+                self.inner.fetch_shard(target, asset_name).await
+            }
+            async fn fetch_shard_file(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+                path: &Path,
+            ) -> Result<Option<()>, String> {
+                self.inner.fetch_shard_file(target, asset_name, path).await
+            }
+            async fn shard_stored(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+            ) -> Result<Option<bool>, String> {
+                self.inner.shard_stored(target, asset_name).await
+            }
+            async fn save_shard(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+                bytes: Vec<u8>,
+            ) -> Result<(), String> {
+                self.shard_uploads.fetch_add(1, Ordering::SeqCst);
+                self.inner.save_shard(target, asset_name, bytes).await
+            }
+            async fn save_shard_file(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+                path: &Path,
+            ) -> Result<(), String> {
+                self.shard_uploads.fetch_add(1, Ordering::SeqCst);
+                self.inner.save_shard_file(target, asset_name, path).await
+            }
+            async fn delete_shard(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+            ) -> Result<(), String> {
+                self.inner.delete_shard(target, asset_name).await
+            }
+            async fn save_shard_reader(
+                &self,
+                target: &SyncTarget<'_>,
+                asset_name: &str,
+                size: u64,
+                read: &(dyn Fn(usize, usize) -> Result<Vec<u8>, String> + Sync),
+            ) -> Result<(), String> {
+                self.shard_uploads.fetch_add(1, Ordering::SeqCst);
+                self.inner
+                    .save_shard_reader(target, asset_name, size, read)
+                    .await
+            }
+        }
+
+        let raw_url = std::env::var("PLIP_TEST_WEBDAV_URL").expect("PLIP_TEST_WEBDAV_URL");
+        let remote_path = std::env::var("PLIP_TEST_WEBDAV_PATH").expect("PLIP_TEST_WEBDAV_PATH");
+        let username = std::env::var("PLIP_TEST_WEBDAV_USER").unwrap_or_default();
+        let password = std::env::var("PLIP_TEST_WEBDAV_PASS").unwrap_or_default();
+
+        // A. Wrong password must fail cleanly with cloudAuthFailed
+        {
+            let (base_url, _) = normalize_webdav_base_url(&raw_url, Some(&remote_path)).unwrap();
+            let bad_session = Session::from_credential(&Credential {
+                provider: "webdav".into(),
+                subject: "bad".into(),
+                label: None,
+                url: base_url,
+                username: username.clone(),
+                password: "wrong-password-123".into(),
+            })
+            .unwrap();
+            let err = verify_webdav_connection(&bad_session)
+                .await
+                .expect_err("wrong password must fail");
+            assert_eq!(err, AUTH_FAILED);
+            println!("[e2e] wrong password rejected cleanly: {err}");
+        }
+
+        // B. Read-only Synology root `/` must fail cleanly with cloudDirectoryUnwritable
+        {
+            let (root_url, _) = normalize_webdav_base_url(&raw_url, None).unwrap();
+            let root_session = Session::from_credential(&Credential {
+                provider: "webdav".into(),
+                subject: "root".into(),
+                label: None,
+                url: root_url,
+                username: username.clone(),
+                password: password.clone(),
+            })
+            .unwrap();
+            let err = verify_webdav_connection(&root_session)
+                .await
+                .expect_err("read-only Synology root must fail");
+            assert_eq!(err, UNWRITABLE);
+            println!("[e2e] read-only root rejected cleanly: {err}");
+        }
+
+        // C. Valid subfolder connect + full two-device library sync
+        let (base_url, _) = normalize_webdav_base_url(&raw_url, Some(&remote_path)).unwrap();
+        let subject = digest_bytes(format!("{base_url}\0{username}").as_bytes());
+        let session = Session::from_credential(&Credential {
+            provider: "webdav".into(),
+            subject: subject.clone(),
+            label: None,
+            url: base_url.clone(),
+            username,
+            password,
+        })
+        .unwrap();
+
+        verify_webdav_connection(&session)
+            .await
+            .expect("verify_webdav_connection");
+        println!("[e2e] connected to {base_url}");
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let archives_a = dir_a.path().join("ComicArchives");
+        let archives_b = dir_b.path().join("ComicArchives");
+        let originals_a = dir_a.path().join("Originals");
+        let originals_b = dir_b.path().join("Originals");
+        std::fs::create_dir_all(&archives_a).unwrap();
+        std::fs::create_dir_all(&archives_b).unwrap();
+        std::fs::create_dir_all(&originals_a).unwrap();
+        std::fs::create_dir_all(&originals_b).unwrap();
+
+        let db_a = DbState(Arc::new(Mutex::new(
+            crate::db::init_db(dir_a.path().to_path_buf()).unwrap(),
+        )));
+        let db_b = DbState(Arc::new(Mutex::new(
+            crate::db::init_db(dir_b.path().to_path_buf()).unwrap(),
+        )));
+
+        let book_id = "book_webdav_e2e_001";
+        let orig_bytes = "WebDAV 同步端到端测试原文内容\n".repeat(3000).into_bytes();
+        std::fs::write(originals_a.join(format!("{book_id}.txt")), &orig_bytes).unwrap();
+        {
+            let conn = db_a.0.lock().unwrap();
+            let meta = serde_json::json!({
+                "id": book_id,
+                "title": "WebDAV 测试书籍",
+                "author": "Plip",
+                "format": "txt",
+                "totalChapters": 1,
+                "addedAt": 1700000000000u64,
+                "lastReadAt": 1700000001000u64,
+                "progress": { "chapterIndex": 0, "blockIndex": 0, "percent": 10 }
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO books (id, updated_at, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![book_id, 1700000001000i64, meta],
+            )
+            .unwrap();
+            let chapter = serde_json::json!({
+                "id": format!("{book_id}:0"),
+                "bookId": book_id,
+                "index": 0,
+                "title": "第一章",
+                "blocks": [{ "id": "b0", "type": "paragraph", "text": "测试章节内容" }]
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO chapters (id, book_id, chapter_index, data) VALUES (?1, ?2, 0, ?3)",
+                rusqlite::params![format!("{book_id}:0"), book_id, chapter],
+            )
+            .unwrap();
+            let ann = serde_json::json!({
+                "id": "ann_e2e_1",
+                "bookId": book_id,
+                "chapterIndex": 0,
+                "quote": "测试划线",
+                "note": "WebDAV 笔记",
+                "updatedAt": 1700000002000u64
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO annotations (id, book_id, data) VALUES ('ann_e2e_1', ?1, ?2)",
+                rusqlite::params![book_id, ann],
+            )
+            .unwrap();
+            let bm = serde_json::json!({
+                "id": "bm_e2e_1",
+                "bookId": book_id,
+                "chapterIndex": 0,
+                "createdAt": 1700000003000u64
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO bookmarks (id, book_id, data) VALUES ('bm_e2e_1', ?1, ?2)",
+                rusqlite::params![book_id, bm],
+            )
+            .unwrap();
+        }
+
+        let guard = || -> Result<(), String> { Ok(()) };
+        let opts_a = library_sync::SidecarSyncOptions {
+            archives_dir: Some(archives_a.as_path()),
+            publish_translations: true,
+            auto_download_media: true,
+        };
+        let opts_b = library_sync::SidecarSyncOptions {
+            archives_dir: Some(archives_b.as_path()),
+            publish_translations: true,
+            auto_download_media: true,
+        };
+
+        // Sync #1: Device A pushes book + original file
+        let transport_a = CountingTransport::new(session.clone());
+        library_sync::sync_book_sidecars_with_media(
+            &transport_a,
+            &db_a,
+            &subject,
+            "webdav",
+            &guard,
+            opts_a,
+        )
+        .await
+        .expect("Sync #1 failed");
+        let (up1, dl1, sh1) = transport_a.counts();
+        println!("[e2e] Sync #1 (Device A initial push): sidecar_uploads={up1}, sidecar_downloads={dl1}, shard_uploads={sh1}");
+        assert_eq!(up1, 1, "expected 1 sidecar upload on initial push");
+        assert_eq!(sh1, 1, "expected 1 original file shard upload on initial push");
+
+        // Sync #2: Device A repeat sync with NO changes -> ZERO uploads AND ZERO sidecar downloads!
+        transport_a.reset();
+        let changed2 = library_sync::sync_book_sidecars_with_media(
+            &transport_a,
+            &db_a,
+            &subject,
+            "webdav",
+            &guard,
+            library_sync::SidecarSyncOptions {
+                archives_dir: Some(archives_a.as_path()),
+                publish_translations: true,
+                auto_download_media: true,
+            },
+        )
+        .await
+        .expect("Sync #2 failed");
+        let (up2, dl2, sh2) = transport_a.counts();
+        println!("[e2e] Sync #2 (Device A idle repeat): changed={changed2}, sidecar_uploads={up2}, sidecar_downloads={dl2}, shard_uploads={sh2}");
+        assert_eq!(up2, 0, "idle repeat sync must do 0 sidecar uploads");
+        assert_eq!(dl2, 0, "idle repeat sync must skip unchanged sidecars (0 downloads)");
+        assert_eq!(sh2, 0, "idle repeat sync must do 0 shard uploads");
+
+        // Sync #3: Device A updates reading progress -> ONLY 1 tiny sidecar upload, 0 binary shard re-uploads!
+        {
+            let conn = db_a.0.lock().unwrap();
+            let raw: String = conn
+                .query_row("SELECT data FROM books WHERE id = ?1", [book_id], |r| r.get(0))
+                .unwrap();
+            let mut v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            v["progress"]["percent"] = serde_json::json!(42);
+            v["lastReadAt"] = serde_json::json!(1700000010000u64);
+            conn.execute(
+                "UPDATE books SET updated_at = ?1, data = ?2 WHERE id = ?3",
+                rusqlite::params![1700000010000i64, v.to_string(), book_id],
+            )
+            .unwrap();
+        }
+        transport_a.reset();
+        library_sync::sync_book_sidecars_with_media(
+            &transport_a,
+            &db_a,
+            &subject,
+            "webdav",
+            &guard,
+            library_sync::SidecarSyncOptions {
+                archives_dir: Some(archives_a.as_path()),
+                publish_translations: true,
+                auto_download_media: true,
+            },
+        )
+        .await
+        .expect("Sync #3 failed");
+        let (up3, _, sh3) = transport_a.counts();
+        println!("[e2e] Sync #3 (Device A progress update): sidecar_uploads={up3}, shard_uploads={sh3}");
+        assert_eq!(up3, 1, "progress edit should upload only 1 sidecar");
+        assert_eq!(sh3, 0, "progress edit must NOT re-upload original binary file");
+
+        // Sync #4: Device B (fresh DB) pulls everything cleanly with 0 uploads!
+        let transport_b = CountingTransport::new(session.clone());
+        let changed4 = library_sync::sync_book_sidecars_with_media(
+            &transport_b,
+            &db_b,
+            &subject,
+            "webdav",
+            &guard,
+            opts_b,
+        )
+        .await
+        .expect("Sync #4 failed");
+        let (up4, dl4, sh4) = transport_b.counts();
+        println!("[e2e] Sync #4 (Device B fresh pull): changed={changed4}, sidecar_uploads={up4}, sidecar_downloads={dl4}, shard_uploads={sh4}");
+        assert!(changed4, "Device B should receive new library items");
+        assert_eq!(up4, 0, "fresh pull should not upload sidecars");
+        assert_eq!(sh4, 0, "fresh pull should not upload shards");
+
+        {
+            let conn = db_b.0.lock().unwrap();
+            let raw: String = conn
+                .query_row("SELECT data FROM books WHERE id = ?1", [book_id], |r| r.get(0))
+                .expect("Device B must have synced book");
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(v["title"], "WebDAV 测试书籍");
+            assert_eq!(v["progress"]["percent"], 42);
+            let ann_cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM annotations WHERE book_id = ?1", [book_id], |r| r.get(0))
+                .unwrap();
+            let bm_cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM bookmarks WHERE book_id = ?1", [book_id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ann_cnt, 1);
+            assert_eq!(bm_cnt, 1);
+        }
+        let pulled_orig = std::fs::read(originals_b.join(format!("{book_id}.txt")))
+            .expect("Device B must have downloaded original file");
+        assert_eq!(pulled_orig, orig_bytes);
+
+        // Clean up temporary test directory on WebDAV server completely
+        let http = oauth_common::http_client(30, FAILED).unwrap();
+        let del_root = session
+            .apply_auth(http.delete(session.item_url("", true)))
+            .send()
+            .await
+            .expect("delete test folder");
+        assert!(del_root.status().is_success() || del_root.status().as_u16() == 404);
+        println!("[e2e] cleaned up temporary WebDAV folder {base_url}");
+    }
 }

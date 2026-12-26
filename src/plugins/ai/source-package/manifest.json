@@ -2,7 +2,7 @@
   "id": "plip.ai",
   "name": "AI Assistant",
   "kind": "feature",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAppVersion": "1.0.2",
   "platforms": ["desktop", "android", "ios"],
   "capabilities": ["ai-assistant", "reader-drawer", "rag-knowledge"],

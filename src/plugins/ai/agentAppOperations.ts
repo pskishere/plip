@@ -2,8 +2,8 @@
  * Decisions for the in-app agent's app controls.
  *
  * The tools call the same job, audiobook, and cloud functions the screens
- * already use. They do not click the UI, read the keychain, or start a
- * Dropbox sign-in. A phone only queues work: the saved engine is written
+ * already use. They do not click the UI, read the keychain, or modify
+ * WebDAV credentials. A phone only queues work: the saved engine is written
  * onto the desktop job, and no local model is started here.
  */
 import { isEphemeralBookId } from '../../lib/books/ephemeralBook';
@@ -22,14 +22,14 @@ export const AGENT_APP_TOOLS = {
   listDesktopJobs: 'list_desktop_jobs',
   enqueueDesktopWork: 'enqueue_desktop_work',
   clearCloudAudiobookPack: 'clear_cloud_audiobook_pack',
-  dropboxSyncStatus: 'get_dropbox_sync_status',
+  webdavSyncStatus: 'get_webdav_sync_status',
 } as const;
 
 export const AGENT_APP_TOOL_NAMES = [
   AGENT_APP_TOOLS.listDesktopJobs,
   AGENT_APP_TOOLS.enqueueDesktopWork,
   AGENT_APP_TOOLS.clearCloudAudiobookPack,
-  AGENT_APP_TOOLS.dropboxSyncStatus,
+  AGENT_APP_TOOLS.webdavSyncStatus,
 ] as const;
 
 export type AgentAppToolName = (typeof AGENT_APP_TOOL_NAMES)[number];
@@ -46,7 +46,7 @@ export const AGENT_APP_ERRORS = {
   jobsUnavailable: 'jobs_unavailable',
   enqueueFailed: 'enqueue_failed',
   clearFailed: 'clear_failed',
-  dropboxStatusUnavailable: 'dropbox_status_unavailable',
+  webdavStatusUnavailable: 'webdav_status_unavailable',
 } as const;
 
 export type AgentAppErrorCode = (typeof AGENT_APP_ERRORS)[keyof typeof AGENT_APP_ERRORS];
@@ -364,35 +364,35 @@ export function planClearCloudAudiobookPack(input: {
   };
 }
 
-export interface DropboxSyncAgentStatus {
+export interface WebDavSyncAgentStatus {
   ok: boolean;
   code?: AgentAppErrorCode;
   connected: boolean;
   account: string | null;
   last_sync: number | null;
-  dropbox_supported: boolean;
+  webdav_supported: boolean;
 }
 
 /**
- * Connection only. Tokens, account ids, and anything else on the raw status
+ * Connection only. Passwords, account ids, and anything else on the raw status
  * are dropped so the model cannot repeat them.
  */
-export function dropboxStatusForAgent(status: {
+export function webdavStatusForAgent(status: {
   connected: boolean;
   account?: string | null;
   lastSync?: number | null;
-  dropboxSupported?: boolean;
+  webdavSupported?: boolean;
   accountId?: string | null;
-  token?: string;
-} | { unavailable: true }): DropboxSyncAgentStatus {
+  password?: string;
+} | { unavailable: true }): WebDavSyncAgentStatus {
   if ('unavailable' in status) {
     return {
       ok: false,
-      code: AGENT_APP_ERRORS.dropboxStatusUnavailable,
+      code: AGENT_APP_ERRORS.webdavStatusUnavailable,
       connected: false,
       account: null,
       last_sync: null,
-      dropbox_supported: false,
+      webdav_supported: false,
     };
   }
   return {
@@ -400,6 +400,6 @@ export function dropboxStatusForAgent(status: {
     connected: status.connected === true,
     account: typeof status.account === 'string' && status.account.trim() ? status.account : null,
     last_sync: typeof status.lastSync === 'number' ? status.lastSync : null,
-    dropbox_supported: status.dropboxSupported !== false,
+    webdav_supported: status.webdavSupported !== false,
   };
 }

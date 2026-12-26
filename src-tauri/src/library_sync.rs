@@ -1,11 +1,11 @@
 //! The per-book sync core.
 //!
 //! One sidecar format and one merge rule run on every platform. The core
-//! produces a sidecar from one local book, merges it with the copy Dropbox
+//! produces a sidecar from one local book, merges it with the copy the cloud
 //! holds, and writes the result back into the local library. Binary assets are
 //! referenced from the sidecar and moved through the same transport.
 //!
-//! The Dropbox transport lives in `crate::cloud_library`.
+//! The WebDAV transport lives in `crate::cloud_library`.
 
 use crate::db::delete_book;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
@@ -1552,15 +1552,160 @@ async fn hydrate_remote_shards<T: Transport>(
 /// Externalize heavy chapter bodies and whole-book translations out of the
 /// sidecar so everyday syncs transfer only lightweight metadata, notes,
 /// reading progress, and job state. Only uploads shards whose content hash
+/// Remember `(namespace, account, asset_name) -> content_hash` for shards
+/// already uploaded in this process so a mid-sync retry (`SNAPSHOT_STALE` or
+/// `dirty_books` deferral while reading/watching) never re-uploads a multi-MB
+/// PDF, original book, media file, or chapter shard that is already on the server.
+fn uploaded_shard_cache() -> &'static Mutex<HashMap<(String, String, String), String>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String, String), String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn shard_already_uploaded(
+    namespace: &str,
+    account: &str,
+    asset: &str,
+    hash: &str,
+    uploaded_this_run: &HashMap<String, String>,
+    inventory: Option<&BTreeSet<String>>,
+) -> bool {
+    if uploaded_this_run.get(asset).map(String::as_str) == Some(hash) {
+        return true;
+    }
+    if inventory_has_asset(inventory, asset) == Some(true) {
+        if let Ok(guard) = uploaded_shard_cache().lock() {
+            let key = (namespace.to_owned(), account.to_owned(), asset.to_owned());
+            if guard.get(&key).map(String::as_str) == Some(hash) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn record_uploaded_shard(
+    namespace: &str,
+    account: &str,
+    asset: &str,
+    hash: &str,
+    uploaded_this_run: &mut HashMap<String, String>,
+) {
+    uploaded_this_run.insert(asset.to_owned(), hash.to_owned());
+    if let Ok(mut guard) = uploaded_shard_cache().lock() {
+        if guard.len() >= 4096 {
+            guard.clear();
+        }
+        guard.insert(
+            (namespace.to_owned(), account.to_owned(), asset.to_owned()),
+            hash.to_owned(),
+        );
+    }
+}
+
+/// Exponential backoff for shards whose upload failed (e.g. a 300 MB video or
+/// PDF timing out on a slow link). Without this, swallowing a failed shard
+/// upload leaves the book unpinned and causes every subsequent automatic sync
+/// to re-upload hundreds of MB in an endless loop.
+fn failed_shard_backoff() -> &'static Mutex<HashMap<(String, String, String, String), (u32, u64)>> {
+    static BACKOFF: OnceLock<Mutex<HashMap<(String, String, String, String), (u32, u64)>>> =
+        OnceLock::new();
+    BACKOFF.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+const SHARD_FAILURE_BACKOFF_MS: [u64; 4] = [
+    2 * 60 * 1_000,   // 2 min
+    10 * 60 * 1_000,  // 10 min
+    30 * 60 * 1_000,  // 30 min
+    120 * 60 * 1_000, // 2 hours
+];
+
+fn shard_upload_backed_off(namespace: &str, account: &str, asset: &str, hash: &str) -> bool {
+    let Ok(guard) = failed_shard_backoff().lock() else {
+        return false;
+    };
+    let key = (
+        namespace.to_owned(),
+        account.to_owned(),
+        asset.to_owned(),
+        hash.to_owned(),
+    );
+    guard
+        .get(&key)
+        .is_some_and(|(_, next_retry_at)| now() < *next_retry_at)
+}
+
+fn record_failed_shard_upload(namespace: &str, account: &str, asset: &str, hash: &str) {
+    if let Ok(mut guard) = failed_shard_backoff().lock() {
+        if guard.len() >= 1024 {
+            guard.clear();
+        }
+        let key = (
+            namespace.to_owned(),
+            account.to_owned(),
+            asset.to_owned(),
+            hash.to_owned(),
+        );
+        let failures = guard.get(&key).map(|(n, _)| n.saturating_add(1)).unwrap_or(1);
+        let delay = SHARD_FAILURE_BACKOFF_MS
+            [(failures as usize).saturating_sub(1).min(SHARD_FAILURE_BACKOFF_MS.len() - 1)];
+        guard.insert(key, (failures, now().saturating_add(delay)));
+    }
+}
+
+fn clear_failed_shard_upload(namespace: &str, account: &str, asset: &str, hash: &str) {
+    if let Ok(mut guard) = failed_shard_backoff().lock() {
+        guard.remove(&(
+            namespace.to_owned(),
+            account.to_owned(),
+            asset.to_owned(),
+            hash.to_owned(),
+        ));
+    }
+}
+
+/// Reset failed-shard upload backoff (called on manual "Sync now" or disconnect).
+pub(crate) fn clear_all_failed_shard_backoffs() {
+    if let Ok(mut guard) = failed_shard_backoff().lock() {
+        guard.clear();
+    }
+}
+
+/// Pick one canonical original file per book so multiple files in `Originals/`
+/// for the same book never fight and re-upload each other on every sync.
+fn select_canonical_original_file<'a>(
+    book_id: &str,
+    files: &'a [(String, PathBuf)],
+    pinned_asset: Option<&str>,
+) -> Option<&'a (String, PathBuf)> {
+    if let Some(pinned) = pinned_asset {
+        if let Some(matched) = files
+            .iter()
+            .find(|(ext, _)| original_asset_name(book_id, ext) == pinned)
+        {
+            return Some(matched);
+        }
+    }
+    files.iter().min_by(|(a, _), (b, _)| a.cmp(b))
+}
+
+fn forget_uploaded_shard(namespace: &str, account: &str, asset: &str) {
+    if let Ok(mut guard) = uploaded_shard_cache().lock() {
+        guard.remove(&(namespace.to_owned(), account.to_owned(), asset.to_owned()));
+    }
+}
+
 /// actually changed, and deletes orphaned shards for tombstoned books.
+#[allow(clippy::too_many_arguments)]
 async fn externalize_book_shards<T: Transport>(
     transport: &T,
     target: &SyncTarget<'_>,
+    namespace: &str,
     merged: &mut BookState,
     remote_book_hashes: &BTreeMap<String, String>,
     remote_trans_hashes: &BTreeMap<String, String>,
     remote_pdf_hashes: &BTreeMap<String, String>,
     inventory: Option<&BTreeSet<String>>,
+    uploaded_this_run: &mut HashMap<String, String>,
 ) -> std::result::Result<BookState, String> {
     let mut wire = std::mem::take(merged);
     let mut deleted_books = BTreeSet::new();
@@ -1603,7 +1748,16 @@ async fn externalize_book_shards<T: Transport>(
                     } else {
                         false
                     };
-                    if !already || missing {
+                    if (!already || missing)
+                        && !shard_already_uploaded(
+                            namespace,
+                            target.account,
+                            &asset,
+                            &hash,
+                            uploaded_this_run,
+                            inventory,
+                        )
+                    {
                         let shard = BookContentShard {
                             version: 1,
                             book_id: entry.book.clone(),
@@ -1612,6 +1766,13 @@ async fn externalize_book_shards<T: Transport>(
                         };
                         let gz = encode_gzip_json(&shard)?;
                         transport.save_shard(target, &asset, gz).await?;
+                        record_uploaded_shard(
+                            namespace,
+                            target.account,
+                            &asset,
+                            &hash,
+                            uploaded_this_run,
+                        );
                     }
                     chapters.clear();
                     *chapters_asset = Some(asset);
@@ -1648,7 +1809,16 @@ async fn externalize_book_shards<T: Transport>(
             let hash = translations_group_hash(&group)?;
             let asset = translation_shard_asset_name(&book_id);
             let max_rev = group.values().map(|e| e.revision).max().unwrap_or(1);
-            if remote_trans_hashes.get(&book_id) != Some(&hash) {
+            if remote_trans_hashes.get(&book_id) != Some(&hash)
+                && !shard_already_uploaded(
+                    namespace,
+                    target.account,
+                    &asset,
+                    &hash,
+                    uploaded_this_run,
+                    inventory,
+                )
+            {
                 let shard = BookTranslationsShard {
                     version: 1,
                     book_id: book_id.clone(),
@@ -1657,6 +1827,13 @@ async fn externalize_book_shards<T: Transport>(
                 };
                 let gz = encode_gzip_json(&shard)?;
                 transport.save_shard(target, &asset, gz).await?;
+                record_uploaded_shard(
+                    namespace,
+                    target.account,
+                    &asset,
+                    &hash,
+                    uploaded_this_run,
+                );
             }
             wire.translation_shards.insert(
                 book_id,
@@ -1675,20 +1852,20 @@ async fn externalize_book_shards<T: Transport>(
     // Best-effort cleanup of orphaned shards for tombstoned books.
     for book_id in deleted_books {
         if remote_book_hashes.contains_key(&book_id) {
-            let _ = transport
-                .delete_shard(target, &book_shard_asset_name(&book_id))
-                .await;
+            let asset = book_shard_asset_name(&book_id);
+            forget_uploaded_shard(namespace, target.account, &asset);
+            let _ = transport.delete_shard(target, &asset).await;
         }
         if remote_trans_hashes.contains_key(&book_id) {
-            let _ = transport
-                .delete_shard(target, &translation_shard_asset_name(&book_id))
-                .await;
+            let asset = translation_shard_asset_name(&book_id);
+            forget_uploaded_shard(namespace, target.account, &asset);
+            let _ = transport.delete_shard(target, &asset).await;
         }
         // The original PDF goes with the book it belongs to.
         if remote_pdf_hashes.contains_key(&book_id) {
-            let _ = transport
-                .delete_shard(target, &pdf_shard_asset_name(&book_id))
-                .await;
+            let asset = pdf_shard_asset_name(&book_id);
+            forget_uploaded_shard(namespace, target.account, &asset);
+            let _ = transport.delete_shard(target, &asset).await;
         }
         // The page pack is named from the book, so a removed book takes it
         // along even when this device never saw the pictures.
@@ -1767,6 +1944,8 @@ fn write_entry(
 fn can_skip_unchanged_book(
     book_id: &str,
     remote_rev: &str,
+    namespace: &str,
+    account: &str,
     baseline: &Baseline,
     local: &Local,
     publish_translations: bool,
@@ -1862,33 +2041,35 @@ fn can_skip_unchanged_book(
                 return false;
             }
         }
-        // Verify local original files are already pinned and present in cloud.
+        // Verify local original file is already pinned and present in cloud (or backed off after failure).
         if let Some(files) = original_files_by_book.get(book_id) {
             let Ok(meta_val) = serde_json::from_str::<Value>(meta) else {
                 return false;
             };
             let pinned_asset = meta_val.get("originalAsset").and_then(Value::as_str);
             let pinned_hash = meta_val.get("originalHash").and_then(Value::as_str);
-            for (ext, path) in files {
+            if let Some((ext, path)) = select_canonical_original_file(book_id, files, pinned_asset) {
                 let expected_asset = original_asset_name(book_id, ext);
-                if pinned_asset != Some(expected_asset.as_str()) {
-                    return false;
-                }
-                if inventory_has_asset(inventory, &expected_asset) == Some(false) {
-                    return false;
-                }
                 let Ok(hash) = file_digest_cached(path) else {
                     return false;
                 };
-                if pinned_hash != Some(hash.as_str()) {
-                    return false;
+                if !shard_upload_backed_off(namespace, account, &expected_asset, &hash) {
+                    if pinned_asset != Some(expected_asset.as_str()) {
+                        return false;
+                    }
+                    if inventory_has_asset(inventory, &expected_asset) == Some(false) {
+                        return false;
+                    }
+                    if pinned_hash != Some(hash.as_str()) {
+                        return false;
+                    }
                 }
             }
         } else if meta_has_original(meta) {
             // Cloud has an original file pinned, but this device doesn't have it on disk yet.
             return false;
         }
-        // Verify local MediaArchive video/audio file is already pinned and present in cloud.
+        // Verify local MediaArchive video/audio file is already pinned and present in cloud (or backed off).
         if let Some(path) = media_files_by_book.get(book_id) {
             let Ok(meta_val) = serde_json::from_str::<Value>(meta) else {
                 return false;
@@ -1896,17 +2077,19 @@ fn can_skip_unchanged_book(
             let expected_asset = media_asset_name(book_id);
             let pinned_asset = meta_val.get("mediaAsset").and_then(Value::as_str);
             let pinned_hash = meta_val.get("mediaHash").and_then(Value::as_str);
-            if pinned_asset != Some(expected_asset.as_str()) {
-                return false;
-            }
-            if inventory_has_asset(inventory, &expected_asset) == Some(false) {
-                return false;
-            }
             let Ok(hash) = file_digest_cached(path) else {
                 return false;
             };
-            if pinned_hash != Some(hash.as_str()) {
-                return false;
+            if !shard_upload_backed_off(namespace, account, &expected_asset, &hash) {
+                if pinned_asset != Some(expected_asset.as_str()) {
+                    return false;
+                }
+                if inventory_has_asset(inventory, &expected_asset) == Some(false) {
+                    return false;
+                }
+                if pinned_hash != Some(hash.as_str()) {
+                    return false;
+                }
             }
         } else if auto_download_media && meta_has_media(meta) {
             // Cloud has a video/audio file pinned, but this device doesn't have it on disk yet.
@@ -1947,6 +2130,7 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
     // conversation, so a chat started on the phone is there on the desktop.
     let conversations_changed = sync_shared_conversations(transport, db, &target).await?;
     let mut any_changed = collections_changed || conversations_changed;
+    let mut uploaded_this_run: HashMap<String, String> = HashMap::new();
     'attempts: for _ in 0..4 {
         guard()?;
         let (mut local, baseline, snapshot_epoch, snapshot_book_epochs) = {
@@ -2047,6 +2231,8 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
                 if can_skip_unchanged_book(
                     book_id,
                     &revision,
+                    namespace,
+                    account,
                     &baseline,
                     &local,
                     publish_translations,
@@ -2198,16 +2384,29 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
             .await
             .map_err(|_| "cloudFailed".to_owned())??;
             let mut wire = merged.clone();
-            upload_original_pdfs(transport, &target, db, &mut wire, &local_book, &pdf_hashes).await?;
+            upload_original_pdfs(
+                transport,
+                &target,
+                namespace,
+                db,
+                &mut wire,
+                &local_book,
+                &pdf_hashes,
+                inventory.as_ref(),
+                &mut uploaded_this_run,
+            )
+            .await?;
             if let Some(files) = original_files_by_book.get(&book_id) {
                 upload_original_files(
                     transport,
                     &target,
+                    namespace,
                     &mut wire,
                     &local_book,
                     &book_id,
                     files,
                     inventory.as_ref(),
+                    &mut uploaded_this_run,
                 )
                 .await?;
             }
@@ -2215,22 +2414,26 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
                 upload_media_archive(
                     transport,
                     &target,
+                    namespace,
                     &mut wire,
                     &local_book,
                     &book_id,
                     media_path,
                     inventory.as_ref(),
+                    &mut uploaded_this_run,
                 )
                 .await?;
             }
             let wire = externalize_book_shards(
                 transport,
                 &target,
+                namespace,
                 &mut wire,
                 &book_hashes,
                 &trans_hashes,
                 &pdf_hashes,
                 inventory.as_ref(),
+                &mut uploaded_this_run,
             )
             .await?;
             let local_book_tasks = tasks_for_book(local_tasks, &book_id);
@@ -2406,8 +2609,15 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
         let confirmed_pdf_for_apply = confirmed_pdf_hashes.clone();
         let snapshot_book_epochs_for_apply = snapshot_book_epochs.clone();
         let next_cloud_cursor_for_apply = next_cloud_cursor.clone();
-        let next_cloud_sidecars_for_apply = next_cloud_sidecars.clone();
-        let next_cloud_inventory_for_apply = next_cloud_inventory.clone();
+        let mut next_cloud_sidecars_for_apply = next_cloud_sidecars.clone();
+        let mut next_cloud_inventory_for_apply = next_cloud_inventory.clone();
+        for (asset, rev) in confirmed_revs.values() {
+            next_cloud_sidecars_for_apply.insert(asset.clone(), rev.clone());
+            next_cloud_inventory_for_apply.insert(asset.clone());
+        }
+        for asset in uploaded_this_run.keys() {
+            next_cloud_inventory_for_apply.insert(asset.clone());
+        }
         let applied = {
             let db_arc = std::sync::Arc::clone(&db_arc);
             let baseline_key = baseline_key.clone();
@@ -2529,6 +2739,7 @@ pub(crate) async fn sync_book_sidecars_with_media<T: Transport + Sync>(
         };
         any_changed = any_changed || applied_changed || changed;
         for asset in deleted_originals {
+            forget_uploaded_shard(namespace, target.account, &asset);
             let _ = transport.delete_shard(&target, &asset).await;
         }
         if archives_dir.is_some() {
@@ -2764,19 +2975,32 @@ fn load_local_conversations(conn: &Connection) -> std::result::Result<BTreeMap<S
     };
     let parsed: Vec<Value> = serde_json::from_str(&raw).unwrap_or_default();
     let mut items = BTreeMap::new();
-    for value in parsed {
-        let Some(id) = value.get("id").and_then(Value::as_str) else {
+    for mut value in parsed {
+        let Some(id) = value.get("id").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
         if id.is_empty() {
             continue;
+        }
+        // Keep the same canonical shape as `apply_remote_conversations`: never
+        // upload multi-MB base64 screenshots or unbounded message history.
+        if let Some(messages) = value.get_mut("messages").and_then(Value::as_array_mut) {
+            if messages.len() > MAX_CONVERSATION_MESSAGES {
+                let keep = messages.split_off(messages.len() - MAX_CONVERSATION_MESSAGES);
+                *messages = keep;
+            }
+            for message in messages {
+                if let Some(object) = message.as_object_mut() {
+                    object.remove("imageDataUrl");
+                }
+            }
         }
         let revision = value
             .get("updatedAt")
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let data = serde_json::to_string(&value).map_err(|_| "cloudFailed".to_owned())?;
-        items.insert(id.to_owned(), SyncedConversation { revision, data });
+        items.insert(id, SyncedConversation { revision, data });
     }
     Ok(items)
 }
@@ -3322,14 +3546,17 @@ fn pin_original_file(meta: &str, asset: &str, hash: &str) -> Option<String> {
 ///
 /// PDF bytes still travel through their own asset. A failed file does not
 /// cancel the rest of the sync.
+#[allow(clippy::too_many_arguments)]
 async fn upload_original_files<T: Transport>(
     transport: &T,
     target: &SyncTarget<'_>,
+    namespace: &str,
     wire: &mut BookState,
     local: &Local,
     book_id: &str,
     files: &[(String, PathBuf)],
     inventory: Option<&BTreeSet<String>>,
+    uploaded_this_run: &mut HashMap<String, String>,
 ) -> std::result::Result<(), String> {
     if local.private.contains(book_id) {
         return Ok(());
@@ -3338,7 +3565,25 @@ async fn upload_original_files<T: Transport>(
     if wire.entries.get(&key).is_none_or(|entry| entry.data.is_none()) {
         return Ok(());
     }
-    for (ext, path) in files {
+    let existing_pinned_asset = wire
+        .entries
+        .get(&key)
+        .and_then(|entry| match &entry.data {
+            Some(Payload::Book { meta, .. }) => serde_json::from_str::<serde_json::Value>(meta).ok(),
+            _ => None,
+        })
+        .and_then(|value| {
+            value
+                .get("originalAsset")
+                .and_then(|item| item.as_str())
+                .map(str::to_owned)
+        });
+    let Some((ext, path)) =
+        select_canonical_original_file(book_id, files, existing_pinned_asset.as_deref())
+    else {
+        return Ok(());
+    };
+    {
         let hash = {
             let path = path.clone();
             tauri::async_runtime::spawn_blocking(move || file_digest_cached(&path))
@@ -3346,7 +3591,7 @@ async fn upload_original_files<T: Transport>(
                 .map_err(|_| "cloudFailed")?
         };
         let Ok(hash) = hash else {
-            continue;
+            return Ok(());
         };
         let asset = original_asset_name(book_id, ext);
         let recorded = wire
@@ -3366,14 +3611,35 @@ async fn upload_original_files<T: Transport>(
             Some(found) => Some(found),
             None => transport.shard_stored(target, &asset).await.ok().flatten(),
         };
-        let already = recorded.as_deref() == Some(hash.as_str()) && stored != Some(false);
-        if !already
-            && transport
+        let already = (recorded.as_deref() == Some(hash.as_str()) && stored != Some(false))
+            || shard_already_uploaded(
+                namespace,
+                target.account,
+                &asset,
+                &hash,
+                uploaded_this_run,
+                inventory,
+            );
+        if !already {
+            if shard_upload_backed_off(namespace, target.account, &asset, &hash) {
+                return Ok(());
+            }
+            if transport
                 .save_shard_file(target, &asset, path)
                 .await
                 .is_err()
-        {
-            continue;
+            {
+                record_failed_shard_upload(namespace, target.account, &asset, &hash);
+                return Ok(());
+            }
+            clear_failed_shard_upload(namespace, target.account, &asset, &hash);
+            record_uploaded_shard(
+                namespace,
+                target.account,
+                &asset,
+                &hash,
+                uploaded_this_run,
+            );
         }
         let stamp = now();
         let mut pinned = false;
@@ -3507,14 +3773,17 @@ async fn place_original_files<T: Transport + Sync>(
 
 /// Upload one downloaded video/audio file from `MediaArchive/{book_id}.bin`
 /// without clearing the book's subtitle chapters.
+#[allow(clippy::too_many_arguments)]
 async fn upload_media_archive<T: Transport>(
     transport: &T,
     target: &SyncTarget<'_>,
+    namespace: &str,
     wire: &mut BookState,
     local: &Local,
     book_id: &str,
     path: &Path,
     inventory: Option<&BTreeSet<String>>,
+    uploaded_this_run: &mut HashMap<String, String>,
 ) -> std::result::Result<(), String> {
     if local.private.contains(book_id) {
         return Ok(());
@@ -3553,14 +3822,35 @@ async fn upload_media_archive<T: Transport>(
         Some(found) => Some(found),
         None => transport.shard_stored(target, &asset).await.ok().flatten(),
     };
-    let already = recorded.as_deref() == Some(hash.as_str()) && stored != Some(false);
-    if !already
-        && transport
+    let already = (recorded.as_deref() == Some(hash.as_str()) && stored != Some(false))
+        || shard_already_uploaded(
+            namespace,
+            target.account,
+            &asset,
+            &hash,
+            uploaded_this_run,
+            inventory,
+        );
+    if !already {
+        if shard_upload_backed_off(namespace, target.account, &asset, &hash) {
+            return Ok(());
+        }
+        if transport
             .save_shard_file(target, &asset, path)
             .await
             .is_err()
-    {
-        return Ok(());
+        {
+            record_failed_shard_upload(namespace, target.account, &asset, &hash);
+            return Ok(());
+        }
+        clear_failed_shard_upload(namespace, target.account, &asset, &hash);
+        record_uploaded_shard(
+            namespace,
+            target.account,
+            &asset,
+            &hash,
+            uploaded_this_run,
+        );
     }
     let stamp = now();
     let mut pinned = false;
@@ -3668,13 +3958,17 @@ async fn place_media_archives<T: Transport + Sync>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn upload_original_pdfs<T: Transport>(
     transport: &T,
     target: &SyncTarget<'_>,
+    namespace: &str,
     db: &crate::db::DbState,
     wire_merged: &mut BookState,
     local: &Local,
     remote_pdf_hashes: &BTreeMap<String, String>,
+    inventory: Option<&BTreeSet<String>>,
+    uploaded_this_run: &mut HashMap<String, String>,
 ) -> std::result::Result<(), String> {
     if local.pdf_books.is_empty() {
         return Ok(());
@@ -3709,7 +4003,19 @@ async fn upload_original_pdfs<T: Transport>(
         let Some(hash) = hash else {
             continue;
         };
-        if remote_pdf_hashes.get(book_id).map(String::as_str) != Some(hash.as_str()) {
+        if remote_pdf_hashes.get(book_id).map(String::as_str) != Some(hash.as_str())
+            && !shard_already_uploaded(
+                namespace,
+                target.account,
+                &asset,
+                &hash,
+                uploaded_this_run,
+                inventory,
+            )
+        {
+            if shard_upload_backed_off(namespace, target.account, &asset, &hash) {
+                continue;
+            }
             let size = {
                 let db_arc = std::sync::Arc::clone(&db.0);
                 let read_id = book_id.clone();
@@ -3743,8 +4049,17 @@ async fn upload_original_pdfs<T: Transport>(
                 .await
                 .is_err()
             {
+                record_failed_shard_upload(namespace, target.account, &asset, &hash);
                 continue;
             }
+            clear_failed_shard_upload(namespace, target.account, &asset, &hash);
+            record_uploaded_shard(
+                namespace,
+                target.account,
+                &asset,
+                &hash,
+                uploaded_this_run,
+            );
         }
         if let Some(Payload::Book {
             pdf_asset, pdf_hash, ..

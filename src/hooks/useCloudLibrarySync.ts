@@ -3,12 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloudProvider } from '../lib/cloudProviders';
 import { setCloudConnectionProvider } from '../lib/cloudConnectionState';
 import {
-  cloudDeviceSecret, completeDropbox, connectDropbox, dropboxConfigured, hasDropboxCallback, isCloudSyncRetryable,
+  cloudDeviceSecret, connectWebDav, isCloudSyncRetryable,
   readCloudSyncProgress, readCloudSyncQueued, syncCloudLibrary, writeCloudSyncProgress, writeCloudSyncQueued,
-  type CloudSession, type CloudSyncProgress,
+  type CloudSession, type CloudSyncProgress, type WebDavConfig,
 } from '../lib/cloudSync';
 import {
-  nativeCloudLibraryCancelConnect, nativeCloudLibraryConnect, nativeCloudLibraryDisconnect,
+  nativeCloudLibraryConnect, nativeCloudLibraryDisconnect,
   nativeCloudLibraryStatus, nativeCloudLibrarySync, nativeCloudLibraryDeviceSecret,
   type NativeCloudLibraryStatus,
 } from '../lib/native/cloudLibrary';
@@ -41,8 +41,7 @@ function nativeErrorCode(reason: unknown): string {
   return 'cloud_sync_failed';
 }
 
-/// The native transports report an expired credential as `cloudExpired` while
-/// the web transport uses `cloud_expired`; both mean the same thing.
+/** The native transport reports auth failure as `cloudExpired` while web uses `cloud_expired`. */
 function isCloudAuthError(code: string): boolean {
   return code === 'cloud_expired' || code === 'cloudExpired';
 }
@@ -63,6 +62,8 @@ export function useCloudLibrarySync(
   const retries = useRef(0);
   const [connected, setConnected] = useState<CloudProvider | null>(null);
   const [webAccountId, setWebAccountId] = useState<string | null>(null);
+  const [webAccountLabel, setWebAccountLabel] = useState<string | null>(null);
+  const [webServerUrl, setWebServerUrl] = useState<string | null>(null);
   const [busSecret, setBusSecret] = useState<string | null>(null);
   const [pending, setPending] = useState<CloudProvider | 'sync' | null>(null);
   const [lastSync, setLastSync] = useState<number>();
@@ -72,10 +73,11 @@ export function useCloudLibrarySync(
   const [nativeError, setNativeError] = useState('');
   const nativeRunning = useRef(false);
   const nativeInFlight = useRef<Promise<void> | null>(null);
-  const nativeTrailing = useRef<{ promise: Promise<void>; notifyPeers: boolean } | null>(null);
+  const nativeTrailing = useRef<{ promise: Promise<void>; notifyPeers: boolean; manual: boolean } | null>(null);
   const nativeAutoSync = useRef(0);
   const nativeStarted = useRef(false);
   const localMutationTimer = useRef<number | undefined>(undefined);
+  const localMutationFirstQueuedAt = useRef(0);
   const localMutationPending = useRef(false);
   const localMutationRunning = useRef(false);
 
@@ -93,6 +95,8 @@ export function useCloudLibrarySync(
     retries.current = 0;
     setConnected(provider);
     setWebAccountId(account);
+    setWebAccountLabel(authorization.displayAccount ?? authorization.url);
+    setWebServerUrl(authorization.url);
     setLastSync(progress.current.lastSync);
     // The durable queued intent (IndexedDB) wins over the per-tab session copy.
     void readCloudSyncQueued({ provider, account }).then((queued) => {
@@ -102,40 +106,34 @@ export function useCloudLibrarySync(
     });
   }, []);
 
-  // The native sync keeps the library in Dropbox. It works on every platform
-  // the app runs on, so it does not need a browser that can do the same.
+  // The native sync keeps the library in the configured WebDAV folder on every platform.
   useEffect(() => {
     if (!native) return;
-    let active = true;
+    let mounted = true;
     void nativeCloudLibraryStatus()
-      .then(status => { if (active) setNativeStatus(status); })
-      .catch(() => { if (active) setNativeStatus(null); });
-    return () => { active = false; };
+      .then((status) => { if (mounted) setNativeStatus(status); })
+      .catch(() => { if (mounted) setNativeStatus(null); });
+    return () => { mounted = false; };
   }, [native]);
 
   const sync = useCallback(async function sync(manual = true, notifyPeers = false) {
     if (native) {
       // Single-flight + at-most-1 trailing sync: callers that arrive while a
       // sync is running coalesce into one follow-up round instead of piling up
-      // N sequential Dropbox syncs, while still awaiting fresh data.
-      const runNativeOnce = async (announcePeers: boolean) => {
+      // N sequential WebDAV syncs, while still awaiting fresh data.
+      const runNativeOnce = async (announcePeers: boolean, isManual: boolean) => {
         nativeRunning.current = true;
         setNativePending('sync');
         setNativeError('');
         try {
-          const status = await nativeCloudLibrarySync();
+          const status = await nativeCloudLibrarySync(isManual);
           setNativeStatus(status);
           if (status.libraryChanged) await onLibraryChanged();
           if (announcePeers) void emitDeviceEvent('library.updated', { changed: status.libraryChanged });
         } catch (reason) {
           const code = nativeErrorCode(reason);
           setNativeError(code);
-          // Records are saved before page pictures and the original files are
-          // fetched. A failure there must not leave a book that already arrived
-          // off the shelf.
           await onLibraryChanged().catch(() => {});
-          // An expired credential leaves the native status claiming "connected"
-          // while every call fails; refresh it so the panel can ask to reconnect.
           if (isCloudAuthError(code)) {
             void nativeCloudLibraryStatus()
               .then((status) => setNativeStatus(status))
@@ -148,7 +146,7 @@ export function useCloudLibrarySync(
       };
 
       if (!nativeInFlight.current) {
-        const flight = runNativeOnce(notifyPeers).finally(() => {
+        const flight = runNativeOnce(notifyPeers, manual).finally(() => {
           if (nativeInFlight.current === flight) nativeInFlight.current = null;
         });
         nativeInFlight.current = flight;
@@ -158,18 +156,20 @@ export function useCloudLibrarySync(
 
       if (nativeTrailing.current) {
         nativeTrailing.current.notifyPeers = nativeTrailing.current.notifyPeers || notifyPeers;
+        nativeTrailing.current.manual = nativeTrailing.current.manual || manual;
         await nativeTrailing.current.promise;
         return;
       }
 
       const currentFlight = nativeInFlight.current;
-      const trailing = { notifyPeers, promise: Promise.resolve() };
+      const trailing = { notifyPeers, manual, promise: Promise.resolve() };
       trailing.promise = currentFlight
         .catch(() => {})
         .then(() => {
           const shouldNotify = trailing.notifyPeers;
+          const isManual = trailing.manual;
           nativeTrailing.current = null;
-          const nextFlight = runNativeOnce(shouldNotify).finally(() => {
+          const nextFlight = runNativeOnce(shouldNotify, isManual).finally(() => {
             if (nativeInFlight.current === nextFlight) nativeInFlight.current = null;
           });
           nativeInFlight.current = nextFlight;
@@ -210,6 +210,8 @@ export function useCloudLibrarySync(
         authorizedAccount.current = null;
         setConnected(null);
         setWebAccountId(null);
+        setWebAccountLabel(null);
+        setWebServerUrl(null);
         setProgress({ queued: false });
         void writeCloudSyncQueued(current, false);
       } else if (progress.current.queued && isCloudSyncRetryable(reason)) {
@@ -231,45 +233,78 @@ export function useCloudLibrarySync(
     }
   }, [native, onLibraryChanged, setProgress]);
 
-  // Coalesce nearby book edits and imports into
-  // one cloud round, then announce the updated sidecars to the other
-  // devices. A mutation that arrives while a round is running schedules one
-  // follow-up round instead of building an unbounded queue.
-  const scheduleLocalMutationSync = useCallback(() => {
+  const flushLocalMutationSync = useCallback(() => {
+    window.clearTimeout(localMutationTimer.current);
+    localMutationTimer.current = undefined;
+    if (!localMutationPending.current || localMutationRunning.current) return;
+    if (!native && running.current) {
+      localMutationTimer.current = window.setTimeout(() => {
+        localMutationTimer.current = undefined;
+        flushLocalMutationSync();
+      }, 1_500);
+      return;
+    }
+    localMutationPending.current = false;
+    localMutationFirstQueuedAt.current = 0;
+    localMutationRunning.current = true;
+    void sync(!native, true).finally(() => {
+      localMutationRunning.current = false;
+      if (localMutationPending.current) {
+        const remaining = localMutationFirstQueuedAt.current
+          ? Math.max(1_500, 30_000 - (Date.now() - localMutationFirstQueuedAt.current))
+          : 5_000;
+        localMutationTimer.current = window.setTimeout(() => {
+          localMutationTimer.current = undefined;
+          flushLocalMutationSync();
+        }, Math.min(remaining, 5_000));
+      }
+    });
+  }, [native, sync]);
+
+  // Coalesce rapid reading-progress ticks (`book.updated`) into a 5s trailing
+  // debounce (capped at 30s max-wait) so scrolling or playback never triggers
+  // back-to-back uploads every second. Discrete edits sync after 1.5s, and
+  // leaving the page flushes immediately.
+  const scheduleLocalMutationSync = useCallback((kind?: string) => {
+    const now = Date.now();
+    if (!localMutationPending.current) {
+      localMutationFirstQueuedAt.current = now;
+    }
     localMutationPending.current = true;
-    if (localMutationTimer.current !== undefined) return;
+    if (localMutationRunning.current) return;
+    const baseDelay = kind === 'book.updated' ? 5_000 : 1_500;
+    const elapsed = now - localMutationFirstQueuedAt.current;
+    const delay = elapsed >= 30_000 ? 0 : Math.min(baseDelay, 30_000 - elapsed);
+    window.clearTimeout(localMutationTimer.current);
     localMutationTimer.current = window.setTimeout(() => {
       localMutationTimer.current = undefined;
-      if (localMutationRunning.current) return;
-      if (!native && running.current) {
-        scheduleLocalMutationSync();
-        return;
-      }
-      localMutationPending.current = false;
-      localMutationRunning.current = true;
-      void sync(true, true).finally(() => {
-        localMutationRunning.current = false;
-        if (localMutationPending.current) scheduleLocalMutationSync();
-      });
-    }, 1000);
-  }, [native, sync]);
+      flushLocalMutationSync();
+    }, delay);
+  }, [flushLocalMutationSync]);
 
   useEffect(() => {
     const onLocalMutation = (event: Event) => {
       const detail = (event as CustomEvent<{ kind?: string }>).detail;
       if (!detail?.kind || (native ? !nativeStatus?.connected : !session.current)) return;
-      scheduleLocalMutationSync();
+      scheduleLocalMutationSync(detail.kind);
+    };
+    const onHide = () => {
+      if (document.visibilityState === 'hidden' && localMutationPending.current) {
+        flushLocalMutationSync();
+      }
     };
     window.addEventListener(LOCAL_LIBRARY_MUTATION_EVENT, onLocalMutation);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
     return () => {
       window.removeEventListener(LOCAL_LIBRARY_MUTATION_EVENT, onLocalMutation);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onHide);
       window.clearTimeout(localMutationTimer.current);
       localMutationTimer.current = undefined;
     };
-  }, [native, nativeStatus?.connected, scheduleLocalMutationSync]);
+  }, [native, nativeStatus?.connected, scheduleLocalMutationSync, flushLocalMutationSync]);
 
-  // Web keeps the same promise: the queued intent lives in IndexedDB now, so a
-  // restarted browser or PWA window still finds work to do.
   useEffect(() => {
     if (!webSupported || !connected || !webAccountId) return;
     let cancelled = false;
@@ -283,9 +318,6 @@ export function useCloudLibrarySync(
     return () => { cancelled = true; };
   }, [connected, webAccountId, webSupported, sync]);
 
-  // Sync the library on its own: once when the app starts and once every
-  // time it comes back to the front. The books of the other devices then
-  // arrive without a manual push.
   const automaticSync = useCallback(() => {
     if (!native || !nativeStatus?.connected) return false;
     if (!canAutoSync) return false;
@@ -306,12 +338,10 @@ export function useCloudLibrarySync(
     window.addEventListener('focus', resume);
     window.addEventListener('pageshow', resume);
     window.addEventListener('online', resume);
-    // The mobile platforms tell the app that it came back to the front, but
-    // the page does not always hear it, so the native side sends a signal.
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void listen('tauri://resumed', () => { automaticSync(); })
-      .then(dispose => { if (cancelled) dispose(); else unlisten = dispose; })
+      .then((dispose) => { if (cancelled) dispose(); else unlisten = dispose; })
       .catch(() => {});
     return () => {
       cancelled = true;
@@ -323,8 +353,6 @@ export function useCloudLibrarySync(
     };
   }, [native, automaticSync]);
 
-  // Allow any feature (such as mobile/desktop compute job handoff) to request
-  // an immediate cloud sync without prop-drilling through the reader tree.
   useEffect(() => {
     const onRequestSync = (ev: Event) => {
       if (native && !nativeStatus?.connected) return;
@@ -332,14 +360,9 @@ export function useCloudLibrarySync(
       if (navigator.onLine === false) return;
       const detail = (ev as CustomEvent<{ notifyPeers?: boolean; removedBookIds?: unknown[]; jobEvent?: { type: 'job.requested' | 'job.completed' | 'job.failed' | 'job.cancelled'; payload: Record<string, unknown> } }>)?.detail;
       const notifyPeers = detail?.notifyPeers !== false;
-      // The ids go out before the sidecar sync. The other device can drop
-      // those books without downloading the library, which does not yet
-      // contain the tombstone.
       if (detail?.removedBookIds?.length) emitBookRemovals(detail.removedBookIds);
-      // When a dedicated jobEvent is emitted right after sync, suppress the
-      // redundant generic `library.updated` notice so peers only pull once.
       const announceLibrary = notifyPeers && !detail?.jobEvent;
-      void sync(true, announceLibrary).then(() => {
+      void sync(!native, announceLibrary).then(() => {
         if (detail?.jobEvent) {
           void emitDeviceEvent(detail.jobEvent.type, detail.jobEvent.payload);
         }
@@ -349,8 +372,6 @@ export function useCloudLibrarySync(
     return () => window.removeEventListener('plip:request-cloud-sync', onRequestSync);
   }, [native, nativeStatus?.connected, sync]);
 
-  // Connect to the bidirectional device event bus whenever a cloud account is signed in,
-  // and immediately pull cloud updates when a peer announces a job or library change.
   const activeProvider = native ? (nativeStatus?.connected ? (nativeStatus.provider ?? null) : null) : connected;
   const activeAccountId = native
     ? (nativeStatus?.connected ? (nativeStatus.accountId ?? nativeStatus.account ?? null) : null)
@@ -369,7 +390,7 @@ export function useCloudLibrarySync(
     if (!activeProvider || !activeAccountId) return;
     let cancelled = false;
     let resolved = false;
-    let pending = false;
+    let pendingSecret = false;
     let backoffMs = retryDelay;
     let timer: number | undefined;
 
@@ -384,13 +405,13 @@ export function useCloudLibrarySync(
     };
 
     const refreshSecret = () => {
-      if (cancelled || resolved || pending) return;
+      if (cancelled || resolved || pendingSecret) return;
       if (navigator.onLine === false) return;
       const authorization = session.current;
       if (!native && !authorization) return;
-      pending = true;
+      pendingSecret = true;
       const request = native ? nativeCloudLibraryDeviceSecret() : cloudDeviceSecret(authorization!);
-      void request.then(secret => {
+      void request.then((secret) => {
         if (cancelled) return;
         resolved = true;
         window.clearTimeout(timer);
@@ -398,7 +419,7 @@ export function useCloudLibrarySync(
         setBusSecret(secret);
       }).catch(() => {
         scheduleRetry();
-      }).finally(() => { pending = false; });
+      }).finally(() => { pendingSecret = false; });
     };
 
     const retryNow = () => {
@@ -446,9 +467,6 @@ export function useCloudLibrarySync(
     const onPeerEvent = (raw: Event) => {
       const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
       if (!detail) return;
-      // A removal names the books. Apply it locally and do not pull: the
-      // cloud sidecar does not have the tombstone yet, and pulling it now
-      // would only delay the shelf.
       if (detail.type === 'library.updated') {
         const bookIds = removalBookIds(detail.payload);
         if (bookIds.length) {
@@ -463,27 +481,24 @@ export function useCloudLibrarySync(
         const jobId = typeof detail.payload.jobId === 'string' ? detail.payload.jobId : '';
         const jobIds = fromList.length ? fromList : (jobId ? [jobId] : []);
         const removedAt = typeof detail.payload.removedAt === 'number' ? detail.payload.removedAt : Date.now();
-        // Drop the row before pulling. A library sync does not yet have this
-        // tombstone when the other device has no copy of the book.
         void applyRemoteDesktopJobRemovals(jobIds, removedAt).then(() => {
           if (navigator.onLine === false) return;
-          void sync(true, false);
+          void sync(!native, false);
         });
         return;
       }
       if (
-        detail.type === 'job.requested' ||
-        detail.type === 'job.completed' ||
-        detail.type === 'job.failed' ||
-        detail.type === 'job.cancelled' ||
-        detail.type === 'library.updated'
+        detail.type === 'job.requested'
+        || detail.type === 'job.completed'
+        || detail.type === 'job.failed'
+        || detail.type === 'job.cancelled'
+        || detail.type === 'library.updated'
       ) {
         if (navigator.onLine === false) return;
         window.clearTimeout(pullTimer);
         pullTimer = window.setTimeout(() => {
           pullTimer = undefined;
-          // Pull without re-notifying peers to avoid ping-pong loops.
-          void sync(true, false);
+          void sync(!native, false);
         }, 400);
       }
     };
@@ -492,8 +507,7 @@ export function useCloudLibrarySync(
       window.clearTimeout(pullTimer);
       pullTimer = window.setTimeout(() => {
         pullTimer = undefined;
-        // Catch up on jobs or library edits missed while the SSE stream was down.
-        void sync(true, false);
+        void sync(!native, false);
       }, 600);
     };
     window.addEventListener(DEVICE_BUS_EVENT, onPeerEvent);
@@ -510,7 +524,6 @@ export function useCloudLibrarySync(
     if (!webSupported) return;
     active.current = true;
     const resume = () => {
-      // Keep elapsed backoff when the app regains focus before the timer fires.
       if (retryTimer.current !== undefined) return;
       void sync(false);
     };
@@ -535,34 +548,17 @@ export function useCloudLibrarySync(
     };
   }, [webSupported, sync]);
 
-  useEffect(() => {
-    if (!webSupported || !hasDropboxCallback()) return;
-    running.current = true;
-    setPending('dropbox');
-    void completeDropbox().then(remember)
-      .catch(reason => { if (reason !== 'cancelled') setError('cloud_authorization_failed'); })
-      .finally(() => {
-        running.current = false;
-        setPending(null);
-        location.hash = '#/profile/settings';
-        // The redirect may have landed in a fresh tab: queue the first sync so
-        // the freshly connected account pushes and pulls right away.
-        if (session.current) {
-          setProgress({ ...progress.current, queued: true });
-          void writeCloudSyncQueued(session.current, true);
-        }
-        void sync(true, false);
-      });
-  }, [remember, webSupported, sync]);
-
-  async function connect(provider: CloudProvider) {
+  async function connect(config: WebDavConfig): Promise<boolean> {
     if (native) {
-      if (nativeRunning.current) return;
+      if (nativeRunning.current) return false;
       nativeRunning.current = true;
-      setNativePending(provider);
+      setNativePending('webdav');
       setNativeError('');
+      let ok = false;
       try {
-        setNativeStatus(await nativeCloudLibraryConnect(provider));
+        const nextStatus = await nativeCloudLibraryConnect(config);
+        setNativeStatus(nextStatus);
+        ok = nextStatus.connected;
       } catch (reason) {
         const code = nativeErrorCode(reason);
         if (code !== 'cancelled') setNativeError(code);
@@ -570,26 +566,31 @@ export function useCloudLibrarySync(
         nativeRunning.current = false;
         setNativePending(null);
       }
-      return;
+      if (ok) {
+        nativeAutoSync.current = Date.now();
+        void sync(true, false);
+      }
+      return ok;
     }
-    if (!webSupported || running.current) return;
+    if (!webSupported || running.current) return false;
     running.current = true;
-    setPending(provider);
+    setPending('webdav');
     setError('');
+    let ok = false;
     try {
-      await connectDropbox();
+      const authorization = await connectWebDav(config);
+      remember(authorization);
+      setProgress({ ...progress.current, queued: true });
+      void writeCloudSyncQueued(authorization, true);
+      ok = true;
     } catch (reason) {
-      if (reason !== 'cancelled') setError('cloud_authorization_failed');
+      setError(reason instanceof Error ? reason.message : 'cloud_sync_failed');
     } finally {
       running.current = false;
       setPending(null);
-      void sync(false);
     }
-  }
-
-  function cancelConnect() {
-    if (!native || nativePending !== 'dropbox') return;
-    void nativeCloudLibraryCancelConnect().catch(() => {});
+    if (ok) void sync(true, false);
+    return ok;
   }
 
   function disconnect() {
@@ -616,6 +617,8 @@ export function useCloudLibrarySync(
     authorizedAccount.current = null;
     setConnected(null);
     setWebAccountId(null);
+    setWebAccountLabel(null);
+    setWebServerUrl(null);
     setLastSync(undefined);
     setError('');
   }
@@ -635,17 +638,16 @@ export function useCloudLibrarySync(
       native,
       supported: true,
       available: {
-        // The keychain read can fail or never return. The connect button is the
-        // only way out of that, so it stays until status says Dropbox is absent.
-        dropbox: nativeStatus?.dropboxSupported !== false,
+        webdav: nativeStatus?.webdavSupported !== false,
       },
       connected: activeProvider,
+      account: nativeStatus?.connected ? (nativeStatus.account ?? nativeStatus.serverUrl ?? null) : null,
+      serverUrl: nativeStatus?.connected ? (nativeStatus.serverUrl ?? null) : null,
       accountId: nativeStatus?.accountId ?? nativeStatus?.account ?? null,
       pending: nativePending,
       lastSync: nativeStatus?.lastSync ?? undefined,
       error: nativeError,
       connect,
-      cancelConnect,
       sync,
       disconnect,
       attachSession,
@@ -657,15 +659,16 @@ export function useCloudLibrarySync(
     native,
     supported: webSupported,
     available: {
-      dropbox: webSupported && dropboxConfigured,
+      webdav: webSupported,
     },
     connected,
+    account: webAccountLabel,
+    serverUrl: webServerUrl,
     accountId: webAccountId,
     pending,
     lastSync,
     error,
     connect,
-    cancelConnect: () => {},
     sync,
     disconnect,
     attachSession,

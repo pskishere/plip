@@ -73,7 +73,7 @@ test('unit: beforeToolSelection hides unusable book, note, and book-scoped deskt
 
   assert.deepEqual(
     Object.keys(selected).sort(),
-    ['get_dropbox_sync_status', 'list_desktop_jobs', 'list_library_books', 'update_reading_appearance'],
+    ['get_webdav_sync_status', 'list_desktop_jobs', 'list_library_books', 'update_reading_appearance'],
   );
   assert.ok(hidden.includes('rag_search_library'));
   assert.ok(hidden.includes('search_my_notes'));

@@ -22,7 +22,6 @@ mod cloud_paths;
 mod db;
 mod http_client;
 mod webpage;
-mod dropbox_oauth;
 #[cfg(desktop)]
 mod google_oauth;
 #[cfg(desktop)]
@@ -222,7 +221,6 @@ pub fn run() {
             cloud_library::cloud_library_status,
             cloud_library::cloud_library_device_secret,
             cloud_library::cloud_library_connect,
-            cloud_library::cloud_library_cancel_connect,
             cloud_library::cloud_library_disconnect,
             cloud_library::cloud_library_sync,
             cloud_library::download_book_page_pack,

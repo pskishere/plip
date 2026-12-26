@@ -35,7 +35,7 @@ tauri-plugin-http = { version = "2", default-features = false }
 flate2 = "1"
 getrandom = "0.3"
 ring = "0.17"
-tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros", "fs"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -46,6 +46,10 @@ tar = "0.4"
 # The C decoder streams the archive out; the pure Rust one buffers the whole
 # decompressed payload in memory, which a phone cannot afford.
 bzip2 = { version = "0.4", features = ["static"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 tokio = { version = "1", features = ["process"] }

@@ -20,12 +20,12 @@ test('cloudConnectionState tracks provider changes and notifies subscribers only
   setCloudConnectionProvider(null);
   assert.equal(notifications, 0);
 
-  setCloudConnectionProvider('dropbox');
+  setCloudConnectionProvider('webdav');
   assert.equal(isCloudDriveConnected(), true);
-  assert.equal(getCloudConnectionProvider(), 'dropbox');
+  assert.equal(getCloudConnectionProvider(), 'webdav');
   assert.equal(notifications, 1);
 
-  setCloudConnectionProvider('dropbox');
+  setCloudConnectionProvider('webdav');
   assert.equal(notifications, 1);
 
   setCloudConnectionProvider(null);
@@ -34,7 +34,7 @@ test('cloudConnectionState tracks provider changes and notifies subscribers only
   assert.equal(notifications, 2);
 
   unsubscribe();
-  setCloudConnectionProvider('dropbox');
+  setCloudConnectionProvider('webdav');
   assert.equal(notifications, 2);
   setCloudConnectionProvider(null);
 });

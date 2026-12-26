@@ -1649,7 +1649,7 @@ export function App() {
     books,
     cloudConnected: Boolean(cloudSync.connected),
     onRefreshLibrary: refreshLibrary,
-    onSyncNow: () => cloudSync.sync(true, false),
+    onSyncNow: () => cloudSync.sync(false, false),
     onToast: showToast,
   });
   // Jobs dispatched from this device announce their outcome through the

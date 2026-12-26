@@ -1,7 +1,6 @@
 import type { ComponentPropsWithoutRef } from 'react';
 import claude from './provider-assets/claude.svg';
 import deepseek from './provider-assets/deepseek.png';
-import dropbox from './provider-assets/dropbox.svg';
 import gemini from './provider-assets/gemini.png';
 import google from './provider-assets/google.png';
 import kimiLight from './provider-assets/kimi-light.svg';
@@ -16,7 +15,6 @@ import zai from './provider-assets/zai.png';
 const logos = {
   claude: [claude],
   deepseek: [deepseek],
-  dropbox: [dropbox],
   gemini: [gemini],
   glm: [zai],
   google: [google],

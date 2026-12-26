@@ -1,5 +1,5 @@
 const cloudProviders = [
-  { id: 'dropbox', label: 'Dropbox' },
+  { id: 'webdav', label: 'WebDAV' },
 ] as const;
 
 export type CloudProvider = typeof cloudProviders[number]['id'];

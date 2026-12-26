@@ -30,7 +30,7 @@ import {
 import {
   AGENT_APP_ERRORS,
   AGENT_APP_TOOLS,
-  dropboxStatusForAgent,
+  webdavStatusForAgent,
   planClearCloudAudiobookPack,
   planEnqueueDesktopWork,
   projectDesktopJob,
@@ -110,7 +110,7 @@ const TOOL_LABELS: Record<string, string> = {
   [AGENT_APP_TOOLS.listDesktopJobs]: '查看桌面任务',
   [AGENT_APP_TOOLS.enqueueDesktopWork]: '提交桌面任务',
   [AGENT_APP_TOOLS.clearCloudAudiobookPack]: '清除云端有声包',
-  [AGENT_APP_TOOLS.dropboxSyncStatus]: '查看 Dropbox 同步',
+  [AGENT_APP_TOOLS.webdavSyncStatus]: '查看 WebDAV 同步',
   update_reading_appearance: '调整排版与纸色',
 };
 
@@ -640,8 +640,8 @@ function buildAgentTools(
                       ? translate("无法读取桌面任务。")
                       : code === AGENT_APP_ERRORS.clearFailed
                         ? translate("清除云端有声包失败。")
-                        : code === AGENT_APP_ERRORS.dropboxStatusUnavailable
-                          ? translate("无法读取 Dropbox 连接状态。")
+                        : code === AGENT_APP_ERRORS.webdavStatusUnavailable
+                          ? translate("无法读取 WebDAV 连接状态。")
                           : translate("提交桌面任务失败。");
     return JSON.stringify({ ok: false, code, error, ...extra });
   };
@@ -798,29 +798,29 @@ function buildAgentTools(
     }
   );
 
-  const dropboxSyncStatus = tool(
+  const webdavSyncStatus = tool(
     async () => {
       try {
-        const status = dropboxStatusForAgent(await nativeCloudLibraryStatus());
+        const status = webdavStatusForAgent(await nativeCloudLibraryStatus());
         const summary = !status.ok
-          ? translate("无法读取 Dropbox 连接状态。")
+          ? translate("无法读取 WebDAV 连接状态。")
           : status.connected
             ? status.account
-              ? translate("Dropbox 已连接（{account}）。", { account: status.account })
-              : translate("Dropbox 已连接。")
-            : translate("Dropbox 未连接。");
+              ? translate("WebDAV 已连接（{account}）。", { account: status.account })
+              : translate("WebDAV 已连接。")
+            : translate("WebDAV 未连接。");
         return JSON.stringify({ _summary: summary, ...status });
       } catch {
-        const status = dropboxStatusForAgent({ unavailable: true });
+        const status = webdavStatusForAgent({ unavailable: true });
         return JSON.stringify({
-          _summary: translate("无法读取 Dropbox 连接状态。"),
+          _summary: translate("无法读取 WebDAV 连接状态。"),
           ...status,
         });
       }
     },
     {
-      name: AGENT_APP_TOOLS.dropboxSyncStatus,
-      description: translate("报告 Dropbox 是否已连接。不登录、不断开，也不读取密码。"),
+      name: AGENT_APP_TOOLS.webdavSyncStatus,
+      description: translate("报告 WebDAV 是否已连接。不登录、不断开，也不读取密码。"),
       schema: z.object({}),
     }
   );
@@ -1037,7 +1037,7 @@ function buildAgentTools(
           [AGENT_APP_TOOLS.clearCloudAudiobookPack]: clearCloudAudiobookPack,
         }
       : {}),
-    [AGENT_APP_TOOLS.dropboxSyncStatus]: dropboxSyncStatus,
+    [AGENT_APP_TOOLS.webdavSyncStatus]: webdavSyncStatus,
     update_reading_appearance: updateReadingAppearance,
   };
 
@@ -1168,7 +1168,7 @@ async function runToolLoopReadingAgent(
       ? translate("2. 需要调节字号/阅读背景色、操控听书/主播/倍速/定时、写入笔记或打开阅读器时，直接调用对应工具完成真实操作！")
       : translate("2. 需要调节字号/阅读背景色、操控听书/主播/倍速/定时或打开阅读器时，直接调用对应工具完成真实操作！"),
     isCloudDriveConnected()
-      ? translate("6. 要查看或提交桌面任务、清除一个云端有声包，或确认 Dropbox 是否已连接，调用对应工具。这些是真实操作：使用已保存的引擎交给桌面执行，手机不运行本地模型；一次只清除一个桌面生成的云端有声包；只报告连接状态，不登录也不断开。私人书不在范围内。")
+      ? translate("6. 要查看或提交桌面任务、清除一个云端有声包，或确认 WebDAV 是否已连接，调用对应工具。这些是真实操作：使用已保存的引擎交给桌面执行，手机不运行本地模型；一次只清除一个桌面生成的云端有声包；只报告连接状态，不登录也不断开。私人书不在范围内。")
       : '',
     translate("3. 使用简洁、优雅、有条理的中文 Markdown 回复（若用户使用其他语言提问，则用用户的语言回复）。"),
     "4. 工具调用应高效克制：可在一轮内并行发起多个独立查询，一般 1–3 轮收集足够依据后立即输出完整回答，不要无止境连续调用工具。",

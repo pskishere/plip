@@ -21,6 +21,7 @@ import {
 import {
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
+  getDeviceBusSnapshot,
   getOrCreateDeviceId,
   type DeviceBusEvent,
 } from '../lib/media/deviceEventBus';
@@ -71,7 +72,9 @@ import {
   subscribeInstalledExternalPlugins,
 } from '../lib/native/externalPluginBridge';
 
-const DESKTOP_POLL_SYNC_INTERVAL_MS = 120_000;
+const DESKTOP_POLL_FALLBACK_INTERVAL_MS = 5 * 60_000;
+const DESKTOP_POLL_CONNECTED_INTERVAL_MS = 15 * 60_000;
+const MISSING_SHELF_PULL_COOLDOWN_MS = 60_000;
 const PROGRESS_EMIT_INTERVAL_MS = 900;
 
 export interface UseDesktopComputeWorkerOptions {
@@ -842,6 +845,10 @@ export function useDesktopComputeWorker({
       }
     };
 
+    let lastMissingShelfKey = '';
+    let lastMissingShelfPullAt = 0;
+    let lastPollSyncAt = Date.now();
+
     const drainQueue = async () => {
       if (disposed) return;
       if (schedulerBusyRef.current) {
@@ -901,8 +908,15 @@ export function useDesktopComputeWorker({
 
           if (!launchedAny && activeJobsRef.current.size === 0 && !pulledMissingShelf && connectedRef.current) {
             const waiting = jobsWaitingForShelf(claimable, shelf, installedPluginIds);
-            if (waiting.length > 0) {
+            const waitingKey = waiting.map((job) => job.bookId).sort().join(',');
+            const nowMs = Date.now();
+            const cooledDown =
+              waitingKey !== lastMissingShelfKey
+              || nowMs - lastMissingShelfPullAt >= MISSING_SHELF_PULL_COOLDOWN_MS;
+            if (waiting.length > 0 && cooledDown) {
               pulledMissingShelf = true;
+              lastMissingShelfKey = waitingKey;
+              lastMissingShelfPullAt = nowMs;
               try {
                 await callbacksRef.current.onSyncNow();
                 await callbacksRef.current.onRefreshLibrary();
@@ -991,12 +1005,20 @@ export function useDesktopComputeWorker({
     window.addEventListener(DESKTOP_JOBS_CHANGED_EVENT, kick);
     window.addEventListener(DEVICE_BUS_EVENT, onBusEvent);
 
-    // Fallback periodic cloud sync in case SSE was temporarily interrupted.
+    // Fallback periodic cloud sync: when SSE is healthy, sync at most every
+    // 15 minutes; when SSE is disconnected, fall back to every 5 minutes.
     const pollId = window.setInterval(() => {
       if (disposed || activeJobsRef.current.size > 0 || !connectedRef.current) return;
       if (navigator.onLine === false) return;
+      const busConnected = getDeviceBusSnapshot().connected;
+      const interval = busConnected
+        ? DESKTOP_POLL_CONNECTED_INTERVAL_MS
+        : DESKTOP_POLL_FALLBACK_INTERVAL_MS;
+      const nowMs = Date.now();
+      if (nowMs - lastPollSyncAt < interval) return;
+      lastPollSyncAt = nowMs;
       void callbacksRef.current.onSyncNow();
-    }, DESKTOP_POLL_SYNC_INTERVAL_MS);
+    }, 60_000);
 
     return () => {
       disposed = true;
