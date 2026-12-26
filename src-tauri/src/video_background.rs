@@ -84,6 +84,8 @@ pub struct SyncRequest {
     title: Option<String>,
     #[serde(default)]
     author: Option<String>,
+    #[serde(default)]
+    force_seek: bool,
 }
 
 #[cfg(target_os = "ios")]
@@ -183,6 +185,7 @@ pub fn video_background_sync(request: SyncRequest) -> Result<(), String> {
         "subtitle": request.subtitle,
         "title": request.title,
         "author": request.author,
+        "forceSeek": request.force_seek,
     }))
 }
 
@@ -201,6 +204,7 @@ pub fn video_background_detach(request: SyncRequest) -> Result<(), String> {
         "subtitle": request.subtitle,
         "title": request.title,
         "author": request.author,
+        "forceSeek": request.force_seek,
     }))
 }
 

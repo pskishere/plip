@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MEDIA_FORMATS } from '../lib/parsers/bookFormats';
-import { bindLocalVideoBackground, canBackgroundLocalVideo, cancelVideoPlaybackHold, isVideoPlaybackHeld, parkReadingVideo, placeReadingVideo, retainedMediaUrl, syncReadingNowPlaying } from '../lib/media/videoBackground';
+import { bindLocalVideoBackground, canBackgroundLocalVideo, cancelVideoPlaybackHold, isVideoPlaybackHeld, parkReadingVideo, placeReadingVideo, retainedMediaUrl, syncReadingNowPlaying, type LocalVideoBackgroundHandle } from '../lib/media/videoBackground';
 import { resolveMediaSource } from '../lib/native/mediaArchive';
 import type { BookMeta, BookMetaUpdate, ChapterData, ReaderDestination } from '../types/book';
 
@@ -257,6 +257,8 @@ export function useMediaPlayback({
   const [failureKind, setFailureKind] = useState<'load' | 'embed-blocked'>('load');
   const [retryVersion, setRetryVersion] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const playingRef = useRef(false);
+  playingRef.current = playing;
   const [starting, setStarting] = useState(false);
   /** Set as soon as the user hits play, including before the player exists. */
   const wantsPlayRef = useRef(false);
@@ -279,6 +281,7 @@ export function useMediaPlayback({
   const abPointRef = useRef<number | null>(null);
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const bgHandleRef = useRef<LocalVideoBackgroundHandle | null>(null);
   /** Incremented whenever a new non-null HTMLMediaElement attaches so native background binding never misses a portal mount. */
   const [mediaElementVersion, setMediaElementVersion] = useState(0);
   /** Removes the listeners of the media element this hook attached last. */
@@ -651,6 +654,9 @@ export function useMediaPlayback({
         element.currentTime = target;
         publishClock(target);
         latestPosition.current = { ...latestPosition.current, time: target };
+        if (bgHandleRef.current?.isNativeAudioMaster() && !playingRef.current) {
+          bgHandleRef.current.seek(target);
+        }
       }
     };
     if (element.readyState >= 1) {
@@ -662,6 +668,7 @@ export function useMediaPlayback({
       element.addEventListener('loadedmetadata', onLoaded, { once: true });
     }
     const onTime = () => {
+      if (bgHandleRef.current?.isNativeAudioMaster()) return;
       let time = element.currentTime;
       const loop = abLoopRef.current;
       if (loop && time >= loop.end) {
@@ -683,6 +690,7 @@ export function useMediaPlayback({
       }
     };
     const onPlayState = () => {
+      if (bgHandleRef.current?.isNativeAudioMaster()) return;
       const active = !element.paused;
       setPlaying(active);
       setStarting(false);
@@ -693,6 +701,7 @@ export function useMediaPlayback({
       }
     };
     const onEnded = () => {
+      if (bgHandleRef.current?.isNativeAudioMaster()) return;
       setPlaying(false);
       setStarting(false);
       saveProgressRef.current();
@@ -795,6 +804,10 @@ export function useMediaPlayback({
       setStarting(false);
       return;
     }
+    if (bgHandleRef.current?.isNativeAudioMaster()) {
+      bgHandleRef.current.play();
+      return;
+    }
     void element.play().catch(() => setStarting(false));
   }, [youtubeMode]);
   playNowRef.current = play;
@@ -804,6 +817,12 @@ export function useMediaPlayback({
     setStarting(false);
     cancelVideoPlaybackHold();
     if (youtubeMode) return void ytPlayerInstanceRef.current?.pauseVideo?.();
+    if (bgHandleRef.current?.isNativeAudioMaster()) {
+      setPlaying(false);
+      bgHandleRef.current.pause();
+      saveProgressRef.current();
+      return;
+    }
     mediaRef.current?.pause();
   }, [youtubeMode]);
 
@@ -819,6 +838,11 @@ export function useMediaPlayback({
     }
     const element = mediaRef.current;
     if (!element) return;
+    if (bgHandleRef.current?.isNativeAudioMaster()) {
+      if (playingRef.current) pause();
+      else play();
+      return;
+    }
     if (element.paused) play();
     else pause();
   }, [pause, play, youtubeMode]);
@@ -842,7 +866,11 @@ export function useMediaPlayback({
     if (!element) return;
     const limit = element.duration || durationRef.current;
     const target = limit > 0 ? Math.max(0, Math.min(limit, seconds)) : Math.max(0, seconds);
-    element.currentTime = target;
+    if (bgHandleRef.current?.isNativeAudioMaster()) {
+      bgHandleRef.current.seek(target);
+    } else {
+      element.currentTime = target;
+    }
     publishClock(target);
     latestPosition.current = { ...latestPosition.current, time: target };
     const located = findCueAt(chapters, target);
@@ -952,7 +980,9 @@ export function useMediaPlayback({
     rateIndexRef.current = next;
     writeSavedRate(applied);
     if (youtubeMode) ytPlayerInstanceRef.current?.setPlaybackRate?.(applied);
-    else if (mediaRef.current) {
+    else if (bgHandleRef.current?.isNativeAudioMaster()) {
+      bgHandleRef.current.setRate(applied);
+    } else if (mediaRef.current) {
       mediaRef.current.defaultPlaybackRate = applied;
       mediaRef.current.playbackRate = applied;
     }
@@ -970,7 +1000,7 @@ export function useMediaPlayback({
     if (!enabled || youtubeMode || embedMode || !canBackgroundLocalVideo()) return;
     const element = mediaRef.current;
     if (!element) return;
-    const unbind = bindLocalVideoBackground({
+    const handle = bindLocalVideoBackground({
       element,
       meta: () => {
         const meta = desktopBookRef.current;
@@ -985,6 +1015,7 @@ export function useMediaPlayback({
       },
       rate: () => RATES[rateIndexRef.current] ?? 1,
       duration: () => (Number.isFinite(durationRef.current) && durationRef.current > 0 ? durationRef.current : 0),
+      initialPosition: () => (resumeTargetRef.current > 0 ? resumeTargetRef.current : latestPosition.current.time),
       onHandoff: (snap) => {
         if (Number.isFinite(snap.time) && snap.time >= 0) {
           resumeTargetRef.current = snap.time;
@@ -995,15 +1026,44 @@ export function useMediaPlayback({
         else pauseRef.current();
         saveProgressRef.current();
       },
+      onNativeSync: (snap) => {
+        const active = Boolean(snap.active && snap.playing && !snap.ended);
+        setPlaying(active);
+        setStarting(false);
+        wantsPlayRef.current = active;
+        if (snap.duration && Number.isFinite(snap.duration) && snap.duration > 0 && Math.abs(snap.duration - durationRef.current) > 0.5) {
+          durationRef.current = snap.duration;
+          setDuration(snap.duration);
+        }
+        if (Number.isFinite(snap.time) && snap.time >= 0) {
+          const loop = abLoopRef.current;
+          if (active && loop && snap.time >= loop.end) {
+            seekRef.current(loop.start);
+            return;
+          }
+          publishClock(snap.time);
+          latestPosition.current = { ...latestPosition.current, time: snap.time };
+          const located = findCueAt(chaptersRef.current, snap.time);
+          setActiveCueIndex(located.cueIndex);
+          if (located.chapterIndex !== latestPosition.current.chapterIndex) {
+            latestPosition.current.chapterIndex = located.chapterIndex;
+            setChapterIndex(located.chapterIndex);
+            onChapterChangeRef.current?.(located.chapterIndex);
+          }
+        }
+        if (!active || snap.ended) saveProgressRef.current();
+      },
     });
+    bgHandleRef.current = handle;
     return () => {
-      if (Number.isFinite(element.currentTime)) {
+      if (bgHandleRef.current === handle) bgHandleRef.current = null;
+      if (!handle.isNativeAudioMaster() && Number.isFinite(element.currentTime)) {
         latestPosition.current = { ...latestPosition.current, time: element.currentTime };
       }
       saveProgressRef.current();
-      unbind();
+      handle.unbind();
     };
-  }, [book.id, embedMode, enabled, mediaElementVersion, sourceUrl, youtubeMode]);
+  }, [book.id, embedMode, enabled, mediaElementVersion, publishClock, sourceUrl, youtubeMode]);
 
   const toggleAbPoint = useCallback(() => {
     const current = latestPosition.current.time;

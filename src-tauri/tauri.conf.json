@@ -47,7 +47,7 @@
     },
     "iOS": {
       "developmentTeam": "2Q2LMV7BR6",
-      "bundleVersion": "108"
+      "bundleVersion": "109"
     },
     "resources": [
       "resources/bin/yt-dlp*",

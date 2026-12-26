@@ -366,7 +366,6 @@ public func plipIosMobileNativeInstall(_ webview: UnsafeMutableRawPointer) {
     MainActor.assumeIsolated {
         let view = Unmanaged<WKWebView>.fromOpaque(webview).takeUnretainedValue()
         _ = MobileNativeController.install(on: view)
-        plipRegisterVideoBackgroundWebView(view)
     }
 }
 

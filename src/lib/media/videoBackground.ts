@@ -26,6 +26,18 @@ export interface VideoHandoff {
   time: number;
   rate: number;
   duration?: number;
+  ended?: boolean;
+  unsupported?: boolean;
+}
+
+export interface LocalVideoBackgroundHandle {
+  unbind: () => void;
+  /** True while iOS native AVPlayer continuously owns audio and WebView <video> is muted picture-only. */
+  isNativeAudioMaster: () => boolean;
+  play: () => void;
+  pause: () => void;
+  seek: (seconds: number) => void;
+  setRate: (rate: number) => void;
 }
 
 interface VideoMeta {
@@ -194,8 +206,17 @@ let sessionPlayedBookId: string | null = null;
 let activeNativeSession = 0;
 /** Immediately sync a user-initiated mini-bar pause to the armed mobile native session. */
 let activeNativeNotifyPause: (() => void) | null = null;
+/** Active iOS native-audio-master state (AVPlayer owns audio continuously; <video> renders muted picture). */
+let iosNativeMasterBookId: string | null = null;
+let iosNativeMasterState: VideoHandoff | null = null;
+let iosNativeMasterParkSync: ((parked: boolean) => void) | null = null;
+
+function isIosNativeMasterActive(): boolean {
+  return iosNativeMasterBookId !== null;
+}
 
 function isDomControlledSession(): boolean {
+  if (isIosNativeMasterActive()) return false;
   return !usesNativeVideoBackground() || readerPageParked;
 }
 
@@ -363,6 +384,7 @@ export function setDesktopReaderParked(parked: boolean) {
     releaseReadingPageHold();
     releaseEngineHide();
   }
+  iosNativeMasterParkSync?.(parked);
   parkedListeners.forEach((listener) => listener(parked));
 }
 
@@ -647,7 +669,10 @@ export function showReadingPageBar(meta: {
   if (shownBookId !== meta.bookId) return;
   if (video.ended || !(video.currentSrc || video.src)) return;
   heldBookId = meta.bookId;
-  const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  const master = isIosNativeMasterActive() && iosNativeMasterBookId === meta.bookId ? iosNativeMasterState : null;
+  const duration = master && master.duration && master.duration > 0
+    ? master.duration
+    : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0);
   const session: DetachedVideoSession = {
     bookId: meta.bookId,
     title: playbackTitle(meta.title, meta.subtitle),
@@ -655,13 +680,13 @@ export function showReadingPageBar(meta: {
     subtitle: meta.subtitle,
     coverDataUrl: playbackArtwork(video, meta.bookId, meta.coverDataUrl),
     privateBook: meta.privateBook,
-    position: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+    position: master && Number.isFinite(master.time) ? master.time : (Number.isFinite(video.currentTime) ? video.currentTime : 0),
     duration,
-    rate: video.playbackRate > 0 ? video.playbackRate : 1,
+    rate: master && master.rate > 0 ? master.rate : (video.playbackRate > 0 ? video.playbackRate : 1),
     // Hiding the page can pause the element before this runs. The click already
     // recorded that it was playing, and the hold starts it again.
-    playing: holdPlaying || (!video.paused && !video.ended),
-    session: ++nextSession,
+    playing: master ? Boolean(master.playing) : (holdPlaying || (!video.paused && !video.ended)),
+    session: master && activeNativeSession > 0 ? activeNativeSession : ++nextSession,
   };
   pageBarSession = session.session;
   desktopLive = true;
@@ -1082,7 +1107,7 @@ export function subscribeDetachedVideo(listener: (session: DetachedVideoSession 
   return () => { listeners.delete(listener); };
 }
 
-function commandBody(session: DetachedVideoSession) {
+function commandBody(session: DetachedVideoSession, forceSeek = false) {
   return {
     session: session.session,
     position: Number.isFinite(session.position) && session.position >= 0 ? session.position : 0,
@@ -1092,10 +1117,15 @@ function commandBody(session: DetachedVideoSession) {
     subtitle: String(session.subtitle || ''),
     title: String(session.title || ''),
     author: String(session.author || ''),
+    ...(forceSeek ? { forceSeek: true } : {}),
   };
 }
 
-async function sendNative(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSession | { session: number }) {
+async function sendNative(
+  kind: 'sync' | 'detach' | 'disarm',
+  session: DetachedVideoSession | { session: number },
+  forceSeek = false,
+) {
   if (!usesNativeVideoBackground()) return;
   try {
     if (isAndroidRuntime()) {
@@ -1110,27 +1140,31 @@ async function sendNative(kind: 'sync' | 'detach' | 'disarm', session: DetachedV
       return;
     }
     await invoke(kind === 'detach' ? 'video_background_detach' : 'video_background_sync', {
-      request: commandBody(session as DetachedVideoSession),
+      request: commandBody(session as DetachedVideoSession, forceSeek),
     });
   } catch {
     // The bar keeps the last position it showed.
   }
 }
 
-async function sendControl(kind: 'sync' | 'detach' | 'disarm', session: DetachedVideoSession | { session: number }) {
+async function sendControl(
+  kind: 'sync' | 'detach' | 'disarm',
+  session: DetachedVideoSession | { session: number },
+  forceSeek = false,
+) {
   if (isDomControlledSession()) {
     applyDesktop(kind, session);
     return;
   }
-  await sendNative(kind, session);
+  await sendNative(kind, session, forceSeek);
 }
 
-function patchDetached(patch: Partial<DetachedVideoSession>) {
+function patchDetached(patch: Partial<DetachedVideoSession>, forceSeek = false) {
   const current = detached;
   if (!current) return;
   const next = { ...current, ...patch };
   publish(next);
-  void sendControl('sync', next);
+  void sendControl('sync', next, forceSeek);
 }
 
 /**
@@ -1171,7 +1205,7 @@ export function skipDetachedVideo(delta: number, fallback?: DetachedVideoSession
   const video = isDomControlledSession() ? claimReadingVideo() : null;
   const basePosition = video && Number.isFinite(video.currentTime) ? video.currentTime : current.position;
   const limit = current.duration > 0 ? current.duration : Number.POSITIVE_INFINITY;
-  patchDetached({ position: Math.min(limit, Math.max(0, basePosition + delta)) });
+  patchDetached({ position: Math.min(limit, Math.max(0, basePosition + delta)) }, true);
 }
 
 export function stopDetachedVideo(fallback?: DetachedVideoSession | null) {
@@ -1294,17 +1328,25 @@ export function bindLocalVideoBackground(options: {
   meta: () => VideoMeta;
   rate: () => number;
   duration: () => number;
+  initialPosition?: () => number;
   onHandoff: (snap: VideoHandoff) => void;
-}): () => void {
+  onNativeSync?: (snap: VideoHandoff) => void;
+}): LocalVideoBackgroundHandle {
   const session = ++nextSession;
   const bindGeneration = ++latestBindGeneration;
   const element = options.element;
   const initialBookId = options.meta().bookId;
+  const srcHint = element.currentSrc || element.getAttribute('src') || '';
+  const isLocalArchiveSrc = srcHint.startsWith('plipmedia:') || srcHint.includes('plipmedia.localhost');
+  let iosAudioMaster = usesNativeIosNowPlaying() && isLocalArchiveSrc;
   let armed = false;
   let arming = false;
+  let armPromise: Promise<boolean> | null = null;
   let unsupported = false;
   let lastPush = 0;
   let lastPauseAt = 0;
+  let lastExplicitSeekAt = 0;
+  let lastExplicitSeekTarget = 0;
   let ignorePause = false;
   let closed = false;
   let wasDropped = false;
@@ -1328,10 +1370,22 @@ export function bindLocalVideoBackground(options: {
     void sendNative('disarm', pending);
   }
 
-  const clock = (): Clock => ({
+  const initialTime = () => {
+    if (Number.isFinite(element.currentTime) && element.currentTime > 0) return element.currentTime;
+    const saved = options.initialPosition?.() ?? 0;
+    return Number.isFinite(saved) && saved > 0 ? saved : 0;
+  };
+
+  const clock = (overridePosition?: number, overrideRate?: number): Clock => ({
     session,
-    position: Number.isFinite(element.currentTime) ? element.currentTime : 0,
-    rate: options.rate(),
+    position: overridePosition !== undefined && Number.isFinite(overridePosition)
+      ? Math.max(0, overridePosition)
+      : (iosAudioMaster && iosNativeMasterState && Number.isFinite(iosNativeMasterState.time)
+        ? iosNativeMasterState.time
+        : initialTime()),
+    rate: overrideRate !== undefined && Number.isFinite(overrideRate) && overrideRate > 0
+      ? overrideRate
+      : options.rate(),
     duration: Number.isFinite(element.duration) && element.duration > 0 ? element.duration : options.duration(),
     subtitle: options.meta().subtitle,
   });
@@ -1353,7 +1407,172 @@ export function bindLocalVideoBackground(options: {
     };
   };
 
+  const fallbackToWebViewAudio = () => {
+    if (!iosAudioMaster) return;
+    iosAudioMaster = false;
+    unsupported = true;
+    if (iosNativeMasterBookId === initialBookId) {
+      iosNativeMasterBookId = null;
+      iosNativeMasterState = null;
+      iosNativeMasterParkSync = null;
+    }
+    element.muted = false;
+    if (wantsPlayback && element.paused && !element.ended) {
+      void element.play().catch(() => {});
+    }
+  };
+
+  const syncMutedVideoPicture = (snap: VideoHandoff) => {
+    if (closed || !iosAudioMaster || bindGeneration !== latestBindGeneration) return;
+    if (snap.unsupported) {
+      fallbackToWebViewAudio();
+      return;
+    }
+    iosNativeMasterState = snap;
+    if (!snap.active || snap.ended) {
+      wantsPlayback = false;
+      ignorePause = true;
+      if (!element.paused) element.pause();
+      ignorePause = false;
+      if (snap.ended && Number.isFinite(snap.time) && snap.time >= 0) {
+        element.currentTime = snap.time;
+      }
+      options.onNativeSync?.({ ...snap, playing: false });
+      if (snap.ended && readerPageParked) dismissParkedReadingPage();
+      return;
+    }
+    wantsPlayback = Boolean(snap.playing);
+    if (snap.playing) sessionPlayedBookId = options.meta().bookId;
+    if (readerPageParked && detached && detached.bookId === options.meta().bookId) {
+      publish({
+        ...detached,
+        position: Number.isFinite(snap.time) ? snap.time : detached.position,
+        playing: Boolean(snap.playing),
+        rate: snap.rate > 0 ? snap.rate : detached.rate,
+        duration: snap.duration && snap.duration > 0 ? snap.duration : detached.duration,
+      });
+    }
+    const stalePreSeekTick = performance.now() - lastExplicitSeekAt < 400
+      && Math.abs(snap.time - lastExplicitSeekTarget) > 0.35;
+    if (!stalePreSeekTick) {
+      if (document.hidden || readerPageParked) {
+        ignorePause = true;
+        if (!element.paused) element.pause();
+        ignorePause = false;
+      } else if (!snap.playing) {
+        ignorePause = true;
+        if (!element.paused) element.pause();
+        ignorePause = false;
+        if (Number.isFinite(snap.time) && Math.abs(element.currentTime - snap.time) > 0.12) {
+          element.currentTime = snap.time;
+        }
+      } else {
+        if (!element.muted) element.muted = true;
+        const targetRate = snap.rate > 0 ? snap.rate : options.rate();
+        if (element.paused) {
+          if (Number.isFinite(snap.time) && Math.abs(element.currentTime - snap.time) > 0.08) {
+            element.currentTime = snap.time;
+          }
+          element.playbackRate = targetRate;
+          void element.play().catch(() => {});
+        } else if (Number.isFinite(snap.time)) {
+          const drift = element.currentTime - snap.time;
+          if (Math.abs(drift) > 0.35) {
+            element.currentTime = snap.time;
+            element.playbackRate = targetRate;
+          } else if (Math.abs(drift) > 0.05) {
+            const correction = Math.max(-0.06, Math.min(0.06, -drift * 0.25));
+            element.playbackRate = Math.max(0.5, Math.min(2.5, targetRate * (1 + correction)));
+          } else if (Math.abs(element.playbackRate - targetRate) > 0.005) {
+            element.playbackRate = targetRate;
+          }
+        }
+      }
+      options.onNativeSync?.(snap);
+    }
+  };
+
+  if (iosAudioMaster) {
+    // Mute WebView <video> synchronously before first play so WKWebView never
+    // activates AVAudioSession or registers a competing MediaRemote client.
+    element.muted = true;
+    iosNativeMasterBookId = initialBookId;
+    iosNativeMasterState = {
+      active: false,
+      playing: wantsPlayback,
+      time: initialTime(),
+      rate: options.rate(),
+      duration: options.duration(),
+    };
+    iosNativeMasterParkSync = (parked) => {
+      if (closed || !iosAudioMaster || bindGeneration !== latestBindGeneration) return;
+      if (parked) {
+        ignorePause = true;
+        if (!element.paused) element.pause();
+        ignorePause = false;
+        return;
+      }
+      const snap = iosNativeMasterState;
+      if (snap?.active) syncMutedVideoPicture(snap);
+    };
+  }
+
+  const armIosMaster = (playing: boolean, position?: number, rate?: number): Promise<boolean> => {
+    if (armed) return Promise.resolve(true);
+    if (armPromise) return armPromise;
+    if (closed || unsupported || bindGeneration !== latestBindGeneration) return Promise.resolve(false);
+    const state = described(clock(position, rate), playing);
+    if (state.title) element.title = state.title;
+    arming = true;
+    armPromise = invoke('video_background_arm', {
+      request: {
+        ...commandBody(state),
+        bookId: state.bookId,
+        coverDataUrl: state.coverDataUrl,
+        privateBook: state.privateBook,
+      },
+    }).then(() => {
+      arming = false;
+      armPromise = null;
+      if (closed || bindGeneration !== latestBindGeneration) {
+        if (wasDropped) void sendNative('disarm', { session });
+        else void sendNative('detach', state);
+        return false;
+      }
+      armed = true;
+      return true;
+    }).catch((error) => {
+      arming = false;
+      armPromise = null;
+      console.warn('[videoBackground] iOS native audio arm failed', error);
+      fallbackToWebViewAudio();
+      return false;
+    });
+    return armPromise;
+  };
+
+  const syncIosMaster = async (
+    playing: boolean,
+    opts?: { position?: number; rate?: number; forceSeek?: boolean },
+  ) => {
+    if (closed || !iosAudioMaster || bindGeneration !== latestBindGeneration) return;
+    wantsPlayback = playing;
+    if (playing) sessionPlayedBookId = options.meta().bookId;
+    const ready = armed ? true : await armIosMaster(playing, opts?.position, opts?.rate);
+    if (!ready || closed || !iosAudioMaster || bindGeneration !== latestBindGeneration) return;
+    const state = described(clock(opts?.position, opts?.rate), wantsPlayback);
+    if (state.title) element.title = state.title;
+    try {
+      await invoke('video_background_sync', {
+        request: commandBody(state, Boolean(opts?.forceSeek)),
+      });
+    } catch (error) {
+      console.warn('[videoBackground] iOS native audio sync failed', error);
+    }
+  };
+
   const push = async (playing: boolean, force = false) => {
+    if (iosAudioMaster) return;
     if (closed || reclaiming || bindGeneration !== latestBindGeneration) return;
     const now = performance.now();
     if (!force && armed && now - lastPush < 800) return;
@@ -1422,7 +1641,7 @@ export function bindLocalVideoBackground(options: {
   const wasPlaying = () => wantsPlayback || (document.visibilityState === 'hidden' && performance.now() - lastPauseAt < 500);
 
   const onPlay = () => {
-    if (ignorePause || document.visibilityState === 'hidden') return;
+    if (iosAudioMaster || ignorePause || document.visibilityState === 'hidden') return;
     wantsPlayback = true;
     sessionPlayedBookId = options.meta().bookId;
     void push(true, true);
@@ -1430,9 +1649,11 @@ export function bindLocalVideoBackground(options: {
   activeNativeNotifyPause = () => {
     if (closed || bindGeneration !== latestBindGeneration) return;
     wantsPlayback = false;
-    void push(false, true);
+    if (iosAudioMaster) void syncIosMaster(false);
+    else void push(false, true);
   };
   const onEnded = () => {
+    if (iosAudioMaster) return;
     wantsPlayback = false;
     void push(false, true);
     if (readerPageParked) dismissParkedReadingPage();
@@ -1440,7 +1661,7 @@ export function bindLocalVideoBackground(options: {
   const isPageInactive = () => document.hidden || document.visibilityState !== 'visible' || !document.hasFocus();
 
   const onPause = () => {
-    if (ignorePause) return;
+    if (iosAudioMaster || ignorePause) return;
     lastPauseAt = performance.now();
     if (isPageInactive() || isVideoPlaybackHeld()) return;
     window.setTimeout(() => {
@@ -1452,14 +1673,20 @@ export function bindLocalVideoBackground(options: {
     }, 200);
   };
   const onSeeked = () => {
-    if (document.visibilityState === 'hidden') return;
+    if (iosAudioMaster || document.visibilityState === 'hidden') return;
     void push(wantsPlayback, true);
   };
   const onRate = () => {
-    if (document.visibilityState === 'hidden') return;
+    if (iosAudioMaster || document.visibilityState === 'hidden') return;
     void push(wantsPlayback, true);
   };
   const onHide = () => {
+    if (iosAudioMaster) {
+      ignorePause = true;
+      if (!element.paused) element.pause();
+      ignorePause = false;
+      return;
+    }
     if (!wasPlaying()) {
       void push(false, true);
       return;
@@ -1475,6 +1702,19 @@ export function bindLocalVideoBackground(options: {
   let reclaiming = false;
   const take = async () => {
     if (closed || !armed || taking || bindGeneration !== latestBindGeneration) return;
+    if (iosAudioMaster) {
+      taking = true;
+      try {
+        const snap = await invoke<VideoHandoff>('video_background_status');
+        if (closed || !iosAudioMaster || bindGeneration !== latestBindGeneration || !snap?.active) return;
+        syncMutedVideoPicture(snap);
+      } catch {
+        // Keep current picture; pushed ticks will reconcile immediately.
+      } finally {
+        taking = false;
+      }
+      return;
+    }
     taking = true;
     try {
       const snap = await takeoverNative();
@@ -1501,12 +1741,13 @@ export function bindLocalVideoBackground(options: {
   const onVisible = () => {
     if (document.visibilityState === 'visible') {
       void take();
-    } else if (isIosRuntime() && wasPlaying()) {
-      // On iOS, native AVPlayer already took over in willResignActive/didEnterBackground.
-      // Pause WebView's <video> cleanly without clearing wantsPlayback so WebKit
-      // releases its audio/MediaRemote client instead of fighting native playback.
+    } else if (iosAudioMaster) {
       ignorePause = true;
-      element.pause();
+      if (!element.paused) element.pause();
+      ignorePause = false;
+    } else if (isIosRuntime() && wasPlaying()) {
+      ignorePause = true;
+      if (!element.paused) element.pause();
       ignorePause = false;
       wantsPlayback = true;
     }
@@ -1515,7 +1756,21 @@ export function bindLocalVideoBackground(options: {
     if (!document.hidden) void take();
   };
 
-  if (pending && pending.bookId === options.meta().bookId) {
+  if (iosAudioMaster) {
+    if (pending && pending.bookId === initialBookId) {
+      // Re-attaching to the book already playing natively: arm keeps native
+      // AVPlayer streaming uninterrupted and pushes its live playhead back.
+      wantsPlayback = Boolean(pending.playing);
+      if (pending.playing) sessionPlayedBookId = initialBookId;
+      publish(null);
+      void armIosMaster(wantsPlayback, pending.position, pending.rate).then((ok) => {
+        if (ok) void take();
+      });
+    } else {
+      // Pre-warm native AVPlayer (hardlink + standby) before the user hits Play.
+      void armIosMaster(wantsPlayback, initialTime(), options.rate());
+    }
+  } else if (pending && pending.bookId === options.meta().bookId) {
     reclaiming = true;
     void (async () => {
       try {
@@ -1554,59 +1809,127 @@ export function bindLocalVideoBackground(options: {
   let stopHandoff: Promise<UnlistenFn> | null = null;
   if (isTauriApp()) {
     stopResume = listen('tauri://resumed', () => { void take(); });
-    if (isIosRuntime()) stopHandoff = listen('video-background-handoff', () => { void take(); });
+    if (isIosRuntime()) {
+      stopHandoff = listen<VideoHandoff>('video-background-handoff', (event) => {
+        if (iosAudioMaster) {
+          if (event.payload) syncMutedVideoPicture(event.payload);
+        } else {
+          void take();
+        }
+      });
+    }
   }
   const timer = window.setInterval(() => {
+    if (iosAudioMaster) return;
     if (!element.paused && !element.ended) {
       wantsPlayback = true;
       sessionPlayedBookId = options.meta().bookId;
       void push(true);
     }
   }, 1000);
-  if (wantsPlayback) void push(true, true);
+  if (!iosAudioMaster && wantsPlayback) void push(true, true);
 
-  return () => {
-    closed = true;
-    window.clearInterval(timer);
-    if (activeNativeSession === session) {
-      activeNativeSession = 0;
-      activeNativeNotifyPause = null;
-    }
-    const meta = options.meta();
-    const dropped = discardReadingVideo || dropBookId === meta.bookId;
-    wasDropped = dropped;
-    discardReadingVideo = false;
-    if (dropBookId === meta.bookId) dropBookId = null;
-    if (sessionPlayedBookId === meta.bookId) sessionPlayedBookId = null;
-    if (readingVideo === element) {
-      readingVideo = null;
-      if (shownBookId === meta.bookId) shownBookId = null;
-      rememberReadingVideo();
-    }
-    element.removeEventListener('play', onPlay);
-    element.removeEventListener('playing', onPlay);
-    element.removeEventListener('pause', onPause);
-    element.removeEventListener('ended', onEnded);
-    element.removeEventListener('seeked', onSeeked);
-    element.removeEventListener('ratechange', onRate);
-    document.removeEventListener('visibilitychange', onVisible);
-    window.removeEventListener('pagehide', onHide);
-    window.removeEventListener('pageshow', onVisible);
-    window.removeEventListener('focus', onFocus);
-    void stopResume?.then((unlisten) => unlisten()).catch(() => {});
-    void stopHandoff?.then((unlisten) => unlisten()).catch(() => {});
-    if (dropped || (!armed && !arming)) {
-      if (armed || arming) void sendNative('disarm', { session });
-      clearWebNowPlaying();
-      return;
-    }
-    desktopLive = false;
-    heldBookId = null;
-    pageBarSession = 0;
-    const state = described(clock(), wantsPlayback && !element.ended);
-    publish(state);
-    void sendNative('detach', state);
+  const handle: LocalVideoBackgroundHandle = {
+    isNativeAudioMaster: () => iosAudioMaster && !closed,
+    play: () => {
+      if (!iosAudioMaster || closed) return;
+      const knownDuration = iosNativeMasterState?.duration && iosNativeMasterState.duration > 0
+        ? iosNativeMasterState.duration
+        : (Number.isFinite(element.duration) && element.duration > 0 ? element.duration : options.duration());
+      let targetPos = performance.now() - lastExplicitSeekAt < 500
+        ? lastExplicitSeekTarget
+        : (iosNativeMasterState && iosNativeMasterState.active && Number.isFinite(iosNativeMasterState.time)
+          ? iosNativeMasterState.time
+          : initialTime());
+      const restartFromZero = Boolean(iosNativeMasterState?.ended)
+        || (knownDuration > 0 && targetPos >= knownDuration - 0.25);
+      if (restartFromZero) {
+        targetPos = 0;
+        lastExplicitSeekAt = performance.now();
+        lastExplicitSeekTarget = 0;
+      }
+      element.muted = true;
+      if (Number.isFinite(targetPos) && Math.abs(element.currentTime - targetPos) > 0.15) {
+        element.currentTime = targetPos;
+      }
+      element.playbackRate = options.rate();
+      if (!document.hidden && !readerPageParked) void element.play().catch(() => {});
+      void syncIosMaster(true, { position: targetPos, rate: options.rate(), forceSeek: restartFromZero });
+    },
+    pause: () => {
+      if (!iosAudioMaster || closed) return;
+      ignorePause = true;
+      if (!element.paused) element.pause();
+      ignorePause = false;
+      void syncIosMaster(false);
+    },
+    seek: (seconds: number) => {
+      if (!iosAudioMaster || closed) return;
+      const target = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+      lastExplicitSeekAt = performance.now();
+      lastExplicitSeekTarget = target;
+      element.currentTime = target;
+      if (iosNativeMasterState) iosNativeMasterState = { ...iosNativeMasterState, time: target };
+      void syncIosMaster(wantsPlayback, { position: target, forceSeek: true });
+    },
+    setRate: (rate: number) => {
+      if (!iosAudioMaster || closed) return;
+      const applied = Number.isFinite(rate) && rate > 0 ? rate : 1;
+      element.defaultPlaybackRate = applied;
+      element.playbackRate = applied;
+      if (iosNativeMasterState) iosNativeMasterState = { ...iosNativeMasterState, rate: applied };
+      void syncIosMaster(wantsPlayback, { rate: applied });
+    },
+    unbind: () => {
+      closed = true;
+      window.clearInterval(timer);
+      if (iosNativeMasterBookId === initialBookId) {
+        iosNativeMasterBookId = null;
+        iosNativeMasterState = null;
+        iosNativeMasterParkSync = null;
+      }
+      if (iosAudioMaster) element.muted = false;
+      if (activeNativeSession === session) {
+        activeNativeSession = 0;
+        activeNativeNotifyPause = null;
+      }
+      const meta = options.meta();
+      const dropped = discardReadingVideo || dropBookId === meta.bookId;
+      wasDropped = dropped;
+      discardReadingVideo = false;
+      if (dropBookId === meta.bookId) dropBookId = null;
+      if (sessionPlayedBookId === meta.bookId) sessionPlayedBookId = null;
+      if (readingVideo === element) {
+        readingVideo = null;
+        if (shownBookId === meta.bookId) shownBookId = null;
+        rememberReadingVideo();
+      }
+      element.removeEventListener('play', onPlay);
+      element.removeEventListener('playing', onPlay);
+      element.removeEventListener('pause', onPause);
+      element.removeEventListener('ended', onEnded);
+      element.removeEventListener('seeked', onSeeked);
+      element.removeEventListener('ratechange', onRate);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('pageshow', onVisible);
+      window.removeEventListener('focus', onFocus);
+      void stopResume?.then((unlisten) => unlisten()).catch(() => {});
+      void stopHandoff?.then((unlisten) => unlisten()).catch(() => {});
+      if (dropped || (!armed && !arming)) {
+        if (armed || arming) void sendNative('disarm', { session });
+        clearWebNowPlaying();
+        return;
+      }
+      desktopLive = false;
+      heldBookId = null;
+      pageBarSession = 0;
+      const state = described(clock(), wantsPlayback && !element.ended);
+      publish(state);
+      void sendNative('detach', state);
+    },
   };
+  return handle;
 }
 
 concealCornerPlayers();

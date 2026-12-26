@@ -2,7 +2,6 @@ import AVFoundation
 import MediaPlayer
 import OSLog
 import UIKit
-import WebKit
 
 @_silgen_name("plip_ios_video_background_event")
 private func emitVideoBackgroundEvent(_ json: UnsafePointer<CChar>)
@@ -70,10 +69,10 @@ private final class IOSVideoBackground: NSObject {
     private var lastPublishedDuration = -1.0
     private var lastPublishedElapsed = -1.0
     private var lastPublishedUptime: TimeInterval = 0
-    private weak var mainWebView: WKWebView?
+    private var clockObserver: Any?
+    private weak var clockObserverPlayer: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var backgroundWatchdogTimers: [Timer] = []
-    private var returnHandoffTimer: Timer?
     private var handoffTaskTimer: Timer?
     private var handoffTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -83,19 +82,38 @@ private final class IOSVideoBackground: NSObject {
         switch request.kind {
         case "arm":
             guard let requestPath = request.path, !requestPath.isEmpty else { return }
-            let sessionChanged = request.session != session || requestPath != path
+            let pathChanged = requestPath != path
+            let sessionChanged = request.session != session || pathChanged
             session = request.session ?? session
             path = requestPath
             mime = request.mime ?? ""
-            position = max(0, request.position ?? position)
-            positionUpdatedAt = ProcessInfo.processInfo.systemUptime
             rate = clampedRate(request.rate)
-            duration = max(0, request.duration ?? duration)
-            title = request.title ?? title
+            if let nextDuration = request.duration, nextDuration > 0 { duration = nextDuration }
+            if let nextTitle = request.title, !nextTitle.isEmpty { title = nextTitle }
             author = request.author ?? ""
             subtitle = request.subtitle ?? ""
             coverDataUrl = request.coverDataUrl
             privateBook = request.privateBook ?? false
+            // Re-attaching the reader to the exact file already playing natively:
+            // keep audio flowing uninterrupted and push the live playhead back to
+            // WebView so muted <video> snaps onto the live frame with 0ms audio gap.
+            if nativeActive && !pathChanged {
+                detached = false
+                if let playing = request.playing, playing != wantsPlayback {
+                    wantsPlayback = playing
+                    applyToLivePlayer(forceSeek: false, wasPlaying: !playing)
+                } else {
+                    publishNowPlaying()
+                }
+                startClockObserver()
+                emit(snapshot(active: true))
+                return
+            }
+            if nativeActive && pathChanged {
+                stopNative(keepHandoff: false, keepAudioSession: false)
+            }
+            position = max(0, request.position ?? position)
+            positionUpdatedAt = ProcessInfo.processInfo.systemUptime
             wantsPlayback = request.playing ?? false
             detached = false
             if sessionChanged {
@@ -105,48 +123,49 @@ private final class IOSVideoBackground: NSObject {
                 artworkPath = artwork != nil ? path : ""
                 if artwork == nil { extractFallbackArtwork(for: path, mime: mime, at: position) }
             }
-            if nativeActive {
-                applyToLivePlayer()
+            if wantsPlayback, !plipAudiobookOwnsPlayback() {
+                beginNativePlayback()
             } else {
-                if wantsPlayback { prepareAudioCategoryIfNeeded() }
                 prepareStandby()
                 warmSeekStandby(to: position, force: sessionChanged)
-                if wantsPlayback && UIApplication.shared.applicationState == .background {
-                    // The page reported the playhead after the app had already left
-                    // the foreground, so the background notification was missed.
-                    applicationDidEnterBackground()
-                }
             }
         case "sync":
             guard request.session == nil || request.session == session else { return }
-            // When native playback took over for inactive/background handoff (not
-            // detached shelf control), ignore WebView syncs — WKWebView's own
-            // auto-pause or lagging playhead must never pause or rewind live audio.
-            if nativeActive && !detached { return }
-            position = max(0, request.position ?? position)
-            if !nativeActive { positionUpdatedAt = ProcessInfo.processInfo.systemUptime }
+            let previousWantsPlayback = wantsPlayback
+            let forceSeek = request.forceSeek ?? false
             if let next = request.rate { rate = clampedRate(next) }
             if let next = request.duration, next > 0 { duration = next }
             if let playing = request.playing { wantsPlayback = playing }
             if let next = request.subtitle { subtitle = next }
             if let next = request.title, !next.isEmpty { title = next }
             if let next = request.author { author = next }
+            if !nativeActive || forceSeek {
+                position = max(0, request.position ?? position)
+                if !nativeActive { positionUpdatedAt = ProcessInfo.processInfo.systemUptime }
+            } else if !previousWantsPlayback && wantsPlayback, let nextPos = request.position, nextPos >= 0 {
+                // Resuming from paused state after an explicit seek while paused.
+                let current = player?.currentTime().seconds
+                if current == nil || !(current!.isFinite) || abs(current! - nextPos) > 0.25 {
+                    position = nextPos
+                }
+            }
             if nativeActive {
-                applyToLivePlayer()
-            } else if detached, wantsPlayback, !path.isEmpty, !plipAudiobookOwnsPlayback() {
+                applyToLivePlayer(forceSeek: forceSeek, wasPlaying: previousWantsPlayback)
+            } else if wantsPlayback, !path.isEmpty, !plipAudiobookOwnsPlayback() {
                 beginNativePlayback()
-            } else if wantsPlayback {
-                prepareAudioCategoryIfNeeded()
+            } else {
                 prepareStandby()
-                warmSeekStandby(to: position)
+                warmSeekStandby(to: position, force: forceSeek)
             }
         case "detach":
-            // The reader closed. Keep this session and start now, while the
-            // app is still in the foreground, so audio does not wait for a
-            // background transition that already happened.
+            // The reader closed. Native audio keeps playing uninterrupted in both
+            // foreground and background without waiting for a lifecycle event.
             guard request.session == nil || request.session == session else { return }
-            position = max(0, request.position ?? position)
-            if !nativeActive { positionUpdatedAt = ProcessInfo.processInfo.systemUptime }
+            let previousWantsPlayback = wantsPlayback
+            if !nativeActive {
+                position = max(0, request.position ?? position)
+                positionUpdatedAt = ProcessInfo.processInfo.systemUptime
+            }
             if let next = request.rate { rate = clampedRate(next) }
             if let next = request.duration, next > 0 { duration = next }
             if let playing = request.playing { wantsPlayback = playing }
@@ -155,9 +174,17 @@ private final class IOSVideoBackground: NSObject {
             if let next = request.author { author = next }
             guard !path.isEmpty, !plipAudiobookOwnsPlayback() else { return }
             detached = true
-            if nativeActive { applyToLivePlayer() }
-            else if wantsPlayback { beginNativePlayback() }
-            else { prepareStandby() }
+            if nativeActive {
+                if wantsPlayback != previousWantsPlayback {
+                    applyToLivePlayer(forceSeek: false, wasPlaying: previousWantsPlayback)
+                } else {
+                    publishNowPlaying()
+                }
+            } else if wantsPlayback {
+                beginNativePlayback()
+            } else {
+                prepareStandby()
+            }
         case "disarm":
             guard request.session == nil || request.session == session else { return }
             wantsPlayback = false
@@ -173,37 +200,29 @@ private final class IOSVideoBackground: NSObject {
         }
     }
 
-    /// Hand off immediately when the app starts resigning active (Home swipe,
-    /// app switcher, or lock button) while still in the foreground. Activating
-    /// AVAudioSession here is always permitted by iOS (unlike cold activation
-    /// inside didEnterBackground, which can fail with cannotStartPlaying on lock),
-    /// and native AVPlayer is already streaming before WebView gets suspended.
+    /// Native AVPlayer already owns audio continuously while playing, so
+    /// resigning active requires no audio handoff. Only fall back if playback
+    /// had not yet spun up natively.
     func applicationWillResignActive() {
-        returnHandoffTimer?.invalidate()
-        returnHandoffTimer = nil
         guard wantsPlayback, !path.isEmpty, !nativeActive else { return }
         guard !plipAudiobookOwnsPlayback() else { return }
         beginNativePlayback()
     }
 
-    /// Safety net when entering background: deduplicate UIScene + UIApplication
-    /// notifications, and ONLY touch AVAudioSession / MPNowPlayingInfoCenter if
-    /// native playback actually stalled or WebKit cleared Now Playing — never
-    /// unconditionally rewrite Now Playing on an already-healthy handoff, which
-    /// causes the Dynamic Island to visibly refresh right after landing on Home.
+    /// Entering background: pause the foreground WebView clock emitter (saves
+    /// CPU/IPC in background) and verify playback silently without rewriting
+    /// AVAudioSession or MPNowPlayingInfoCenter unless recovery is needed.
     func applicationDidEnterBackground() {
-        returnHandoffTimer?.invalidate()
-        returnHandoffTimer = nil
+        guard !inBackground else { return }
+        inBackground = true
+        stopClockObserver()
         guard wantsPlayback, !path.isEmpty else { return }
         guard !plipAudiobookOwnsPlayback() else { return }
         if nativeActive {
-            guard !inBackground else { return }
-            inBackground = true
             verifyBackgroundPlayback()
             scheduleBackgroundWatchdogs()
             return
         }
-        inBackground = true
         beginNativePlayback()
         scheduleBackgroundWatchdogs()
     }
@@ -213,9 +232,8 @@ private final class IOSVideoBackground: NSObject {
         backgroundWatchdogTimers.removeAll()
     }
 
-    /// Check whether WKWebView's asynchronous process suspension stalled native
-    /// audio or wiped Now Playing; a complete no-op when playback is healthy so
-    /// SpringBoard never re-animates the Dynamic Island.
+    /// Verify native audio & Now Playing silently; a complete no-op when already
+    /// playing cleanly so SpringBoard never re-animates the Dynamic Island.
     private func verifyBackgroundPlayback() {
         guard nativeActive, wantsPlayback, let player else { return }
         if let item = player.currentItem { disableVideoTracks(of: item) }
@@ -247,73 +265,39 @@ private final class IOSVideoBackground: NSObject {
         return abs(reportedRate - expectedRate) > 0.01
     }
 
-    /// WKWebView's separate WebContent/GPU XPC processes suspend HTML <video>
-    /// asynchronously after didEnterBackground, which can occasionally stall the
-    /// shared audio session or clear MediaRemote Now Playing. Check silently and
-    /// recover only if needed.
     private func scheduleBackgroundWatchdogs() {
         cancelBackgroundWatchdogs()
-        for delay in [0.35, 1.0] {
-            let timer = Timer(timeInterval: delay, repeats: false) { _ in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        IOSVideoBackground.shared.verifyBackgroundPlayback()
-                    }
+        let timer = Timer(timeInterval: 0.5, repeats: false) { _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    IOSVideoBackground.shared.verifyBackgroundPlayback()
                 }
             }
-            backgroundWatchdogTimers.append(timer)
-            RunLoop.main.add(timer, forMode: .common)
         }
+        backgroundWatchdogTimers.append(timer)
+        RunLoop.main.add(timer, forMode: .common)
     }
 
+    /// Returning to foreground: keep native AVPlayer streaming seamlessly
+    /// (zero audio interruption) and immediately push the live playhead so the
+    /// muted WebView <video> snaps its visual frame into sync.
     func applicationDidBecomeActive() {
         inBackground = false
         cancelBackgroundWatchdogs()
         guard nativeActive else { return }
-        if detached {
-            if nowPlayingNeedsRecovery() { publishNowPlaying(force: true) }
-            return
-        }
-        // Keep native audio streaming across the ~25ms IPC roundtrip back to
-        // WebView instead of cutting audio before JS wakes up; takeover() stops
-        // native right when JS seeks and resumes <video>.
-        handoff = nil
+        startClockObserver()
+        if nowPlayingNeedsRecovery() { publishNowPlaying(force: true) }
         emit(snapshot(active: true))
-        returnHandoffTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.5, repeats: false) { _ in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    let shared = IOSVideoBackground.shared
-                    shared.returnHandoffTimer = nil
-                    guard shared.nativeActive, !shared.detached,
-                          UIApplication.shared.applicationState == .active else { return }
-                    shared.handoff = shared.snapshot(active: true)
-                    shared.stopNative(keepHandoff: true, keepAudioSession: shared.wantsPlayback)
-                }
-            }
-        }
-        returnHandoffTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
-    /// Called when the page comes back and wants the playhead. Returns the
-    /// stored handoff once, then nothing.
+    /// Return the current native playhead without tearing down continuous native
+    /// audio playback.
     func takeover() -> String {
-        returnHandoffTimer?.invalidate()
-        returnHandoffTimer = nil
-        let wasDetached = detached
         detached = false
-        if !wasDetached, let handoff {
-            self.handoff = nil
-            if !path.isEmpty { prepareStandby() }
-            return handoff
-        }
         self.handoff = nil
         guard nativeActive else { return #"{"active":false}"# }
-        let snap = snapshot(active: true)
-        stopNative(keepHandoff: false, keepAudioSession: wantsPlayback)
-        if !path.isEmpty { prepareStandby() }
-        return snap
+        startClockObserver()
+        return snapshot(active: true)
     }
 
     /// Where the native player is, without stopping it. The in-app bar polls this.
@@ -326,12 +310,14 @@ private final class IOSVideoBackground: NSObject {
     func stopBecauseAudiobookStarted() {
         wantsPlayback = false
         detached = false
+        let wasActive = nativeActive
         if nativeActive { stopNative(keepHandoff: false, keepAudioSession: true) }
         else { audioSessionActive = false }
         audioCategoryPrepared = false
         clearStandby()
         removeActiveHardlink()
         path = ""
+        if wasActive { emit(snapshot(active: false)) }
     }
 
     private func beginHandoffTask() {
@@ -602,44 +588,26 @@ private final class IOSVideoBackground: NSObject {
         return advanced
     }
 
-    func registerMainWebView(_ webview: WKWebView) {
-        mainWebView = webview
+    private func startClockObserver() {
+        stopClockObserver()
+        guard nativeActive, !inBackground, let player else { return }
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        clockObserverPlayer = player
+        clockObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let shared = IOSVideoBackground.shared
+                guard shared.nativeActive, !shared.inBackground, shared.wantsPlayback, !shared.liveSeekInFlight else { return }
+                shared.emit(shared.snapshot(active: true))
+            }
+        }
     }
 
-    private func resolvedMainWebView() -> WKWebView? {
-        if let mainWebView { return mainWebView }
-        func findWebView(in view: UIView) -> WKWebView? {
-            if let wv = view as? WKWebView { return wv }
-            for subview in view.subviews {
-                if let found = findWebView(in: subview) { return found }
-            }
-            return nil
+    private func stopClockObserver() {
+        if let token = clockObserver, let observedPlayer = clockObserverPlayer {
+            observedPlayer.removeTimeObserver(token)
         }
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                if let found = findWebView(in: window) {
-                    mainWebView = found
-                    return found
-                }
-            }
-        }
-        return nil
-    }
-
-    /// Pause WKWebView's <video> immediately during willResignActive handoff
-    /// (before the app finishes minimizing to Home) so WebKit releases its audio
-    /// and MediaRemote client early instead of tearing down after Dynamic Island
-    /// is already on screen.
-    private func pauseWebViewMediaForHandoff() {
-        guard !detached, let webView = resolvedMainWebView() else { return }
-        webView.pauseAllMediaPlayback {
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    IOSVideoBackground.shared.verifyBackgroundPlayback()
-                }
-            }
-        }
+        clockObserver = nil
+        clockObserverPlayer = nil
     }
 
     private func startLivePlayback(on player: AVPlayer) {
@@ -652,6 +620,8 @@ private final class IOSVideoBackground: NSObject {
         if let currentItem = player.currentItem { disableVideoTracks(of: currentItem) }
         player.playImmediately(atRate: wantsPlayback ? rate : 0)
         publishNowPlaying()
+        startClockObserver()
+        emit(snapshot(active: true))
         scheduleEndHandoffTask()
     }
 
@@ -758,6 +728,7 @@ private final class IOSVideoBackground: NSObject {
                             shared.pendingLiveStartPosition = nil
                             shared.beginNativePlayback(retryWithoutMimeOverride: true)
                         } else {
+                            shared.emit(shared.snapshot(active: false, unsupported: true))
                             shared.stopNative(keepHandoff: false, keepAudioSession: false)
                         }
                     }
@@ -770,7 +741,6 @@ private final class IOSVideoBackground: NSObject {
         setCommandsEnabled(true)
         observeEnd(of: item)
         beginHandoffTask()
-        pauseWebViewMediaForHandoff()
         do {
             try activateAudioSession(force: true)
         } catch {
@@ -809,20 +779,51 @@ private final class IOSVideoBackground: NSObject {
         }
     }
 
-    private func applyToLivePlayer() {
+    private func applyToLivePlayer(forceSeek: Bool = false, wasPlaying: Bool = false) {
         guard let player else { return }
         let current = player.currentTime().seconds
-        if current.isFinite, abs(current - position) > 0.4 {
+        let seekThreshold = forceSeek ? 0.05 : 0.25
+        let shouldSeek = (forceSeek || (!wasPlaying && wantsPlayback))
+            && (!current.isFinite || abs(current - position) > seekThreshold)
+        if shouldSeek {
+            liveSeekInFlight = true
             let target = CMTime(seconds: position, preferredTimescale: 600)
-            let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
-            player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
+            let tolerance = CMTime(seconds: forceSeek ? 0.05 : 0.15, preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak player] _ in
+                let finish: @MainActor () -> Void = {
+                    guard let self, let player, self.nativeActive, self.player === player else { return }
+                    self.liveSeekInFlight = false
+                    if self.wantsPlayback {
+                        try? self.activateAudioSession(force: false)
+                        player.playImmediately(atRate: self.rate)
+                    } else {
+                        player.pause()
+                    }
+                    self.publishNowPlaying(force: true)
+                    self.emit(self.snapshot(active: true))
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { finish() }
+                } else {
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated { finish() }
+                    }
+                }
+            }
+            return
         }
         if wantsPlayback {
-            player.playImmediately(atRate: rate)
+            if !wasPlaying || player.rate == 0 || player.timeControlStatus != .playing {
+                try? activateAudioSession(force: !audioSessionActive)
+                player.playImmediately(atRate: rate)
+            } else if abs(player.rate - rate) > 0.01 {
+                player.rate = rate
+            }
         } else {
             player.pause()
         }
         publishNowPlaying()
+        emit(snapshot(active: true))
     }
 
     private func observeEnd(of item: AVPlayerItem) {
@@ -836,7 +837,8 @@ private final class IOSVideoBackground: NSObject {
                     self.wantsPlayback = false
                     self.position = self.duration > 0 ? self.duration : self.position
                     self.player?.pause()
-                    self.publishNowPlaying()
+                    self.publishNowPlaying(force: true)
+                    self.emit(self.snapshot(active: true, ended: true))
                 }
             }
         }
@@ -889,7 +891,9 @@ private final class IOSVideoBackground: NSObject {
         DispatchQueue.main.async {
             let player = IOSVideoBackground.shared
             guard player.nativeActive else { return }
+            let wasPlaying = player.wantsPlayback
             player.pauseNativeKeepSession()
+            player.resumeAfterInterruption = wasPlaying
         }
     }
 
@@ -899,7 +903,8 @@ private final class IOSVideoBackground: NSObject {
               context.recommendation == .shouldResume else { return }
         DispatchQueue.main.async {
             let player = IOSVideoBackground.shared
-            guard player.nativeActive else { return }
+            guard player.nativeActive, player.resumeAfterInterruption else { return }
+            player.resumeAfterInterruption = false
             player.resume()
         }
     }
@@ -1013,7 +1018,8 @@ private final class IOSVideoBackground: NSObject {
         wantsPlayback = true
         try? activateAudioSession(force: true)
         player?.playImmediately(atRate: rate)
-        publishNowPlaying()
+        publishNowPlaying(force: true)
+        emit(snapshot(active: true))
     }
 
     private func pauseNativeKeepSession() {
@@ -1022,17 +1028,34 @@ private final class IOSVideoBackground: NSObject {
         if let current = player?.currentTime().seconds, current.isFinite { position = current }
         wantsPlayback = false
         player?.pause()
-        publishNowPlaying()
+        publishNowPlaying(force: true)
+        emit(snapshot(active: true))
     }
 
     private func seek(_ time: Double) {
         guard nativeActive else { return }
         let upper = duration > 0 ? duration : time
         position = min(max(0, time), max(upper, 0))
+        liveSeekInFlight = true
         let target = CMTime(seconds: position, preferredTimescale: 600)
-        let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
-        player?.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance)
+        let tolerance = CMTime(seconds: 0.1, preferredTimescale: 600)
+        player?.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+            let finish: @MainActor () -> Void = {
+                guard let self, self.nativeActive else { return }
+                self.liveSeekInFlight = false
+                self.publishNowPlaying(force: true)
+                self.emit(self.snapshot(active: true))
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { finish() }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { finish() }
+                }
+            }
+        }
         publishNowPlaying(force: true)
+        emit(snapshot(active: true))
     }
 
     private func skip(_ delta: Double) {
@@ -1044,9 +1067,8 @@ private final class IOSVideoBackground: NSObject {
     private func stopNative(keepHandoff: Bool, keepAudioSession: Bool = false) {
         if let current = player?.currentTime().seconds, current.isFinite { position = current }
         inBackground = false
+        stopClockObserver()
         cancelBackgroundWatchdogs()
-        returnHandoffTimer?.invalidate()
-        returnHandoffTimer = nil
         resumeAfterInterruption = false
         endHandoffTask()
         if let endObserver {
@@ -1139,16 +1161,18 @@ private final class IOSVideoBackground: NSObject {
         lastPublishedUptime = now
     }
 
-    private func snapshot(active: Bool) -> String {
-        let elapsed = player?.currentTime().seconds
+    private func snapshot(active: Bool, ended: Bool = false, unsupported: Bool = false) -> String {
+        let elapsed = (!liveSeekInFlight && pendingLiveStartPosition == nil) ? player?.currentTime().seconds : nil
         let time = (elapsed?.isFinite == true ? elapsed! : position)
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "active": active,
             "playing": wantsPlayback,
             "time": time.isFinite ? time : 0,
             "rate": rate,
             "duration": duration.isFinite ? duration : 0,
         ]
+        if ended { payload["ended"] = true }
+        if unsupported { payload["unsupported"] = true }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return #"{"active":false}"# }
         return json
@@ -1237,11 +1261,6 @@ private final class IOSVideoBackground: NSObject {
 }
 
 @MainActor
-func plipRegisterVideoBackgroundWebView(_ webview: WKWebView) {
-    IOSVideoBackground.shared.registerMainWebView(webview)
-}
-
-@MainActor
 func plipStopVideoBackground() {
     IOSVideoBackground.shared.stopBecauseAudiobookStarted()
 }
@@ -1260,6 +1279,7 @@ private struct VideoCommand: Decodable {
     let coverDataUrl: String?
     let privateBook: Bool?
     let playing: Bool?
+    let forceSeek: Bool?
 }
 
 @_cdecl("plip_ios_video_background_command")
