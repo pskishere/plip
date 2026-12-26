@@ -9,9 +9,10 @@ interface LibrarySearchBarProps {
   actions: ReactNode;
   wide?: boolean;
   fluid?: boolean;
+  compact?: boolean;
 }
 
-export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, actions, wide = false, fluid = false }: LibrarySearchBarProps) {
+export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, actions, wide = false, fluid = false, compact = false }: LibrarySearchBarProps) {
   const localRef = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? localRef;
   return (
@@ -19,11 +20,14 @@ export function LibrarySearchBar({ inputProps, inputRef, clearLabel, onClear, ac
       <div className={`relative flex min-w-0 flex-1 items-center ${
         fluid ? '' : wide ? 'page-desktop:w-72 @[920px]/page:pointer-fine:w-80' : 'page-desktop:w-44 @[920px]/page:pointer-fine:w-52'
       }`}>
-        <Search className="pointer-events-none absolute left-2.5 size-4 text-[var(--plip-ink-muted)]" aria-hidden="true" />
+        <Search
+          className={`pointer-events-none absolute left-2.5 text-[var(--plip-ink-muted)] ${compact ? 'size-3.5' : 'size-4'}`}
+          aria-hidden="true"
+        />
         <input
           {...inputProps}
           ref={ref}
-          className="h-9.5 page-desktop:h-7 w-full min-w-0 appearance-none bg-transparent pl-9 pr-7 text-[15px] page-desktop:text-xs outline-none placeholder:text-[var(--plip-ink-muted)] [&::-webkit-search-cancel-button]:appearance-none"
+          className={`${compact ? 'h-7 pl-8 pr-6 text-xs' : 'h-9.5 page-desktop:h-7 pl-9 pr-7 text-[15px] page-desktop:text-xs'} w-full min-w-0 appearance-none bg-transparent outline-none placeholder:text-[var(--plip-ink-muted)] [&::-webkit-search-cancel-button]:appearance-none`}
         />
         {inputProps.value && (
           <button

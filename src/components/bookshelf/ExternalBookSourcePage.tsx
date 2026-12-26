@@ -612,6 +612,7 @@ export const ExternalBookSourcePage = memo(function ExternalBookSourcePage({
             >
               <LibrarySearchBar
                 wide
+                compact
                 inputRef={inputRef}
                 inputProps={{
                   name: 'query',

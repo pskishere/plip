@@ -8,7 +8,7 @@
   "bundle": {
     "createUpdaterArtifacts": false,
     "iOS": {
-      "bundleVersion": "109"
+      "bundleVersion": "110"
     },
     "macOS": {
       "bundleVersion": "84",
