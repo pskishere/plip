@@ -21,6 +21,7 @@ interface SelectMenuProps<Value extends string> {
   size?: 'xs' | 'sm' | 'md' | 'lg';
   comfortable?: boolean;
   pill?: boolean;
+  plain?: boolean;
   iconOnly?: boolean;
   chevronDirection?: 'down' | 'right';
   anchorRef?: RefObject<HTMLElement | null>;
@@ -90,7 +91,7 @@ function measureMenuPosition(
 }
 
 export function SelectMenu<Value extends string>({
-  id, label, prefix, size = 'sm', comfortable = false, pill = false, iconOnly = false, chevronDirection = 'down', anchorRef, value, options, onChange, disabled = false, className = '',
+  id, label, prefix, size = 'sm', comfortable = false, pill = false, plain = false, iconOnly = false, chevronDirection = 'down', anchorRef, value, options, onChange, disabled = false, className = '',
 }: SelectMenuProps<Value>) {
   const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -248,11 +249,14 @@ export function SelectMenu<Value extends string>({
         onKeyDown={handleKey}
         data-size={size}
         data-pill={pill ? 'true' : undefined}
+        data-plain={plain ? 'true' : undefined}
         data-icon-only={iconOnly ? 'true' : undefined}
         className={`plip-select-trigger plip-press-control plip-nav-hit ${/\b(?:absolute|fixed|sticky)\b/.test(className) ? '' : 'relative'} inline-flex min-w-0 max-w-full items-center gap-1.5 text-left font-medium text-[var(--plip-ink-soft)] transition-colors enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--plip-accent)] disabled:opacity-50 ${
           iconOnly
             ? 'justify-center bg-transparent enabled:hover:text-[var(--plip-ink)]'
-            : 'bg-[var(--plip-btn-secondary-bg)] shadow-[var(--plip-btn-secondary-shadow)] enabled:hover:bg-[var(--plip-btn-secondary-hover-bg)] enabled:hover:text-[var(--plip-ink)] enabled:hover:shadow-[var(--plip-btn-secondary-hover-shadow)] aria-expanded:bg-[var(--plip-btn-secondary-hover-bg)] aria-expanded:text-[var(--plip-ink)] aria-expanded:shadow-[var(--plip-btn-secondary-hover-shadow)]'
+            : plain
+              ? 'bg-transparent shadow-none enabled:hover:bg-[var(--plip-surface-hover)] enabled:hover:text-[var(--plip-ink)] aria-expanded:bg-[var(--plip-surface-hover)] aria-expanded:text-[var(--plip-ink)]'
+              : 'bg-[var(--plip-btn-secondary-bg)] shadow-[var(--plip-btn-secondary-shadow)] enabled:hover:bg-[var(--plip-btn-secondary-hover-bg)] enabled:hover:text-[var(--plip-ink)] enabled:hover:shadow-[var(--plip-btn-secondary-hover-shadow)] aria-expanded:bg-[var(--plip-btn-secondary-hover-bg)] aria-expanded:text-[var(--plip-ink)] aria-expanded:shadow-[var(--plip-btn-secondary-hover-shadow)]'
         } ${className}`}
       >
         {!iconOnly && prefix && <span className="shrink-0 text-[var(--plip-ink-muted)]">{prefix}</span>}

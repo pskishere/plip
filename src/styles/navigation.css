@@ -297,15 +297,20 @@
      look cool-gray against the warm ambient backdrop. */
   :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
     .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) {
-    --plip-field-bg: var(--plip-card-bg);
+    --plip-field-bg: color-mix(in srgb, var(--plip-card-bg) 88%, transparent);
     --plip-field-hover-bg: var(--plip-card-bg);
     --plip-field-elevated-focus-bg: var(--plip-card-bg);
-    --plip-field-shadow: var(--plip-elev-ctrl);
-    --plip-field-hover-shadow: var(--plip-elev-card);
+    --plip-field-shadow: 0 1px 3px rgba(15, 23, 43, 0.045), inset 0 0 0 1px var(--plip-ring-soft);
+    --plip-field-hover-shadow: var(--plip-elev-ctrl);
     --plip-btn-secondary-bg: var(--plip-card-bg);
     --plip-btn-secondary-hover-bg: var(--plip-card-bg);
     --plip-btn-secondary-shadow: var(--plip-elev-ctrl);
     --plip-btn-secondary-hover-shadow: var(--plip-elev-card);
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) {
+    --plip-field-shadow: 0 1px 4px rgba(0, 0, 0, 0.22), inset 0 0 0 1px var(--plip-ring-soft);
   }
 
   :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
@@ -341,14 +346,14 @@
     background: var(--plip-accent-soft-solid-hover);
   }
 
-  .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) .plip-btn[data-variant="soft"] {
+  .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) :is(.plip-btn[data-variant="soft"], .plip-btn[data-icon-only="true"][data-pill="true"]) {
     --plip-control-h-sm: 2rem;
     --plip-control-font-sm: 0.8125rem;
     --plip-control-px-sm: 0.625rem;
   }
 
   @media (pointer: coarse) {
-    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) .plip-btn[data-variant="soft"] {
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) :is(.plip-btn[data-variant="soft"], .plip-btn[data-icon-only="true"][data-pill="true"]) {
       --plip-control-h-sm: 2.125rem;
       --plip-control-font-sm: 0.84375rem;
       --plip-control-px-sm: 0.6875rem;
@@ -519,7 +524,7 @@
       background: var(--plip-accent-soft-solid-hover);
     }
 
-    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) .plip-btn[data-variant="soft"] {
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) :is(.plip-btn[data-variant="soft"], .plip-btn[data-icon-only="true"][data-pill="true"]) {
       --plip-control-h-sm: 2.125rem;
       --plip-control-font-sm: 0.84375rem;
       --plip-control-px-sm: 0.6875rem;

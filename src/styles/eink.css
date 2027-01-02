@@ -256,7 +256,7 @@ html[data-eink="on"] .plip-voice-popover,
 html[data-eink="on"] .plip-menu,
 html[data-eink="on"] .plip-search-bar,
 html[data-eink="on"] .plip-web-import-field,
-html[data-eink="on"] .plip-select-trigger:not([data-icon-only="true"]),
+html[data-eink="on"] .plip-select-trigger:not([data-icon-only="true"]):not([data-plain="true"]),
 html[data-eink="on"] .plip-btn[data-variant="secondary"],
 html[data-eink="on"] .plip-btn[data-variant="quiet"] {
   border: 1px solid var(--plip-border-strong) !important;

@@ -1172,14 +1172,18 @@ export const BookshelfView = memo(function BookshelfView({
                 aria-busy={privateAuthPending || undefined}
                 aria-label={showPrivateShelf ? translate("返回公开书架") : translate("私密书架")}
                 aria-pressed={showPrivateShelf}
-                data-variant="soft"
+                data-variant={showPrivateShelf ? 'soft' : 'ghost'}
                 data-icon-only="true"
                 data-pill="true"
-                className="plip-btn plip-press-control plip-nav-hit relative"
+                className={`plip-btn plip-press-control plip-nav-hit relative ${
+                  showPrivateShelf
+                    ? ''
+                    : 'bg-[color-mix(in_srgb,var(--plip-ink)_6%,transparent)] text-[var(--plip-ink-soft)] hover:bg-[color-mix(in_srgb,var(--plip-ink)_10%,transparent)] hover:text-[var(--plip-ink)] dark:bg-[color-mix(in_srgb,var(--plip-ink)_10%,transparent)]'
+                }`}
               >
                 {showPrivateShelf
-                  ? <Unlock className="size-[17px] shrink-0" aria-hidden="true" />
-                  : <Lock className="size-[17px] shrink-0" aria-hidden="true" />}
+                  ? <Unlock className="size-[16px] shrink-0" aria-hidden="true" />
+                  : <Lock className="size-[16px] shrink-0" aria-hidden="true" />}
               </button>
               <div
                 data-tauri-drag-region="false"
@@ -1198,7 +1202,8 @@ export const BookshelfView = memo(function BookshelfView({
                   aria-haspopup="menu"
                   aria-expanded={mobileImportPopoverOpen}
                   data-variant="soft"
-                  className="plip-btn plip-press-control plip-nav-hit relative"
+                  data-pill="true"
+                  className="plip-btn plip-press-control plip-nav-hit relative px-3"
                 >
                   <Import className="size-[15px] shrink-0" aria-hidden="true" />
                   <span>{importing ? translate("解析中…") : translate("导入")}</span>
@@ -1248,7 +1253,7 @@ export const BookshelfView = memo(function BookshelfView({
                 setSearchQuery('');
               }}
               actions={
-                <div role="group" className="-mr-0.5 inline-flex items-center gap-0.5 rounded-full bg-[var(--plip-accent-soft)] page-desktop:bg-[var(--plip-ctrl-fill)] p-0.5">
+                <div role="group" className="-mr-0.5 inline-flex items-center gap-0.5 rounded-full bg-[var(--plip-ctrl-fill)] p-0.5">
                   <button
                     type="button"
                     aria-pressed={searchScope === 'shelf'}
@@ -1256,7 +1261,7 @@ export const BookshelfView = memo(function BookshelfView({
                       triggerHaptic('selection');
                       setSearchScope('shelf');
                     }}
-                    className={`plip-press-control inline-flex h-[calc(var(--plip-search-h,2rem)-0.5rem)] items-center justify-center rounded-full px-2 page-desktop:px-2.5 leading-none font-medium whitespace-nowrap transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)] ${searchScope === 'shelf' ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] page-desktop:text-[var(--plip-ink)] shadow-[var(--plip-elev-ctrl)] dark:bg-[color-mix(in_srgb,var(--plip-surface)_84%,white_16%)]' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
+                    className={`plip-press-control inline-flex h-[calc(var(--plip-search-h,2rem)-0.5rem)] items-center justify-center rounded-full px-2 page-desktop:px-2.5 leading-none font-medium whitespace-nowrap transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)] ${searchScope === 'shelf' ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-[var(--plip-elev-ctrl)] dark:bg-[color-mix(in_srgb,var(--plip-surface)_84%,white_16%)]' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
                   >
                     {translate("书名")}
                   </button>
@@ -1267,7 +1272,7 @@ export const BookshelfView = memo(function BookshelfView({
                       triggerHaptic('selection');
                       setSearchScope('fulltext');
                     }}
-                    className={`plip-press-control inline-flex h-[calc(var(--plip-search-h,2rem)-0.5rem)] items-center justify-center rounded-full px-2 page-desktop:px-2.5 leading-none font-medium whitespace-nowrap transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)] ${searchScope === 'fulltext' ? 'bg-[var(--plip-surface)] text-[var(--plip-accent)] page-desktop:text-[var(--plip-ink)] shadow-[var(--plip-elev-ctrl)] dark:bg-[color-mix(in_srgb,var(--plip-surface)_84%,white_16%)]' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
+                    className={`plip-press-control inline-flex h-[calc(var(--plip-search-h,2rem)-0.5rem)] items-center justify-center rounded-full px-2 page-desktop:px-2.5 leading-none font-medium whitespace-nowrap transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)] ${searchScope === 'fulltext' ? 'bg-[var(--plip-surface)] text-[var(--plip-ink)] shadow-[var(--plip-elev-ctrl)] dark:bg-[color-mix(in_srgb,var(--plip-surface)_84%,white_16%)]' : 'text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'}`}
                   >
                     {translate("全文")}
                   </button>

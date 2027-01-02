@@ -170,23 +170,115 @@ export function ShelfControlsBar({
     );
 
     if (surface === 'mobile') {
+      const mobileActionBase =
+        'plip-press-control inline-flex min-h-8 pointer-coarse:min-h-9 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] leading-tight font-medium whitespace-nowrap transition-colors enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-35 min-[420px]:flex-row min-[420px]:gap-1.5 min-[420px]:px-2 min-[420px]:py-0 min-[420px]:text-[12.5px]';
       return (
         <div
           data-tauri-drag-region="false"
-          className="plip-aura-controls mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2 page-desktop:hidden"
+          className="mt-1.5 flex flex-col gap-2 page-desktop:hidden"
         >
-          <div className="flex items-center justify-between gap-2 sm:contents">
-            <div className="flex items-center gap-2 sm:order-1 sm:shrink-0">
-              {selectAllButton}
-              {selectedCountBadge}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  const allVisibleIds = libraryShelfBooks.map((b) => b.id);
+                  onSetSelectedIds(allSelected ? new Set() : new Set(allVisibleIds));
+                }}
+                aria-pressed={allSelected}
+                className="plip-nav-hit relative inline-flex h-7.5 pointer-coarse:h-8 shrink-0 cursor-pointer items-center gap-2 text-[13px] pointer-coarse:text-[13.5px] font-medium text-[var(--plip-ink)] transition-opacity active:opacity-70"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`grid size-4 shrink-0 place-items-center rounded-[5px] transition-colors ${
+                    allSelected
+                      ? 'bg-[var(--plip-accent)] text-[var(--plip-on-accent)]'
+                      : 'bg-[var(--plip-ctrl-well)]'
+                  }`}
+                >
+                  {allSelected && <Check className="size-2.5" />}
+                </span>
+                <span>{allSelected ? translate('取消全选') : translate('全选')}</span>
+              </button>
+              {hasSelection && (
+                <span className="truncate text-[12px] font-medium tabular-nums text-[var(--plip-ink-muted)]">
+                  {translate('已选 {count} / {total} 个', {
+                    count: selectedIds.size,
+                    total: libraryShelfBooks.length,
+                  })}
+                </span>
+              )}
             </div>
-            <div className="sm:order-4 sm:shrink-0">
-              {doneButton}
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                onExitManageMode();
+              }}
+              className="plip-nav-hit relative inline-flex h-7.5 pointer-coarse:h-8 shrink-0 cursor-pointer items-center px-1 text-[13px] pointer-coarse:text-[13.5px] font-semibold text-[var(--plip-accent)] transition-opacity hover:opacity-80 active:opacity-65"
+            >
+              {translate('完成')}
+            </button>
           </div>
-          <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-[var(--plip-border)] sm:order-2 sm:block" />
-          <div className="plip-no-scrollbar -mx-1.5 flex items-center gap-2 overflow-x-auto overscroll-x-contain px-1.5 py-0.5 sm:order-3 sm:-mx-0.5 sm:min-w-0 sm:flex-1 sm:px-0.5">
-            {actionButtons}
+
+          <div
+            role="toolbar"
+            aria-label={translate('整理')}
+            className="plip-eink-card grid grid-cols-4 gap-1 rounded-xl bg-[color-mix(in_srgb,var(--plip-ink)_5.5%,transparent)] p-1 dark:bg-[color-mix(in_srgb,var(--plip-ink)_8%,transparent)]"
+          >
+            <button
+              type="button"
+              data-batch-group-trigger="true"
+              aria-expanded={batchGroupOpen}
+              onClick={onToggleBatchGroupOpen}
+              disabled={!hasSelection}
+              className={`${mobileActionBase} ${
+                batchGroupOpen
+                  ? 'bg-[var(--plip-accent-soft-solid)] font-semibold text-[var(--plip-accent)]'
+                  : 'text-[var(--plip-ink-soft)] enabled:hover:bg-[var(--plip-surface)] enabled:hover:text-[var(--plip-ink)]'
+              }`}
+            >
+              <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{translate('移至分组')}</span>
+            </button>
+            <button
+              type="button"
+              aria-label={translate('标记已读完')}
+              onClick={() => onApplyBatchUpdate({ finished: true })}
+              disabled={!hasSelection}
+              className={`${mobileActionBase} text-[var(--plip-ink-soft)] enabled:hover:bg-[var(--plip-surface)] enabled:hover:text-[var(--plip-ink)]`}
+            >
+              <CheckCircle2 className={`size-3.5 shrink-0 ${hasSelection ? 'text-[var(--plip-success)]' : ''}`} aria-hidden="true" />
+              <span className="truncate">{translate('已读完')}</span>
+            </button>
+            <button
+              type="button"
+              aria-label={showPrivateShelf ? translate('移出私密书架') : translate('移入私密书架')}
+              onClick={() => onApplyBatchUpdate({ isPrivate: !showPrivateShelf })}
+              disabled={!hasSelection}
+              className={`${mobileActionBase} text-[var(--plip-ink-soft)] enabled:hover:bg-[var(--plip-surface)] enabled:hover:text-[var(--plip-ink)]`}
+            >
+              {showPrivateShelf
+                ? <Unlock className="size-3.5 shrink-0" aria-hidden="true" />
+                : <Lock className="size-3.5 shrink-0" aria-hidden="true" />}
+              <span className="truncate">{showPrivateShelf ? translate('移出私密') : translate('移入私密')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onDeleteSelected}
+              disabled={!hasSelection}
+              className={`${mobileActionBase} ${
+                hasSelection
+                  ? 'bg-[var(--plip-danger-soft)] font-semibold text-[var(--plip-danger)] enabled:hover:bg-[var(--plip-danger-hover)]'
+                  : 'text-[var(--plip-danger)]'
+              }`}
+            >
+              <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {hasSelection ? translate('删除 ({count})', { count: selectedIds.size }) : translate('删除')}
+              </span>
+            </button>
           </div>
         </div>
       );
@@ -207,17 +299,137 @@ export function ShelfControlsBar({
     );
   }
 
+  const sortOptions = [
+    { value: 'recent' as const, label: translate('最近阅读') },
+    { value: 'added' as const, label: translate('最近导入') },
+    { value: 'progress' as const, label: translate('阅读进度') },
+    { value: 'title' as const, label: translate('按书名') },
+  ];
+
+  if (surface === 'mobile') {
+    return (
+      <div
+        data-tauri-drag-region="false"
+        className="mt-1.5 flex items-center justify-between gap-2 page-desktop:hidden"
+      >
+        <div
+          data-fade={groups.length > 1 ? 'true' : undefined}
+          className="plip-shelf-filters plip-no-scrollbar -ml-1.5 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain py-0.5 pl-1.5 pr-2"
+          onClick={(event) => {
+            const button = event.target instanceof Element ? event.target.closest('button') : null;
+            if (button) {
+              selectedFilterRef.current = button;
+            }
+          }}
+        >
+          <div role="group" className="flex shrink-0 items-center gap-0.5">
+            {([
+              { id: 'all', label: translate('全部') },
+              { id: 'reading', label: translate('在读') },
+              { id: 'finished', label: translate('已读完') },
+            ] as const).map(({ id, label }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (!active) triggerHaptic('selection');
+                    onSetActiveTab(id);
+                  }}
+                  className={`plip-nav-hit relative inline-flex h-7.5 pointer-coarse:h-8 shrink-0 cursor-pointer items-center px-2 text-[13px] pointer-coarse:text-[13.5px] leading-none whitespace-nowrap transition-colors ${
+                    active
+                      ? 'font-semibold text-[var(--plip-accent)] after:absolute after:inset-x-2.5 after:bottom-0.5 after:h-[2px] after:rounded-full after:bg-[var(--plip-accent)]'
+                      : 'font-medium text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {groups.length > 1 && (
+            <>
+              <span aria-hidden="true" className="mx-1 h-3 w-px shrink-0 bg-[var(--plip-border-strong)]" />
+              <div className="flex shrink-0 items-center gap-0.5">
+                {[null, ...groups].map((grp) => {
+                  const active = activeGroup === grp;
+                  return (
+                    <button
+                      key={grp ?? ''}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (!active) triggerHaptic('selection');
+                        onSetActiveGroup(grp);
+                      }}
+                      className={`plip-nav-hit relative inline-flex h-7.5 pointer-coarse:h-8 shrink-0 cursor-pointer items-center rounded-md px-2 text-[12.5px] pointer-coarse:text-[13px] leading-none whitespace-nowrap transition-colors ${
+                        active
+                          ? 'font-semibold text-[var(--plip-accent)]'
+                          : 'font-medium text-[var(--plip-ink-muted)] hover:text-[var(--plip-ink)]'
+                      }`}
+                    >
+                      {grp === null ? translate('全部') : formatShelfGroup(grp)}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="-mr-1 flex shrink-0 items-center gap-0.5">
+          <SelectMenu<SortBy>
+            label={translate('书架排序方式')}
+            value={sortBy}
+            onChange={onSetSortBy}
+            options={sortOptions}
+            comfortable
+            plain
+            className="!h-7.5 pointer-coarse:!h-8 !min-h-0 !gap-1 !rounded-md !px-1.5 text-[12.5px] pointer-coarse:text-[13px] leading-none"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              onSetViewMode(viewMode === 'grid' ? 'list' : 'grid');
+            }}
+            aria-label={viewMode === 'grid' ? translate('列表视图') : translate('网格视图')}
+            title={viewMode === 'grid' ? translate('列表视图') : translate('网格视图')}
+            className="plip-press-control plip-nav-hit relative grid size-7.5 pointer-coarse:size-8 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--plip-ink-soft)] transition-colors hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)]"
+          >
+            {viewMode === 'grid' ? (
+              <List className="size-[16.5px]" aria-hidden="true" />
+            ) : (
+              <Grid2x2 className="size-[16.5px]" aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              onEnterManageMode();
+            }}
+            disabled={!canManageBooks}
+            aria-label={translate('整理')}
+            title={translate('整理')}
+            className="plip-press-control plip-nav-hit relative grid size-7.5 pointer-coarse:size-8 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--plip-ink-soft)] transition-colors hover:bg-[var(--plip-surface-hover)] hover:text-[var(--plip-ink)] disabled:opacity-35"
+          >
+            <CheckCircle2 className="size-[16.5px]" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const sortSelect = (
     <SelectMenu<SortBy>
       label={translate('书架排序方式')}
       value={sortBy}
       onChange={onSetSortBy}
-      options={[
-        { value: 'recent', label: translate('最近阅读') },
-        { value: 'added', label: translate('最近导入') },
-        { value: 'progress', label: translate('阅读进度') },
-        { value: 'title', label: translate('按书名') },
-      ]}
+      options={sortOptions}
       comfortable
       className="leading-4"
     />
@@ -225,12 +437,7 @@ export function ShelfControlsBar({
 
   return (
     <div
-      data-tauri-drag-region={surface === 'mobile' ? 'false' : undefined}
-      className={
-        surface === 'mobile'
-          ? 'plip-aura-controls mt-1.5 flex items-center gap-2 page-desktop:hidden'
-          : 'plip-aura-controls mb-5 hidden items-center justify-between gap-2.5 page-desktop:flex'
-      }
+      className="plip-aura-controls mb-5 hidden items-center justify-between gap-2.5 page-desktop:flex"
     >
       <div
         data-fade={groups.length > 1 ? 'true' : undefined}
@@ -265,24 +472,22 @@ export function ShelfControlsBar({
           ))}
         </div>
 
-        {surface === 'desktop' && (
-          <button
-            type="button"
-            aria-pressed={showPrivateShelf}
-            onClick={onTogglePrivateShelf}
-            disabled={privateAuthPending}
-            aria-busy={privateAuthPending || undefined}
-            title={translate('切换公开书架与私密书架')}
-            className="plip-chip plip-press-control inline-flex shrink-0 whitespace-nowrap"
-          >
-            {showPrivateShelf ? (
-              <Unlock className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
-            ) : (
-              <Lock className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
-            )}
-            <span>{translate('私密')}{privateCount > 0 ? ` (${privateCount})` : ''}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          aria-pressed={showPrivateShelf}
+          onClick={onTogglePrivateShelf}
+          disabled={privateAuthPending}
+          aria-busy={privateAuthPending || undefined}
+          title={translate('切换公开书架与私密书架')}
+          className="plip-chip plip-press-control inline-flex shrink-0 whitespace-nowrap"
+        >
+          {showPrivateShelf ? (
+            <Unlock className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
+          ) : (
+            <Lock className="h-3.5 w-3.5 text-[var(--plip-accent)]" />
+          )}
+          <span>{translate('私密')}{privateCount > 0 ? ` (${privateCount})` : ''}</span>
+        </button>
 
         {groups.length > 1 && (
           <div className="flex shrink-0 items-center gap-1.5 page-desktop:ml-1.5">
@@ -305,15 +510,9 @@ export function ShelfControlsBar({
         )}
       </div>
 
-      {surface === 'mobile' && (
-        <div className="shrink-0">
-          {sortSelect}
-        </div>
-      )}
-
       {/* Right-side compact controls */}
       <div className="ml-auto flex shrink-0 items-center gap-1.5 page-desktop:gap-2.5">
-        {surface === 'desktop' && sortSelect}
+        {sortSelect}
         <button
           type="button"
           onClick={() => {
