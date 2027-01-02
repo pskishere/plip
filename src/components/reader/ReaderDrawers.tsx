@@ -42,6 +42,7 @@ import type {
 } from '../../types/book';
 import type { TranslationEngine, TranslationLanguage } from '../../lib/ai/bookTranslation';
 import { useTocTranslation } from './hooks/useTocTranslation';
+import { sanitizeTocDisplayTitle } from '../../lib/utils/chapterTitles';
 import {
   resolveDefaultReaderSettings,
   READER_FONT_SIZE_MAX,
@@ -178,7 +179,8 @@ export function TocDrawer({
   const filteredToc = useMemo(() => {
     if (!normalizedQuery) return book.toc;
     return book.toc.filter((item) => {
-      if (item.title.toLowerCase().includes(normalizedQuery)) return true;
+      const displayTitle = sanitizeTocDisplayTitle(item.title, item.index);
+      if (displayTitle.toLowerCase().includes(normalizedQuery)) return true;
       const translated = tocTranslation.translatedTitles[item.index];
       return Boolean(translated && translated.toLowerCase().includes(normalizedQuery));
     });
@@ -269,8 +271,9 @@ export function TocDrawer({
     const isSubLevel = item.level > 0;
     const hasBookmark = bookmarkedChapters.has(item.index);
     const indentPx = 12 + Math.min(item.level, 4) * 14;
+    const displayTitle = sanitizeTocDisplayTitle(item.title, item.index);
     const translated = tocTranslation.showTranslated ? tocTranslation.translatedTitles[item.index] : undefined;
-    const hasDistinctTranslation = Boolean(translated && translated.trim() && translated.trim() !== item.title.trim());
+    const hasDistinctTranslation = Boolean(translated && translated.trim() && translated.trim() !== displayTitle.trim());
     return (
       <div
         key={item.index}
@@ -306,13 +309,13 @@ export function TocDrawer({
             )}
             <span className="min-w-0 flex-1">
               <span className={`block ${virtualizedToc ? 'truncate' : 'leading-snug [overflow-wrap:anywhere]'}`}>
-                {renderHighlightedTitle(hasDistinctTranslation ? translated! : item.title, normalizedQuery)}
+                {renderHighlightedTitle(hasDistinctTranslation ? translated! : displayTitle, normalizedQuery)}
               </span>
               {hasDistinctTranslation && (
                 <span className={`mt-0.5 block truncate text-[11px] font-normal leading-snug ${
                   active ? 'text-[var(--plip-accent)]/75' : 'text-[var(--plip-ink-muted)]'
                 }`}>
-                  {renderHighlightedTitle(item.title, normalizedQuery)}
+                  {renderHighlightedTitle(displayTitle, normalizedQuery)}
                 </span>
               )}
             </span>
@@ -493,12 +496,12 @@ export function TocDrawer({
                 title={translate('跳转至{title}', {
                   title:
                     (tocTranslation.showTranslated && tocTranslation.translatedTitles[currentTocItem.index])
-                    || currentTocItem.title,
+                    || sanitizeTocDisplayTitle(currentTocItem.title, currentTocItem.index),
                 })}
                 aria-label={translate('跳转至{title}', {
                   title:
                     (tocTranslation.showTranslated && tocTranslation.translatedTitles[currentTocItem.index])
-                    || currentTocItem.title,
+                    || sanitizeTocDisplayTitle(currentTocItem.title, currentTocItem.index),
                 })}
                 data-variant="secondary"
                 data-size="sm"

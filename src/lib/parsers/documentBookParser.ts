@@ -1,5 +1,10 @@
 import { translate } from '../i18n';
-import { chapterTitle } from '../utils/chapterTitles.ts';
+import {
+  isFilePathOrFilenameTitle,
+  resolveParsedChapterTitles,
+  sanitizeBookTitle,
+  type ParsedChapterTitleCandidate,
+} from '../utils/chapterTitles.ts';
 import { openZipArchive } from './zipArchive';
 import type { BookBlock } from '../../types/book';
 import { type BookFormat } from './bookFormats';
@@ -87,7 +92,8 @@ export async function parseDocumentBook(file: File, format: 'html' | 'docx' | 'r
     root = inertHtml(decodeTextBuffer(await file.arrayBuffer()));
   }
 
-  const title = root.querySelector('title')?.textContent?.trim();
+  const rawTitle = root.querySelector('title')?.textContent?.trim();
+  const title = rawTitle && !isFilePathOrFilenameTitle(rawTitle) ? rawTitle : undefined;
   root.querySelector('title')?.remove();
   const { blocks, firstHeading } = await extractHtmlBlocks(root, embeddedImage);
   return buildImportedBook(file, format, chaptersFromHeadings(blocks, title || firstHeading || importedBookMetadata(file).title), {
@@ -129,20 +135,31 @@ export async function parseFoliateBook(file: File, format: Extract<BookFormat, '
       const target = await Promise.resolve().then(() => book.resolveHref?.(item.href)).catch(() => undefined);
       if (target && Number.isInteger(target.index) && !titles.has(target.index)) titles.set(target.index, item.label);
     }
-    const sections = [];
+    const { title: rawBookTitle, author, publisher, language, description } = book.metadata;
+    const guessedTitle = importedBookMetadata(file).title;
+    const cleanBookTitle = sanitizeBookTitle(rawBookTitle, guessedTitle);
+    const candidates: ParsedChapterTitleCandidate[] = [];
+    const rawSections: Array<{ blocks: BookBlock[]; htmlTitle?: string; tocTitle?: string; firstHeading?: string }> = [];
     for (const [index, section] of book.sections.entries()) {
       const url = await section.load();
       urls.add(url);
       const html = await (await fetch(url)).text();
       const doc = new DOMParser().parseFromString(html, 'text/html');
+      const htmlTitle = doc.querySelector('title')?.textContent?.replace(/\s+/g, ' ').trim();
       const root = doc.body ?? inertHtml(html);
       const { blocks, firstHeading } = await extractHtmlBlocks(root, localBookImage);
-      sections.push({ title: titles.get(index) || firstHeading || chapterTitle(index), blocks });
+      const tocTitle = titles.get(index);
+      candidates.push({ index, tocTitle, firstHeading, htmlTitle, blocks });
+      rawSections.push({ blocks, htmlTitle, tocTitle, firstHeading });
     }
+    const resolvedTitles = resolveParsedChapterTitles(candidates, cleanBookTitle);
+    const sections = rawSections.map((section, index) => ({
+      title: resolvedTitles[index]!,
+      blocks: section.blocks,
+    }));
     const cover = await Promise.resolve().then(() => book.getCover?.()).catch(() => undefined);
-    const { title, author, publisher, language, description } = book.metadata;
     return buildImportedBook(file, format, sections, {
-      title,
+      title: cleanBookTitle,
       author: author?.map((name) => typeof name === 'string' ? name : name.name).filter(Boolean).join('、'),
       publisher, language,
       description: description ? inertHtml(description).textContent?.trim() : undefined,

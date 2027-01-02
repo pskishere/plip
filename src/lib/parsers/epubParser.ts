@@ -1,6 +1,10 @@
 import { translate } from '../i18n';
 import { pickPlayableVideo, type VideoSourceCandidate } from './videoSource';
-import { chapterTitle as fallbackChapterTitle } from '../utils/chapterTitles.ts';
+import {
+  resolveParsedChapterTitles,
+  sanitizeBookTitle,
+  type ParsedChapterTitleCandidate,
+} from '../utils/chapterTitles.ts';
 import { openZipArchive, type ZipArchive, type ZipEntry } from './zipArchive';
 import type { BookBlock, BookMeta, ChapterData, ParsedBookResult } from '../../types/book';
 import { createBookId, parseTitleAndAuthorFromFilename, pickCoverTheme } from './coverGenerator';
@@ -639,7 +643,7 @@ export async function parseEpubFile(file: File, onProgress?: BookParseProgress):
 
   // 2. Metadata
   const { title: fallbackTitle, author: fallbackAuthor } = parseTitleAndAuthorFromFilename(file.name);
-  const title = findFirstText(opfDoc, ['title']) || fallbackTitle;
+  const title = sanitizeBookTitle(findFirstText(opfDoc, ['title']), fallbackTitle);
   const author = findFirstText(opfDoc, ['creator']) || fallbackAuthor;
   const description = findFirstText(opfDoc, ['description']);
   const publisher = findFirstText(opfDoc, ['publisher']);
@@ -706,6 +710,7 @@ export async function parseEpubFile(file: File, onProgress?: BookParseProgress):
 
   const bookId = createBookId(file.name, file.size);
   const chapters: ChapterData[] = [];
+  const titleCandidates: ParsedChapterTitleCandidate[] = [];
   const imageCache = new Map<string, string>();
   let totalChars = 0;
 
@@ -752,20 +757,23 @@ export async function parseEpubFile(file: File, onProgress?: BookParseProgress):
 
     const tocMatch = tocMap.get(chapterPath);
     const htmlTitle = cleanText(doc.querySelector('title')?.textContent || '');
-    const chapterTitle =
-      tocMatch?.title ||
-      firstHeading ||
-      (htmlTitle && htmlTitle.toLowerCase() !== 'unknown' ? htmlTitle : '') ||
-      fallbackChapterTitle(chapters.length);
+    const chapterIndex = chapters.length;
+    titleCandidates.push({
+      index: chapterIndex,
+      tocTitle: tocMatch?.title,
+      firstHeading,
+      htmlTitle,
+      blocks,
+    });
 
     const charCount = blocks.reduce((sum, b) => sum + ('text' in b ? b.text.length : 0), 0);
     totalChars += charCount;
 
     chapters.push({
-      id: `${bookId}:${chapters.length}`,
+      id: `${bookId}:${chapterIndex}`,
       bookId,
-      index: chapters.length,
-      title: chapterTitle,
+      index: chapterIndex,
+      title: '',
       level: tocMatch?.level ?? 0,
       charCount,
       blocks,
@@ -774,6 +782,11 @@ export async function parseEpubFile(file: File, onProgress?: BookParseProgress):
 
   if (chapters.length === 0) {
     throw new Error(translate("该 EPUB 未包含可解析的正文章节内容"));
+  }
+
+  const resolvedTitles = resolveParsedChapterTitles(titleCandidates, title);
+  for (let i = 0; i < chapters.length; i += 1) {
+    chapters[i]!.title = resolvedTitles[i]!;
   }
 
   const meta: BookMeta = {

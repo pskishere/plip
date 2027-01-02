@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { Annotation, BookMeta, ReaderDestination } from '../types/book';
-import { getAllBooks, updateBookMeta } from '../lib/storage/db';
+import { getAllBooks, getAllChaptersForBook, updateBookMeta } from '../lib/storage/db';
+import { needsTocTitleRepair, repairTocFromChapters } from '../lib/utils/chapterTitles';
 import { translate } from '../lib/i18n';
 import { isAndroidRuntime, isIosRuntime, isTauriApp } from '../lib/native/runtimeEnv';
 import type { BookPageFiles } from '../lib/native/bookAssets';
@@ -403,6 +404,42 @@ export function useBookOpenFlow({
         if (!chapterResult.chapters.length) {
           showToast(translate('无法加载书籍正文。'));
           return false;
+        }
+        // Auto-repair legacy imported books whose TOC was polluted by PDF->EPUB
+        // converter paths (e.g. `/input/import-1/...pdf`) or repeated boilerplate
+        // `<title>` tags, without losing progress or annotations.
+        if (needsTocTitleRepair(book.toc)) {
+          const targetBook = book;
+          const applyRepair = (chaptersForRepair: typeof chapterResult.chapters) => {
+            const { toc: repairedToc, changed } = repairTocFromChapters(
+              targetBook.toc,
+              chaptersForRepair,
+              targetBook.title,
+            );
+            if (!changed) return;
+            const titleByIndex = new Map(repairedToc.map((item) => [item.index, item.title]));
+            for (const ch of chapterResult.chapters) {
+              const repairedTitle = titleByIndex.get(ch.index);
+              if (repairedTitle) ch.title = repairedTitle;
+            }
+            pendingBookUpdate.current = pendingBookUpdate.current
+              .then(async () => {
+                const updated = await updateBookMeta(targetBook.id, { toc: repairedToc });
+                if (updated) {
+                  setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+                }
+              })
+              .catch((err) => console.warn('Could not persist repaired TOC titles', err));
+          };
+          if (chapterResult.fullyLoaded) {
+            applyRepair(chapterResult.chapters);
+          } else {
+            void getAllChaptersForBook(targetBook.id)
+              .then((allChapters) => {
+                if (allChapters.length > 0) applyRepair(allChapters);
+              })
+              .catch(() => {});
+          }
         }
         // Restore missing embedded images for illustrated text books as well as
         // scans. Ordinary ebooks remain readable while their assets download.

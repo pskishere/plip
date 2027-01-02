@@ -9,7 +9,7 @@ export const OFFICIAL_X_URL = 'https://x.com/ycheungc';
 export const OFFICIAL_X_HANDLE = '@ycheungc';
 export const DEFAULT_APP_VERSION = '1.0.2';
 export const PRIVACY_UPDATED_DATE = '2026-12-28';
-const TESTFLIGHT_URL = 'https://testflight.apple.com/join/ZxvZvK7W';
+export const TESTFLIGHT_URL = 'https://testflight.apple.com/join/ZxvZvK7W';
 
 const AI_AND_SEARCH_CRAWLERS = [
   'GPTBot',

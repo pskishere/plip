@@ -6,6 +6,7 @@ import { createBookId, parseTitleAndAuthorFromFilename, pickCoverTheme } from '.
 import { blobToDataUrl } from '../bytes';
 import { openPdfDocument } from './pdfDocument';
 import { shouldReportReadProgress, type BookParseProgress } from './importProgress';
+import { isFilePathOrFilenameTitle } from '../utils/chapterTitles.ts';
 
 interface PositionedChunk {
   str: string;
@@ -262,7 +263,7 @@ async function extractOutlineSections(pdf: PDFDocumentProxy): Promise<Array<{ ti
     if (depth > 4) return;
     for (const item of nodes) {
       const cleanTitle = (item.title || '').trim();
-      if (cleanTitle && item.dest != null) {
+      if (cleanTitle && !isFilePathOrFilenameTitle(cleanTitle) && item.dest != null) {
         flatNodes.push({ title: cleanTitle, dest: item.dest });
       }
       if (Array.isArray(item.items) && item.items.length > 0) {
@@ -394,7 +395,11 @@ export async function parsePdfFile(
       const pdfTitle = typeof info?.Title === 'string' ? info.Title.trim() : '';
       const pdfAuthor = typeof info?.Author === 'string' ? info.Author.trim() : '';
       const pdfSubject = typeof info?.Subject === 'string' ? info.Subject.trim() : '';
-      if (pdfTitle.length >= 2 && !/^microsoft word|^untitled|^\d+$|\.pdf$/i.test(pdfTitle)) {
+      if (
+        pdfTitle.length >= 2 &&
+        !/^microsoft word|^untitled|^\d+$/i.test(pdfTitle) &&
+        !isFilePathOrFilenameTitle(pdfTitle)
+      ) {
         title = pdfTitle;
       }
       if (pdfAuthor && !/^admin|^user|^unknown$/i.test(pdfAuthor)) author = pdfAuthor;

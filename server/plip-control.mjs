@@ -23,7 +23,7 @@ import {
 } from './plip-site-i18n.mjs';
 import {
   buildLandingJsonLd, buildLlmsFullTxt, buildLlmsTxt, buildPrivacyJsonLd,
-  buildRobotsTxt, buildSitemapXml, OFFICIAL_X_HANDLE, REPOSITORY_URL, serializeJsonLd,
+  buildRobotsTxt, buildSitemapXml, OFFICIAL_X_HANDLE, REPOSITORY_URL, serializeJsonLd, TESTFLIGHT_URL,
 } from './plip-seo.mjs';
 
 const css = readFileSync(new URL('./plip-admin.css', import.meta.url), 'utf8');
@@ -110,6 +110,7 @@ const pluginCardIcons = {
 };
 const langIconSvg = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.5 21 5.25-11.25L21 21m-9-3h7.5M3 5.621a48.474 48.474 0 0 1 6-.371m0 0c1.12 0 2.233.038 3.334.114M9 5.25V3m3.334 2.364C11.176 10.658 7.69 15.08 3 17.502m9.334-12.138c.896.061 1.785.147 2.666.257m-4.589 8.495a18.023 18.023 0 0 1-3.827-5.802"/></svg>';
 const downloadTraySvg = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>';
+const appleBetaIconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M16.365 12.66c-.02-2.01 1.64-2.98 1.715-3.03-.935-1.365-2.39-1.545-2.905-1.565-1.235-.125-2.415.73-3.04.73-.63 0-1.595-.71-2.625-.69-1.35.02-2.595.785-3.29 1.995-1.405 2.435-.36 6.04 1.005 8.015.67.965 1.465 2.05 2.51 2.01 1.01-.04 1.39-.65 2.61-.65 1.215 0 1.56.65 2.625.63 1.085-.02 1.775-.985 2.44-1.955.77-1.125 1.085-2.215 1.105-2.27-.025-.01-2.125-.815-2.15-3.22ZM14.37 6.675c.555-.675.93-1.61.825-2.545-.8.03-1.77.535-2.345 1.205-.515.595-.965 1.55-.845 2.465.895.07 1.81-.455 2.365-1.125Z"/></svg>';
 
 function landingPage(latest, hasReader, locale = 'zh-CN', origin = '', explicitLocale = false) {
   const repository = REPOSITORY_URL;
@@ -151,6 +152,16 @@ function landingPage(latest, hasReader, locale = 'zh-CN', origin = '', explicitL
       </a>
     </li>`;
   }).join('');
+  const appleBetaCard = !latest?.downloads?.ios
+    ? `<li class="download-card">
+      <a class="package-link" href="${htmlEscape(TESTFLIGHT_URL)}" target="_blank" rel="noopener noreferrer" aria-label="${htmlEscape(copy.appleBetaAria)}">
+        <span class="download-icon" aria-hidden="true">${appleBetaIconSvg}</span>
+        <span class="package-label">${htmlEscape(copy.appleBetaLabel)}</span>
+        <span class="platform-detail">${htmlEscape(copy.appleBetaDetail)}</span>
+      </a>
+    </li>`
+    : '';
+  const downloadCards = `${downloads}${appleBetaCard}`;
   const previewCards = copy.previews.map((item, idx) => `        <figure>
           <figcaption>
             <h3>${previewIcons[idx] ?? ''}${htmlEscape(item.title)}</h3>
@@ -237,7 +248,7 @@ ${jsonLdScript ? `${jsonLdScript}\n` : ''}  <link rel="icon" href="/plip-logo.pn
         <p>${htmlEscape(copy.tagline)}</p>
         <div class="downloads" id="downloads" role="group" aria-label="${htmlEscape(copy.downloadsAria)}">
           <div class="download-actions">
-            ${downloads ? `<ul class="download-list">${downloads}</ul>` : `<p class="download-empty"><span class="pulse-dot" aria-hidden="true"></span>${htmlEscape(copy.releaseEmpty)}</p>`}
+            ${downloadCards ? `<ul class="download-list">${downloadCards}</ul>` : `<p class="download-empty"><span class="pulse-dot" aria-hidden="true"></span>${htmlEscape(copy.releaseEmpty)}</p>`}
             ${latest ? `<span class="version">${htmlEscape(latest.version)}</span>` : ''}
           </div>
         </div>

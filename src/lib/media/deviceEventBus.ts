@@ -392,14 +392,13 @@ let lastEventId = 0;
 let localPresenceLanEncrypted: PresenceLanEncrypted | null = null;
 
 export function shouldPauseDeviceBusWhenHidden(
-  config: Pick<BusConfig, 'role' | 'platform'>,
+  _config: Pick<BusConfig, 'role' | 'platform'>,
 ): boolean {
-  // Desktop and mobile clients (native iOS/Android apps and mobile web/PWA) stay
-  // connected in the background so devices remain online and mobile can continue
-  // calling desktop live TTS / translation models while backgrounded.
-  if (config.role === 'desktop' || config.role === 'mobile') return false;
-  if (config.platform === 'ios' || config.platform === 'android') return false;
-  return true;
+  // Desktop, native mobile, and web clients all stay connected when hidden
+  // (minimized / switched tab / backgrounded) so devices remain online and can
+  // keep calling desktop models without dropping out. Only genuine tab unload
+  // (`pagehide` with `!persisted`) tears down a web session.
+  return false;
 }
 
 function shouldPauseWhenHidden(config: Pick<BusConfig, 'role' | 'platform'>): boolean {
@@ -1306,6 +1305,57 @@ function openTransport(seq: number) {
   startTransportTimers(seq);
 }
 
+function attachWebKeepalive(seq: number) {
+  nativeKeepaliveCleanup?.();
+  nativeKeepaliveCleanup = null;
+  if (
+    typeof window === 'undefined'
+    || typeof Worker === 'undefined'
+    || typeof Blob === 'undefined'
+    || typeof URL === 'undefined'
+    || typeof URL.createObjectURL !== 'function'
+  ) {
+    return;
+  }
+  let worker: Worker | null = null;
+  let blobUrl: string | null = null;
+  try {
+    // Web Worker timers bypass Chrome/Safari background-tab timer throttling,
+    // keeping WebSocket ping/pong and online presence alive in hidden tabs.
+    const blob = new Blob(
+      ['const id = setInterval(() => self.postMessage("tick"), 30000); self.addEventListener("close", () => clearInterval(id));'],
+      { type: 'application/javascript' },
+    );
+    blobUrl = URL.createObjectURL(blob);
+    worker = new Worker(blobUrl);
+    worker.onmessage = () => {
+      if (seq !== connectSeq || isNavigatorOffline()) return;
+      if (!isTransportOpenOrConnecting()) {
+        openTransport(seq);
+        return;
+      }
+      probeWebSocketHealth(seq, false);
+      sendPresenceIfDue(20_000);
+    };
+  } catch {
+    if (blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
+      blobUrl = null;
+    }
+    return;
+  }
+  nativeKeepaliveCleanup = () => {
+    if (worker) {
+      try { worker.terminate(); } catch { /* ignore */ }
+      worker = null;
+    }
+    if (blobUrl) {
+      try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
+      blobUrl = null;
+    }
+  };
+}
+
 function attachNativeKeepalive(seq: number, config: BusConfig) {
   nativeKeepaliveCleanup?.();
   nativeKeepaliveCleanup = null;
@@ -1508,6 +1558,8 @@ export function startDeviceEventBus(config: BusConfig): () => void {
       attachLifecycleListeners(seq, config);
       if (config.role === 'desktop' || config.role === 'mobile') {
         attachNativeKeepalive(seq, config);
+      } else {
+        attachWebKeepalive(seq);
       }
       openTransport(seq);
       const queued = pendingEvents.splice(0, pendingEvents.length);

@@ -269,8 +269,7 @@ export function useCloudLibrarySync(
             nativeRetries.current += 1;
             nativeRetryTimer.current = window.setTimeout(() => {
               nativeRetryTimer.current = undefined;
-              const allowBackground = canRunDesktopComputeJobs();
-              if (navigator.onLine !== false && (allowBackground || document.visibilityState !== 'hidden')) {
+              if (navigator.onLine !== false) {
                 void sync(false, nativeRetryNotifyPeers.current, scopeToOptions(scope));
               }
             }, delay);
@@ -325,7 +324,7 @@ export function useCloudLibrarySync(
     ): Promise<boolean> => {
       const current = session.current;
       if (!current) return false;
-      if (!isManual && (!progress.current.queued || document.visibilityState === 'hidden')) return false;
+      if (!isManual && !progress.current.queued) return false;
       window.clearTimeout(retryTimer.current);
       retryTimer.current = undefined;
       if (isManual && scope.mode !== 'jobs') {
@@ -391,7 +390,7 @@ export function useCloudLibrarySync(
     };
 
     if (!session.current) return false;
-    if (!manual && (!progress.current.queued || document.visibilityState === 'hidden')) return false;
+    if (!manual && !progress.current.queued) return false;
 
     // Single-flight + at-most-1 trailing sync on web as well so rapid peer
     // events (`job.completed` arriving mid-sync) never drop their pull.

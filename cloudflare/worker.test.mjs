@@ -153,6 +153,9 @@ test('Worker serves healthz, landing page i18n, SEO, /yt-embed, and /api/model-m
   const html = await landing.text();
   assert.match(html, /<html lang="en">/);
   assert.match(html, /application\/ld\+json/);
+  assert.match(html, /https:\/\/testflight\.apple\.com\/join\/ZxvZvK7W/);
+  assert.match(html, /Apple Beta/);
+  assert.match(html, /iOS · TestFlight/);
 
   const robots = await worker.fetch(new Request(`${ORIGIN}/robots.txt`), env);
   assert.equal(robots.status, 200);

@@ -15,14 +15,14 @@ import {
   requestDesktopLiveTts,
 } from './liveDesktopTts.ts';
 
-test('shouldPauseDeviceBusWhenHidden keeps desktop, native mobile, and mobile web online in background', () => {
+test('shouldPauseDeviceBusWhenHidden keeps desktop, mobile, and web clients online in background', () => {
   assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'desktop', platform: 'macos' }), false);
   assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'desktop', platform: 'windows' }), false);
   assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'mobile', platform: 'ios' }), false);
   assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'mobile', platform: 'android' }), false);
   assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'web', platform: 'ios' }), false);
   assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'web', platform: 'android' }), false);
-  assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'web', platform: 'web' }), true);
+  assert.equal(shouldPauseDeviceBusWhenHidden({ role: 'web', platform: 'web' }), false);
 });
 
 test('mobile device bus stays connected and answers desktop live TTS requests while hidden', async () => {
@@ -232,6 +232,42 @@ test('mobile device bus stays connected and answers desktop live TTS requests wh
     assert.equal(recovered, true);
     assert.equal(getDeviceBusSnapshot().connected, true);
     assert.equal(sockets.length, 2);
+
+    // Web client stays connected on visibilitychange -> hidden (tab switch)
+    // and only tears down on a genuine non-persisted pagehide (tab close).
+    stopDeviceEventBus();
+    emitted.length = 0;
+    visibilityState = 'visible';
+    startDeviceEventBus({
+      provider: 'webdav',
+      accountId: 'user@example.com',
+      secret,
+      role: 'web',
+      platform: 'web',
+      capabilities: [],
+      origin: 'https://plip.ycheung.cn',
+    });
+    assert.equal(await ensureDeviceBusConnected(1000), true);
+    visibilityState = 'hidden';
+    docTarget.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(getDeviceBusSnapshot().connected, true);
+    assert.equal(
+      emitted.some((ev) => ev.type === 'device.presence' && ev.payload?.online === false),
+      false,
+    );
+
+    // Persisted pagehide (bfcache) keeps connection; non-persisted pagehide tears down.
+    const persistedHide = Object.assign(new Event('pagehide'), { persisted: true });
+    winTarget.dispatchEvent(persistedHide);
+    assert.equal(getDeviceBusSnapshot().connected, true);
+
+    const unloadHide = Object.assign(new Event('pagehide'), { persisted: false });
+    winTarget.dispatchEvent(unloadHide);
+    assert.equal(getDeviceBusSnapshot().connected, false);
+    assert.equal(
+      emitted.some((ev) => ev.type === 'device.presence' && ev.payload?.online === false),
+      true,
+    );
   } finally {
     stopDeviceEventBus();
     globalThis.window = prevWindow;

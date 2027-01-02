@@ -44,11 +44,11 @@
     ],
     "macOS": {
       "minimumSystemVersion": "12.0",
-      "bundleVersion": "172"
+      "bundleVersion": "173"
     },
     "iOS": {
       "developmentTeam": "2Q2LMV7BR6",
-      "bundleVersion": "172"
+      "bundleVersion": "173"
     },
     "resources": [
       "resources/bin/yt-dlp*",
