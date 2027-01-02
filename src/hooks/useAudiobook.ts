@@ -12,7 +12,10 @@ import { getComicPageBlocks } from '../lib/storage/db';
 import { COMIC_FORMATS } from '../lib/parsers/bookFormats';
 import type { TranslationLanguage } from '../lib/ai/translationTypes';
 import {
+  beginNativeBackgroundActivity,
+  endNativeBackgroundActivity,
   getEdgeTtsStatus,
+  isAndroidRuntime,
   isTauriApp,
   synthesizeEdgeAudio,
   synthesizeLocalAudio,
@@ -40,7 +43,10 @@ import {
   DesktopLiveTtsError,
   requestDesktopLiveTts,
 } from '../lib/media/liveDesktopTts';
-import { useHasLiveTtsDesktop } from '../lib/media/deviceEventBus';
+import {
+  DEVICE_BUS_RECONNECTED_EVENT,
+  useHasLiveTtsDesktop,
+} from '../lib/media/deviceEventBus';
 import { readOfflineAudiobookSentence } from '../lib/audio/offlineAudiobook';
 import { isHandheldDevice } from '../lib/mobilePerf';
 import {
@@ -1060,6 +1066,41 @@ export function useAudiobook({
 
   // Keep a single heartbeat while narrating, including the loading gaps between sentences.
   const monitoringPlayback = !usesIosAudiobook && (status === 'playing' || status === 'loading');
+  useEffect(() => {
+    const onReconnected = () => {
+      liveDesktopTtsCooldownUntilRef.current = 0;
+    };
+    window.addEventListener(DEVICE_BUS_RECONNECTED_EVENT, onReconnected);
+    return () => {
+      window.removeEventListener(DEVICE_BUS_RECONNECTED_EVENT, onReconnected);
+    };
+  }, []);
+
+  // Keep Android WebView & foreground service alive during audiobook narration
+  // (including remote desktop TTS calls) so backgrounding never stops playback.
+  useEffect(() => {
+    if (!monitoringPlayback || !isAndroidRuntime()) return;
+    let disposed = false;
+    let token: number | null = null;
+    void beginNativeBackgroundActivity(translate('后台听书'), { mediaPlayback: true })
+      .then((acquired) => {
+        if (disposed) {
+          if (acquired != null) void endNativeBackgroundActivity(acquired);
+          return;
+        }
+        token = acquired;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (token != null) {
+        const release = token;
+        token = null;
+        void endNativeBackgroundActivity(release);
+      }
+    };
+  }, [monitoringPlayback]);
+
   useEffect(() => {
     if (!monitoringPlayback) return;
     const tick = () => {

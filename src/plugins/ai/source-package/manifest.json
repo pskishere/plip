@@ -2,7 +2,7 @@
   "id": "plip.ai",
   "name": "AI Assistant",
   "kind": "feature",
-  "version": "1.0.171",
+  "version": "1.0.172",
   "minAppVersion": "1.0.2",
   "platforms": [
     "desktop",

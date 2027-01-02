@@ -135,6 +135,10 @@ export function listenIosLiveTtsRequests(handler: (request: IosLiveTtsRequestEve
   return listen<IosLiveTtsRequestEvent>('plip:ios-live-tts-request', ({ payload }) => handler(payload));
 }
 
+export function ackIosLiveTts(reqId: string) {
+  return invoke<void>('ios_live_tts_ack', { reqId });
+}
+
 export function replyIosLiveTts(reqId: string, audioBase64: string | null) {
   return invoke<void>('ios_live_tts_reply', { reqId, audioBase64 });
 }

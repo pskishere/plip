@@ -1,15 +1,25 @@
 package com.pskishere.plip
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import android.os.Message
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -152,9 +162,11 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     VideoBackground.onHostPause(this)
     super.onPause()
+    BackgroundKeepalive.onHostPause(this, activeWebView)
   }
 
   override fun onResume() {
+    BackgroundKeepalive.onHostResume(this)
     VideoBackground.beforeHostResume()
     super.onResume()
     applySystemBarAppearance()
@@ -164,6 +176,11 @@ class MainActivity : TauriActivity() {
     } catch (_: Throwable) {
       // ignore if plugin class is unavailable
     }
+  }
+
+  override fun onDestroy() {
+    BackgroundKeepalive.onHostDestroy(this)
+    super.onDestroy()
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -247,6 +264,12 @@ class MainActivity : TauriActivity() {
         @JavascriptInterface
         fun getDeviceName(): String {
           return resolveAndroidDeviceName()
+        }
+
+        @Suppress("unused")
+        @JavascriptInterface
+        fun setBackgroundKeepalive(enabled: Boolean, mediaPlayback: Boolean, reason: String?) {
+          BackgroundKeepalive.update(applicationContext, enabled, mediaPlayback, reason)
         }
       },
       "__plipMobileNative"
@@ -738,5 +761,207 @@ class MainActivity : TauriActivity() {
       "application/msword" to "doc",
       "application/vnd.oasis.opendocument.text" to "odt",
     )
+  }
+}
+
+/**
+ * Keeps the Android WebView and Rust runtime active in the background when
+ * Plip is maintaining an online device-bus session, calling remote desktop
+ * models, or playing audiobook audio.
+ *
+ * WryActivity.onPause() pauses the WebView by default, which halts HTML audio
+ * and throttles WebSockets/fetches, while Android's Cached Apps Freezer stops
+ * the process shortly after onStop(). Starting a silent foreground service on
+ * background entry and resuming the WebView keeps desktop-model calls and
+ * presence alive until the user returns to the app or ends the activity.
+ */
+object BackgroundKeepalive {
+  private const val CHANNEL_ID = "plip.background.keepalive"
+  private const val NOTIFICATION_ID = 7102
+
+  private val main = Handler(Looper.getMainLooper())
+  private val lock = Any()
+
+  private var enabled = false
+  private var mediaPlayback = false
+  private var reason = ""
+  private var hostResumed = true
+  private var service: Service? = null
+
+  fun update(context: Context, isEnabled: Boolean, isMediaPlayback: Boolean, label: String?) {
+    val cleanLabel = label?.trim().orEmpty().take(80)
+    val shouldStop: Boolean
+    val shouldRefresh: Boolean
+    synchronized(lock) {
+      enabled = isEnabled
+      mediaPlayback = isMediaPlayback
+      reason = cleanLabel
+      shouldStop = !enabled && !mediaPlayback
+      shouldRefresh = !shouldStop && !hostResumed && service != null
+    }
+    val appCtx = context.applicationContext
+    main.post {
+      if (shouldStop) {
+        stopServiceQuietly(appCtx)
+      } else if (shouldRefresh) {
+        val current = synchronized(lock) { service }
+        if (current != null) {
+          promoteForeground(current)
+        }
+      }
+    }
+  }
+
+  fun onHostPause(context: Context, webView: WebView?) {
+    val active: Boolean
+    synchronized(lock) {
+      hostResumed = false
+      active = enabled || mediaPlayback
+    }
+    if (!active) return
+    if (VideoBackground.isNativeActive()) return
+
+    try {
+      webView?.onResume()
+      webView?.resumeTimers()
+    } catch (_: Throwable) {
+      // ignore WebView resume failure
+    }
+    try {
+      val intent = Intent(context.applicationContext, BackgroundKeepaliveService::class.java)
+      ContextCompat.startForegroundService(context.applicationContext, intent)
+    } catch (_: Throwable) {
+      // Android 12+ OEM battery rules may occasionally block FGS launch; keep WebView resumed anyway.
+    }
+  }
+
+  fun onHostResume(context: Context) {
+    synchronized(lock) {
+      hostResumed = true
+    }
+    stopServiceQuietly(context.applicationContext)
+  }
+
+  fun onHostDestroy(context: Context) {
+    synchronized(lock) {
+      hostResumed = false
+      enabled = false
+      mediaPlayback = false
+    }
+    stopServiceQuietly(context.applicationContext)
+  }
+
+  fun onServiceStart(svc: Service) {
+    synchronized(lock) {
+      service = svc
+    }
+    val ok = promoteForeground(svc)
+    val shouldStopNow = synchronized(lock) {
+      !ok || hostResumed || (!enabled && !mediaPlayback) || VideoBackground.isNativeActive()
+    }
+    if (shouldStopNow) {
+      try {
+        svc.stopSelf()
+      } catch (_: Throwable) {
+        // ignore
+      }
+    }
+  }
+
+  fun onServiceDestroyed(svc: Service) {
+    synchronized(lock) {
+      if (service === svc) service = null
+    }
+  }
+
+  private fun stopServiceQuietly(context: Context) {
+    try {
+      context.stopService(Intent(context, BackgroundKeepaliveService::class.java))
+    } catch (_: Throwable) {
+      // ignore
+    }
+  }
+
+  private fun promoteForeground(svc: Service): Boolean {
+    val (isMedia, label) = synchronized(lock) { mediaPlayback to reason }
+    val notification = buildNotification(svc, isMedia, label)
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val fgsType = if (isMedia) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+        svc.startForeground(NOTIFICATION_ID, notification, fgsType)
+      } else {
+        svc.startForeground(NOTIFICATION_ID, notification)
+      }
+      true
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun ensureChannel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+    val channel = NotificationChannel(
+      CHANNEL_ID,
+      "Plip Background",
+      NotificationManager.IMPORTANCE_LOW,
+    ).apply {
+      setShowBadge(false)
+      setSound(null, null)
+      enableVibration(false)
+      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+    }
+    manager.createNotificationChannel(channel)
+  }
+
+  private fun buildNotification(context: Context, isMedia: Boolean, label: String): Notification {
+    ensureChannel(context)
+    val openIntent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+    val openPending = PendingIntent.getActivity(context, 1, openIntent, pendingFlags)
+    val text = label.ifEmpty {
+      if (isMedia) "Playing audiobook in background" else "Keeping desktop connection online"
+    }
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(context, CHANNEL_ID)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(context)
+    }
+    return builder
+      .setSmallIcon(R.mipmap.ic_launcher)
+      .setContentTitle("Plip")
+      .setContentText(text)
+      .setContentIntent(openPending)
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setCategory(if (isMedia) Notification.CATEGORY_TRANSPORT else Notification.CATEGORY_SERVICE)
+      .build()
+  }
+}
+
+class BackgroundKeepaliveService : Service() {
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    BackgroundKeepalive.onServiceStart(this)
+    return START_NOT_STICKY
+  }
+
+  override fun onTimeout(startId: Int, fgsType: Int) {
+    stopSelf(startId)
+  }
+
+  override fun onDestroy() {
+    BackgroundKeepalive.onServiceDestroyed(this)
+    super.onDestroy()
   }
 }

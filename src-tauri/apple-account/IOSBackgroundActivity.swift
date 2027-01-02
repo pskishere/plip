@@ -54,7 +54,12 @@ private enum IOSBackgroundActivityStore {
     static func begin(id: UInt64, reason: String) {
         installObserversIfNeeded()
         activeReasons[id] = reason
-        startTask(id: id, reason: reason)
+        // Acquire a UIBackgroundTask immediately only when already backgrounding/backgrounded.
+        // While active in foreground, defer until didEnterBackgroundNotification so iOS grants
+        // a full fresh background window each time the user leaves the app.
+        if UIApplication.shared.applicationState != .active {
+            startTask(id: id, reason: reason)
+        }
     }
 
     static func end(id: UInt64) {

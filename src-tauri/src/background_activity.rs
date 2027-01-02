@@ -9,7 +9,6 @@ use std::{
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::ffi::{c_char, CString};
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use tauri::Emitter;
 
 static NEXT_ACTIVITY_ID: AtomicU64 = AtomicU64::new(1);
@@ -19,14 +18,12 @@ fn active_tokens() -> &'static Mutex<HashSet<u64>> {
     TOKENS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn presence_keepalive_tokens() -> &'static Mutex<HashSet<u64>> {
     static TOKENS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
     TOKENS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn start_desktop_presence_ticker_if_needed(app: tauri::AppHandle, token: u64) {
+fn start_presence_ticker_if_needed(app: tauri::AppHandle, token: u64) {
     let should_spawn = match presence_keepalive_tokens().lock() {
         Ok(mut guard) => {
             let was_empty = guard.is_empty();
@@ -53,6 +50,11 @@ fn start_desktop_presence_ticker_if_needed(app: tauri::AppHandle, token: u64) {
                 break;
             }
             let _ = app.emit("plip://desktop-presence-tick", ());
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                crate::device_bus_relay::maybe_emit_background_presence().await;
+            });
         }
     });
 }
@@ -82,14 +84,11 @@ pub fn begin_background_activity(
     }
     let idle_sleep = allow_idle_sleep.unwrap_or(false);
 
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if idle_sleep {
-        start_desktop_presence_ticker_if_needed(app, id);
+        start_presence_ticker_if_needed(app, id);
     } else {
         let _ = app;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    let _ = app;
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
@@ -128,7 +127,6 @@ pub fn end_background_activity(token: u64) {
         .lock()
         .map(|mut tokens| tokens.remove(&token))
         .unwrap_or(false);
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if let Ok(mut guard) = presence_keepalive_tokens().lock() {
         guard.remove(&token);
     }

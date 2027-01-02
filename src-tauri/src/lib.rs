@@ -1,5 +1,6 @@
 mod credentials;
 mod background_activity;
+mod device_bus_relay;
 mod device_resources;
 mod book_conversion;
 mod book_assets;
@@ -414,6 +415,8 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             ios_audiobook::ios_audiobook_command,
             #[cfg(target_os = "ios")]
+            ios_audiobook::ios_live_tts_ack,
+            #[cfg(target_os = "ios")]
             ios_audiobook::ios_live_tts_reply,
             #[cfg(any(target_os = "ios", target_os = "android"))]
             video_background::video_background_file,
@@ -482,6 +485,9 @@ pub fn run() {
             model_download::probe_download_route,
             model_download::fetch_translation_model_asset,
             device_resources::device_resource_snapshot,
+            device_bus_relay::device_bus_set_config,
+            device_bus_relay::device_bus_mark_presence_sent,
+            device_bus_relay::device_bus_live_tts,
             background_activity::begin_background_activity,
             background_activity::end_background_activity,
             release_memory_under_pressure,

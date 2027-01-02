@@ -832,6 +832,9 @@ export function useCloudLibrarySync(
       const syncLanTargets = () => {
         const snapshot = getDeviceBusSnapshot();
         const lanPeers = snapshot.peers.filter((peer) => peer.role === 'desktop' && peer.lanEncrypted);
+        // Preserve last-known LAN endpoints during transient bus disconnects or
+        // background reconnects so direct LAN desktop TTS / transfers stay up.
+        if (!snapshot.connected && lanPeers.length === 0) return;
         const signature = lanPeers
           .map((peer) => `${peer.device}:${peer.lanEncrypted?.iv ?? ''}:${peer.lanEncrypted?.ct ?? ''}`)
           .sort()

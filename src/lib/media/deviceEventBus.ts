@@ -119,6 +119,8 @@ const DEVICE_ID_STORAGE_KEY = 'plip_device_id_v1';
 const PRESENCE_INTERVAL_MS = 45_000;
 const PRESENCE_STALE_MS = 110_000;
 const JOB_PROGRESS_STALE_MS = 120_000;
+const WS_PING_INTERVAL_MS = 25_000;
+const WS_PONG_TIMEOUT_MS = 10_000;
 const MAX_LAN_ENCRYPTED_FIELD_CHARS = 1024;
 
 /** Parse a positive monotonic SSE event id (from `MessageEvent.lastEventId` or `id:` lines). */
@@ -378,18 +380,30 @@ let webSocket: WebSocket | null = null;
 const wsCapableOrigins = new Map<string, string>(); // origin -> ws pathname
 let presenceTimer: number | null = null;
 let pruneTimer: number | null = null;
+let wsPingTimer: number | null = null;
+let wsPongTimer: number | null = null;
+let wsLastActivityAt = 0;
 let lifecycleCleanup: (() => void) | null = null;
-let desktopKeepaliveCleanup: (() => void) | null = null;
+let nativeKeepaliveCleanup: (() => void) | null = null;
 let connectSeq = 0;
 let hasOpenedTransport = false;
 let lastPresenceSentAt = 0;
 let lastEventId = 0;
 let localPresenceLanEncrypted: PresenceLanEncrypted | null = null;
 
-function shouldPauseWhenHidden(role: DeviceRole): boolean {
-  // Desktop devices stay connected in the background so they can keep claiming
-  // remote mobile compute jobs while minimized or in another desktop Space.
-  return role !== 'desktop';
+export function shouldPauseDeviceBusWhenHidden(
+  config: Pick<BusConfig, 'role' | 'platform'>,
+): boolean {
+  // Desktop and mobile clients (native iOS/Android apps and mobile web/PWA) stay
+  // connected in the background so devices remain online and mobile can continue
+  // calling desktop live TTS / translation models while backgrounded.
+  if (config.role === 'desktop' || config.role === 'mobile') return false;
+  if (config.platform === 'ios' || config.platform === 'android') return false;
+  return true;
+}
+
+function shouldPauseWhenHidden(config: Pick<BusConfig, 'role' | 'platform'>): boolean {
+  return shouldPauseDeviceBusWhenHidden(config);
 }
 
 function isDocumentHidden(): boolean {
@@ -526,6 +540,56 @@ export function getDeviceBusSnapshot(): DeviceBusSnapshot {
 /** Shared channel secret currently in use, for end-to-end encrypted peer RPC. */
 export function getActiveDeviceBusSecret(): string | null {
   return activeConfig?.secret?.trim() || null;
+}
+
+/** Whether a device event bus session is currently active and online. */
+export function isDeviceBusActive(): boolean {
+  return Boolean(activeConfig && !isNavigatorOffline());
+}
+
+/**
+ * Ensure the device bus transport is connected before issuing a live desktop
+ * model request. Resolves immediately when already connected; otherwise wakes
+ * any reconnecting transport and waits up to `timeoutMs`.
+ */
+export function ensureDeviceBusConnected(
+  timeoutMs = 3_500,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (snapshot.connected) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.resolve(false);
+  if (!activeConfig || isNavigatorOffline()) return Promise.resolve(false);
+  if (typeof window === 'undefined') return Promise.resolve(false);
+
+  const seq = connectSeq;
+  if (activeChannelId && !isTransportOpenOrConnecting()) {
+    clearReconnectTimer();
+    openTransport(seq);
+  }
+  if (snapshot.connected) return Promise.resolve(true);
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener('abort', onAbort);
+      resolve(ok);
+    };
+    const onAbort = () => finish(false);
+    const unsubscribe = subscribeDeviceBus(() => {
+      if (seq !== connectSeq) {
+        finish(false);
+        return;
+      }
+      if (snapshot.connected) finish(true);
+    });
+    const timer = window.setTimeout(() => finish(snapshot.connected), Math.max(0, timeoutMs));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (snapshot.connected) finish(true);
+  });
 }
 
 /**
@@ -794,10 +858,47 @@ export async function emitDeviceEvent(
       }),
       keepalive: type === 'device.presence' && payload.online === false,
     });
+    if (res.ok && type === 'device.presence' && payload.online !== false) {
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+        void import('../native/tauriBridge')
+          .then(({ markNativeDeviceBusPresenceSent }) => markNativeDeviceBusPresenceSent())
+          .catch(() => {});
+      }
+    }
     return res.ok;
   } catch {
     return false;
   }
+}
+
+function syncNativeRelayConfig(): void {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+  const config = activeConfig;
+  const channelId = activeChannelId;
+  const deviceId = activeDeviceId;
+  const secret = config?.secret?.trim() ?? '';
+  if (!config || config.role !== 'mobile' || !channelId || !deviceId || !secret) {
+    void import('../native/tauriBridge')
+      .then(({ setNativeDeviceBusConfig }) => setNativeDeviceBusConfig(null))
+      .catch(() => {});
+    return;
+  }
+  const deviceName = getOrCreateDeviceName();
+  const origin = config.origin || resolveDeviceBusOrigin();
+  void import('../native/tauriBridge')
+    .then(({ setNativeDeviceBusConfig }) =>
+      setNativeDeviceBusConfig({
+        origin,
+        channelId,
+        deviceId,
+        secret,
+        role: config.role,
+        platform: config.platform,
+        capabilities: config.capabilities,
+        ...(deviceName ? { name: deviceName } : {}),
+      }),
+    )
+    .catch(() => {});
 }
 
 function sendPresence(online = true) {
@@ -821,7 +922,7 @@ function sendPresence(online = true) {
 
 function sendPresenceIfDue(minIntervalMs: number) {
   if (!activeConfig || isNavigatorOffline()) return;
-  if (shouldPauseWhenHidden(activeConfig.role) && isDocumentHidden()) return;
+  if (shouldPauseWhenHidden(activeConfig) && isDocumentHidden()) return;
   if (Date.now() - lastPresenceSentAt < minIntervalMs) return;
   sendPresence(true);
 }
@@ -923,8 +1024,45 @@ function scheduleReconnect(seq: number) {
   }, delayMs);
 }
 
+function clearWsPingTimers() {
+  if (wsPingTimer != null) {
+    window.clearInterval(wsPingTimer);
+    wsPingTimer = null;
+  }
+  if (wsPongTimer != null) {
+    window.clearTimeout(wsPongTimer);
+    wsPongTimer = null;
+  }
+}
+
+function probeWebSocketHealth(seq: number, force = false) {
+  if (seq !== connectSeq || isNavigatorOffline()) return;
+  const ws = webSocket;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!force && Date.now() - wsLastActivityAt < 12_000) return;
+  if (wsPongTimer != null) return;
+  try {
+    ws.send('ping');
+  } catch {
+    teardownTransport(false);
+    rebuildSnapshot(false);
+    openTransport(seq);
+    return;
+  }
+  wsPongTimer = window.setTimeout(() => {
+    wsPongTimer = null;
+    if (seq !== connectSeq || webSocket !== ws) return;
+    // No pong or frame received: treat as a half-open mobile/NAT zombie socket
+    // and immediately reconnect.
+    teardownTransport(false);
+    rebuildSnapshot(false);
+    openTransport(seq);
+  }, WS_PONG_TIMEOUT_MS);
+}
+
 function teardownTransport(sendOffline: boolean) {
   clearReconnectTimer();
+  clearWsPingTimers();
   if (sendOffline && activeChannelId && activeDeviceId && activeConfig) {
     sendPresence(false);
   }
@@ -968,6 +1106,7 @@ function isTransportOpenOrConnecting(): boolean {
 function startTransportTimers(seq: number) {
   if (presenceTimer != null) window.clearInterval(presenceTimer);
   if (pruneTimer != null) window.clearInterval(pruneTimer);
+  clearWsPingTimers();
   presenceTimer = window.setInterval(() => {
     if (seq !== connectSeq) return;
     sendPresenceIfDue(20_000);
@@ -977,6 +1116,13 @@ function startTransportTimers(seq: number) {
     if (seq !== connectSeq) return;
     rebuildSnapshot(snapshot.connected);
   }, 30_000);
+
+  if (webSocket) {
+    wsPingTimer = window.setInterval(() => {
+      if (seq !== connectSeq) return;
+      probeWebSocketHealth(seq, false);
+    }, WS_PING_INTERVAL_MS);
+  }
 }
 
 function openWebSocketTransport(
@@ -995,6 +1141,7 @@ function openWebSocketTransport(
   ws.onopen = () => {
     if (seq !== connectSeq || webSocket !== ws) return;
     openedOnce = true;
+    wsLastActivityAt = Date.now();
     const reconnected = hasOpenedTransport;
     hasOpenedTransport = true;
     reconnectAttempts = 0;
@@ -1002,7 +1149,10 @@ function openWebSocketTransport(
     rebuildSnapshot(true);
     sendPresence(true);
     void preferDeviceModelName().then((changed) => {
-      if (changed && seq === connectSeq) sendPresence(true);
+      if (changed && seq === connectSeq) {
+        syncNativeRelayConfig();
+        sendPresence(true);
+      }
     });
     if (reconnected && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(DEVICE_BUS_RECONNECTED_EVENT));
@@ -1011,6 +1161,11 @@ function openWebSocketTransport(
 
   ws.onmessage = (ev) => {
     if (seq !== connectSeq || webSocket !== ws || typeof ev.data !== 'string') return;
+    wsLastActivityAt = Date.now();
+    if (wsPongTimer != null) {
+      window.clearTimeout(wsPongTimer);
+      wsPongTimer = null;
+    }
     if (ev.data === 'pong') return;
     try {
       const envelope = JSON.parse(ev.data) as { id?: number | string; event?: DeviceBusEvent } & Partial<DeviceBusEvent>;
@@ -1056,7 +1211,7 @@ function openTransport(seq: number) {
     rebuildSnapshot(false);
     return;
   }
-  if (shouldPauseWhenHidden(config.role) && isDocumentHidden()) {
+  if (shouldPauseWhenHidden(config) && isDocumentHidden()) {
     teardownTransport(false);
     rebuildSnapshot(false);
     return;
@@ -1081,7 +1236,7 @@ function openTransport(seq: number) {
 
   es.onopen = () => {
     if (seq !== connectSeq || eventSource !== es || upgradedToWs) return;
-    // Also treat re-opening after a mobile background pause (`hasOpenedTransport`)
+    // Also treat re-opening after a background pause (`hasOpenedTransport`)
     // as a reconnect so missed `job.completed` events trigger a cloud sync pull.
     const reconnected = hadDrop || hasOpenedTransport;
     hasOpenedTransport = true;
@@ -1091,7 +1246,10 @@ function openTransport(seq: number) {
     rebuildSnapshot(true);
     sendPresence(true);
     void preferDeviceModelName().then((changed) => {
-      if (changed && seq === connectSeq) sendPresence(true);
+      if (changed && seq === connectSeq) {
+        syncNativeRelayConfig();
+        sendPresence(true);
+      }
     });
     if (reconnected && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(DEVICE_BUS_RECONNECTED_EVENT));
@@ -1148,18 +1306,29 @@ function openTransport(seq: number) {
   startTransportTimers(seq);
 }
 
-function attachDesktopKeepalive(seq: number) {
-  desktopKeepaliveCleanup?.();
-  desktopKeepaliveCleanup = null;
+function attachNativeKeepalive(seq: number, config: BusConfig) {
+  nativeKeepaliveCleanup?.();
+  nativeKeepaliveCleanup = null;
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
   let disposed = false;
   let token: number | null = null;
-  let unlisten: (() => void) | null = null;
+  let unlistenTick: (() => void) | null = null;
+  let unlistenResume: (() => void) | null = null;
+
+  const reason =
+    config.role === 'desktop'
+      ? 'Plip desktop online presence'
+      : translate('保持设备在线与后台模型连接');
 
   void import('../native/tauriBridge')
-    .then(async ({ beginNativeBackgroundActivity, endNativeBackgroundActivity, listenDesktopPresenceTick }) => {
+    .then(async ({
+      beginNativeBackgroundActivity,
+      endNativeBackgroundActivity,
+      listenAppResumed,
+      listenDesktopPresenceTick,
+    }) => {
       if (disposed || seq !== connectSeq) return;
-      const acquired = await beginNativeBackgroundActivity('Plip desktop online presence', {
+      const acquired = await beginNativeBackgroundActivity(reason, {
         allowIdleSleep: true,
       });
       if (disposed || seq !== connectSeq) {
@@ -1167,27 +1336,45 @@ function attachDesktopKeepalive(seq: number) {
         return;
       }
       token = acquired;
-      const disposeTick = await listenDesktopPresenceTick(() => {
-        if (disposed || seq !== connectSeq) return;
-        if (isNavigatorOffline()) return;
-        if (!isTransportOpenOrConnecting()) {
-          openTransport(seq);
-          return;
-        }
-        sendPresenceIfDue(20_000);
-      });
+      const [disposeTick, disposeResume] = await Promise.all([
+        listenDesktopPresenceTick(() => {
+          if (disposed || seq !== connectSeq) return;
+          if (isNavigatorOffline()) return;
+          if (!isTransportOpenOrConnecting()) {
+            openTransport(seq);
+            return;
+          }
+          probeWebSocketHealth(seq, false);
+          sendPresenceIfDue(20_000);
+        }),
+        listenAppResumed(() => {
+          if (disposed || seq !== connectSeq) return;
+          if (isNavigatorOffline()) return;
+          if (!isTransportOpenOrConnecting()) {
+            clearReconnectTimer();
+            openTransport(seq);
+            return;
+          }
+          probeWebSocketHealth(seq, true);
+          sendPresenceIfDue(10_000);
+        }),
+      ]);
       if (disposed || seq !== connectSeq) {
         disposeTick();
+        disposeResume();
         return;
       }
-      unlisten = disposeTick;
+      unlistenTick = disposeTick;
+      unlistenResume = disposeResume;
     })
     .catch(() => {});
 
-  desktopKeepaliveCleanup = () => {
+  nativeKeepaliveCleanup = () => {
     disposed = true;
-    unlisten?.();
-    unlisten = null;
+    unlistenTick?.();
+    unlistenTick = null;
+    unlistenResume?.();
+    unlistenResume = null;
     if (token != null) {
       const release = token;
       token = null;
@@ -1198,20 +1385,34 @@ function attachDesktopKeepalive(seq: number) {
   };
 }
 
-function attachLifecycleListeners(seq: number, role: DeviceRole) {
+function attachLifecycleListeners(seq: number, config: BusConfig) {
   lifecycleCleanup?.();
   const pauseForBackground = () => {
     if (seq !== connectSeq) return;
-    if (!shouldPauseWhenHidden(role)) return;
+    if (!shouldPauseWhenHidden(config)) return;
+    teardownTransport(true);
+    rebuildSnapshot(false);
+  };
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (seq !== connectSeq) return;
+    if (!shouldPauseWhenHidden(config)) {
+      if (config.role === 'web' && !event.persisted) {
+        teardownTransport(true);
+        rebuildSnapshot(false);
+      }
+      return;
+    }
     teardownTransport(true);
     rebuildSnapshot(false);
   };
   const resumeIfActive = () => {
     if (seq !== connectSeq) return;
-    if (shouldPauseWhenHidden(role) && isDocumentHidden()) return;
+    if (shouldPauseWhenHidden(config) && isDocumentHidden()) return;
     if (!isTransportOpenOrConnecting()) {
+      clearReconnectTimer();
       openTransport(seq);
     } else {
+      probeWebSocketHealth(seq, false);
       sendPresenceIfDue(15_000);
     }
   };
@@ -1228,7 +1429,7 @@ function attachLifecycleListeners(seq: number, role: DeviceRole) {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
-  window.addEventListener('pagehide', pauseForBackground);
+  window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', resumeIfActive);
   window.addEventListener('focus', resumeIfActive);
   window.addEventListener('online', resumeIfActive);
@@ -1238,7 +1439,7 @@ function attachLifecycleListeners(seq: number, role: DeviceRole) {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     }
-    window.removeEventListener('pagehide', pauseForBackground);
+    window.removeEventListener('pagehide', onPageHide);
     window.removeEventListener('pageshow', resumeIfActive);
     window.removeEventListener('focus', resumeIfActive);
     window.removeEventListener('online', resumeIfActive);
@@ -1251,16 +1452,19 @@ export function stopDeviceEventBus() {
   hasOpenedTransport = false;
   lastPresenceSentAt = 0;
   lastEventId = 0;
+  wsLastActivityAt = 0;
   localPresenceLanEncrypted = null;
   reconnectAttempts = 0;
   clearReconnectTimer();
-  desktopKeepaliveCleanup?.();
-  desktopKeepaliveCleanup = null;
+  clearWsPingTimers();
+  nativeKeepaliveCleanup?.();
+  nativeKeepaliveCleanup = null;
   lifecycleCleanup?.();
   lifecycleCleanup = null;
   teardownTransport(true);
   activeConfig = null;
   activeChannelId = null;
+  syncNativeRelayConfig();
   pendingEvents.length = 0;
   peersMap.clear();
   progressMap.clear();
@@ -1279,9 +1483,10 @@ export function startDeviceEventBus(config: BusConfig): () => void {
     activeConfig.role === config.role &&
     activeConfig.platform === config.platform &&
     activeConfig.origin === config.origin;
-  if (sameConnection && (eventSource || lifecycleCleanup)) {
+  if (sameConnection && (eventSource || webSocket || lifecycleCleanup)) {
     if (!sameCapabilities(activeConfig?.capabilities ?? [], config.capabilities ?? [])) {
       activeConfig = config;
+      syncNativeRelayConfig();
       sendPresence(true);
     }
     return stopDeviceEventBus;
@@ -1299,8 +1504,11 @@ export function startDeviceEventBus(config: BusConfig): () => void {
     .then(([channelId]) => {
       if (seq !== connectSeq) return;
       activeChannelId = channelId;
-      attachLifecycleListeners(seq, config.role);
-      if (config.role === 'desktop') attachDesktopKeepalive(seq);
+      syncNativeRelayConfig();
+      attachLifecycleListeners(seq, config);
+      if (config.role === 'desktop' || config.role === 'mobile') {
+        attachNativeKeepalive(seq, config);
+      }
       openTransport(seq);
       const queued = pendingEvents.splice(0, pendingEvents.length);
       for (const event of queued) {

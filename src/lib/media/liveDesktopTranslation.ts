@@ -8,6 +8,7 @@ import { decryptBusPayload, encryptBusPayload, type EncryptedBusEnvelope } from 
 import {
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
+  ensureDeviceBusConnected,
   getActiveDeviceBusSecret,
   getDeviceBusSnapshot,
   type DeviceBusEvent,
@@ -204,7 +205,12 @@ export async function requestDesktopLiveTranslation(
   const { signal, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = params;
   signal?.throwIfAborted();
 
-  const bus = getDeviceBusSnapshot();
+  let bus = getDeviceBusSnapshot();
+  if (!bus.connected) {
+    await ensureDeviceBusConnected(3_500, signal);
+    signal?.throwIfAborted();
+    bus = getDeviceBusSnapshot();
+  }
   const secret = getActiveDeviceBusSecret();
   if (!bus.connected || !bus.hasLiveTranslationDesktop || !secret) {
     throw new DesktopLiveTranslationError('offline');
@@ -305,8 +311,12 @@ export async function requestDesktopLiveTranslation(
     window.addEventListener(DEVICE_BUS_EVENT, onEvent);
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    void emitDeviceEvent('translate.request', { ...wire }).then((sent) => {
-      if (!sent && !settled) {
+    void emitDeviceEvent('translate.request', { ...wire }).then(async (sent) => {
+      if (sent || settled) return;
+      const recovered = await ensureDeviceBusConnected(2_000, signal);
+      if (settled) return;
+      if (recovered && await emitDeviceEvent('translate.request', { ...wire })) return;
+      if (!settled) {
         finishReject(new DesktopLiveTranslationError('offline'));
       }
     });

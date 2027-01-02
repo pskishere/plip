@@ -78,6 +78,8 @@ object VideoBackground {
         appContext = context.applicationContext
     }
 
+    fun isNativeActive(): Boolean = synchronized(gate) { nativeActive }
+
     fun arm(json: String): Boolean {
         val next = parseArm(json) ?: return false
         synchronized(gate) {

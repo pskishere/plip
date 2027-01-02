@@ -3,7 +3,11 @@ import { useLocale, type Locale } from '../lib/i18n';
 import { isEphemeralBookId } from '../lib/books/ephemeralBook';
 import { cancelLocalMt, isIosRuntime, isAndroidRuntime } from '../lib/native/tauriBridge';
 import { isLocalTranslationEngine, localModelCoordinator } from '../lib/native/localModelResourceGuard';
-import { useHasLiveTranslationDesktop, useHasOnlineDesktop } from '../lib/media/deviceEventBus';
+import {
+  DEVICE_BUS_RECONNECTED_EVENT,
+  useHasLiveTranslationDesktop,
+  useHasOnlineDesktop,
+} from '../lib/media/deviceEventBus';
 import {
   buildTranslationPackId, chapterSource, createChapterTranslator, DEFAULT_TRANSLATION_PACK_ID,
   extractBookGlossaryWithLlm, hydrateBookGlossary, isValidTranslationPackId, LLM_TRANSLATION_PROMPT_VERSION,
@@ -64,7 +68,10 @@ type TranslationSession = {
 };
 
 function canTranslateViewport(engine: TranslationEngine, useDesktopLive = false): boolean {
-  return document.visibilityState === 'visible' && ((!useDesktopLive && engine !== 'llm') || navigator.onLine);
+  // When delegating viewport translation to an online desktop model, allow the
+  // active batch/lookahead to finish even if the phone briefly backgrounds.
+  if (useDesktopLive) return navigator.onLine;
+  return document.visibilityState === 'visible' && (engine !== 'llm' || navigator.onLine);
 }
 
 const DESKTOP_LIVE_FALLBACK_COOLDOWN_MS = 30_000;
@@ -591,8 +598,10 @@ export function useBookTranslation(
     // without running tens of background inference requests while stationary.
     const PREFETCH_AHEAD = activeEngine === 'llm' ? 6 : 3;
     const ADJACENT_NEXT_PARAS = 2;
+    const preferDesktopLive = () =>
+      canUseDesktopLiveRef.current && Date.now() >= desktopLiveCooldownUntilRef.current;
     try {
-      while (session.latest && !signal.aborted && canTranslateViewport(activeEngine)) {
+      while (session.latest && !signal.aborted && canTranslateViewport(activeEngine, preferDesktopLive())) {
         const view = session.latest;
         const viewKey = `${view.chapterIndex}|${view.signature}|${view.indices.join(',')}`;
         const viewChanged = () => {
@@ -666,9 +675,6 @@ export function useBookTranslation(
           await tryAdjacent(all[view.chapterIndex + 1], ADJACENT_NEXT_PARAS);
           if (viewChanged()) continue;
         }
-
-        const preferDesktopLive = () =>
-          canUseDesktopLiveRef.current && Date.now() >= desktopLiveCooldownUntilRef.current;
 
         if (!pending.length || !canTranslateViewport(activeEngine, preferDesktopLive())) break;
         signal.throwIfAborted();
@@ -850,21 +856,29 @@ export function useBookTranslation(
     const handleAvailability = () => {
       const session = sessionRef.current;
       if (!session) return;
-      if (!canTranslateViewport(engine)) {
+      const desktopActive = canUseDesktopLiveRef.current && Date.now() >= desktopLiveCooldownUntilRef.current;
+      if (!canTranslateViewport(engine, desktopActive)) {
         session.suspension += 1;
         return;
       }
+      setResumeRevision(revision => revision + 1);
+    };
+    const handleBusReconnected = () => {
+      desktopLiveCooldownUntilRef.current = 0;
+      setDesktopLiveFallback(false);
       setResumeRevision(revision => revision + 1);
     };
     document.addEventListener('visibilitychange', handleAvailability);
     window.addEventListener('pageshow', handleAvailability);
     window.addEventListener('online', handleAvailability);
     window.addEventListener('offline', handleAvailability);
+    window.addEventListener(DEVICE_BUS_RECONNECTED_EVENT, handleBusReconnected);
     return () => {
       document.removeEventListener('visibilitychange', handleAvailability);
       window.removeEventListener('pageshow', handleAvailability);
       window.removeEventListener('online', handleAvailability);
       window.removeEventListener('offline', handleAvailability);
+      window.removeEventListener(DEVICE_BUS_RECONNECTED_EVENT, handleBusReconnected);
     };
   }, [engine]);
 

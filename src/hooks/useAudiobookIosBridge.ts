@@ -11,6 +11,7 @@ import {
 import { resolveLocalPlaybackVoice } from '../lib/audio/localVoices';
 import { LISTENING_SAVE_INTERVAL_SECONDS } from '../lib/audio/playbackClock';
 import {
+  ackIosLiveTts,
   controlIosAudiobook,
   iosAudiobookSourceKey,
   listenIosLiveTtsRequests,
@@ -19,6 +20,7 @@ import {
   usesIosAudiobook,
   type IosAudiobookSnapshot,
 } from '../lib/audio/iosAudiobook';
+import { DEVICE_BUS_RECONNECTED_EVENT } from '../lib/media/deviceEventBus';
 import {
   canRequestDesktopLiveTts,
   DesktopLiveTtsError,
@@ -130,6 +132,17 @@ export function useAudiobookIosBridge({
     }
   }, [liveDesktopTtsAvailable, liveDesktopTtsCooldownUntilRef]);
 
+  useEffect(() => {
+    if (!usesIosAudiobook) return;
+    const onReconnected = () => {
+      liveDesktopTtsCooldownUntilRef.current = 0;
+    };
+    window.addEventListener(DEVICE_BUS_RECONNECTED_EVENT, onReconnected);
+    return () => {
+      window.removeEventListener(DEVICE_BUS_RECONNECTED_EVENT, onReconnected);
+    };
+  }, [liveDesktopTtsCooldownUntilRef]);
+
   // Bridge iOS native lock-screen/background speech requests to encrypted device-bus
   // live desktop TTS when direct LAN isn't reachable (e.g. cellular / away from home).
   useEffect(() => {
@@ -141,6 +154,7 @@ export function useAudiobookIosBridge({
         void replyIosLiveTts(req.reqId, null).catch(() => {});
         return;
       }
+      void ackIosLiveTts(req.reqId).catch(() => {});
       void requestDesktopLiveTts({
         text: req.text,
         voice: req.voice,

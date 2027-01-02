@@ -14,6 +14,8 @@ static ACTIVE_CHAPTER_CTX: OnceLock<Mutex<Option<(String, usize, Option<String>)
     OnceLock::new();
 static PENDING_LIVE_TTS: OnceLock<Mutex<HashMap<String, oneshot::Sender<Option<Vec<u8>>>>>> =
     OnceLock::new();
+static PENDING_LIVE_TTS_ACK: OnceLock<Mutex<HashMap<String, oneshot::Sender<()>>>> =
+    OnceLock::new();
 
 fn active_chapter_ctx() -> &'static Mutex<Option<(String, usize, Option<String>)>> {
     ACTIVE_CHAPTER_CTX.get_or_init(|| Mutex::new(None))
@@ -23,8 +25,26 @@ fn pending_live_tts() -> &'static Mutex<HashMap<String, oneshot::Sender<Option<V
     PENDING_LIVE_TTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn pending_live_tts_ack() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
+    PENDING_LIVE_TTS_ACK.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[tauri::command]
+pub fn ios_live_tts_ack(req_id: String) {
+    let sender = pending_live_tts_ack()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&req_id));
+    if let Some(tx) = sender {
+        let _ = tx.send(());
+    }
+}
+
 #[tauri::command]
 pub fn ios_live_tts_reply(req_id: String, audio_base64: Option<String>) {
+    if let Ok(mut map) = pending_live_tts_ack().lock() {
+        map.remove(&req_id);
+    }
     let sender = pending_live_tts()
         .lock()
         .ok()
@@ -48,11 +68,15 @@ async fn request_js_live_tts_relay(
 ) -> Option<Vec<u8>> {
     let seq = LIVE_TTS_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     let req_id = format!("ios_ltts_{seq}");
-    let (tx, rx) = oneshot::channel();
+    let (tx, mut rx) = oneshot::channel();
+    let (ack_tx, ack_rx) = oneshot::channel();
     if let Ok(mut map) = pending_live_tts().lock() {
         map.insert(req_id.clone(), tx);
     } else {
         return None;
+    }
+    if let Ok(mut map) = pending_live_tts_ack().lock() {
+        map.insert(req_id.clone(), ack_tx);
     }
     let payload = serde_json::json!({
         "reqId": req_id,
@@ -63,6 +87,32 @@ async fn request_js_live_tts_relay(
         "numSteps": num_steps,
     });
     if app.emit("plip:ios-live-tts-request", payload).is_err() {
+        if let Ok(mut map) = pending_live_tts().lock() {
+            map.remove(&req_id);
+        }
+        if let Ok(mut map) = pending_live_tts_ack().lock() {
+            map.remove(&req_id);
+        }
+        return None;
+    }
+    // Wait briefly for JS to acknowledge or reply directly; if WKWebView is
+    // suspended in the background, fail fast (~900ms) so the native Rust SSE
+    // relay can handle the request immediately without stalling playback.
+    let acked = tokio::select! {
+        res = &mut rx => {
+            if let Ok(mut map) = pending_live_tts_ack().lock() {
+                map.remove(&req_id);
+            }
+            return res.ok().flatten();
+        }
+        ack = tokio::time::timeout(Duration::from_millis(900), ack_rx) => {
+            matches!(ack, Ok(Ok(())))
+        }
+    };
+    if let Ok(mut map) = pending_live_tts_ack().lock() {
+        map.remove(&req_id);
+    }
+    if !acked {
         if let Ok(mut map) = pending_live_tts().lock() {
             map.remove(&req_id);
         }
@@ -372,6 +422,16 @@ unsafe extern "C" fn plip_ios_audiobook_speech(
                     let mut live_bytes = crate::lan_peer::try_request_lan_live_tts(&lan_req)
                         .await
                         .map(|(bytes, _)| bytes);
+                    let bus_req = crate::device_bus_relay::LiveTtsBusRequest {
+                        text: text.clone(),
+                        voice: voice.clone(),
+                        model_variant: model_variant.clone(),
+                        custom_prompt_text: custom_prompt_text.clone(),
+                        num_steps,
+                    };
+                    if live_bytes.is_none() && crate::device_bus_relay::is_sse_warm() {
+                        live_bytes = crate::device_bus_relay::request_live_tts(&bus_req).await;
+                    }
                     if live_bytes.is_none() {
                         if let Some(app) = APP.get() {
                             live_bytes = request_js_live_tts_relay(
@@ -384,6 +444,9 @@ unsafe extern "C" fn plip_ios_audiobook_speech(
                             )
                             .await;
                         }
+                    }
+                    if live_bytes.is_none() && crate::device_bus_relay::is_configured() {
+                        live_bytes = crate::device_bus_relay::request_live_tts(&bus_req).await;
                     }
                     if let Some(bytes) = live_bytes {
                         Some(bytes)

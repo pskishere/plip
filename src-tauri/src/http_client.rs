@@ -286,6 +286,19 @@ pub fn public_http_no_redirect(
     })
 }
 
+/// Long-lived HTTPS/HTTP streaming client (e.g. SSE device-bus relay) with safe
+/// DNS SSRF checks, no redirects, and no overall request timeout.
+pub fn public_stream_no_redirect(connect_timeout_secs: u64) -> Result<Client, reqwest::Error> {
+    get_or_build(ClientKey {
+        https_only: false,
+        no_proxy: false,
+        no_redirect: true,
+        safe_dns: true,
+        connect_timeout_secs,
+        timeout_secs: 0,
+    })
+}
+
 #[cfg(not(feature = "app-store"))]
 pub fn https_only_no_redirect(
     connect_timeout_secs: u64,

@@ -2030,6 +2030,8 @@ export const english = {
   "目录已是当前目标语言，可在翻译设置中切换目标语言。": "The TOC is already in the selected target language. Change it in Translation settings.",
   "目录翻译中断，已翻译的章节会保留，可以重试。": "TOC translation was interrupted. Translated chapters are saved and you can retry.",
   "安装包签名与当前版本不一致，请先备份数据并卸载旧包后重新安装。": "The update signature does not match the installed build. Back up your library, uninstall the old test build, and reinstall the official package.",
+  "保持设备在线与后台模型连接": "Keep device online for background desktop model calls",
+  "后台听书": "Background audiobook playback",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

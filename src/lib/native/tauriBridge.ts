@@ -468,16 +468,56 @@ export async function getNativeDeviceResourceSnapshot(): Promise<NativeDeviceRes
   }
 }
 
+export interface NativeDeviceBusRelayConfig {
+  origin: string;
+  channelId: string;
+  deviceId: string;
+  secret: string;
+  role: 'desktop' | 'mobile' | 'web';
+  platform: string;
+  capabilities: string[];
+  name?: string;
+}
+
+const androidBackgroundActivities = new Map<number, { reason: string; mediaPlayback: boolean }>();
+
+function syncAndroidBackgroundKeepalive(): void {
+  if (!isAndroidRuntime() || typeof window === 'undefined') return;
+  const bridge = (window as Window & {
+    __plipMobileNative?: {
+      setBackgroundKeepalive?: (enabled: boolean, mediaPlayback: boolean, reason: string) => void;
+    };
+  }).__plipMobileNative;
+  if (!bridge?.setBackgroundKeepalive) return;
+  const entries = Array.from(androidBackgroundActivities.values());
+  const enabled = entries.length > 0;
+  const mediaEntry = entries.find((entry) => entry.mediaPlayback);
+  const primaryReason = mediaEntry?.reason ?? entries[0]?.reason ?? '';
+  try {
+    bridge.setBackgroundKeepalive(enabled, Boolean(mediaEntry), primaryReason);
+  } catch {
+    // ignore native bridge failure
+  }
+}
+
 export async function beginNativeBackgroundActivity(
   reason: string,
-  options?: { allowIdleSleep?: boolean },
+  options?: { allowIdleSleep?: boolean; mediaPlayback?: boolean },
 ): Promise<number | null> {
   if (!isTauriApp()) return null;
   try {
-    return await invoke<number>('begin_background_activity', {
+    const token = await invoke<number>('begin_background_activity', {
       reason,
       ...(options?.allowIdleSleep !== undefined ? { allowIdleSleep: options.allowIdleSleep } : {}),
     });
+    if (isAndroidRuntime() && typeof token === 'number') {
+      androidBackgroundActivities.set(token, {
+        reason,
+        mediaPlayback: Boolean(options?.mediaPlayback),
+      });
+      syncAndroidBackgroundKeepalive();
+    }
+    return token;
   } catch {
     return null;
   }
@@ -485,6 +525,9 @@ export async function beginNativeBackgroundActivity(
 
 export async function endNativeBackgroundActivity(token: number | null | undefined): Promise<void> {
   if (!isTauriApp() || token == null) return;
+  if (isAndroidRuntime() && androidBackgroundActivities.delete(token)) {
+    syncAndroidBackgroundKeepalive();
+  }
   await invoke('end_background_activity', { token }).catch(() => {});
 }
 
@@ -493,6 +536,25 @@ export async function listenDesktopPresenceTick(onTick: () => void): Promise<Unl
   return listen('plip://desktop-presence-tick', () => {
     onTick();
   });
+}
+
+export async function listenAppResumed(onResumed: () => void): Promise<UnlistenFn> {
+  if (!isTauriApp()) return () => {};
+  return listen('tauri://resumed', () => {
+    onResumed();
+  });
+}
+
+export async function setNativeDeviceBusConfig(
+  config: NativeDeviceBusRelayConfig | null,
+): Promise<void> {
+  if (!isTauriApp()) return;
+  await invoke<void>('device_bus_set_config', { config }).catch(() => {});
+}
+
+export function markNativeDeviceBusPresenceSent(): void {
+  if (!isTauriApp()) return;
+  void invoke<void>('device_bus_mark_presence_sent').catch(() => {});
 }
 
 export interface NativeLanPeerServerInfo {

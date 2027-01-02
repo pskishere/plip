@@ -5,8 +5,10 @@ import { decryptBusPayload, encryptBusPayload, type EncryptedBusEnvelope } from 
 import {
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
+  ensureDeviceBusConnected,
   getActiveDeviceBusSecret,
   getDeviceBusSnapshot,
+  isDeviceBusActive,
   type DeviceBusEvent,
 } from './deviceEventBus';
 
@@ -135,7 +137,11 @@ export async function parseEncryptedLiveTtsResponse(
 
 export function canRequestDesktopLiveTts(): boolean {
   const bus = getDeviceBusSnapshot();
-  return Boolean(bus.connected && bus.hasLiveTtsDesktop && getActiveDeviceBusSecret());
+  return Boolean(
+    getActiveDeviceBusSecret()
+    && bus.hasLiveTtsDesktop
+    && (bus.connected || isDeviceBusActive()),
+  );
 }
 
 export interface RequestDesktopLiveTtsParams {
@@ -208,10 +214,45 @@ export async function requestDesktopLiveTts(
     }
   }
 
+  const tryNativeBusRelay = async (): Promise<DesktopLiveTtsResult | null> => {
+    if (params.skipLan || !isTauriApp()) return null;
+    try {
+      const nativeHit = await invoke<NativeLanLiveTtsResponse | null>('device_bus_live_tts', {
+        request: {
+          text: trimmed,
+          voice,
+          ...(params.modelVariant ? { modelVariant: params.modelVariant } : {}),
+          ...(params.customPromptText ? { customPromptText: params.customPromptText } : {}),
+          ...(params.numSteps !== undefined ? { numSteps: params.numSteps } : {}),
+        },
+      });
+      signal?.throwIfAborted();
+      if (nativeHit?.audioBase64) {
+        const mime = nativeHit.mime === 'audio/wav' ? 'audio/wav' : 'audio/mpeg';
+        return {
+          audioBase64: nativeHit.audioBase64,
+          mime,
+          dataUrl: `data:${mime};base64,${nativeHit.audioBase64}`,
+          transport: 'bus',
+        };
+      }
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+    }
+    return null;
+  };
+
   // 2. Cross-network fallback over end-to-end encrypted device event bus.
-  const bus = getDeviceBusSnapshot();
+  let bus = getDeviceBusSnapshot();
+  if (!bus.connected) {
+    await ensureDeviceBusConnected(3_500, signal);
+    signal?.throwIfAborted();
+    bus = getDeviceBusSnapshot();
+  }
   const secret = getActiveDeviceBusSecret();
   if (!bus.connected || !bus.hasLiveTtsDesktop || !secret || typeof window === 'undefined') {
+    const nativeFallback = await tryNativeBusRelay();
+    if (nativeFallback) return nativeFallback;
     throw new DesktopLiveTtsError('offline');
   }
 
@@ -228,59 +269,74 @@ export async function requestDesktopLiveTts(
     throw new DesktopLiveTtsError('offline');
   }
 
-  return new Promise<DesktopLiveTtsResult>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      window.removeEventListener(DEVICE_BUS_EVENT, onEvent);
-      signal?.removeEventListener('abort', onAbort);
-    };
-    const finishResolve = (value: DesktopLiveTtsResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-    const finishReject = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-    const onAbort = () => {
-      finishReject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
-    };
-    const onEvent = (raw: Event) => {
-      const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
-      if (!detail || detail.type !== 'tts.response') return;
-      if (detail.payload?.reqId !== reqId) return;
-      void parseEncryptedLiveTtsResponse(secret, detail.payload).then((res) => {
-        if (!res || settled) return;
-        if (res.ok && typeof res.audioBase64 === 'string' && res.audioBase64) {
-          const mime = res.mime === 'audio/wav' ? 'audio/wav' : 'audio/mpeg';
-          finishResolve({
-            audioBase64: res.audioBase64,
-            mime,
-            dataUrl: `data:${mime};base64,${res.audioBase64}`,
-            transport: 'bus',
-          });
-          return;
+  try {
+    return await new Promise<DesktopLiveTtsResult>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener(DEVICE_BUS_EVENT, onEvent);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const finishResolve = (value: DesktopLiveTtsResult) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const onAbort = () => {
+        finishReject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      const onEvent = (raw: Event) => {
+        const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
+        if (!detail || detail.type !== 'tts.response') return;
+        if (detail.payload?.reqId !== reqId) return;
+        void parseEncryptedLiveTtsResponse(secret, detail.payload).then((res) => {
+          if (!res || settled) return;
+          if (res.ok && typeof res.audioBase64 === 'string' && res.audioBase64) {
+            const mime = res.mime === 'audio/wav' ? 'audio/wav' : 'audio/mpeg';
+            finishResolve({
+              audioBase64: res.audioBase64,
+              mime,
+              dataUrl: `data:${mime};base64,${res.audioBase64}`,
+              transport: 'bus',
+            });
+            return;
+          }
+          finishReject(new DesktopLiveTtsError(res.errorCode ?? 'engine', res.errorMessage));
+        });
+      };
+
+      const timer = window.setTimeout(() => {
+        finishReject(new DesktopLiveTtsError('timeout'));
+      }, timeoutMs);
+
+      window.addEventListener(DEVICE_BUS_EVENT, onEvent);
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      void emitDeviceEvent('tts.request', { ...wire }).then(async (sent) => {
+        if (sent || settled) return;
+        const recovered = await ensureDeviceBusConnected(2_000, signal);
+        if (settled) return;
+        if (recovered && await emitDeviceEvent('tts.request', { ...wire })) return;
+        if (!settled) {
+          finishReject(new DesktopLiveTtsError('offline'));
         }
-        finishReject(new DesktopLiveTtsError(res.errorCode ?? 'engine', res.errorMessage));
       });
-    };
-
-    const timer = window.setTimeout(() => {
-      finishReject(new DesktopLiveTtsError('timeout'));
-    }, timeoutMs);
-
-    window.addEventListener(DEVICE_BUS_EVENT, onEvent);
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    void emitDeviceEvent('tts.request', { ...wire }).then((sent) => {
-      if (!sent && !settled) {
-        finishReject(new DesktopLiveTtsError('offline'));
-      }
     });
-  });
+  } catch (err) {
+    if (
+      err instanceof DesktopLiveTtsError
+      && (err.code === 'offline' || err.code === 'timeout')
+    ) {
+      const nativeFallback = await tryNativeBusRelay();
+      if (nativeFallback) return nativeFallback;
+    }
+    throw err;
+  }
 }

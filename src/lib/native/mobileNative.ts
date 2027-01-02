@@ -10,6 +10,7 @@ export interface AndroidMobileNativeApi {
   setKeepScreenOn?: (enabled: boolean) => void;
   setStatusBarHidden?: (hidden: boolean) => void;
   setVolumePageTurn?: (enabled: boolean) => void;
+  setBackgroundKeepalive?: (enabled: boolean, mediaPlayback: boolean, reason: string) => void;
   share?: (title: string, text: string, dataUrl: string, fileName: string) => boolean;
 }
 
