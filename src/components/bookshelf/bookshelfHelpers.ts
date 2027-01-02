@@ -60,6 +60,24 @@ export function bookOnShelf(
   );
 }
 
+export function resolveCollectionSubpageLayout(params: {
+  collectionCount: number;
+  pendingCount: number;
+  source: 'manual' | 'youtube-playlist' | 'youtube-channel' | string;
+  hasError: boolean;
+}) {
+  const hasImportedBooks = params.collectionCount > 0;
+  const hasPendingSection =
+    params.source !== 'manual' || params.pendingCount > 0 || params.hasError;
+  return {
+    hasCollectionActions: params.pendingCount > 0 || params.source !== 'manual',
+    hasImportedBooks,
+    hasPendingSection,
+    showShelfControls: hasImportedBooks,
+    showBooksSection: hasImportedBooks || !hasPendingSection,
+  };
+}
+
 export function revealShelfFilter(button: HTMLButtonElement | null) {
   const strip = button?.closest<HTMLElement>('.plip-shelf-filters');
   if (!button || !strip || strip.scrollWidth <= strip.clientWidth) return;

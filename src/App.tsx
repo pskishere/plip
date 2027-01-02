@@ -86,6 +86,7 @@ import {
 } from './lib/storage/db';
 import {
   hasMacOverlayTitlebar,
+  hasWindowsCustomTitlebar,
   isTauriApp,
   syncNativeLanguage,
 } from './lib/native/tauriBridge';
@@ -203,6 +204,7 @@ import {
   AppToastOverlay,
   FrozenOverlay,
 } from './app/AppNavigationChrome';
+import { WindowsTitleBar } from './app/WindowsTitleBar';
 
 const LazyExternalBookSourcePage =
   import.meta.env.MODE === 'app-store'
@@ -367,6 +369,7 @@ export function App() {
   const [allAnnotations, setAllAnnotations] = useState<Annotation[]>([]);
   const inTauri = isTauriApp();
   const macOverlayTitlebar = hasMacOverlayTitlebar();
+  const winCustomTitlebar = hasWindowsCustomTitlebar();
   const nativeIosBack = inTauri && isIosDevice();
   const nativeAndroid = inTauri && /\bAndroid\b/i.test(navigator.userAgent);
   const nativeMobileBack = nativeIosBack || nativeAndroid;
@@ -659,6 +662,19 @@ export function App() {
   const paperStage = useRef<HTMLDivElement>(null);
   const readerFlightHost = useRef<HTMLDivElement>(null);
   const readerOpen = Boolean(activeReader && !readerParked);
+
+  useEffect(() => {
+    if (!winCustomTitlebar) return;
+    const root = document.documentElement;
+    if (readerOpen) {
+      root.dataset.winReaderOpen = '';
+    } else {
+      delete root.dataset.winReaderOpen;
+    }
+    return () => {
+      delete root.dataset.winReaderOpen;
+    };
+  }, [readerOpen, winCustomTitlebar]);
 
   // Ensure a hot-reload or leaving the reader never leaves an orphaned native child WebView over the bookshelf.
   useEffect(() => {
@@ -2145,6 +2161,7 @@ export function App() {
       {pwa.windowControlsOverlay && (
         <div aria-hidden="true" className="plip-wco-drag-strip" />
       )}
+      {winCustomTitlebar && <WindowsTitleBar />}
       <div id="plip-video-portal" className="contents" />
       <div
         ref={readerFlightHost}
@@ -2265,6 +2282,13 @@ export function App() {
             workspaceBehindReader && (readerBook ?? activeBookForReader)?.format !== 'video' ? 'plip-reader-backstage-parked' : ''
           }`}
         >
+          {winCustomTitlebar && (
+            <div
+              data-tauri-drag-region
+              onContextMenu={(event) => event.preventDefault()}
+              className="plip-win-drag-strip"
+            />
+          )}
           {/* 3-Tier Adaptive Navigation Rail: desktop only (>=640px); hidden on iOS (iPhone/iPad use floating bottom bar; iPhone Duo uses dedicated right-side rail) */}
           {showDesktopRail && (
             <AppDesktopRail

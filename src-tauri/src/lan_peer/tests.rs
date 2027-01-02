@@ -509,3 +509,76 @@ async fn end_to_end_authenticated_get_head_range_and_privacy_checks() {
 
     let _ = shutdown_tx.send(true);
 }
+
+#[tokio::test]
+async fn live_tts_fails_over_to_next_lan_peer_on_503_and_stops_on_400() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_tts_peer(status_line: &'static str, body: &'static [u8], content_type: &'static str) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    let token = derive_lan_peer_token("multi-desktop-secret").unwrap();
+    let req = LanLiveTtsRequest {
+        text: "Hello from multi-desktop test".to_owned(),
+        voice: "serena".to_owned(),
+        model_variant: Some("qwen3".to_owned()),
+        custom_prompt_text: None,
+        num_steps: None,
+    };
+
+    // Peer 1 returns 503 (busy or model not ready); Peer 2 returns 200 audio/mpeg.
+    let busy_peer = spawn_mock_tts_peer("503 Service Unavailable", br#"{"ok":false}"#, "application/json").await;
+    let ready_peer = spawn_mock_tts_peer("200 OK", b"FAKE-MP3-FROM-PEER-2", "audio/mpeg").await;
+    let targets = vec![
+        LanPeerTarget {
+            device_id: "dev_busy".to_owned(),
+            urls: vec![busy_peer],
+            token: token.clone(),
+        },
+        LanPeerTarget {
+            device_id: "dev_ready".to_owned(),
+            urls: vec![ready_peer],
+            token: token.clone(),
+        },
+    ];
+
+    let (audio, mime) = try_request_lan_live_tts_from_targets(&req, &targets, false)
+        .await
+        .expect("should fail over to second LAN desktop on 503");
+    assert_eq!(audio, b"FAKE-MP3-FROM-PEER-2");
+    assert_eq!(mime, "audio/mpeg");
+
+    // 400 Bad Request should stop immediately without falling through.
+    let bad_req_peer = spawn_mock_tts_peer("400 Bad Request", br#"{"ok":false}"#, "application/json").await;
+    let fallback_peer = spawn_mock_tts_peer("200 OK", b"SHOULD-NOT-BE-USED", "audio/mpeg").await;
+    let bad_targets = vec![
+        LanPeerTarget {
+            device_id: "dev_bad".to_owned(),
+            urls: vec![bad_req_peer],
+            token: token.clone(),
+        },
+        LanPeerTarget {
+            device_id: "dev_unused".to_owned(),
+            urls: vec![fallback_peer],
+            token,
+        },
+    ];
+    let result = try_request_lan_live_tts_from_targets(&req, &bad_targets, false).await;
+    assert!(result.is_none());
+}

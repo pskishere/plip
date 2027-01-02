@@ -19,10 +19,135 @@ import {
   verifyPluginPackage,
 } from './verify-plugin.mjs';
 
-const STUDY_COMPANION_DIR = resolve('examples/plip-plugin-study-companion');
-const SEPIA_PACK_DIR = resolve('examples/plip-resource-sepia-pack');
 const VERIFY_CLI_PATH = resolve('scripts/verify-plugin.mjs');
 const TS_REGISTER_PATH = resolve('scripts/ts-resolve-register.mjs');
+
+const SAFE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+  <rect x="4" y="4" width="16" height="16" rx="2" />
+</svg>`;
+
+const VALID_THEME_JSON = JSON.stringify(
+  {
+    themes: [
+      {
+        id: 'sepia-parchment',
+        label: 'Sepia Parchment',
+        appearance: 'light',
+        background: '#f6efe2',
+        surface: '#fbf7ee',
+        text: '#2c241b',
+        mutedText: '#6b5d4d',
+        accent: '#9a5b25',
+        selectionBg: 'rgba(154, 91, 37, 0.22)',
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+const VALID_PROMPTS_JSON = JSON.stringify(
+  {
+    templates: [
+      {
+        id: 'socratic-breakdown',
+        label: 'Socratic Breakdown',
+        description: 'Ask 3 layered critical questions for the selected passage',
+        prompt: 'Ask 3 layered critical questions about this passage.',
+        surface: 'selection',
+        tags: ['study'],
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+const VALID_FULL_SOURCE_FILES = {
+  'manifest.json': JSON.stringify(
+    {
+      id: 'test.source-fixture',
+      name: 'Fixture Source Plugin',
+      kind: 'source',
+      version: '1.0.0',
+      minAppVersion: '1.0.2',
+      platforms: ['desktop', 'web'],
+      capabilities: ['declarative-ui', 'knowledge-source', 'dictionary-lookup'],
+      domains: [],
+      icon: 'icon.svg',
+      entry: 'index.js',
+    },
+    null,
+    2,
+  ),
+  'icon.svg': SAFE_ICON_SVG,
+  'index.js': `'use strict';
+module.exports = {
+  async renderCard(req) {
+    return {
+      title: 'Fixture Card',
+      spec: {
+        version: 1,
+        root: {
+          type: 'card',
+          title: String(req && req.query || 'Card'),
+          children: [{ type: 'text', content: 'Verified inside SES Compartment.' }],
+        },
+      },
+    };
+  },
+  async searchKnowledge(req) {
+    return {
+      items: [
+        {
+          id: 'k1',
+          title: String(req && req.query || 'Note'),
+          snippet: 'Offline fixture knowledge snippet.',
+          score: 0.9,
+        },
+      ],
+    };
+  },
+  async lookupWord(req) {
+    return {
+      word: String(req && req.word || 'microkernel'),
+      phonetic: '/ˈmaɪkroʊˌkɜːrnəl/',
+      meanings: [
+        {
+          partOfSpeech: 'noun',
+          definitions: [{ definition: 'Minimal core software architecture.' }],
+        },
+      ],
+    };
+  },
+};
+`,
+};
+
+const VALID_RESOURCE_FILES = {
+  'manifest.json': JSON.stringify(
+    {
+      id: 'test.sepia-fixture',
+      name: 'Fixture Resource Pack',
+      kind: 'resource',
+      version: '1.0.0',
+      minAppVersion: '1.0.2',
+      platforms: ['desktop', 'android', 'ios', 'web'],
+      capabilities: ['reader-theme', 'prompt-templates'],
+      domains: [],
+      icon: 'icon.svg',
+      resources: {
+        theme: 'theme.json',
+        prompts: 'prompts.json',
+      },
+    },
+    null,
+    2,
+  ),
+  'icon.svg': SAFE_ICON_SVG,
+  'theme.json': VALID_THEME_JSON,
+  'prompts.json': VALID_PROMPTS_JSON,
+};
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'plip-verify-test-'));
@@ -85,74 +210,80 @@ const VALID_RESOURCE_MANIFEST = {
   },
 };
 
-test('reference source plugin examples/plip-plugin-study-companion passes all checks including real SES Compartment + live smoke calls', async () => {
-  const result = await verifyPluginPackage(STUDY_COMPANION_DIR);
-  assert.equal(result.ok, true, formatVerificationReport(result));
-  assert.equal(result.kind, 'source');
-  assert.equal(result.pluginId, 'example.study-companion');
-  assert.equal(result.version, '1.0.0');
-
-  const sesCheck = findCheck(result, 'source-ses-sandbox');
-  assert.ok(sesCheck?.passed, 'SES sandbox boot should pass');
-  assert.match(sesCheck.detail, /sesLockedDown=true/);
-  assert.match(sesCheck.detail, /compartmentIsolated=true/);
-
-  const methodsCheck = findCheck(result, 'source-capability-methods');
-  assert.ok(methodsCheck?.passed);
-  assert.match(methodsCheck.detail, /renderCard\(\)/);
-  assert.match(methodsCheck.detail, /searchKnowledge\(\)/);
-  assert.match(methodsCheck.detail, /lookupWord\(\)/);
-
-  const uiSmoke = findCheck(result, 'source-smoke-declarative-ui');
-  assert.ok(uiSmoke?.passed, uiSmoke?.detail);
-  assert.match(uiSmoke.detail, /PlipUiSpec v1/);
-
-  const kbSmoke = findCheck(result, 'source-smoke-knowledge-source');
-  assert.ok(kbSmoke?.passed, kbSmoke?.detail);
-
-  const dictSmoke = findCheck(result, 'source-smoke-dictionary-lookup');
-  assert.ok(dictSmoke?.passed, dictSmoke?.detail);
-
-  const report = formatVerificationReport(result);
-  assert.match(report, /example\.study-companion@1\.0\.0/);
-  assert.match(report, /Status:\s+PASS/);
-
-  // Host realm intrinsics must remain unfrozen after SES Worker runs.
-  assert.equal(Object.isFrozen(Object.prototype), false);
-
-  // Also verify when packed into a real .plipx ZIP archive.
+test('valid source plugin passes all checks including real SES Compartment + live smoke calls', async () => {
   await withTempDir(async (dir) => {
-    const plipxPath = join(dir, 'example.study-companion-1.0.0.plipx');
-    writeFileSync(plipxPath, packDirToZipBytes(STUDY_COMPANION_DIR));
+    const pluginDir = join(dir, 'source-plugin');
+    writeFiles(pluginDir, VALID_FULL_SOURCE_FILES);
+
+    const result = await verifyPluginPackage(pluginDir);
+    assert.equal(result.ok, true, formatVerificationReport(result));
+    assert.equal(result.kind, 'source');
+    assert.equal(result.pluginId, 'test.source-fixture');
+    assert.equal(result.version, '1.0.0');
+
+    const sesCheck = findCheck(result, 'source-ses-sandbox');
+    assert.ok(sesCheck?.passed, 'SES sandbox boot should pass');
+    assert.match(sesCheck.detail, /sesLockedDown=true/);
+    assert.match(sesCheck.detail, /compartmentIsolated=true/);
+
+    const methodsCheck = findCheck(result, 'source-capability-methods');
+    assert.ok(methodsCheck?.passed);
+    assert.match(methodsCheck.detail, /renderCard\(\)/);
+    assert.match(methodsCheck.detail, /searchKnowledge\(\)/);
+    assert.match(methodsCheck.detail, /lookupWord\(\)/);
+
+    const uiSmoke = findCheck(result, 'source-smoke-declarative-ui');
+    assert.ok(uiSmoke?.passed, uiSmoke?.detail);
+    assert.match(uiSmoke.detail, /PlipUiSpec v1/);
+
+    const kbSmoke = findCheck(result, 'source-smoke-knowledge-source');
+    assert.ok(kbSmoke?.passed, kbSmoke?.detail);
+
+    const dictSmoke = findCheck(result, 'source-smoke-dictionary-lookup');
+    assert.ok(dictSmoke?.passed, dictSmoke?.detail);
+
+    const report = formatVerificationReport(result);
+    assert.match(report, /test\.source-fixture@1\.0\.0/);
+    assert.match(report, /Status:\s+PASS/);
+
+    // Host realm intrinsics must remain unfrozen after SES Worker runs.
+    assert.equal(Object.isFrozen(Object.prototype), false);
+
+    // Also verify when packed into a real .plipx ZIP archive.
+    const plipxPath = join(dir, 'test.source-fixture-1.0.0.plipx');
+    writeFileSync(plipxPath, packDirToZipBytes(pluginDir));
     const zipResult = await verifyPluginPackage(plipxPath);
     assert.equal(zipResult.ok, true, formatVerificationReport(zipResult));
-    assert.equal(zipResult.pluginId, 'example.study-companion');
+    assert.equal(zipResult.pluginId, 'test.source-fixture');
     assert.match(findCheck(zipResult, 'package-hygiene').detail, /\(archive\)/);
   });
 });
 
-test('reference resource pack examples/plip-resource-sepia-pack passes all zero-JS checks as directory AND as .plipx ZIP', async () => {
-  const dirResult = await verifyPluginPackage(SEPIA_PACK_DIR);
-  assert.equal(dirResult.ok, true, formatVerificationReport(dirResult));
-  assert.equal(dirResult.kind, 'resource');
-  assert.equal(dirResult.pluginId, 'example.sepia-study-pack');
-  assert.equal(dirResult.version, '1.0.0');
-
-  assert.ok(findCheck(dirResult, 'resource-zero-js')?.passed);
-  assert.ok(findCheck(dirResult, 'resource-json-files')?.passed);
-  assert.ok(findCheck(dirResult, 'resource-theme-colors')?.passed);
-  assert.ok(findCheck(dirResult, 'resource-prompt-templates')?.passed);
-  assert.ok(findCheck(dirResult, 'svg-safety')?.passed);
-
+test('valid resource pack passes all zero-JS checks as directory AND as .plipx ZIP', async () => {
   await withTempDir(async (dir) => {
-    const archiveBytes = packDirToZipBytes(SEPIA_PACK_DIR);
-    const plipxPath = join(dir, 'example.sepia-study-pack-1.0.0.plipx');
+    const packDir = join(dir, 'resource-pack');
+    writeFiles(packDir, VALID_RESOURCE_FILES);
+
+    const dirResult = await verifyPluginPackage(packDir);
+    assert.equal(dirResult.ok, true, formatVerificationReport(dirResult));
+    assert.equal(dirResult.kind, 'resource');
+    assert.equal(dirResult.pluginId, 'test.sepia-fixture');
+    assert.equal(dirResult.version, '1.0.0');
+
+    assert.ok(findCheck(dirResult, 'resource-zero-js')?.passed);
+    assert.ok(findCheck(dirResult, 'resource-json-files')?.passed);
+    assert.ok(findCheck(dirResult, 'resource-theme-colors')?.passed);
+    assert.ok(findCheck(dirResult, 'resource-prompt-templates')?.passed);
+    assert.ok(findCheck(dirResult, 'svg-safety')?.passed);
+
+    const archiveBytes = packDirToZipBytes(packDir);
+    const plipxPath = join(dir, 'test.sepia-fixture-1.0.0.plipx');
     writeFileSync(plipxPath, archiveBytes);
 
     const zipResult = await verifyPluginPackage(plipxPath);
     assert.equal(zipResult.ok, true, formatVerificationReport(zipResult));
     assert.equal(zipResult.kind, 'resource');
-    assert.equal(zipResult.pluginId, 'example.sepia-study-pack');
+    assert.equal(zipResult.pluginId, 'test.sepia-fixture');
     assert.match(findCheck(zipResult, 'package-hygiene').detail, /\(archive\)/);
     assert.ok(findCheck(zipResult, 'resource-zero-js')?.passed);
     assert.ok(findCheck(zipResult, 'resource-theme-colors')?.passed);
@@ -266,8 +397,8 @@ test('malicious source plugins fail cleanly on dynamic import(), prototype pollu
 });
 
 test('malicious resource packs fail cleanly when sneaking in evil.js, CSS url(https://evil.test), unsafe SVG, or invalid locale', async () => {
-  const validTheme = readFileSync(join(SEPIA_PACK_DIR, 'theme.json'), 'utf8');
-  const validPrompts = readFileSync(join(SEPIA_PACK_DIR, 'prompts.json'), 'utf8');
+  const validTheme = VALID_THEME_JSON;
+  const validPrompts = VALID_PROMPTS_JSON;
 
   // 1. Sneaking in evil.js inside a resource pack
   await withTempDir(async (dir) => {
@@ -363,8 +494,8 @@ test('archive hygiene rejects symlinks, ZIP path traversal, and dev JSX in featu
   await withTempDir(async (dir) => {
     writeFiles(dir, {
       'manifest.json': JSON.stringify(VALID_RESOURCE_MANIFEST, null, 2),
-      'theme.json': readFileSync(join(SEPIA_PACK_DIR, 'theme.json'), 'utf8'),
-      'prompts.json': readFileSync(join(SEPIA_PACK_DIR, 'prompts.json'), 'utf8'),
+      'theme.json': VALID_THEME_JSON,
+      'prompts.json': VALID_PROMPTS_JSON,
     });
     symlinkSync(join(dir, 'theme.json'), join(dir, 'linked.json'));
     const res = await verifyPluginPackage(dir);
@@ -422,12 +553,15 @@ test('archive hygiene rejects symlinks, ZIP path traversal, and dev JSX in featu
 });
 
 test('CLI exits 0 on valid plugin and exits 1 on invalid plugin', async () => {
-  const okOutput = execFileSync(
-    process.execPath,
-    ['--import', TS_REGISTER_PATH, VERIFY_CLI_PATH, SEPIA_PACK_DIR],
-    { encoding: 'utf8' },
-  );
-  assert.match(okOutput, /Status:\s+PASS/);
+  await withTempDir(async (dir) => {
+    writeFiles(dir, VALID_RESOURCE_FILES);
+    const okOutput = execFileSync(
+      process.execPath,
+      ['--import', TS_REGISTER_PATH, VERIFY_CLI_PATH, dir],
+      { encoding: 'utf8' },
+    );
+    assert.match(okOutput, /Status:\s+PASS/);
+  });
 
   await withTempDir(async (dir) => {
     writeFiles(dir, {

@@ -57,12 +57,14 @@ interface TranslationStatusPillProps {
   status: ReaderTranslationPillStatus;
   bottomPopoverBottom: number | string;
   macOverlayTitlebar: boolean;
+  winCustomTitlebar: boolean;
 }
 
 function TranslationStatusPill({
   status,
   bottomPopoverBottom,
   macOverlayTitlebar,
+  winCustomTitlebar,
 }: TranslationStatusPillProps) {
   const [savedAnchor, setSavedAnchor] = useState<TranslationPillAnchor | null>(() => readTranslationPillAnchor());
   const [point, setPoint] = useState<TranslationPillPoint | null>(null);
@@ -271,8 +273,8 @@ function TranslationStatusPill({
     <div
       ref={boundsRef}
       className={`pointer-events-none absolute inset-0 ${isDragging ? 'z-[var(--plip-z-hud)]' : 'z-[calc(var(--plip-z-hud)_-_1)]'} ${
-        macOverlayTitlebar
-          ? 'pt-[max(2.25rem,var(--plip-top-inset,env(safe-area-inset-top,0px)))]'
+        macOverlayTitlebar || winCustomTitlebar
+          ? 'pt-[max(2.25rem,var(--plip-top-inset,env(safe-area-inset-top,0px)),calc(var(--plip-win-titlebar-h,0px)+4px))]'
           : 'pt-[max(0.5rem,var(--plip-top-inset,env(safe-area-inset-top,0px)))]'
       } pr-[max(0.5rem,env(safe-area-inset-right,0px))] pb-[max(0.5rem,var(--plip-safe-bottom))] pl-[max(0.5rem,env(safe-area-inset-left,0px))]`}
     >
@@ -344,6 +346,7 @@ export interface ReaderStagePillsProps {
   showAudioHint: boolean;
   isAudioPlayingForThisBook: boolean;
   macOverlayTitlebar?: boolean;
+  winCustomTitlebar?: boolean;
   onToggleAudioPlay?: () => void;
   bottomPopoverBottom: number | string;
   translationStatus?: ReaderTranslationPillStatus | null;
@@ -354,6 +357,7 @@ export const ReaderStagePills = React.memo(function ReaderStagePills({
   showAudioHint,
   isAudioPlayingForThisBook,
   macOverlayTitlebar = false,
+  winCustomTitlebar = false,
   onToggleAudioPlay,
   bottomPopoverBottom,
   translationStatus,
@@ -381,6 +385,7 @@ export const ReaderStagePills = React.memo(function ReaderStagePills({
           status={translationStatus}
           bottomPopoverBottom={bottomPopoverBottom}
           macOverlayTitlebar={macOverlayTitlebar}
+          winCustomTitlebar={winCustomTitlebar}
         />
       )}
     </>
@@ -402,6 +407,7 @@ export interface ReaderGlobalPillsProps {
   activeSearchHitIndex: number | null;
   showHud: boolean;
   macOverlayTitlebar: boolean;
+  winCustomTitlebar?: boolean;
   hasWebUrlBar?: boolean;
   onRefocusSearchHit: () => void;
   onStepSearchHit: (delta: 1 | -1) => void;
@@ -424,6 +430,7 @@ export const ReaderGlobalPills = React.memo(function ReaderGlobalPills({
   activeSearchHitIndex,
   showHud,
   macOverlayTitlebar,
+  winCustomTitlebar = false,
   hasWebUrlBar = false,
   onRefocusSearchHit,
   onStepSearchHit,
@@ -447,7 +454,9 @@ export const ReaderGlobalPills = React.memo(function ReaderGlobalPills({
         : 'max(54px, calc(var(--plip-top-inset, env(safe-area-inset-top, 0px)) + 52px))'
     : macOverlayTitlebar
       ? '36px'
-      : 'max(12px, calc(var(--plip-top-inset, env(safe-area-inset-top, 0px)) + 10px))';
+      : winCustomTitlebar
+        ? 'max(12px, calc(var(--plip-top-inset, env(safe-area-inset-top, 0px)) + 10px), calc(var(--plip-win-titlebar-h, 0px) + 4px))'
+        : 'max(12px, calc(var(--plip-top-inset, env(safe-area-inset-top, 0px)) + 10px))';
   const bottomPillTransform = formatBottomTranslate(undoJumpBottom);
 
   return (

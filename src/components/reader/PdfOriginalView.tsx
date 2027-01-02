@@ -3,7 +3,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { AiSettings, Annotation, BookMeta, ChapterData, PageFlipStyle } from '../../types/book';
 import { translate } from '../../lib/i18n';
 import { triggerHaptic } from '../../lib/native/haptics';
-import { finishDocumentImportInbox, hasMacOverlayTitlebar, isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
+import { finishDocumentImportInbox, hasDesktopOverlayTitlebar, isTauriApp, pickNativeBookSources } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { isMotionReduced } from '../../lib/eink';
 import { isLowMemoryPerfProfile, isMobilePerfProfile, resolvePdfPixelDensity } from '../../lib/mobilePerf';
@@ -744,7 +744,7 @@ export default function PdfOriginalView({
           <div
             data-paper-live=""
             className={`plip-page-gutter plip-gutter plip-paged-gutter relative flex min-h-0 flex-1 ${
-              hasMacOverlayTitlebar()
+              hasDesktopOverlayTitlebar()
                 ? 'pt-10'
                 : 'pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),16px)]'
             }`}

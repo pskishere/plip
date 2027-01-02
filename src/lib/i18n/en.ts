@@ -2032,6 +2032,19 @@ export const english = {
   "安装包签名与当前版本不一致，请先备份数据并卸载旧包后重新安装。": "The update signature does not match the installed build. Back up your library, uninstall the old test build, and reinstall the official package.",
   "保持设备在线与后台模型连接": "Keep device online for background desktop model calls",
   "后台听书": "Background audiobook playback",
+  "空闲": "Idle",
+  "高负载": "Busy",
+  "内存紧张": "Low memory",
+  "{gb} GB 可用": "{gb} GB free",
+  "设为首选": "Set preferred",
+  "首选算力": "Preferred",
+  "恢复自动分配": "Use automatic",
+  "优先使用已选电脑的算力，离线或未安装模型时自动切换。": "Uses your preferred computer first, switching automatically if offline or missing a model.",
+  "已自动按硬件算力与当前闲置情况分配任务。": "Automatically chooses the most capable idle computer.",
+  "窗口控制": "Window controls",
+  "最小化": "Minimize",
+  "最大化": "Maximize",
+  "还原": "Restore",
 } satisfies Record<string, string | CountedMessage>;
 
 export type Message = keyof typeof english;

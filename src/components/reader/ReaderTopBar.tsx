@@ -14,6 +14,7 @@ export interface ReaderTopBarProps {
   showHud: boolean;
   sourceWebOpen: boolean;
   macOverlayTitlebar: boolean;
+  winCustomTitlebar: boolean;
   fullHeightComic: boolean;
   isDuoRightRail: boolean;
   bookId: string;
@@ -48,6 +49,7 @@ export const ReaderTopBar = React.memo(function ReaderTopBar({
   showHud,
   sourceWebOpen,
   macOverlayTitlebar,
+  winCustomTitlebar,
   fullHeightComic,
   isDuoRightRail,
   bookId,
@@ -77,8 +79,17 @@ export const ReaderTopBar = React.memo(function ReaderTopBar({
   const onSourceHeaderHeightChangeRef = useRef(onSourceHeaderHeightChange);
   onSourceHeaderHeightChangeRef.current = onSourceHeaderHeightChange;
   const visible = showHud || sourceWebOpen;
+  const desktopOverlayTitlebar = macOverlayTitlebar || winCustomTitlebar;
   const showPdfToggle = bookFormat === 'pdf';
   const showTranslateToggle = canTranslateBook && (!pdfOriginalOpen || hasOriginalPdfText);
+
+  useLayoutEffect(() => {
+    if (!winCustomTitlebar) return;
+    document.documentElement.dataset.winReaderBar = visible ? 'open' : 'hidden';
+    return () => {
+      delete document.documentElement.dataset.winReaderBar;
+    };
+  }, [visible, winCustomTitlebar]);
 
   useLayoutEffect(() => {
     if (!sourceWebOpen) {
@@ -108,15 +119,18 @@ export const ReaderTopBar = React.memo(function ReaderTopBar({
 
   return (
     <>
-      {/* Top edge reveal + macOS drag strip when top bar is auto-hidden */}
+      {/* Top edge reveal + macOS/Windows drag strip when top bar is auto-hidden */}
       {!visible && !fullHeightComic && (
         <div
-          data-tauri-drag-region={macOverlayTitlebar ? '' : undefined}
+          data-tauri-drag-region={desktopOverlayTitlebar ? '' : undefined}
           onPointerEnter={(event) => {
             if (event.pointerType === 'mouse') onShowHud();
           }}
           onDoubleClick={onShowHud}
-          className="absolute top-0 left-0 right-0 z-[var(--plip-z-sticky)] h-7 cursor-default"
+          onContextMenu={winCustomTitlebar ? (event) => event.preventDefault() : undefined}
+          className={`absolute top-0 left-0 right-0 z-[var(--plip-z-sticky)] cursor-default ${
+            winCustomTitlebar ? 'h-8' : 'h-7'
+          }`}
         />
       )}
 
@@ -124,6 +138,7 @@ export const ReaderTopBar = React.memo(function ReaderTopBar({
       <header
         ref={headerRef}
         data-tauri-drag-region="deep"
+        onContextMenu={winCustomTitlebar ? (event) => event.preventDefault() : undefined}
         inert={!visible}
         aria-hidden={visible ? undefined : true}
         className={`plip-reader-chrome select-none absolute top-0 left-0 z-[var(--plip-z-hud)] bg-[var(--plip-paper)] shadow-[var(--plip-topbar-shadow)] ${
@@ -138,7 +153,9 @@ export const ReaderTopBar = React.memo(function ReaderTopBar({
           className={`flex h-11 w-full items-center gap-2 sm:gap-3 ${
             macOverlayTitlebar
               ? 'pr-3.5 pl-[80px] sm:pr-5'
-              : 'px-3.5 sm:px-5'
+              : winCustomTitlebar
+                ? 'px-3.5 sm:pl-5 sm:pr-[max(20px,calc(var(--plip-win-controls-w,0px)+10px))]'
+                : 'px-3.5 sm:px-5'
           }`}
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5 page-desktop:gap-3">

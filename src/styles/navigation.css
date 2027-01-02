@@ -229,6 +229,27 @@
     padding-top: max(14px, var(--plip-top-inset, env(safe-area-inset-top, 0px)));
   }
 
+  /* Windows custom frameless titlebar (>=640px):
+     - Inset layout floats the rounded L1 canvas below the 32px L0 shell titlebar so the
+       Radiant/Accent aura flows uninterrupted across the top strip and behind the top-right
+       caption buttons without clipping the rounded corner or page actions.
+     - Split layout keeps the L1 canvas edge-to-edge while reserving 32px top clearance.
+     - Left rail logo sits 6px below the 32px titlebar (y = 38px) so the 44px brand mark
+       aligns horizontally with the Bookshelf header row inside the canvas. */
+  :root[data-win-titlebar] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    margin-top: max(8px, var(--plip-win-titlebar-h, 0px));
+    padding-top: 0;
+  }
+
+  :root[data-win-titlebar][data-shell-layout="split"] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    margin-top: 0;
+    padding-top: var(--plip-win-titlebar-h, 0px);
+  }
+
+  :root[data-win-titlebar] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-rail {
+    padding-top: max(14px, calc(var(--plip-win-titlebar-h, 0px) + 6px));
+  }
+
   :root[data-shell-layout="split"][data-shell-aura="off"]
     .plip-workspace-stage[data-inset-shell="true"]
     :is(.plip-rail-indicator, .plip-rail-nav:not([data-indicator]) .plip-rail-item[aria-current="page"]) {

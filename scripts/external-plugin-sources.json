@@ -27,11 +27,56 @@
       "schemaVersion": 1,
       "name": "GitHub · pskishere/plip-community-plugins",
       "description": "Independent community source plugins for Plip",
-      "updatedAt": "2026-12-29T17:05:54.630Z",
+      "updatedAt": "2027-01-02T12:23:41.840Z",
       "publicKeys": {
         "community-2026": "3IbDDOuPVBOZ8voIuJZ9DI5Q9+z0kNbKvcj5/GRbfE4="
       },
       "plugins": [
+        {
+          "id": "community.x-source",
+          "name": "X Source",
+          "kind": "source",
+          "version": "1.0.0",
+          "minAppVersion": "1.0.2",
+          "description": "Let AI inspect X (Twitter) public X Articles, unrolled threads, and linked essays while filtering out short tweets from library imports",
+          "capabilities": [
+            "knowledge-source",
+            "declarative-ui"
+          ],
+          "platforms": [
+            "desktop",
+            "android",
+            "ios",
+            "web"
+          ],
+          "downloadUrl": "https://github.com/pskishere/plip-community-plugins/releases/download/plugins-latest/community.x-source-1.0.0.plipx",
+          "sha256": "ba85abb90372988c86ebff553c3898356fca60d99fb65812a4e8ee919fa490ca",
+          "signature": {
+            "algorithm": "ed25519",
+            "keyId": "community-2026",
+            "value": "PXMc6RBJ86DMHB3RwRO92Ig7ZQ0oBt5mF3pB6ZzyxAhVHx44xIOx+tuu7x4fjmGN/IJbFMF5DZzW+b3iQ5iQBQ=="
+          },
+          "sizeBytes": 18961,
+          "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iY3VycmVudENvbG9yIj4KICA8cGF0aCBkPSJNMTguMjQ0IDIuMjVoMy4zMDhsLTcuMjI3IDguMjYgOC41MDIgMTEuMjRIMTYuMTdsLTUuMjE0LTYuODE3TDQuOTkgMjEuNzVIMS42OGw3LjczLTguODM1TDEuMjU0IDIuMjVIOC4wOGw0LjcxMyA2LjIzMXptLTEuMTYxIDE3LjUyaDEuODMzTDcuMDg0IDQuMTI2SDUuMTE3eiIvPgo8L3N2Zz4K",
+          "locales": {
+            "zh-CN": {
+              "name": "X 信息源",
+              "description": "让 AI 浏览与解析 X (Twitter) 公开长文章、Thread 与外链资源，自动区分短推与值得入库的干货长文"
+            },
+            "zh-TW": {
+              "name": "X 資訊來源",
+              "description": "讓 AI 瀏覽與解析 X (Twitter) 公開長文章、Thread 與外鏈資源，自動區分短推與值得入庫的深度長文"
+            },
+            "en": {
+              "name": "X Source",
+              "description": "Let AI inspect X (Twitter) public X Articles, unrolled threads, and linked essays while filtering out short tweets from library imports"
+            },
+            "ja": {
+              "name": "X ソース",
+              "description": "AI が X (Twitter) の公開長文記事・スレッド・外部記事を収集解析し、短文ポストを除いて本棚候補を厳選します"
+            }
+          }
+        },
         {
           "id": "plip.youtube",
           "name": "YouTube Source",

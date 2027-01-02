@@ -29,6 +29,7 @@ export class MemoryIDBKeyRange {
 
 function cloneValue(val) {
   if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (typeof CryptoKey !== 'undefined' && val instanceof CryptoKey) return val;
   if (val instanceof Blob) return val;
   if (val instanceof Uint8Array) return val.slice();
   if (val instanceof ArrayBuffer) return val.slice(0);

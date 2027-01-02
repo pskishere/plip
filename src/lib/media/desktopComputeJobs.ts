@@ -10,6 +10,7 @@ import {
   saveDesktopComputeJobsStore,
 } from '../storage/db';
 import { emitDeviceEvent } from './deviceEventBus';
+import { getPreferredDesktopDeviceId } from './desktopComputeRouting';
 import { isAndroidRuntime, isIosRuntime, isTauriApp } from '../native/tauriBridge';
 import {
   desktopComputeJobId,
@@ -126,7 +127,13 @@ async function commitEnqueuedJob(
       return existing;
     }
     const now = Math.max(Date.now(), (store.removedJobs?.[id] ?? 0) + 1);
-    const job = build(now);
+    const built = build(now);
+    const preferredDesktop = !canRunDesktopComputeJobs()
+      ? (built.preferredDesktop ?? getPreferredDesktopDeviceId() ?? undefined)
+      : built.preferredDesktop;
+    const job: DesktopComputeJob = preferredDesktop
+      ? { ...built, preferredDesktop }
+      : built;
     const next = upsertDesktopComputeJob(store, job, now);
     await saveDesktopComputeJobsStore(next);
     notifyJobsChanged();

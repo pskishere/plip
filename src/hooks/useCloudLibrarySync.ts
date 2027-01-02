@@ -3,8 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CloudProvider } from '../lib/cloudProviders';
 import { setCloudConnectionProvider } from '../lib/cloudConnectionState';
 import {
+  clearWebCloudSession,
   isCloudSyncRetryable,
-  readCloudSyncProgress, readCloudSyncQueued, writeCloudSyncProgress, writeCloudSyncQueued,
+  readCloudSyncProgress, readCloudSyncQueued, readWebCloudSession,
+  writeCloudSyncProgress, writeCloudSyncQueued, writeWebCloudSession,
   type CloudSession, type CloudSyncProgress, type WebDavConfig,
 } from '../lib/cloudSyncProgress';
 import {
@@ -40,6 +42,12 @@ import {
   canRunDesktopComputeJobs,
   loadDesktopComputeJobs,
 } from '../lib/media/desktopComputeJobs';
+import {
+  getPreferredDesktopDeviceId,
+  rankDesktopPeers,
+  subscribePreferredDesktop,
+} from '../lib/media/desktopComputeRouting';
+import { startDesktopComputeTelemetry } from '../lib/media/desktopComputeTelemetry';
 import {
   LOCAL_LIBRARY_MUTATION_EVENT,
 } from '../lib/storage/db';
@@ -144,6 +152,9 @@ export function useCloudLibrarySync(
   const nativeTrailing = useRef<{ promise: Promise<boolean>; notifyPeers: boolean; manual: boolean; scope: SyncScope } | null>(null);
   const webInFlight = useRef<Promise<boolean> | null>(null);
   const webTrailing = useRef<{ promise: Promise<boolean>; notifyPeers: boolean; manual: boolean; scope: SyncScope } | null>(null);
+  const webSessionMutated = useRef(false);
+  const webAutoSync = useRef(0);
+  const webStarted = useRef(false);
   const nativeAutoSync = useRef(0);
   const nativeStarted = useRef(false);
   const nativeRetryTimer = useRef<number | undefined>(undefined);
@@ -190,6 +201,19 @@ export function useCloudLibrarySync(
       .catch(() => { if (mounted) setNativeStatus(null); });
     return () => { mounted = false; };
   }, [native]);
+
+  // Restore the persisted encrypted WebDAV session on web page reload / PWA reopen.
+  useEffect(() => {
+    if (!webSupported) return;
+    let cancelled = false;
+    void readWebCloudSession()
+      .then((saved) => {
+        if (cancelled || !saved || webSessionMutated.current || session.current) return;
+        remember(saved);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [webSupported, remember]);
 
   const sync = useCallback(async function sync(
     manual = true,
@@ -361,6 +385,9 @@ export function useCloudLibrarySync(
       } catch (reason) {
         const code = reason instanceof Error ? reason.message : 'cloud_sync_failed';
         if (code === 'cloud_expired') {
+          webSessionMutated.current = true;
+          webStarted.current = false;
+          webAutoSync.current = 0;
           session.current = null;
           authorizedAccount.current = null;
           setConnected(null);
@@ -369,6 +396,7 @@ export function useCloudLibrarySync(
           setWebServerUrl(null);
           setProgress({ queued: false });
           void writeCloudSyncQueued(current, false);
+          void clearWebCloudSession();
         } else if (progress.current.queued && isCloudSyncRetryable(reason)) {
           shouldRetry = retries.current < maxAutomaticRetries;
         } else {
@@ -787,7 +815,12 @@ export function useCloudLibrarySync(
     //   with the native runtime for LAN-first download with automatic WebDAV fallback.
     let lanDisposed = false;
     let unsubscribeLanPeers: (() => void) | undefined;
+    let unsubscribePreferredDesktop: (() => void) | undefined;
     let cleanupDesktopLanListeners: (() => void) | undefined;
+    let stopDesktopTelemetry: (() => void) | undefined;
+    if (isDesktopWorker) {
+      stopDesktopTelemetry = startDesktopComputeTelemetry();
+    }
     if (native && isDesktopWorker) {
       let lastLanSig = '';
       let lastLanRefreshAt = 0;
@@ -834,14 +867,18 @@ export function useCloudLibrarySync(
         // Preserve last-known LAN endpoints during transient bus disconnects or
         // background reconnects so direct LAN desktop TTS / transfers stay up.
         if (!snapshot.connected && lanPeers.length === 0) return;
-        const signature = lanPeers
+        const rankedLanPeers = rankDesktopPeers(
+          lanPeers,
+          { kind: 'live_tts' },
+          getPreferredDesktopDeviceId(),
+        ).map((entry) => entry.peer);
+        const signature = rankedLanPeers
           .map((peer) => `${peer.device}:${peer.lanEncrypted?.iv ?? ''}:${peer.lanEncrypted?.ct ?? ''}`)
-          .sort()
           .join('|');
         if (signature === lastSignature) return;
         lastSignature = signature;
         void Promise.all(
-          lanPeers.map(async (peer): Promise<LanPeerTarget | null> => {
+          rankedLanPeers.map(async (peer): Promise<LanPeerTarget | null> => {
             if (!peer.lanEncrypted) return null;
             const decoded = await decryptLanPeerAnnouncement(peer.lanEncrypted, busSecret).catch(() => null);
             if (!decoded) return null;
@@ -857,14 +894,17 @@ export function useCloudLibrarySync(
       };
       syncLanTargets();
       unsubscribeLanPeers = subscribeDeviceBus(syncLanTargets);
+      unsubscribePreferredDesktop = subscribePreferredDesktop(syncLanTargets);
     }
 
     window.addEventListener(DEVICE_BUS_EVENT, onPeerEvent);
     window.addEventListener(DEVICE_BUS_RECONNECTED_EVENT, onBusReconnected);
     return () => {
       lanDisposed = true;
+      stopDesktopTelemetry?.();
       cleanupDesktopLanListeners?.();
       unsubscribeLanPeers?.();
+      unsubscribePreferredDesktop?.();
       if (native && isDesktopWorker) {
         setLocalPresenceLanEncrypted(null);
         void stopNativeLanPeerServer().catch(() => {});
@@ -878,11 +918,30 @@ export function useCloudLibrarySync(
     };
   }, [activeAccountId, activeProvider, busSecret, native, sync]);
 
+  const webAutomaticSync = useCallback(() => {
+    if (!webSupported || !session.current) return false;
+    if (!canAutoSync) return false;
+    if (document.visibilityState === 'hidden') return false;
+    if (navigator.onLine === false) return false;
+    const now = Date.now();
+    if (now - webAutoSync.current < automaticSyncInterval) return false;
+    webAutoSync.current = now;
+    void sync(true, false);
+    return true;
+  }, [canAutoSync, webSupported, sync]);
+
   useEffect(() => {
     if (!webSupported) return;
     active.current = true;
+    if (connected && !webStarted.current && webAutomaticSync()) {
+      webStarted.current = true;
+    }
     const resume = () => {
       if (retryTimer.current !== undefined) return;
+      if (webAutomaticSync()) {
+        webStarted.current = true;
+        return;
+      }
       void sync(false);
     };
     const reconnect = () => {
@@ -904,7 +963,7 @@ export function useCloudLibrarySync(
       window.removeEventListener('pageshow', resume);
       window.removeEventListener('online', reconnect);
     };
-  }, [webSupported, sync]);
+  }, [connected, webSupported, webAutomaticSync, sync]);
 
   async function connect(config: WebDavConfig): Promise<boolean> {
     if (native) {
@@ -938,7 +997,11 @@ export function useCloudLibrarySync(
     try {
       const { connectWebDav } = await loadWebCloudSync();
       const authorization = await connectWebDav(config);
+      webSessionMutated.current = true;
+      await writeWebCloudSession(authorization);
       remember(authorization);
+      webStarted.current = true;
+      webAutoSync.current = Date.now();
       setProgress({ ...progress.current, queued: true });
       void writeCloudSyncQueued(authorization, true);
       ok = true;
@@ -975,12 +1038,16 @@ export function useCloudLibrarySync(
       return;
     }
     if (running.current) return;
+    webSessionMutated.current = true;
+    webStarted.current = false;
+    webAutoSync.current = 0;
     webTrailing.current = null;
     const current0 = session.current;
     window.clearTimeout(retryTimer.current);
     retryTimer.current = undefined;
     setProgress({ ...progress.current, queued: false });
     if (current0) void writeCloudSyncQueued(current0, false);
+    void clearWebCloudSession();
     session.current = null;
     authorizedAccount.current = null;
     setConnected(null);
@@ -993,8 +1060,10 @@ export function useCloudLibrarySync(
 
   function attachSession(authorization: CloudSession) {
     if (native || running.current) return;
+    webSessionMutated.current = true;
     window.clearTimeout(retryTimer.current);
     retryTimer.current = undefined;
+    void writeWebCloudSession(authorization);
     remember(authorization);
     setError('');
     void sync(false);

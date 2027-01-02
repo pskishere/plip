@@ -2,9 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef } from 'react';
 import { canRunDesktopComputeJobs } from '../lib/media/desktopComputeJobs';
 import {
+  adjustLocalWorkloadCount,
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
   getActiveDeviceBusSecret,
+  getOrCreateDeviceId,
+  setLocalWorkloadCount,
   type DeviceBusEvent,
 } from '../lib/media/deviceEventBus';
 import {
@@ -75,6 +78,7 @@ export function useDesktopLiveTtsResponder({
       }
 
       const { reqId, text, voice, modelVariant, customPromptText, numSteps } = item.request;
+      adjustLocalWorkloadCount('live_tts', 1);
       try {
         await localModelCoordinator.claim({
           kind: 'audiobook',
@@ -114,6 +118,8 @@ export function useDesktopLiveTtsResponder({
           errorCode: classifyLiveTtsError(err),
           errorMessage: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120),
         });
+      } finally {
+        adjustLocalWorkloadCount('live_tts', -1);
       }
     };
 
@@ -137,6 +143,10 @@ export function useDesktopLiveTtsResponder({
       if (disposed) return;
       const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
       if (!detail || detail.type !== 'tts.request') return;
+      const targetDevice = typeof detail.payload?.targetDevice === 'string'
+        ? detail.payload.targetDevice.trim()
+        : '';
+      if (targetDevice && targetDevice !== getOrCreateDeviceId()) return;
       const secret = getActiveDeviceBusSecret();
       if (!secret) return;
       void parseEncryptedLiveTtsRequest(secret, detail.payload).then((request) => {
@@ -162,6 +172,7 @@ export function useDesktopLiveTtsResponder({
     window.addEventListener(DEVICE_BUS_EVENT, onBusEvent);
     return () => {
       disposed = true;
+      setLocalWorkloadCount('live_tts', 0);
       window.removeEventListener(DEVICE_BUS_EVENT, onBusEvent);
       queueRef.current = [];
     };

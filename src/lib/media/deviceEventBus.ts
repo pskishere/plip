@@ -29,13 +29,33 @@ interface PresenceLanEncrypted {
   ct: string;
 }
 
-interface OnlinePeerDevice {
+export type PeerReadyModel = 'hy_mt' | 'llm' | 'local_mt' | 'tts_fp32' | 'tts_qwen3';
+
+export interface PeerComputeMetrics {
+  /** Total system RAM in GiB (rounded to 0.1). */
+  totalRamGb?: number;
+  /** Currently available RAM in GiB (rounded to 0.1). */
+  availRamGb?: number;
+  /** Logical CPU cores. */
+  cpuCores?: number;
+  /** Normalized CPU load in [0, 2] (0 = idle, 1 = 100% busy, >1 = saturated). */
+  cpuLoad?: number;
+  /** Active Plip compute workloads running on this desktop. */
+  activeWorkloads: number;
+  /** Whether hardware GPU acceleration (e.g. Apple Silicon Metal) is available. */
+  gpuAccel?: boolean;
+  /** Ready translation/speech models on this desktop. */
+  readyModels?: PeerReadyModel[];
+}
+
+export interface OnlinePeerDevice {
   device: string;
   name?: string;
   role: DeviceRole;
   platform?: string;
   capabilities: string[];
   lanEncrypted?: PresenceLanEncrypted;
+  compute?: PeerComputeMetrics;
   lastSeenAt: number;
 }
 
@@ -133,6 +153,80 @@ function parseSseEventId(raw: unknown): number {
   if (!/^[1-9]\d{0,15}$/.test(trimmed)) return 0;
   const parsed = Number.parseInt(trimmed, 10);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+const VALID_READY_MODELS = new Set<PeerReadyModel>([
+  'hy_mt',
+  'llm',
+  'local_mt',
+  'tts_fp32',
+  'tts_qwen3',
+]);
+
+function roundOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function quantizeCpuLoad(value: number): number {
+  const clamped = Math.max(0, Math.min(2, value));
+  return Math.round(clamped * 20) / 20;
+}
+
+/** Validate compact hardware & workload metrics carried on desktop `device.presence`. */
+function parsePresenceCompute(raw: unknown): PeerComputeMetrics | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const activeWorkloads =
+    typeof obj.activeWorkloads === 'number' && Number.isFinite(obj.activeWorkloads) && obj.activeWorkloads >= 0
+      ? Math.min(99, Math.floor(obj.activeWorkloads))
+      : 0;
+  const totalRamGb =
+    typeof obj.totalRamGb === 'number' && Number.isFinite(obj.totalRamGb) && obj.totalRamGb > 0 && obj.totalRamGb <= 4096
+      ? roundOneDecimal(obj.totalRamGb)
+      : undefined;
+  const availRamGb =
+    typeof obj.availRamGb === 'number' && Number.isFinite(obj.availRamGb) && obj.availRamGb >= 0 && obj.availRamGb <= 4096
+      ? roundOneDecimal(obj.availRamGb)
+      : undefined;
+  const cpuCores =
+    typeof obj.cpuCores === 'number' && Number.isFinite(obj.cpuCores) && obj.cpuCores >= 1 && obj.cpuCores <= 512
+      ? Math.floor(obj.cpuCores)
+      : undefined;
+  const cpuLoad =
+    typeof obj.cpuLoad === 'number' && Number.isFinite(obj.cpuLoad) && obj.cpuLoad >= 0
+      ? quantizeCpuLoad(obj.cpuLoad)
+      : undefined;
+  const gpuAccel = typeof obj.gpuAccel === 'boolean' ? obj.gpuAccel : undefined;
+  let readyModels: PeerReadyModel[] | undefined;
+  if (Array.isArray(obj.readyModels)) {
+    const deduped = Array.from(
+      new Set(
+        obj.readyModels.filter(
+          (item): item is PeerReadyModel =>
+            typeof item === 'string' && VALID_READY_MODELS.has(item as PeerReadyModel),
+        ),
+      ),
+    ).sort();
+    readyModels = deduped;
+  }
+  const hasAnyField =
+    totalRamGb !== undefined
+    || availRamGb !== undefined
+    || cpuCores !== undefined
+    || cpuLoad !== undefined
+    || gpuAccel !== undefined
+    || readyModels !== undefined
+    || typeof obj.activeWorkloads === 'number';
+  if (!hasAnyField) return undefined;
+  return {
+    ...(totalRamGb !== undefined ? { totalRamGb } : {}),
+    ...(availRamGb !== undefined ? { availRamGb } : {}),
+    ...(cpuCores !== undefined ? { cpuCores } : {}),
+    ...(cpuLoad !== undefined ? { cpuLoad } : {}),
+    activeWorkloads,
+    ...(gpuAccel !== undefined ? { gpuAccel } : {}),
+    ...(readyModels !== undefined ? { readyModels } : {}),
+  };
 }
 
 /** Validate an encrypted LAN endpoint envelope carried on `device.presence`. */
@@ -390,6 +484,9 @@ let hasOpenedTransport = false;
 let lastPresenceSentAt = 0;
 let lastEventId = 0;
 let localPresenceLanEncrypted: PresenceLanEncrypted | null = null;
+let localPresenceComputeBase: Omit<PeerComputeMetrics, 'activeWorkloads'> | null = null;
+const localWorkloadCounts = new Map<string, number>();
+let computePresenceDebounceTimer: number | null = null;
 
 export function shouldPauseDeviceBusWhenHidden(
   _config: Pick<BusConfig, 'role' | 'platform'>,
@@ -445,6 +542,32 @@ function sameLanEncrypted(
   return a.iv === b.iv && a.ct === b.ct;
 }
 
+function sameCompute(
+  a: PeerComputeMetrics | undefined,
+  b: PeerComputeMetrics | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.activeWorkloads !== b.activeWorkloads ||
+    a.totalRamGb !== b.totalRamGb ||
+    a.availRamGb !== b.availRamGb ||
+    a.cpuCores !== b.cpuCores ||
+    a.cpuLoad !== b.cpuLoad ||
+    a.gpuAccel !== b.gpuAccel
+  ) {
+    return false;
+  }
+  const ma = a.readyModels;
+  const mb = b.readyModels;
+  if (ma === mb) return true;
+  if (!ma || !mb || ma.length !== mb.length) return false;
+  for (let i = 0; i < ma.length; i += 1) {
+    if (ma[i] !== mb[i]) return false;
+  }
+  return true;
+}
+
 function samePeers(a: readonly OnlinePeerDevice[], b: readonly OnlinePeerDevice[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -456,7 +579,8 @@ function samePeers(a: readonly OnlinePeerDevice[], b: readonly OnlinePeerDevice[
       pa.role !== pb.role ||
       pa.platform !== pb.platform ||
       !sameCapabilities(pa.capabilities, pb.capabilities) ||
-      !sameLanEncrypted(pa.lanEncrypted, pb.lanEncrypted)
+      !sameLanEncrypted(pa.lanEncrypted, pb.lanEncrypted) ||
+      !sameCompute(pa.compute, pb.compute)
     ) {
       return false;
     }
@@ -606,6 +730,113 @@ export function setLocalPresenceLanEncrypted(
   if (activeConfig && activeChannelId && snapshot.connected && !isNavigatorOffline()) {
     sendPresence(true);
   }
+}
+
+function totalLocalWorkloadCount(): number {
+  let total = 0;
+  for (const count of localWorkloadCounts.values()) {
+    if (count > 0) total += count;
+  }
+  return Math.min(99, total);
+}
+
+/** Return this desktop's currently published hardware & workload metrics. */
+export function getLocalPresenceCompute(): PeerComputeMetrics | null {
+  const activeWorkloads = totalLocalWorkloadCount();
+  if (!localPresenceComputeBase && activeWorkloads === 0) return null;
+  return {
+    ...(localPresenceComputeBase ?? {}),
+    activeWorkloads,
+  };
+}
+
+function scheduleComputePresenceAnnouncement(delayMs = 1_200): void {
+  if (typeof window === 'undefined') return;
+  if (!activeConfig || activeConfig.role !== 'desktop' || !activeChannelId || !snapshot.connected || isNavigatorOffline()) {
+    return;
+  }
+  if (computePresenceDebounceTimer != null) return;
+  computePresenceDebounceTimer = window.setTimeout(() => {
+    computePresenceDebounceTimer = null;
+    if (activeConfig?.role === 'desktop' && activeChannelId && snapshot.connected && !isNavigatorOffline()) {
+      sendPresence(true);
+    }
+  }, delayMs);
+}
+
+/**
+ * Update this desktop's hardware & model-readiness telemetry attached to
+ * outgoing `device.presence` packets.
+ */
+export function setLocalPresenceComputeBase(
+  base: Omit<PeerComputeMetrics, 'activeWorkloads'> | null,
+): void {
+  const prev = getLocalPresenceCompute();
+  const parsed = base ? parsePresenceCompute({ ...base, activeWorkloads: 0 }) : undefined;
+  if (parsed) {
+    const { activeWorkloads: _ignored, ...rest } = parsed;
+    localPresenceComputeBase = rest;
+  } else {
+    localPresenceComputeBase = null;
+  }
+  const next = getLocalPresenceCompute();
+  if (sameCompute(prev ?? undefined, next ?? undefined)) return;
+
+  const readyModelsChanged =
+    JSON.stringify(prev?.readyModels ?? null) !== JSON.stringify(next?.readyModels ?? null);
+  const firstTelemetry = !prev && Boolean(next);
+  const loadJump =
+    typeof prev?.cpuLoad === 'number' && typeof next?.cpuLoad === 'number'
+      ? Math.abs(prev.cpuLoad - next.cpuLoad) >= 0.25
+      : prev?.cpuLoad !== next?.cpuLoad;
+  const memJump =
+    typeof prev?.availRamGb === 'number' && typeof next?.availRamGb === 'number'
+      ? Math.abs(prev.availRamGb - next.availRamGb) >= 2.0
+      : false;
+
+  if (firstTelemetry || readyModelsChanged) {
+    scheduleComputePresenceAnnouncement(500);
+  } else if ((loadJump || memJump) && Date.now() - lastPresenceSentAt >= 15_000) {
+    scheduleComputePresenceAnnouncement(1_200);
+  }
+}
+
+/** Set the live workload count for a named desktop subsystem (e.g. `worker_jobs`, `local_models`). */
+export function setLocalWorkloadCount(source: string, count: number): void {
+  const normalized = Number.isFinite(count) && count > 0 ? Math.min(99, Math.floor(count)) : 0;
+  const prevTotal = totalLocalWorkloadCount();
+  if (normalized === 0) {
+    localWorkloadCounts.delete(source);
+  } else {
+    localWorkloadCounts.set(source, normalized);
+  }
+  const nextTotal = totalLocalWorkloadCount();
+  if (nextTotal !== prevTotal) {
+    scheduleComputePresenceAnnouncement(1_200);
+  }
+}
+
+/** Increment or decrement the live workload count for a named desktop subsystem (e.g. live RPC). */
+export function adjustLocalWorkloadCount(source: string, delta: number): void {
+  const current = localWorkloadCounts.get(source) ?? 0;
+  setLocalWorkloadCount(source, Math.max(0, current + delta));
+}
+
+/** Build a synthetic `OnlinePeerDevice` representing this desktop for multi-desktop self-ranking. */
+export function getSelfDesktopPeerDescriptor(): OnlinePeerDevice | null {
+  if (!activeConfig || activeConfig.role !== 'desktop') return null;
+  const device = activeDeviceId || getOrCreateDeviceId();
+  const compute = getLocalPresenceCompute();
+  return {
+    device,
+    name: getOrCreateDeviceName() || undefined,
+    role: 'desktop',
+    platform: activeConfig.platform,
+    capabilities: activeConfig.capabilities,
+    ...(localPresenceLanEncrypted ? { lanEncrypted: localPresenceLanEncrypted } : {}),
+    ...(compute ? { compute } : {}),
+    lastSeenAt: Date.now(),
+  };
 }
 
 /**
@@ -916,6 +1147,12 @@ function sendPresence(online = true) {
   if (online && localPresenceLanEncrypted) {
     payload.lanEncrypted = localPresenceLanEncrypted;
   }
+  if (online && activeConfig.role === 'desktop') {
+    const compute = getLocalPresenceCompute();
+    if (compute) {
+      payload.compute = compute;
+    }
+  }
   void emitDeviceEvent('device.presence', payload);
 }
 
@@ -945,6 +1182,7 @@ function handleIncomingEvent(event: DeviceBusEvent) {
         ? payload.capabilities.filter((c): c is string => typeof c === 'string')
         : [];
       const lanEncrypted = parsePresenceLanEncrypted(payload?.lanEncrypted);
+      const compute = role === 'desktop' ? parsePresenceCompute(payload?.compute) : undefined;
       const now = Date.now();
       const existing = peersMap.get(device);
       if (
@@ -953,7 +1191,8 @@ function handleIncomingEvent(event: DeviceBusEvent) {
         existing.role === role &&
         existing.platform === platform &&
         sameCapabilities(existing.capabilities, capabilities) &&
-        sameLanEncrypted(existing.lanEncrypted, lanEncrypted)
+        sameLanEncrypted(existing.lanEncrypted, lanEncrypted) &&
+        sameCompute(existing.compute, compute)
       ) {
         existing.lastSeenAt = now;
       } else {
@@ -964,6 +1203,7 @@ function handleIncomingEvent(event: DeviceBusEvent) {
           platform,
           capabilities,
           ...(lanEncrypted ? { lanEncrypted } : {}),
+          ...(compute ? { compute } : {}),
           lastSeenAt: now,
         });
         changed = true;
@@ -1504,6 +1744,12 @@ export function stopDeviceEventBus() {
   lastEventId = 0;
   wsLastActivityAt = 0;
   localPresenceLanEncrypted = null;
+  localPresenceComputeBase = null;
+  localWorkloadCounts.clear();
+  if (computePresenceDebounceTimer != null) {
+    window.clearTimeout(computePresenceDebounceTimer);
+    computePresenceDebounceTimer = null;
+  }
   reconnectAttempts = 0;
   clearReconnectTimer();
   clearWsPingTimers();

@@ -29,6 +29,163 @@ html[data-android-native] {
   }
 }
 
+/* Windows frameless custom titlebar (`decorations: false`, `shadow: true`):
+   extends the L0 shell aura / Reader paper seamlessly to y = 0 while reserving
+   a 32px drag strip and top-right Windows 11 Fluent caption controls (`—`, `□`/`❐`, `×`). */
+html[data-win-titlebar] {
+  --plip-win-titlebar-h: 32px;
+  --plip-win-controls-w: 138px;
+  --plip-top-inset: var(--plip-win-titlebar-h);
+}
+
+html[data-win-titlebar][data-win-fullscreen] {
+  --plip-win-titlebar-h: 0px;
+  --plip-win-controls-w: 0px;
+  --plip-top-inset: 0px;
+}
+
+/* Wide desktop Reader (>=640px) integrates the single-row 44px paper-seamless top bar
+   directly alongside the top-right Windows caption controls (mirroring macOS).
+   Narrow windows (<640px) keep the 32px top strip above ReaderTopBar so title and
+   controls keep full horizontal width. */
+@media (min-width: 640px) {
+  html[data-win-titlebar] .plip-reader-surface {
+    --plip-top-inset: 0px;
+  }
+}
+
+.plip-win-drag-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: var(--plip-win-controls-w, 138px);
+  height: var(--plip-win-titlebar-h, 32px);
+  z-index: 25;
+}
+
+html[data-win-titlebar][data-win-fullscreen] .plip-win-drag-strip {
+  pointer-events: none;
+}
+
+.plip-win-controls {
+  --plip-win-ctrl-fg: rgba(15, 23, 42, 0.84);
+  --plip-win-ctrl-hover-bg: rgba(15, 23, 42, 0.065);
+  --plip-win-ctrl-active-bg: rgba(15, 23, 42, 0.11);
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: var(--plip-z-win-controls, 95);
+  display: flex;
+  align-items: stretch;
+  width: var(--plip-win-controls-w, 138px);
+  height: var(--plip-win-titlebar-h, 32px);
+  color: var(--plip-win-ctrl-fg);
+  -webkit-user-select: none;
+  user-select: none;
+  transition: opacity 180ms ease;
+}
+
+:root[data-theme="dark"] .plip-win-controls,
+:root[data-win-bar-tone="dark"] .plip-win-controls,
+html[data-win-titlebar]:has(.plip-lightbox) .plip-win-controls {
+  --plip-win-ctrl-fg: rgba(255, 255, 255, 0.88);
+  --plip-win-ctrl-hover-bg: rgba(255, 255, 255, 0.09);
+  --plip-win-ctrl-active-bg: rgba(255, 255, 255, 0.14);
+}
+
+:root[data-win-bar-tone="light"] .plip-win-controls {
+  --plip-win-ctrl-fg: rgba(15, 23, 42, 0.84);
+  --plip-win-ctrl-hover-bg: rgba(15, 23, 42, 0.065);
+  --plip-win-ctrl-active-bg: rgba(15, 23, 42, 0.11);
+}
+
+html[data-win-titlebar]:has(.plip-lightbox) .plip-win-controls {
+  --plip-win-ctrl-fg: rgba(255, 255, 255, 0.92);
+  --plip-win-ctrl-hover-bg: rgba(255, 255, 255, 0.14);
+  --plip-win-ctrl-active-bg: rgba(255, 255, 255, 0.22);
+}
+
+:root[data-eink="on"] .plip-win-controls {
+  --plip-win-ctrl-fg: #000000;
+  --plip-win-ctrl-hover-bg: #e6e6e6;
+  --plip-win-ctrl-active-bg: #d2d2d2;
+}
+
+.plip-win-controls[data-window-focused="false"] {
+  opacity: 0.56;
+}
+
+.plip-win-controls[data-window-focused="false"]:hover,
+.plip-win-controls[data-window-focused="false"]:focus-within {
+  opacity: 1;
+}
+
+/* Reader HUD auto-hidden: dim caption icons quietly so reading paper stays distraction-free,
+   restoring full contrast immediately on hover or focus. */
+html[data-win-titlebar][data-win-reader-open][data-win-reader-bar="hidden"] .plip-win-controls {
+  opacity: 0.42;
+}
+
+html[data-win-titlebar][data-win-reader-open][data-win-reader-bar="hidden"] .plip-win-controls:hover,
+html[data-win-titlebar][data-win-reader-open][data-win-reader-bar="hidden"] .plip-win-controls:focus-within {
+  opacity: 1;
+}
+
+/* Wide desktop Reader with visible 44px top bar: stretch caption buttons cleanly to 44px
+   so hover states and vertical glyph centers align flush with ReaderTopBar. */
+@media (min-width: 640px) {
+  html[data-win-titlebar][data-win-reader-open][data-win-reader-bar="open"] .plip-win-controls {
+    height: 44px;
+  }
+}
+
+/* Any open modal, app drawer, or reader side drawer starts at 36px; keep caption buttons
+   compact at 32px and full opacity so they never touch drawer corners or close buttons. */
+html[data-win-titlebar]:has([data-app-drawer], [data-reader-slide-drawer]) .plip-win-controls,
+html[data-win-titlebar][data-win-reader-open][data-win-reader-bar]:has([data-app-drawer], [data-reader-slide-drawer]) .plip-win-controls {
+  height: var(--plip-win-titlebar-h, 32px);
+  opacity: 1;
+}
+
+.plip-win-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.plip-win-ctrl-btn:hover {
+  background-color: var(--plip-win-ctrl-hover-bg);
+}
+
+.plip-win-ctrl-btn:active {
+  background-color: var(--plip-win-ctrl-active-bg);
+}
+
+.plip-win-ctrl-close:hover {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+.plip-win-ctrl-close:active {
+  background-color: #b12619;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+:root[data-eink="on"] .plip-win-ctrl-close:hover,
+:root[data-eink="on"] .plip-win-ctrl-close:active {
+  background-color: #000000;
+  color: #ffffff;
+}
+
 /* Desktop PWA Window Controls Overlay (Chrome / Edge): extend the sidebar and
    content surfaces behind native window controls while reserving the overlay
    bar height via `--plip-top-inset` so headers, drawers, and reader bars clear

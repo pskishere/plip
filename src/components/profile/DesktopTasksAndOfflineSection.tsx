@@ -35,6 +35,12 @@ import {
 } from '../../lib/native/externalPluginBridge';
 import { getAllBooks } from '../../lib/storage/db';
 import { peerPlatformLabel, useDeviceBusState } from '../../lib/media/deviceEventBus';
+import {
+  describeDesktopComputeStatus,
+  rankDesktopPeers,
+  setPreferredDesktopDeviceId,
+  usePreferredDesktopDeviceId,
+} from '../../lib/media/desktopComputeRouting';
 import { SegmentedControl } from '../common/SegmentedControl';
 import { Switch } from '../common/Switch';
 import { ComputerDesktop, DevicePhoneMobile, Globe, Layers, Wifi } from '../icons/IconfontIcons';
@@ -62,18 +68,36 @@ export const DesktopTasksAndOfflineSection = memo(function DesktopTasksAndOfflin
   const isDesktop = canRunDesktopComputeJobs();
   const isNative = isTauriApp();
   const deviceBus = useDeviceBusState();
+  const preferredDesktopId = usePreferredDesktopDeviceId();
   const externalPlugins = useInstalledExternalPlugins();
   const installedPluginIds =
     externalPlugins.length > 0
       ? new Set(externalPlugins.map((p) => p.id))
       : getInstalledExternalPluginIdsSync();
-  // Online peer devices on the bus, desktop peers first for predictable ordering.
+  // Online peer devices on the bus: desktop peers ordered by live compute score
+  // (preferred / idle / hardware capacity), followed by mobile & web peers.
+  const rankedDesktopPeers = rankDesktopPeers(
+    deviceBus.peers,
+    { kind: 'any' },
+    preferredDesktopId,
+  ).map((entry) => entry.peer);
+  const desktopRankOrder = new Map(rankedDesktopPeers.map((peer, idx) => [peer.device, idx]));
   const onlineDevices = deviceBus.peers.slice().sort((a, b) => {
     const rank = (role: string) => (role === 'desktop' ? 0 : role === 'mobile' ? 1 : 2);
     const diff = rank(a.role) - rank(b.role);
     if (diff !== 0) return diff;
+    if (a.role === 'desktop' && b.role === 'desktop') {
+      const ra = desktopRankOrder.get(a.device) ?? Number.MAX_SAFE_INTEGER;
+      const rb = desktopRankOrder.get(b.device) ?? Number.MAX_SAFE_INTEGER;
+      if (ra !== rb) return ra - rb;
+    }
     return (a.name || a.device).localeCompare(b.name || b.device);
   });
+  const onlineDesktopPeers = onlineDevices.filter((peer) => peer.role === 'desktop');
+  const preferredDesktopIsOnline = Boolean(
+    preferredDesktopId && onlineDesktopPeers.some((peer) => peer.device === preferredDesktopId),
+  );
+  const showDesktopSelector = !isDesktop && (onlineDesktopPeers.length >= 2 || Boolean(preferredDesktopId));
   const [jobs, setJobs] = useState<DesktopComputeJob[]>([]);
   const [libraryBooks, setLibraryBooks] = useState<QueueBook[] | null>(null);
   const [packs, setPacks] = useState<LocalAudiobookPackSummary[]>([]);
@@ -295,7 +319,7 @@ export const DesktopTasksAndOfflineSection = memo(function DesktopTasksAndOfflin
           </span>
         }
       >
-        {(onlineDevices.length > 0 || isDesktop) && (
+        {(onlineDevices.length > 0 || isDesktop || Boolean(preferredDesktopId)) && (
           <div className={onlineDevices.length > 0 && isDesktop ? 'plip-hairline-list' : ''}>
             {onlineDevices.length > 0 && (
               <ul
@@ -320,6 +344,27 @@ export const DesktopTasksAndOfflineSection = memo(function DesktopTasksAndOfflin
                       ? ComputerDesktop
                       : Globe;
                   const iconTone = isDesktopPeer ? 'blue' : isMobilePeer ? 'emerald' : 'violet';
+                  const loadSummary = isDesktopPeer ? describeDesktopComputeStatus(peer.compute) : null;
+                  const showActionButton = isDesktopPeer && showDesktopSelector;
+                  const statusParts: string[] = [];
+                  if (showPlatform && (loadSummary || showActionButton)) {
+                    statusParts.push(platform);
+                  }
+                  if (loadSummary) {
+                    const loadLabel =
+                      loadSummary.tone === 'busy'
+                        ? translate('运行中')
+                        : loadSummary.tone === 'high_load'
+                          ? translate('高负载')
+                          : loadSummary.tone === 'low_mem'
+                            ? translate('内存紧张')
+                            : translate('空闲');
+                    statusParts.push(loadLabel);
+                    if (typeof loadSummary.availRamGb === 'number') {
+                      statusParts.push(translate('{gb} GB 可用', { gb: loadSummary.availRamGb.toFixed(1) }));
+                    }
+                  }
+                  const isPinnedPreferred = preferredDesktopId === peer.device;
                   return (
                     <li key={peer.device} className="flex min-w-0 items-center gap-3">
                       <span
@@ -329,18 +374,58 @@ export const DesktopTasksAndOfflineSection = memo(function DesktopTasksAndOfflin
                       >
                         <DeviceIcon className="size-full" />
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--plip-ink)]">
-                        {title}
-                      </span>
-                      {showPlatform && (
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] font-medium text-[var(--plip-ink)]">
+                          {title}
+                        </div>
+                        {statusParts.length > 0 && (
+                          <div className="truncate text-[11px] text-[var(--plip-ink-muted)]">
+                            {statusParts.join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                      {showActionButton ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreferredDesktopDeviceId(isPinnedPreferred ? null : peer.device)
+                          }
+                          className={`plip-inline-act plip-nav-hit relative shrink-0 text-[12px] ${
+                            isPinnedPreferred ? 'font-medium text-[var(--plip-accent)]' : ''
+                          }`}
+                          data-tone={isPinnedPreferred ? undefined : 'muted'}
+                        >
+                          {isPinnedPreferred ? translate('首选算力') : translate('设为首选')}
+                        </button>
+                      ) : !loadSummary && showPlatform ? (
                         <span className="shrink-0 text-[12px] text-[var(--plip-ink-muted)]">
                           {platform}
                         </span>
-                      )}
+                      ) : null}
                     </li>
                   );
                 })}
               </ul>
+            )}
+
+            {!isDesktop && (onlineDesktopPeers.length >= 2 || (Boolean(preferredDesktopId) && !preferredDesktopIsOnline)) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 text-[11.5px] leading-relaxed text-[var(--plip-ink-muted)]">
+                <span>
+                  {preferredDesktopIsOnline
+                    ? translate('优先使用已选电脑的算力，离线或未安装模型时自动切换。')
+                    : translate('已自动按硬件算力与当前闲置情况分配任务。')}
+                </span>
+                {preferredDesktopId && (
+                  <button
+                    type="button"
+                    onClick={() => setPreferredDesktopDeviceId(null)}
+                    className="plip-inline-act plip-nav-hit relative shrink-0 text-[11.5px]"
+                    data-tone="muted"
+                  >
+                    {translate('恢复自动分配')}
+                  </button>
+                )}
+              </div>
             )}
 
             {isDesktop && (

@@ -191,7 +191,18 @@ pub fn apply_ios_system_bars(webview: &tauri::WebviewWindow, r: u8, g: u8, b: u8
     });
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+pub fn apply_ios_system_bars(
+    webview: &tauri::WebviewWindow,
+    r: u8,
+    g: u8,
+    b: u8,
+    _is_dark: bool,
+) {
+    let _ = webview.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "windows")))]
 pub fn apply_ios_system_bars(
     _webview: &tauri::WebviewWindow,
     _r: u8,

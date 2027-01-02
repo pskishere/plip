@@ -498,7 +498,7 @@ function MobileImageLightbox({
       {/* Top translucent bar */}
       <div
         ref={topBarRef}
-        className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-3 bg-gradient-to-b from-black/75 to-transparent px-4 pt-[max(14px,var(--plip-top-inset,env(safe-area-inset-top,0px)))] pb-4 transition-opacity duration-300 ease-out ${
+        className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-3 bg-gradient-to-b from-black/75 to-transparent px-4 pt-[max(14px,var(--plip-top-inset,env(safe-area-inset-top,0px)),calc(var(--plip-win-titlebar-h,0px)+8px))] pb-4 transition-opacity duration-300 ease-out ${
           chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onTouchStart={(e) => e.stopPropagation()}

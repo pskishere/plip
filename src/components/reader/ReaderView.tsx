@@ -19,7 +19,7 @@ import type {
 } from '../../types/book';
 import { resolveTranslationTextColor } from '../../types/book';
 import { deleteBookmark, saveAiChat } from '../../lib/storage/db';
-import { hasMacOverlayTitlebar, isTauriApp } from '../../lib/native/tauriBridge';
+import { hasMacOverlayTitlebar, hasWindowsCustomTitlebar, isTauriApp } from '../../lib/native/tauriBridge';
 import { isIosDevice } from '../../lib/iosKeyboard';
 import { useFoldableViewport } from '../../lib/foldable';
 import { BookAssetRevisionContext } from './BookAssetRevisionContext';
@@ -277,6 +277,7 @@ export const ReaderView = React.memo(function ReaderView({
   const isDark = settings.theme === 'dark';
   const inTauri = isTauriApp();
   const macOverlayTitlebar = hasMacOverlayTitlebar();
+  const winCustomTitlebar = hasWindowsCustomTitlebar();
   const isPaginatedMode = settings.readingMode === 'dual' || settings.readingMode === 'paged';
 
   const [pdfOriginalOpen, setPdfOriginalOpen] = useState(() => startsWithOriginalPdf(book, destination));
@@ -1749,7 +1750,7 @@ export const ReaderView = React.memo(function ReaderView({
   const fullHeightComic = Boolean(comic) && isIosDevice();
   const pagedPadding = fullHeightComic
     ? ''
-    : `pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),16px)] ${
+    : `pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+10px),calc(var(--plip-win-titlebar-h,0px)+8px),12px)] sm:pt-[max(calc(var(--plip-top-inset,env(safe-area-inset-top,0px))+12px),calc(var(--plip-win-titlebar-h,0px)+8px),16px)] ${
         macOverlayTitlebar ? 'pointer-fine:pt-10' : ''
       } pb-[max(calc(var(--plip-safe-bottom)+30px),34px)] sm:pb-[max(calc(var(--plip-safe-bottom)+34px),38px)]`;
 
@@ -1887,7 +1888,7 @@ export const ReaderView = React.memo(function ReaderView({
       style={readerSurfaceStyle}
       data-pdf-original-open={pdfOriginalOpen ? 'true' : undefined}
       data-study-overlay-open={studyPopover || activeStudyCard ? 'true' : undefined}
-      className="plip-paper-surface relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--plip-paper)] text-[var(--plip-ink)] transition-colors duration-300 ease-out"
+      className="plip-reader-surface plip-paper-surface relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--plip-paper)] text-[var(--plip-ink)] transition-colors duration-300 ease-out"
       onClick={() => {
         if (editingAnnotation) setEditingAnnotation(null);
         if (activeFootnote) setActiveFootnote(null);
@@ -1902,6 +1903,7 @@ export const ReaderView = React.memo(function ReaderView({
         showHud={showTopBar}
         sourceWebOpen={sourceWebOpen}
         macOverlayTitlebar={macOverlayTitlebar}
+        winCustomTitlebar={winCustomTitlebar}
         fullHeightComic={fullHeightComic}
         isDuoRightRail={foldable.isDuoRightRail}
         bookId={book.id}
@@ -2167,6 +2169,7 @@ export const ReaderView = React.memo(function ReaderView({
         )}
         isAudioPlayingForThisBook={isAudioPlayingForThisBook}
         macOverlayTitlebar={macOverlayTitlebar}
+        winCustomTitlebar={winCustomTitlebar}
         onToggleAudioPlay={onToggleAudioPlay}
         bottomPopoverBottom={bottomPopoverBottom}
         translationStatus={readerTranslationPill}
@@ -2181,6 +2184,7 @@ export const ReaderView = React.memo(function ReaderView({
         activeSearchHitIndex={activeSearchHitIndex}
         showHud={showTopBar}
         macOverlayTitlebar={macOverlayTitlebar}
+        winCustomTitlebar={winCustomTitlebar}
         hasWebUrlBar={Boolean(book.sourceUrl) && !hideWebUrlBar}
         onRefocusSearchHit={handleRefocusSearchHit}
         onStepSearchHit={stepSearchHit}

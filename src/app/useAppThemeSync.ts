@@ -6,7 +6,7 @@ import {
   resolveShellAuraStops,
   type ReaderSettings,
 } from '../types/book';
-import { isTauriApp } from '../lib/native/runtimeEnv';
+import { hasWindowsCustomTitlebar, isTauriApp } from '../lib/native/runtimeEnv';
 import { parseCssColorToRgb, syncBrowserThemeColor } from '../lib/pwa';
 
 /**
@@ -104,6 +104,10 @@ export function useAppThemeSync({
     const toHex = (value: number) => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0');
     const barColor = rgb ? `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}` : fallbackSurface;
     const darkBars = page ? page.dataset.paper === 'dark' : settings.appAppearance === 'dark';
+
+    if (hasWindowsCustomTitlebar()) {
+      root.dataset.winBarTone = darkBars ? 'dark' : 'light';
+    }
 
     const prev = lastSyncedBarsRef.current;
     if (

@@ -19,9 +19,12 @@ import { emitChapterTranslationUpdated } from '../lib/ai/translationEvents';
 import { isEphemeralBookId } from '../lib/books/ephemeralBook';
 import { canRunDesktopComputeJobs } from '../lib/media/desktopComputeJobs';
 import {
+  adjustLocalWorkloadCount,
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
   getActiveDeviceBusSecret,
+  getOrCreateDeviceId,
+  setLocalWorkloadCount,
   type DeviceBusEvent,
 } from '../lib/media/deviceEventBus';
 import {
@@ -212,6 +215,7 @@ export function useDesktopLiveTranslationResponder({
       activeByDeviceRef.current.get(entry.fromDevice)?.abort();
       activeByDeviceRef.current.set(entry.fromDevice, reqController);
       const isSuperseded = () => disposed || reqController.signal.aborted;
+      adjustLocalWorkloadCount('live_translation', 1);
 
       try {
         const [defaults, mtStatus, aiSettings] = await loadCachedConfig();
@@ -392,6 +396,7 @@ export function useDesktopLiveTranslationResponder({
           });
         }
       } finally {
+        adjustLocalWorkloadCount('live_translation', -1);
         if (activeByDeviceRef.current.get(entry.fromDevice) === reqController) {
           activeByDeviceRef.current.delete(entry.fromDevice);
         }
@@ -417,6 +422,10 @@ export function useDesktopLiveTranslationResponder({
     const onBusEvent = (raw: Event) => {
       const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
       if (!detail || detail.type !== 'translate.request') return;
+      const targetDevice = typeof detail.payload?.targetDevice === 'string'
+        ? detail.payload.targetDevice.trim()
+        : '';
+      if (targetDevice && targetDevice !== getOrCreateDeviceId()) return;
       const secret = getActiveDeviceBusSecret();
       if (!secret) return;
       void parseEncryptedLiveTranslateRequest(secret, detail.payload).then((req) => {
@@ -454,6 +463,7 @@ export function useDesktopLiveTranslationResponder({
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       disposed = true;
+      setLocalWorkloadCount('live_translation', 0);
       queueRef.current = [];
       for (const activeController of activeByDeviceRef.current.values()) {
         activeController.abort();

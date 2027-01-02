@@ -190,6 +190,7 @@ const TOAST_DEDUPE_MS = 2000;
 
 interface CoordinatorState {
   workloads: Map<string, LocalWorkloadRegistration>;
+  listeners: Set<() => void>;
   defaultToast: ((message: string) => void) | null;
   lastToastAt: Record<LocalModelWorkloadKind, number>;
   deps: LocalModelCoordinatorDeps;
@@ -207,11 +208,25 @@ function createLocalModelCoordinator(
 ) {
   const state: CoordinatorState = sharedState ?? {
     workloads: new Map(),
+    listeners: new Set(),
     defaultToast: null,
     lastToastAt: { translation: 0, audiobook: 0 },
     deps,
   };
+  if (!(state.listeners instanceof Set)) {
+    state.listeners = new Set();
+  }
   state.deps = deps;
+
+  function notifyWorkloadListeners() {
+    for (const listener of state.listeners) {
+      try {
+        listener();
+      } catch {
+        // ignore subscriber failure
+      }
+    }
+  }
 
   function setDefaultToast(handler: ((message: string) => void) | null) {
     state.defaultToast = handler;
@@ -219,15 +234,30 @@ function createLocalModelCoordinator(
 
   function registerWorkload(registration: LocalWorkloadRegistration): () => void {
     state.workloads.set(registration.id, registration);
+    notifyWorkloadListeners();
     return () => {
       if (state.workloads.get(registration.id) === registration) {
         state.workloads.delete(registration.id);
+        notifyWorkloadListeners();
       }
     };
   }
 
   function unregisterWorkload(id: string) {
-    state.workloads.delete(id);
+    if (state.workloads.delete(id)) {
+      notifyWorkloadListeners();
+    }
+  }
+
+  function getActiveWorkloadIds(): string[] {
+    return Array.from(state.workloads.keys());
+  }
+
+  function subscribeWorkloads(listener: () => void): () => void {
+    state.listeners.add(listener);
+    return () => {
+      state.listeners.delete(listener);
+    };
   }
 
   function getActiveWorkloads(kind: LocalModelWorkloadKind): LocalWorkloadRegistration[] {
@@ -277,6 +307,7 @@ function createLocalModelCoordinator(
     for (const item of activeConflicts) {
       state.workloads.delete(item.id);
     }
+    notifyWorkloadListeners();
 
     await Promise.allSettled(activeConflicts.map((item) => Promise.resolve(item.pause())));
 
@@ -314,6 +345,8 @@ function createLocalModelCoordinator(
     setDefaultToast,
     registerWorkload,
     unregisterWorkload,
+    getActiveWorkloadIds,
+    subscribeWorkloads,
     hasActiveWorkloadPrefix,
     claim,
   };
@@ -373,6 +406,7 @@ function getSharedCoordinatorState(): CoordinatorState {
   }
   const created: CoordinatorState = {
     workloads: new Map(),
+    listeners: new Set(),
     defaultToast: null,
     lastToastAt: { translation: 0, audiobook: 0 },
     deps: DEFAULT_COORDINATOR_DEPS,

@@ -235,7 +235,7 @@ Harness V2 作为隔离实验分支：仅运行 Plip 自定义工具，测试本
 - **P2 重排、分层导航、本地 GGUF 向量与自动化评测（`plip.ai` 1.0.18）**：
   - **二阶段确定性词距重排器（[ragReranker.ts](../../src/plugins/ai/ragReranker.ts)）**：跨端零模型下载、`< 2ms` 延迟，综合 RRF 基础分、短语精确命中、最小词距窗口、查询覆盖率、章节标题对齐与章节多样性上限，已接入 `rag_search_library`。
   - **PageIndex 风格长书分层结构导航与交互卡片闭环（[agentEngine.ts](../../src/plugins/ai/agentEngine.ts) & [PlipAgentDrawer.tsx](../../src/plugins/ai/components/PlipAgentDrawer.tsx)）**：超过 16 章的长书在 `get_book_overview` 自动生成分层 `sections` 脉络；系统提示词纳入 `plip-ui` 与阅读记忆指引，并打通卡片 `send_prompt` 一键追问；同时将 [hooks.ts](../../src/plugins/ai/harness/hooks.ts) 伪造引文校验上限提升至 `200`（对齐 `MAX_CITATION_REF_INDEX`）。
-  - **自动化多语种 RAG & Harness 安全评测基准（[eval-rag-harness.mjs](../../scripts/eval-rag-harness.mjs) & [evalSuite.test.mjs](../../src/plugins/ai/evalSuite.test.mjs)）**：基于中日英零版权风险合成书库 + 私密金丝雀 + 提示词注入陷阱自动验收 Recall@3、MRR、加权 RRF 去重、阅读记忆反思合并、引文防伪造、工具审批防篡改与 `plip-ui` XSS/SSRF 拦截。
+  - **RAG & Harness 单元测试覆盖**：各子系统（[webRagIndex.test.mjs](../../src/plugins/ai/webRagIndex.test.mjs)、[ragReranker.test.mjs](../../src/plugins/ai/ragReranker.test.mjs)、[readingMemory.test.mjs](../../src/plugins/ai/readingMemory.test.mjs)、[evidenceStore.test.mjs](../../src/plugins/ai/evidenceStore.test.mjs)、[harness.test.mjs](../../src/plugins/ai/harness/harness.test.mjs)、[wiki.test.mjs](../../src/plugins/ai/wiki/wiki.test.mjs)）已独立覆盖检索、融合、记忆、引文校验、工具审批与声明式 UI 拦截（早期独立合成评测脚本已清理）。
 - **后续阶段对齐**：真实多模型端到端 A/B 对照、真机端侧性能基准与可选本地 Reranker 模型仍按上方 P1–P2 分阶段继续推进，相关总项勾选框保持未勾选直至全部子验收项达标。
 
 本方案依据当前代码及开源项目发布记录维护，后续每完成一个阶段继续同步更新本规划与验收记录。

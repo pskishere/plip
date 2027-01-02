@@ -202,11 +202,12 @@ test('buildPluginSourceBundle packs archives, validates sha256, cleans stale fil
     assert.match(html, /github:pskishere\/plip-community-plugins/);
     assert.doesNotMatch(html, /btn-copy-alt|复制 registry\.json/);
     assert.match(html, /href="https:\/\/github\.com\/pskishere\/plip-community-plugins"/);
+    assert.match(html, /<article class="plugin-card" id="community\.x-source" data-plugin-id="community\.x-source">/);
     assert.match(html, /<article class="plugin-card" id="plip\.youtube" data-plugin-id="plip\.youtube">/);
     assert.match(html, /<article class="plugin-card" id="plip\.zlib" data-plugin-id="plip\.zlib">/);
     const communityItemList = ld['@graph'].find((node) => node['@id'] === 'https://plip.ycheung.cn/plugins/#plugin-list-community');
     assert.ok(communityItemList, 'JSON-LD should include secondary ItemList for community plugins');
-    assert.equal(communityItemList.numberOfItems, 2);
+    assert.equal(communityItemList.numberOfItems, 3);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

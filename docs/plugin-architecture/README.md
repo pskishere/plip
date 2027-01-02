@@ -24,7 +24,7 @@
 | [03-reader-decoupling.md](./03-reader-decoupling.md) | 阅读器耦合、不可变选区、导航与扩展点的原始分析 |
 | [04-sdk-api.md](./04-sdk-api.md) | 注册式 API 和双运行时同步合并策略的历史设计 |
 | [05-core-audit.md](./05-core-audit.md) | SQLite/IndexedDB、同步、任务、TTS、i18n 与构建边界的审计快照 |
-| [06-design-review.md](./06-design-review.md) | 实施前实证评审与历史 [实验脚本](./06-probes.mjs) |
+| [06-design-review.md](./06-design-review.md) | 实施前实证评审（历史对照实验脚本已移除，见 Git 历史） |
 
 已被最终范围和现行开发指南覆盖的 01 总体旧草案、02 五模块旧蓝图、08 重复开发指南已从当前文档目录移除。历史版本仍可从 Git 记录查阅。
 

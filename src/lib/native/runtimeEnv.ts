@@ -19,6 +19,22 @@ export function hasMacOverlayTitlebar(): boolean {
   );
 }
 
+export function isWindowsRuntime(): boolean {
+  return (
+    isTauriApp()
+    && typeof navigator !== 'undefined'
+    && /\bWindows\b/i.test(navigator.userAgent)
+  );
+}
+
+export function hasWindowsCustomTitlebar(): boolean {
+  return isWindowsRuntime();
+}
+
+export function hasDesktopOverlayTitlebar(): boolean {
+  return hasMacOverlayTitlebar() || hasWindowsCustomTitlebar();
+}
+
 /**
  * Whether the app runs on Android.
  *

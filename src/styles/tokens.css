@@ -12,6 +12,7 @@
   --plip-z-select: 75;
   --plip-z-lightbox: 80;
   --plip-z-toast: 85;
+  --plip-z-win-controls: 95;
 
   /* Unified V4 adaptive control size ladder (fine pointer / desktop default).
      5 semantic tiers: xs (24px) / sm (28px) / md (32px standard) / lg (34px search & prominent) / form (38px auth input). */

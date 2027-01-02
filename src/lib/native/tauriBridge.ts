@@ -9,17 +9,23 @@ import type { EdgeTtsStatus, LocalMtProgress, LocalMtStatus, LocalTtsModelVarian
 import { SUPPORTED_EXTENSIONS } from '../parsers/bookFormats';
 import { blobToDataUrl } from '../bytes';
 import {
+  hasDesktopOverlayTitlebar,
   hasMacOverlayTitlebar,
+  hasWindowsCustomTitlebar,
   isAndroidRuntime,
   isIosRuntime,
   isTauriApp,
+  isWindowsRuntime,
 } from './runtimeEnv';
 
 export {
+  hasDesktopOverlayTitlebar,
   hasMacOverlayTitlebar,
+  hasWindowsCustomTitlebar,
   isAndroidRuntime,
   isIosRuntime,
   isTauriApp,
+  isWindowsRuntime,
 };
 
 let readerSelectionUpdate = Promise.resolve();
@@ -455,6 +461,8 @@ export interface NativeDeviceResourceSnapshot {
   totalMemoryBytes: number | null;
   availableMemoryBytes: number | null;
   cpuCores: number;
+  cpuLoad?: number | null;
+  hasGpuAccel?: boolean;
   platform: 'macos' | 'windows' | 'ios' | 'android' | 'linux' | 'other';
   deviceName?: string | null;
 }

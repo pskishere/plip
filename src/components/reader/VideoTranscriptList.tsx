@@ -164,7 +164,7 @@ const VideoTranscriptListInner = function VideoTranscriptList({
       <div
         className={
           edgeToEdge
-            ? 'pt-[max(8px,var(--plip-top-inset,env(safe-area-inset-top,0px)))] pb-[max(16px,var(--plip-safe-bottom))]'
+            ? 'pt-[max(8px,var(--plip-top-inset,env(safe-area-inset-top,0px)),var(--plip-win-titlebar-h,0px))] pb-[max(16px,var(--plip-safe-bottom))]'
             : 'py-2'
         }
       >

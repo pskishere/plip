@@ -11,7 +11,12 @@ import { SelectMenu } from '../common/SelectMenu';
 import { YoutubeIcon } from '../icons/YoutubeIcon';
 import { Grid2x2, List, RefreshCw } from '../icons/IconfontIcons';
 import { CollectionPendingList } from './CollectionPendingList';
-import { syncScrolledPair, type ShelfTab, type SortBy } from './bookshelfHelpers';
+import {
+  resolveCollectionSubpageLayout,
+  syncScrolledPair,
+  type ShelfTab,
+  type SortBy,
+} from './bookshelfHelpers';
 
 export function ShelfCollectionSubpage({
   activeCollection,
@@ -66,7 +71,17 @@ export function ShelfCollectionSubpage({
   onImportItem: (videoId: string) => void;
   onRefresh: () => void;
 }) {
-  const hasCollectionActions = collectionPending.length > 0 || activeCollection.source !== 'manual';
+  const {
+    hasCollectionActions,
+    hasPendingSection,
+    showShelfControls,
+    showBooksSection,
+  } = resolveCollectionSubpageLayout({
+    collectionCount,
+    pendingCount: collectionPending.length,
+    source: activeCollection.source,
+    hasError: Boolean(collectionError),
+  });
 
   return (
     <div
@@ -149,86 +164,90 @@ export function ShelfCollectionSubpage({
           }}
           className="plip-page-gutter plip-content-scroll min-h-0 flex-1 overflow-y-auto overscroll-y-contain pt-2 page-desktop:pt-3"
         >
-          <div className="plip-aura-controls mb-5 flex items-center gap-2 page-desktop:justify-between page-desktop:gap-3">
-            <div className="plip-shelf-status flex shrink-0 items-center">
-              {([
-                { id: 'all', label: translate('全部') },
-                { id: 'reading', label: translate('在读') },
-                { id: 'finished', label: translate('已读完') },
-              ] as const).map(({ id, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={activeTab === id}
-                  onClick={() => {
-                    if (activeTab !== id) triggerHaptic('selection');
-                    onSetActiveTab(id);
-                  }}
-                  className="plip-shelf-status-tab"
-                >
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-1 items-center gap-2 page-desktop:flex-none page-desktop:gap-2">
-              <SelectMenu<SortBy>
-                label={translate('书架排序方式')}
-                value={sortBy}
-                onChange={onSetSortBy}
-                options={[
-                  { value: 'recent', label: translate('最近阅读') },
-                  { value: 'added', label: translate('最近导入') },
-                  { value: 'progress', label: translate('阅读进度') },
-                  { value: 'title', label: translate('按书名') },
-                ]}
-                comfortable
-                className="leading-4"
-              />
-              <div role="group" className="plip-segmented ml-auto shrink-0 page-desktop:ml-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('selection');
-                    onSetViewMode('grid');
-                  }}
-                  aria-pressed={viewMode === 'grid'}
-                  aria-label={translate('网格视图')}
-                  title={translate('网格视图')}
-                  className="plip-segmented-item plip-press-control !w-[calc(var(--plip-control-h-sm)-4px)] !px-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)]"
-                >
-                  <Grid2x2 className="size-[15px] page-desktop:size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('selection');
-                    onSetViewMode('list');
-                  }}
-                  aria-pressed={viewMode === 'list'}
-                  aria-label={translate('列表视图')}
-                  title={translate('列表视图')}
-                  className="plip-segmented-item plip-press-control !w-[calc(var(--plip-control-h-sm)-4px)] !px-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)]"
-                >
-                  <List className="size-[15px] page-desktop:size-3.5" />
-                </button>
+          {showShelfControls && (
+            <div className="plip-aura-controls mb-5 flex items-center gap-2 page-desktop:justify-between page-desktop:gap-3">
+              <div className="plip-shelf-status flex shrink-0 items-center">
+                {([
+                  { id: 'all', label: translate('全部') },
+                  { id: 'reading', label: translate('在读') },
+                  { id: 'finished', label: translate('已读完') },
+                ] as const).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={activeTab === id}
+                    onClick={() => {
+                      if (activeTab !== id) triggerHaptic('selection');
+                      onSetActiveTab(id);
+                    }}
+                    className="plip-shelf-status-tab"
+                  >
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-1 items-center gap-2 page-desktop:flex-none page-desktop:gap-2">
+                <SelectMenu<SortBy>
+                  label={translate('书架排序方式')}
+                  value={sortBy}
+                  onChange={onSetSortBy}
+                  options={[
+                    { value: 'recent', label: translate('最近阅读') },
+                    { value: 'added', label: translate('最近导入') },
+                    { value: 'progress', label: translate('阅读进度') },
+                    { value: 'title', label: translate('按书名') },
+                  ]}
+                  comfortable
+                  className="leading-4"
+                />
+                <div role="group" className="plip-segmented ml-auto shrink-0 page-desktop:ml-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      onSetViewMode('grid');
+                    }}
+                    aria-pressed={viewMode === 'grid'}
+                    aria-label={translate('网格视图')}
+                    title={translate('网格视图')}
+                    className="plip-segmented-item plip-press-control !w-[calc(var(--plip-control-h-sm)-4px)] !px-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)]"
+                  >
+                    <Grid2x2 className="size-[15px] page-desktop:size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      onSetViewMode('list');
+                    }}
+                    aria-pressed={viewMode === 'list'}
+                    aria-label={translate('列表视图')}
+                    title={translate('列表视图')}
+                    className="plip-segmented-item plip-press-control !w-[calc(var(--plip-control-h-sm)-4px)] !px-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--plip-accent)]"
+                  >
+                    <List className="size-[15px] page-desktop:size-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-          {collectionShelfBooks.length === 0 ? (
-            <div className="rounded-2xl py-16 px-4 text-center text-xs text-[var(--plip-ink-muted)]">
-              <p>{translate('没有找到匹配的书籍')}</p>
-            </div>
-          ) : (
-            <div
-              key={viewMode}
-              ref={collectionShelfBooks.length <= 30 ? collectionMotionRef : undefined}
-              className={viewMode === 'grid' ? 'plip-shelf-grid pb-3' : 'min-w-0'}
-            >
-              {collectionShelfBooks.map((book, idx) => renderBook(book, book.id, idx >= 12, idx < 12, idx < 2))}
-            </div>
           )}
-          {(activeCollection.source !== 'manual' || collectionPending.length > 0 || collectionError) && (
-            <section aria-label={translate('个待导入')} className="mt-7">
+          {showBooksSection && (
+            collectionShelfBooks.length === 0 ? (
+              <div className={`rounded-2xl px-4 text-center text-xs text-[var(--plip-ink-muted)] ${hasPendingSection ? 'py-10' : 'py-16'}`}>
+                <p>{translate('没有找到匹配的书籍')}</p>
+              </div>
+            ) : (
+              <div
+                key={viewMode}
+                ref={collectionShelfBooks.length <= 30 ? collectionMotionRef : undefined}
+                className={viewMode === 'grid' ? 'plip-shelf-grid pb-3' : 'min-w-0'}
+              >
+                {collectionShelfBooks.map((book, idx) => renderBook(book, book.id, idx >= 12, idx < 12, idx < 2))}
+              </div>
+            )
+          )}
+          {hasPendingSection && (
+            <section aria-label={translate('个待导入')} className={showBooksSection ? 'mt-7' : 'mt-1'}>
               {collectionPending.length > 0 && (
                 <h2 className="mb-2 text-[13px] font-semibold text-[var(--plip-ink)]">
                   {collectionPending.length} {translate('个待导入')}

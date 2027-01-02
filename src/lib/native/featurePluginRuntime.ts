@@ -18,8 +18,8 @@ export const NOTES_FEATURE_PLUGIN_ID = 'plip.notes';
 export const AI_FEATURE_PLUGIN_ID = 'plip.ai';
 
 const FALLBACK_DEFAULT_FEATURE_PLUGIN_VERSIONS: Readonly<Record<string, string>> = Object.freeze({
-  [NOTES_FEATURE_PLUGIN_ID]: '1.0.173',
-  [AI_FEATURE_PLUGIN_ID]: '1.0.173',
+  [NOTES_FEATURE_PLUGIN_ID]: '1.0.174',
+  [AI_FEATURE_PLUGIN_ID]: '1.0.174',
 });
 
 export interface DefaultFeaturePluginSeed {

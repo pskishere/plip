@@ -13,6 +13,8 @@ export interface DesktopComputeJob {
   createdAt: number;
   updatedAt: number;
   requestedBy?: DesktopComputeOrigin;
+  /** Optional user-preferred desktop device id when the job was queued. */
+  preferredDesktop?: string;
   claimedBy?: string;
   leaseExpiresAt?: number;
   completedBy?: string;
@@ -152,6 +154,9 @@ export function normalizeDesktopComputeJobStore(
       createdAt,
       updatedAt,
       ...(candidate.requestedBy ? { requestedBy: candidate.requestedBy } : {}),
+      ...(typeof candidate.preferredDesktop === 'string' && /^[A-Za-z0-9_-]{4,64}$/.test(candidate.preferredDesktop.trim())
+        ? { preferredDesktop: candidate.preferredDesktop.trim() }
+        : {}),
       ...(typeof candidate.claimedBy === 'string' && candidate.claimedBy ? { claimedBy: candidate.claimedBy } : {}),
       ...(typeof candidate.leaseExpiresAt === 'number' && Number.isFinite(candidate.leaseExpiresAt)
         ? { leaseExpiresAt: candidate.leaseExpiresAt }

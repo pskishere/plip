@@ -5,6 +5,7 @@ import type {
   TranslationLanguage,
 } from '../ai/bookTranslation';
 import { decryptBusPayload, encryptBusPayload, type EncryptedBusEnvelope } from './deviceBusCrypto';
+import { getPreferredDesktopDeviceId, rankDesktopPeers } from './desktopComputeRouting';
 import {
   DEVICE_BUS_EVENT,
   emitDeviceEvent,
@@ -195,9 +196,25 @@ interface DesktopLiveTranslationResult {
   paragraphs: Record<number, string>;
 }
 
+const MAX_FAILOVER_DESKTOPS = 3;
+
+function isRetryableLiveTranslationError(code: LiveTranslateErrorCode): boolean {
+  return (
+    code === 'offline'
+    || code === 'timeout'
+    || code === 'busy'
+    || code === 'ai_unconfigured'
+    || code === 'hy_mt_not_ready'
+    || code === 'unsupported'
+    || code === 'engine'
+  );
+}
+
 /**
  * Ask an online desktop peer to translate a small batch of visible paragraphs
  * on the fly (end-to-end encrypted with the shared WebDAV `busSecret`).
+ * When multiple desktops are online, targets the highest-ranked idle/capable
+ * desktop first and automatically fails over to backups on retryable errors.
  */
 export async function requestDesktopLiveTranslation(
   params: RequestDesktopLiveTranslationParams,
@@ -221,7 +238,19 @@ export async function requestDesktopLiveTranslation(
     throw new DesktopLiveTranslationError('payload_too_large');
   }
 
-  const reqId = createLiveRequestId();
+  if (typeof window === 'undefined') {
+    throw new DesktopLiveTranslationError('offline');
+  }
+
+  const ranked = rankDesktopPeers(
+    bus.peers,
+    { kind: 'live_translation', isPrivate: params.isPrivate },
+    getPreferredDesktopDeviceId(),
+  ).slice(0, MAX_FAILOVER_DESKTOPS);
+  if (ranked.length === 0) {
+    throw new DesktopLiveTranslationError('offline');
+  }
+
   const trimmedContext = params.contextBefore
     ?.filter((item) => item.source.trim())
     .slice(-3)
@@ -231,94 +260,125 @@ export async function requestDesktopLiveTranslation(
     }));
   const trimmedGlossary = params.glossary?.slice(0, 30);
 
-  const wire = await encodeEncryptedLiveTranslateRequest(secret, {
-    reqId,
-    bookId: params.bookId,
-    ...(params.bookTitle ? { bookTitle: params.bookTitle.slice(0, 140) } : {}),
-    ...(params.bookAuthor ? { bookAuthor: params.bookAuthor.slice(0, 100) } : {}),
-    ...(params.bookLanguage ? { bookLanguage: params.bookLanguage } : {}),
-    chapterIndex: params.chapterIndex,
-    ...(params.chapterTitle ? { chapterTitle: params.chapterTitle.slice(0, 140) } : {}),
-    signature: params.signature,
-    targetLanguage: params.targetLanguage,
-    ...(params.isPrivate ? { isPrivate: true } : {}),
-    items: fitted,
-    ...(trimmedContext?.length ? { contextBefore: trimmedContext } : {}),
-    ...(trimmedGlossary?.length ? { glossary: trimmedGlossary } : {}),
-  });
-  if (!wire) {
-    throw new DesktopLiveTranslationError('offline');
-  }
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  let lastError: unknown = new DesktopLiveTranslationError('offline');
 
-  if (typeof window === 'undefined') {
-    throw new DesktopLiveTranslationError('offline');
-  }
+  for (let i = 0; i < ranked.length; i += 1) {
+    signal?.throwIfAborted();
+    const targetPeer = ranked[i].peer;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      lastError = new DesktopLiveTranslationError('timeout');
+      break;
+    }
+    const attemptTimeoutMs =
+      i < ranked.length - 1
+        ? Math.min(remainingMs, Math.max(150, Math.floor(timeoutMs * 0.6)))
+        : remainingMs;
 
-  return new Promise<DesktopLiveTranslationResult>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      window.removeEventListener(DEVICE_BUS_EVENT, onEvent);
-      signal?.removeEventListener('abort', onAbort);
-    };
-    const finishResolve = (value: DesktopLiveTranslationResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-    const finishReject = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-    const onAbort = () => {
-      finishReject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
-    };
-    const onEvent = (raw: Event) => {
-      const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
-      if (!detail || detail.type !== 'translate.response') return;
-      if (detail.payload?.reqId !== reqId) return;
-      void parseEncryptedLiveTranslateResponse(secret, detail.payload).then((res) => {
-        if (!res || settled) return;
-        if (res.ok && res.paragraphs && typeof res.paragraphs === 'object') {
-          const normalized: Record<number, string> = {};
-          for (const [k, v] of Object.entries(res.paragraphs)) {
-            const idx = Number(k);
-            if (Number.isInteger(idx) && typeof v === 'string' && v.trim()) {
-              normalized[idx] = v;
-            }
-          }
-          if (Object.keys(normalized).length > 0) {
-            finishResolve({
-              engine: res.engine ?? 'hy_mt',
-              paragraphs: normalized,
-            });
-            return;
-          }
-        }
-        finishReject(
-          new DesktopLiveTranslationError(res.errorCode ?? 'engine', res.errorMessage),
-        );
-      });
-    };
-
-    const timer = window.setTimeout(() => {
-      finishReject(new DesktopLiveTranslationError('timeout'));
-    }, timeoutMs);
-
-    window.addEventListener(DEVICE_BUS_EVENT, onEvent);
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    void emitDeviceEvent('translate.request', { ...wire }).then(async (sent) => {
-      if (sent || settled) return;
-      const recovered = await ensureDeviceBusConnected(2_000, signal);
-      if (settled) return;
-      if (recovered && await emitDeviceEvent('translate.request', { ...wire })) return;
-      if (!settled) {
-        finishReject(new DesktopLiveTranslationError('offline'));
-      }
+    const reqId = createLiveRequestId();
+    const wire = await encodeEncryptedLiveTranslateRequest(secret, {
+      reqId,
+      bookId: params.bookId,
+      ...(params.bookTitle ? { bookTitle: params.bookTitle.slice(0, 140) } : {}),
+      ...(params.bookAuthor ? { bookAuthor: params.bookAuthor.slice(0, 100) } : {}),
+      ...(params.bookLanguage ? { bookLanguage: params.bookLanguage } : {}),
+      chapterIndex: params.chapterIndex,
+      ...(params.chapterTitle ? { chapterTitle: params.chapterTitle.slice(0, 140) } : {}),
+      signature: params.signature,
+      targetLanguage: params.targetLanguage,
+      ...(params.isPrivate ? { isPrivate: true } : {}),
+      items: fitted,
+      ...(trimmedContext?.length ? { contextBefore: trimmedContext } : {}),
+      ...(trimmedGlossary?.length ? { glossary: trimmedGlossary } : {}),
     });
-  });
+    if (!wire) {
+      throw new DesktopLiveTranslationError('offline');
+    }
+
+    try {
+      return await new Promise<DesktopLiveTranslationResult>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          window.clearTimeout(timer);
+          window.removeEventListener(DEVICE_BUS_EVENT, onEvent);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        const finishResolve = (value: DesktopLiveTranslationResult) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        };
+        const finishReject = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onAbort = () => {
+          finishReject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        const onEvent = (raw: Event) => {
+          const detail = (raw as CustomEvent<DeviceBusEvent>)?.detail;
+          if (!detail || detail.type !== 'translate.response') return;
+          if (detail.payload?.reqId !== reqId) return;
+          const fromTarget = detail.device === targetPeer.device;
+          void parseEncryptedLiveTranslateResponse(secret, detail.payload).then((res) => {
+            if (!res || settled) return;
+            if (res.ok && res.paragraphs && typeof res.paragraphs === 'object') {
+              const normalized: Record<number, string> = {};
+              for (const [k, v] of Object.entries(res.paragraphs)) {
+                const idx = Number(k);
+                if (Number.isInteger(idx) && typeof v === 'string' && v.trim()) {
+                  normalized[idx] = v;
+                }
+              }
+              if (Object.keys(normalized).length > 0) {
+                finishResolve({
+                  engine: res.engine ?? 'hy_mt',
+                  paragraphs: normalized,
+                });
+                return;
+              }
+            }
+            // Ignore error responses from non-targeted legacy peers so the
+            // targeted desktop still has a chance to succeed.
+            if (!fromTarget) return;
+            finishReject(
+              new DesktopLiveTranslationError(res.errorCode ?? 'engine', res.errorMessage),
+            );
+          });
+        };
+
+        const timer = window.setTimeout(() => {
+          finishReject(new DesktopLiveTranslationError('timeout'));
+        }, attemptTimeoutMs);
+
+        window.addEventListener(DEVICE_BUS_EVENT, onEvent);
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        const outbound = { ...wire, targetDevice: targetPeer.device };
+        void emitDeviceEvent('translate.request', outbound).then(async (sent) => {
+          if (sent || settled) return;
+          const recovered = await ensureDeviceBusConnected(2_000, signal);
+          if (settled) return;
+          if (recovered && await emitDeviceEvent('translate.request', outbound)) return;
+          if (!settled) {
+            finishReject(new DesktopLiveTranslationError('offline'));
+          }
+        });
+      });
+    } catch (err) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+      lastError = err;
+      const canFailover =
+        i < ranked.length - 1
+        && err instanceof DesktopLiveTranslationError
+        && isRetryableLiveTranslationError(err.code);
+      if (!canFailover) throw err;
+    }
+  }
+
+  throw lastError;
 }

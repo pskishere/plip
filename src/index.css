@@ -62,6 +62,7 @@
   --z-index-select: var(--plip-z-select);
   --z-index-lightbox: var(--plip-z-lightbox);
   --z-index-toast: var(--plip-z-toast);
+  --z-index-win-controls: var(--plip-z-win-controls);
 }
 
 @import "./styles/tokens.css";

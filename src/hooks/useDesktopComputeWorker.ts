@@ -32,8 +32,11 @@ import {
   emitDeviceEvent,
   getDeviceBusSnapshot,
   getOrCreateDeviceId,
+  getSelfDesktopPeerDescriptor,
+  setLocalWorkloadCount,
   type DeviceBusEvent,
 } from '../lib/media/deviceEventBus';
+import { computeDesktopJobClaimDelayMs } from '../lib/media/desktopComputeRouting';
 import {
   getAiSettings,
   getAllBooks,
@@ -1124,6 +1127,7 @@ export function useDesktopComputeWorker({
         },
       };
       activeJobsRef.current.set(next.id, activeEntry);
+      setLocalWorkloadCount('worker_jobs', activeJobsRef.current.size);
       const title = taskBookTitle(next.bookTitle || book.title);
       void acquireBackgroundActivity(`Plip desktop job: ${next.kind}`);
       try {
@@ -1307,6 +1311,7 @@ export function useDesktopComputeWorker({
           leaseRenewTimer = undefined;
         }
         activeJobsRef.current.delete(next.id);
+        setLocalWorkloadCount('worker_jobs', activeJobsRef.current.size);
         releaseBackgroundActivity();
         if (!disposed) void drainQueue();
       }
@@ -1315,6 +1320,8 @@ export function useDesktopComputeWorker({
     let lastMissingShelfKey = '';
     let lastMissingShelfPullAt = 0;
     let lastPollSyncAt = Date.now();
+    const standbySeenAt = new Map<string, number>();
+    let standbyTimer: number | undefined;
 
     const drainQueue = async () => {
       if (disposed) return;
@@ -1323,13 +1330,17 @@ export function useDesktopComputeWorker({
         return;
       }
       schedulerBusyRef.current = true;
+      window.clearTimeout(standbyTimer);
+      standbyTimer = undefined;
       // One cloud pull per drain. A book that is still absent afterwards really
       // is not on this computer.
       let pulledMissingShelf = false;
       let shelfOverride: BookMeta[] | null = null;
+      let minStandbyDelayMs: number | null = null;
       try {
         while (!disposed) {
           rerunRequestedRef.current = false;
+          minStandbyDelayMs = null;
           const now = Date.now();
           for (const [id, until] of peerClaimedRef.current) {
             if (until <= now) peerClaimedRef.current.delete(id);
@@ -1339,6 +1350,32 @@ export function useDesktopComputeWorker({
             (job) => !peerClaimedRef.current.has(job.id),
           );
           if (disposed) break;
+          const claimableIds = new Set(claimable.map((job) => job.id));
+          for (const id of Array.from(standbySeenAt.keys())) {
+            if (!claimableIds.has(id)) standbySeenAt.delete(id);
+          }
+          const selfPeer = getSelfDesktopPeerDescriptor();
+          const remotePeers = getDeviceBusSnapshot().peers;
+          const readyToClaim: DesktopComputeJob[] = [];
+          for (const job of claimable) {
+            if (!standbySeenAt.has(job.id)) {
+              standbySeenAt.set(job.id, now);
+            }
+            const delayMs = computeDesktopJobClaimDelayMs(
+              job,
+              selfPeer,
+              remotePeers,
+              standbySeenAt.get(job.id)!,
+              now,
+            );
+            if (delayMs > 0) {
+              minStandbyDelayMs = minStandbyDelayMs === null
+                ? delayMs
+                : Math.min(minStandbyDelayMs, delayMs);
+            } else {
+              readyToClaim.push(job);
+            }
+          }
           const shelf = shelfOverride ?? booksRef.current;
           const bookById = new Map(shelf.map((b) => [b.id, b]));
           const busyLanes = new Set<DesktopWorkerLane>();
@@ -1363,7 +1400,7 @@ export function useDesktopComputeWorker({
               : rawInstalledPluginIds;
           for (const lane of ['cpu', 'io'] as const) {
             if (busyLanes.has(lane)) continue;
-            const next = selectNextJobForLane(claimable, shelf, lane, activeJobIds, activeBookIds, installedPluginIds);
+            const next = selectNextJobForLane(readyToClaim, shelf, lane, activeJobIds, activeBookIds, installedPluginIds);
             if (!next) continue;
             const book = bookById.get(next.bookId);
             if (!book) continue;
@@ -1375,7 +1412,7 @@ export function useDesktopComputeWorker({
           }
 
           if (!launchedAny && activeJobsRef.current.size === 0 && !pulledMissingShelf && connectedRef.current) {
-            const waiting = jobsWaitingForShelf(claimable, shelf, installedPluginIds);
+            const waiting = jobsWaitingForShelf(readyToClaim, shelf, installedPluginIds);
             const waitingKey = waiting.map((job) => job.bookId).sort().join(',');
             const nowMs = Date.now();
             const cooledDown =
@@ -1408,6 +1445,11 @@ export function useDesktopComputeWorker({
         if (!disposed && rerunRequestedRef.current) {
           rerunRequestedRef.current = false;
           void drainQueue();
+        } else if (!disposed && minStandbyDelayMs !== null) {
+          standbyTimer = window.setTimeout(() => {
+            standbyTimer = undefined;
+            void drainQueue();
+          }, minStandbyDelayMs + 80);
         }
       }
     };
@@ -1455,12 +1497,16 @@ export function useDesktopComputeWorker({
         if (jobId && !activeJobsRef.current.has(jobId)) {
           // Another online desktop is actively working on this job.
           peerClaimedRef.current.set(jobId, Date.now() + 90_000);
+          standbySeenAt.delete(jobId);
         }
         return;
       }
       if (detail?.type === 'job.completed' || detail?.type === 'job.failed') {
         const jobId = typeof detail.payload?.jobId === 'string' ? detail.payload.jobId : '';
-        if (jobId) peerClaimedRef.current.delete(jobId);
+        if (jobId) {
+          peerClaimedRef.current.delete(jobId);
+          standbySeenAt.delete(jobId);
+        }
         return;
       }
       if (detail?.type === 'job.requested') {
@@ -1498,6 +1544,7 @@ export function useDesktopComputeWorker({
 
     return () => {
       disposed = true;
+      setLocalWorkloadCount('worker_jobs', 0);
       unsubPlugins();
       for (const [jobId, info] of activeJobsRef.current) {
         cancelNativeWorkForJob(jobId, info);
@@ -1506,6 +1553,7 @@ export function useDesktopComputeWorker({
       bgActivityRef.current.token = null;
       bgActivityRef.current.count = 0;
       if (token != null) void endNativeBackgroundActivity(token);
+      window.clearTimeout(standbyTimer);
       window.clearTimeout(wakeTimer);
       window.clearInterval(pollId);
       window.removeEventListener('plip:library-synced', kick);

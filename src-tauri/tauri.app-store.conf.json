@@ -11,10 +11,10 @@
     "createUpdaterArtifacts": false,
     "resources": [],
     "iOS": {
-      "bundleVersion": "173"
+      "bundleVersion": "174"
     },
     "macOS": {
-      "bundleVersion": "173",
+      "bundleVersion": "174",
       "entitlements": "Entitlements.mac-app-store.plist"
     }
   }

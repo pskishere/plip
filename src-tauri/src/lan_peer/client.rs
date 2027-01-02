@@ -62,11 +62,11 @@ pub fn lan_peer_set_targets(targets: Vec<LanPeerTarget>) -> Result<(), String> {
     Ok(())
 }
 
-/// Request real-time single-sentence TTS directly from an online LAN desktop peer.
-///
-/// Uses the same SSRF-guarded RFC 1918 peer targets and constant-time bearer
-/// token as LAN asset transfers, with no proxy and no HTTP redirects.
-pub async fn try_request_lan_live_tts(req: &LanLiveTtsRequest) -> Option<(Vec<u8>, String)> {
+pub(super) async fn try_request_lan_live_tts_from_targets(
+    req: &LanLiveTtsRequest,
+    targets: &[LanPeerTarget],
+    respect_cooldown: bool,
+) -> Option<(Vec<u8>, String)> {
     let trimmed = req.text.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > LAN_LIVE_TTS_TEXT_MAX_CHARS
@@ -74,15 +74,14 @@ pub async fn try_request_lan_live_tts(req: &LanLiveTtsRequest) -> Option<(Vec<u8
     {
         return None;
     }
-    let targets = snapshot_targets();
     if targets.is_empty() {
         return None;
     }
     let client = lan_http_client().ok()?;
 
-    for target in &targets {
+    for target in targets {
         for base_url in &target.urls {
-            if is_url_in_cooldown(base_url) {
+            if respect_cooldown && is_url_in_cooldown(base_url) {
                 continue;
             }
             let url = format!("{base_url}/live-tts");
@@ -99,7 +98,9 @@ pub async fn try_request_lan_live_tts(req: &LanLiveTtsRequest) -> Option<(Vec<u8
             let mut response = match send_res {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(_)) | Err(_) => {
-                    mark_url_cooldown(base_url);
+                    if respect_cooldown {
+                        mark_url_cooldown(base_url);
+                    }
                     continue;
                 }
             };
@@ -138,19 +139,37 @@ pub async fn try_request_lan_live_tts(req: &LanLiveTtsRequest) -> Option<(Vec<u8
                     if !failed && !out.is_empty() {
                         return Some((out, mime));
                     }
-                    mark_url_cooldown(base_url);
+                    if respect_cooldown {
+                        mark_url_cooldown(base_url);
+                    }
                 }
-                StatusCode::SERVICE_UNAVAILABLE | StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND => {
-                    // Desktop peer is reachable on LAN but cannot fulfill this variant/request.
+                StatusCode::BAD_REQUEST => {
+                    // Malformed request; retrying another desktop peer won't help.
                     return None;
                 }
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::NOT_FOUND => {
+                    // This desktop peer lacks the requested TTS variant or is overloaded;
+                    // skip its remaining NIC addresses and fail over to the next LAN desktop.
+                    break;
+                }
                 _ => {
-                    mark_url_cooldown(base_url);
+                    if respect_cooldown {
+                        mark_url_cooldown(base_url);
+                    }
                 }
             }
         }
     }
     None
+}
+
+/// Request real-time single-sentence TTS directly from an online LAN desktop peer.
+///
+/// Uses the same SSRF-guarded RFC 1918 peer targets and constant-time bearer
+/// token as LAN asset transfers, with no proxy and no HTTP redirects.
+pub async fn try_request_lan_live_tts(req: &LanLiveTtsRequest) -> Option<(Vec<u8>, String)> {
+    let targets = snapshot_targets();
+    try_request_lan_live_tts_from_targets(req, &targets, true).await
 }
 
 #[tauri::command]

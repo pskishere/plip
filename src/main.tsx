@@ -5,7 +5,7 @@ import './index.css';
 import { App } from './App';
 import { isEinkBuild } from './lib/eink';
 import { ensureLocaleLoaded, isLocaleLoaded, syncDocumentLanguage } from './lib/i18n';
-import { hasMacOverlayTitlebar, isTauriApp } from './lib/native/tauriBridge';
+import { hasMacOverlayTitlebar, hasWindowsCustomTitlebar, isTauriApp } from './lib/native/tauriBridge';
 import { isExternalFeaturePluginsMode } from './lib/native/featurePluginRuntime';
 import { initPwaRuntime } from './lib/pwa';
 import { activateBuiltinPlugins } from './plugins/builtin';
@@ -35,6 +35,9 @@ if (androidBars || (isTauriApp() && /\bAndroid\b/i.test(navigator.userAgent))) {
 }
 if (hasMacOverlayTitlebar()) {
   document.documentElement.dataset.macOverlay = '';
+}
+if (hasWindowsCustomTitlebar()) {
+  document.documentElement.dataset.winTitlebar = '';
 }
 const androidSafeTop = androidBars?.getSafeAreaTop?.();
 if (typeof androidSafeTop === 'number' && Number.isFinite(androidSafeTop) && androidSafeTop >= 0) {

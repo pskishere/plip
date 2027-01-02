@@ -22,6 +22,8 @@ export interface QueueBook {
   localComicArchive?: boolean;
   /** External `.plipx` plugin that originated this media item (if any). */
   mediaPluginId?: string;
+  /** Legacy YouTube video ID for books imported before `mediaPluginId` existed. */
+  youtubeVideoId?: string;
 }
 
 /** Comics and other image books have no prose to translate. */

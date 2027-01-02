@@ -450,6 +450,19 @@ html[data-ios-keyboard] body {
   }
 }
 
+/* Windows custom frameless titlebar: guarantee 4px breathing clearance below the 32px
+   caption controls on side drawers for both mouse and touchscreen Windows devices. */
+html[data-win-titlebar] .plip-drawer-overlay[data-drawer-side="true"] {
+  padding-top: max(12px, calc(var(--plip-win-titlebar-h, 0px) + 4px));
+}
+
+@media (min-width: 40rem) {
+  html[data-win-titlebar] .plip-drawer-overlay,
+  html[data-win-titlebar] .plip-reader-drawer-overlay {
+    padding-top: max(12px, calc(var(--plip-win-titlebar-h, 0px) + 4px));
+  }
+}
+
 html[data-duo-right-rail] .plip-drawer-overlay,
 html[data-duo-right-rail] .plip-reader-drawer-overlay {
   padding: max(12px, var(--plip-top-inset, env(safe-area-inset-top, 0px))) max(12px, env(safe-area-inset-right, 0px)) max(12px, var(--plip-safe-bottom)) max(12px, env(safe-area-inset-left, 0px));

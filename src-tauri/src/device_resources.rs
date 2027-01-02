@@ -6,6 +6,8 @@ pub struct DeviceResourceSnapshot {
     pub total_memory_bytes: Option<u64>,
     pub available_memory_bytes: Option<u64>,
     pub cpu_cores: u32,
+    pub cpu_load: Option<f32>,
+    pub has_gpu_accel: bool,
     pub platform: &'static str,
     pub device_name: Option<String>,
 }
@@ -200,6 +202,93 @@ fn cpu_cores() -> u32 {
         .unwrap_or(4)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn normalize_cpu_load(load_avg_1m: f64, cores: u32) -> Option<f32> {
+    if !load_avg_1m.is_finite() || load_avg_1m < 0.0 {
+        return None;
+    }
+    let denom = cores.max(1) as f64;
+    let clamped = (load_avg_1m / denom).clamp(0.0, 2.0);
+    Some(((clamped * 100.0).round() / 100.0) as f32)
+}
+
+#[cfg(target_os = "macos")]
+fn cpu_load(cores: u32) -> Option<f32> {
+    let mut loads = [0.0_f64; 1];
+    let count = unsafe { libc::getloadavg(loads.as_mut_ptr(), 1) };
+    if count >= 1 {
+        normalize_cpu_load(loads[0], cores)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cpu_load(cores: u32) -> Option<f32> {
+    let content = std::fs::read_to_string("/proc/loadavg").ok()?;
+    let load1: f64 = content.split_whitespace().next()?.parse().ok()?;
+    normalize_cpu_load(load1, cores)
+}
+
+#[cfg(target_os = "windows")]
+fn cpu_load(_cores: u32) -> Option<f32> {
+    use std::sync::{Mutex, OnceLock};
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    impl FileTime {
+        fn as_u64(self) -> u64 {
+            ((self.dw_high_date_time as u64) << 32) | (self.dw_low_date_time as u64)
+        }
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemTimes(
+            lp_idle_time: *mut FileTime,
+            lp_kernel_time: *mut FileTime,
+            lp_user_time: *mut FileTime,
+        ) -> i32;
+    }
+
+    let mut idle = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    let cur = (idle.as_u64(), kernel.as_u64(), user.as_u64());
+    static PREV: OnceLock<Mutex<Option<(u64, u64, u64)>>> = OnceLock::new();
+    let prev_lock = PREV.get_or_init(|| Mutex::new(None));
+    let mut guard = prev_lock.lock().ok()?;
+    let prev = guard.replace(cur)?;
+    let d_idle = cur.0.saturating_sub(prev.0);
+    let d_kernel = cur.1.saturating_sub(prev.1);
+    let d_user = cur.2.saturating_sub(prev.2);
+    let total = d_kernel.saturating_add(d_user);
+    if total == 0 {
+        return None;
+    }
+    let busy = total.saturating_sub(d_idle);
+    let ratio = (busy as f64 / total as f64).clamp(0.0, 1.0);
+    Some(((ratio * 100.0).round() / 100.0) as f32)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn cpu_load(_cores: u32) -> Option<f32> {
+    None
+}
+
+fn has_gpu_accel() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+}
+
 #[cfg(target_os = "macos")]
 fn memory_bytes() -> (Option<u64>, Option<u64>) {
     use std::ffi::{c_char, c_int, c_void};
@@ -376,10 +465,13 @@ fn memory_bytes() -> (Option<u64>, Option<u64>) {
 #[tauri::command]
 pub fn device_resource_snapshot() -> DeviceResourceSnapshot {
     let (total_memory_bytes, available_memory_bytes) = memory_bytes();
+    let cores = cpu_cores();
     DeviceResourceSnapshot {
         total_memory_bytes,
         available_memory_bytes,
-        cpu_cores: cpu_cores(),
+        cpu_cores: cores,
+        cpu_load: cpu_load(cores),
+        has_gpu_accel: has_gpu_accel(),
         platform: platform_name(),
         device_name: device_name(),
     }
@@ -387,7 +479,7 @@ pub fn device_resource_snapshot() -> DeviceResourceSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_device_name;
+    use super::{device_resource_snapshot, normalize_cpu_load, sanitize_device_name};
 
     #[test]
     fn sanitize_strips_local_suffix_and_rejects_placeholders() {
@@ -398,5 +490,19 @@ mod tests {
         assert_eq!(sanitize_device_name("localhost"), None);
         assert_eq!(sanitize_device_name("unknown"), None);
         assert_eq!(sanitize_device_name("   "), None);
+    }
+
+    #[test]
+    fn normalize_cpu_load_bounds_and_rounds_correctly() {
+        assert_eq!(normalize_cpu_load(0.0, 8), Some(0.0));
+        assert_eq!(normalize_cpu_load(4.0, 8), Some(0.5));
+        assert_eq!(normalize_cpu_load(24.0, 8), Some(2.0));
+        assert_eq!(normalize_cpu_load(-1.0, 8), None);
+        assert_eq!(normalize_cpu_load(f64::NAN, 8), None);
+        let snap = device_resource_snapshot();
+        assert!(snap.cpu_cores >= 1);
+        if let Some(load) = snap.cpu_load {
+            assert!(load.is_finite() && (0.0..=2.0).contains(&load));
+        }
     }
 }
