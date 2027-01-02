@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *, [data-paper="dark"], [data-paper="dark"] *):not([data-paper="light"], [data-paper="light"] *, [data-paper="sepia"], [data-paper="sepia"] *));
+
+@custom-variant page-desktop {
+  @container page (min-width: 520px) {
+    @media (min-width: 640px) {
+      @media not (pointer: coarse) {
+        @slot;
+      }
+    }
+  }
+}
+
+/* The unfolded iPhone Duo: wide, touch, and carrying its own navigation. */
+@custom-variant duo-wide {
+  html[data-duo-wide] & {
+    @slot;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--plip-bg);
+  --color-paper: var(--plip-paper);
+  --color-surface: var(--plip-surface);
+  --color-surface-muted: var(--plip-surface-muted);
+  --color-surface-hover: var(--plip-surface-hover);
+  --color-ink: var(--plip-ink);
+  --color-ink-soft: var(--plip-ink-soft);
+  --color-ink-muted: var(--plip-ink-muted);
+  --color-accent: var(--plip-accent);
+  --color-accent-hover: var(--plip-accent-hover);
+  --color-accent-soft: var(--plip-accent-soft);
+  --color-border: var(--plip-border);
+  --color-border-strong: var(--plip-border-strong);
+  --color-danger: var(--plip-danger);
+  --color-danger-soft: var(--plip-danger-soft);
+  --color-success: var(--plip-success);
+  --color-success-soft: var(--plip-success-soft);
+  --color-success-ink: var(--plip-success-ink);
+  --color-warning: var(--plip-warning);
+  --color-warning-soft: var(--plip-warning-soft);
+  --color-warning-ink: var(--plip-warning-ink);
+  --color-info: var(--plip-info);
+  --color-info-soft: var(--plip-info-soft);
+  --color-info-ink: var(--plip-info-ink);
+
+  --shadow-control: var(--plip-control-shadow);
+  --shadow-plip: var(--plip-shadow);
+  --shadow-toolbar: var(--plip-toolbar-shadow);
+  --shadow-popover: var(--plip-popover-shadow);
+  --shadow-drawer: var(--plip-drawer-shadow);
+
+  --z-index-sticky: var(--plip-z-sticky);
+  --z-index-hud: var(--plip-z-hud);
+  --z-index-reader-drawer: var(--plip-z-reader-drawer);
+  --z-index-popover: var(--plip-z-popover);
+  --z-index-overlay-dim: var(--plip-z-overlay-dim);
+  --z-index-overlay-tint: var(--plip-z-overlay-tint);
+  --z-index-float: var(--plip-z-float);
+  --z-index-agent: var(--plip-z-agent);
+  --z-index-modal: var(--plip-z-modal);
+  --z-index-select: var(--plip-z-select);
+  --z-index-lightbox: var(--plip-z-lightbox);
+  --z-index-toast: var(--plip-z-toast);
+}
+
+@import "./styles/tokens.css";
+@import "./styles/base.css";
+@import "./styles/controls.css";
+@import "./styles/navigation.css";
+@import "./styles/surfaces.css";
+@import "./styles/settings.css";
+@import "./styles/stats.css";
+@import "./styles/layout.css";
+@import "./styles/reader.css";
+@import "./styles/pagination.css";
+@import "./styles/mobile.css";
+@import "./styles/motion.css";
+@import "./styles/eink.css";

@@ -1,0 +1,612 @@
+/* Workspace rail, bottom tab bar, sticky/pushed navigation bars, and capsule controls. */
+@layer components {
+  .plip-workspace-rail {
+    background: transparent;
+    color: var(--plip-ink);
+  }
+
+  @media (max-height: 500px) {
+    .plip-workspace-rail .plip-rail-brand {
+      padding-bottom: 0.625rem;
+    }
+
+    .plip-workspace-rail .plip-rail-nav {
+      gap: 0.125rem;
+    }
+
+    .plip-workspace-rail .plip-rail-item {
+      min-height: 2rem;
+      padding-block: 0.25rem;
+    }
+
+    .plip-workspace-rail .plip-rail-footer {
+      padding-block: 0.375rem;
+    }
+  }
+
+  .plip-rail-item {
+    min-height: 2.25rem;
+    color: var(--plip-ink-soft);
+    cursor: pointer;
+    transition: scale 180ms var(--plip-spring-pill), background-color 160ms var(--plip-motion-ease), color 150ms var(--plip-motion-ease);
+  }
+
+  .plip-rail-indicator {
+    position: absolute;
+    top: 0;
+    inset-inline: 0.5rem;
+    height: 2.25rem;
+    border-radius: 0.5rem;
+    background: var(--plip-card-bg);
+    box-shadow: var(--plip-rail-active-shadow);
+    pointer-events: none;
+    opacity: 0;
+    z-index: 0;
+  }
+
+  @media (min-width: 1024px) {
+    .plip-rail-indicator {
+      inset-inline: 0.625rem;
+    }
+  }
+
+  .plip-rail-nav[data-indicator] .plip-rail-indicator {
+    opacity: 1;
+  }
+
+  @media (hover: hover) {
+    .plip-rail-item:not([aria-current="page"]):hover {
+      color: var(--plip-ink);
+    }
+  }
+
+  .plip-mobile-navigation {
+    background: color-mix(in srgb, var(--plip-float-bg) 93%, transparent);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
+    box-shadow: var(--plip-toolbar-shadow);
+  }
+
+  .plip-tab-highlight {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: calc((100% - (var(--plip-tab-count) - 1) * 2px) / var(--plip-tab-count));
+    /* The bar is a 26px capsule. This highlight sits 4px inside it, so 22px
+       keeps the blue curve parallel to the white edge. */
+    border-radius: 22px;
+    background: var(--plip-accent-soft);
+    transform: translate3d(calc(var(--plip-tab-index) * (100% + 2px)), 0, 0);
+    opacity: calc(1 - var(--plip-tab-highlight-hidden, 0));
+  }
+
+  .plip-tab-highlight-vertical {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 0;
+    height: calc((100% - (var(--plip-tab-count) - 1) * 4px) / var(--plip-tab-count));
+    border-radius: 22px;
+    background: var(--plip-accent-soft);
+    transform: translate3d(0, calc(var(--plip-tab-index) * (100% + 4px)), 0);
+    opacity: calc(1 - var(--plip-tab-highlight-hidden, 0));
+  }
+
+  /* Sticky header & pushed navigation bars: solid surface without divider lines */
+  .plip-sticky-header {
+    transition: background-color 280ms var(--plip-motion-ease);
+  }
+
+  .plip-sticky-header[data-scrolled="true"] {
+    background: var(--plip-nav-bg, var(--plip-surface));
+  }
+
+  /* Native-app pushed navigation bars & capsule controls */
+  .plip-nav-bar {
+    position: relative;
+    z-index: 10;
+    transition: background-color 280ms var(--plip-motion-ease);
+  }
+
+  .plip-nav-bar[data-scrolled="true"] {
+    background: var(--plip-nav-bg, var(--plip-surface));
+  }
+
+  .plip-nav-back {
+    background: transparent;
+  }
+
+  .plip-nav-back > svg {
+    stroke-width: 2.1;
+  }
+
+  @variant page-desktop {
+    .plip-nav-back > svg {
+      stroke-width: 1.85;
+    }
+  }
+
+  .plip-nav-back:enabled:active {
+    opacity: 0.42;
+    scale: 0.92;
+  }
+
+  /* Expand touch target to 44x44pt HIG minimum without inflating visual size */
+  @media (pointer: coarse) {
+    .plip-nav-hit::after {
+      content: "";
+      position: absolute;
+      inset: -7px;
+    }
+  }
+}
+
+/* Desktop inset floating rounded canvas shell model (L0 outer shell + inset L1 canvas).
+   Optional ambient aura glow washes strictly over the L0 outer shell & left rail —
+   never into the right floating content canvas. */
+@media (min-width: 640px) {
+  .plip-workspace-stage[data-inset-shell="true"] {
+    isolation: isolate;
+    background: var(--plip-bg);
+  }
+
+  .plip-workspace-stage[data-inset-shell="true"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background: var(--plip-shell-aura-grad-rail, var(--plip-shell-aura-grad, linear-gradient(115deg, #fff1be 22%, #ee87cb 66%, #b060ff 100%)));
+    opacity: 0;
+    transition: opacity 260ms ease;
+  }
+
+  :root[data-shell-aura="radiant"] .plip-workspace-stage[data-inset-shell="true"]::before,
+  :root[data-shell-aura="accent"] .plip-workspace-stage[data-inset-shell="true"]::before {
+    opacity: 0.46;
+  }
+
+  :root[data-theme="dark"][data-shell-aura="radiant"] .plip-workspace-stage[data-inset-shell="true"]::before,
+  :root[data-theme="dark"][data-shell-aura="accent"] .plip-workspace-stage[data-inset-shell="true"]::before {
+    opacity: 0.24;
+  }
+
+  .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-rail,
+  .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    position: relative;
+    z-index: 1;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage[data-inset-shell="true"]
+    :is(.plip-rail-indicator, .plip-rail-nav:not([data-indicator]) .plip-rail-item[aria-current="page"]) {
+    background: var(--plip-card-bg);
+  }
+
+  .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    margin: 8px 8px 8px 0;
+    padding-top: max(0px, calc(var(--plip-top-inset, 0px) - 8px));
+    border-radius: 13px;
+    box-shadow: var(--plip-canvas-shadow);
+  }
+
+  :root[data-shell-layout="split"] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    margin: 0;
+    padding-top: var(--plip-top-inset, 0px);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* Inside the wide inset-shell content canvas (>=640px), the canvas itself manages top
+     clearance (or floats below the status bar on Android inset mode), so page-level
+     `.plip-safe-top` is cleared — except Android split mode where the flat canvas extends
+     to y=0 behind the transparent status bar. */
+  .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas .plip-safe-top {
+    padding-top: 0;
+  }
+
+  /* Guarantee comfortable top clearance inside the floating rounded inset canvas even
+     when a page falls back to touch/compact layout (e.g. Android tablets). */
+  .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas :is(.plip-sticky-header, .plip-nav-bar) {
+    padding-top: 0.75rem;
+  }
+
+  /* Native Android wide/tablet layouts (>=640px):
+     - Inset layout floats the rounded L1 canvas cleanly beneath the transparent status bar
+       so the L0 outer shell's Radiant/Accent sky flows behind the status bar.
+     - Split layout lets the L1 canvas extend to y=0 behind the transparent status bar
+       while each page retains its own `.plip-safe-top` clearance. */
+  :root[data-android-native] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    margin-top: max(8px, var(--plip-top-inset, 0px));
+    padding-top: 0;
+  }
+
+  :root[data-android-native][data-shell-layout="split"] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas {
+    margin-top: 0;
+    padding-top: 0;
+  }
+
+  :root[data-android-native][data-shell-layout="split"] .plip-workspace-stage[data-inset-shell="true"] > .plip-workspace-canvas .plip-safe-top {
+    padding-top: max(14px, var(--plip-top-inset, env(safe-area-inset-top, 0px)));
+  }
+
+  :root[data-shell-layout="split"][data-shell-aura="off"]
+    .plip-workspace-stage[data-inset-shell="true"]
+    :is(.plip-rail-indicator, .plip-rail-nav:not([data-indicator]) .plip-rail-item[aria-current="page"]) {
+    background: color-mix(in srgb, var(--plip-ink) 7.5%, var(--plip-bg));
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"][data-shell-layout="split"][data-shell-aura="off"]
+    .plip-workspace-stage[data-inset-shell="true"]
+    :is(.plip-rail-indicator, .plip-rail-nav:not([data-indicator]) .plip-rail-item[aria-current="page"]) {
+    background: var(--plip-surface-hover);
+    box-shadow: none;
+  }
+}
+
+/* Mobile & narrow-window FIXED ambient Radiant top morning sky canopy (Variant C).
+   - Fixed background across ALL mobile workspace pages and pushed subpages
+     (Bookshelf, Notes, AI, zlib, Settings, and all detail/settings subpages).
+   - Scrolling the content area below the header never hides, shifts, or flickers
+     the background; headers stay transparent and scrolling content feathers
+     cleanly into the fixed sky via `.plip-scroll-viewport` alpha `mask-image`.
+   - Stays completely off inside the Reader so reading paper remains 100% pure. */
+.plip-workspace-content {
+  isolation: isolate;
+}
+
+@media (max-width: 639.98px) {
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: calc(360px + var(--plip-top-inset, env(safe-area-inset-top, 0px)));
+    z-index: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 28%, transparent) 28%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 66%, transparent) 58%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 90%, transparent) 82%,
+        var(--plip-nav-bg, var(--plip-surface)) 100%
+      ),
+      var(--plip-shell-aura-grad, linear-gradient(115deg, #fff1be 22%, #ee87cb 66%, #b060ff 100%));
+    opacity: 0.22;
+    transition: opacity 240ms ease;
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content::before {
+    opacity: 0.22;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content .plip-aura-surface,
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content .plip-sticky-header[data-scrolled="true"],
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content .plip-nav-bar[data-scrolled="true"] {
+    background: transparent;
+  }
+
+  /* Lift top-area inputs, dropdown buttons, and segmented controls to crisp white
+     (--plip-card-bg) over the tinted Radiant/Accent morning sky so controls never
+     look cool-gray against the warm ambient backdrop. */
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) {
+    --plip-field-bg: var(--plip-card-bg);
+    --plip-field-hover-bg: var(--plip-card-bg);
+    --plip-field-elevated-focus-bg: var(--plip-card-bg);
+    --plip-field-shadow: var(--plip-elev-ctrl);
+    --plip-field-hover-shadow: var(--plip-elev-card);
+    --plip-btn-secondary-bg: var(--plip-card-bg);
+    --plip-btn-secondary-hover-bg: var(--plip-card-bg);
+    --plip-btn-secondary-shadow: var(--plip-elev-ctrl);
+    --plip-btn-secondary-hover-shadow: var(--plip-elev-card);
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) :is(.plip-shelf-status, .plip-segmented) {
+    background: var(--plip-card-bg);
+    box-shadow: var(--plip-elev-ctrl);
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) :is(.plip-shelf-status-tab, .plip-segmented-item)[aria-pressed="true"],
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-segmented-item:is([aria-selected="true"], [aria-checked="true"], [data-active="true"]) {
+    background: var(--plip-accent-soft-solid);
+    color: var(--plip-accent);
+    box-shadow: none;
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) :is(.plip-shelf-status-tab, .plip-segmented-item)[aria-pressed="true"],
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-segmented-item:is([aria-selected="true"], [aria-checked="true"], [data-active="true"]) {
+    background: var(--plip-accent-soft-solid);
+    color: var(--plip-accent);
+    box-shadow: none;
+  }
+
+  /* Mobile top-bar soft-accent action buttons (`导入`, `私密`, `+ 新对话`,
+     `登录账号`, `全部导入`, `完成`, `保存`) sit directly on the mobile top
+     canopy, so keep them permanently at the highlighted tint and slightly
+     roomier to match the 34px mobile brand mark and taller mobile search bar. */
+  :root:not([data-eink="on"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"] {
+    background: var(--plip-accent-soft-solid-hover);
+  }
+
+  .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) .plip-btn[data-variant="soft"] {
+    --plip-control-h-sm: 2rem;
+    --plip-control-font-sm: 0.8125rem;
+    --plip-control-px-sm: 0.625rem;
+  }
+
+  @media (pointer: coarse) {
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) .plip-btn[data-variant="soft"] {
+      --plip-control-h-sm: 2.125rem;
+      --plip-control-font-sm: 0.84375rem;
+      --plip-control-px-sm: 0.6875rem;
+    }
+  }
+
+  :root:not([data-eink="on"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"]:enabled:active {
+    background: color-mix(in srgb, var(--plip-accent) 22%, var(--plip-surface));
+  }
+
+  :root[data-theme="dark"]:not([data-eink="on"])
+    .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"]:enabled:active {
+    background: color-mix(in srgb, var(--plip-accent) 32%, var(--plip-surface));
+  }
+
+  @media (hover: hover) {
+    :root:not([data-eink="on"])
+      .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"]:enabled:hover {
+      background: color-mix(in srgb, var(--plip-accent) 22%, var(--plip-surface));
+    }
+
+    :root[data-theme="dark"]:not([data-eink="on"])
+      .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"]:enabled:hover {
+      background: color-mix(in srgb, var(--plip-accent) 32%, var(--plip-surface));
+    }
+  }
+
+  /* Pushed subpages stay 100% opaque over the underlying tab during slide transitions
+     while painting the exact same pixel-aligned fixed Radiant top sky on their own canvas. */
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content [data-opaque-subpage="true"]:not(.contents) {
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content [data-opaque-subpage="true"]:not(.contents)::before {
+    content: "";
+    position: absolute;
+    inset: var(--plip-subpage-aura-top, 0px) 0 auto 0;
+    height: calc(360px + var(--plip-top-inset, env(safe-area-inset-top, 0px)));
+    z-index: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 28%, transparent) 28%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 66%, transparent) 58%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 90%, transparent) 82%,
+        var(--plip-nav-bg, var(--plip-surface)) 100%
+      ),
+      var(--plip-shell-aura-grad, linear-gradient(115deg, #fff1be 22%, #ee87cb 66%, #b060ff 100%));
+    opacity: 0.22;
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content [data-opaque-subpage="true"]:not(.contents)::before {
+    opacity: 0.22;
+  }
+
+  /* When a subpage is nested inside a `.plip-safe-top` wrapper (e.g. Notes editor or
+     AI history overlay), shift its top canopy upward so the Radiant/Accent gradient
+     joins y=0 seamlessly behind the status bar / traffic lights. */
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content .plip-safe-top [data-opaque-subpage="true"]:not(.contents) {
+    --plip-subpage-aura-top: calc(-1 * max(14px, var(--plip-top-inset, env(safe-area-inset-top, 0px))));
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-content [data-opaque-subpage="true"]:not(.contents) > * {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/* iOS wide/tablet layouts where the desktop left rail is omitted also inherit the fixed Variant C sky. */
+@media (min-width: 640px) {
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: calc(380px + var(--plip-top-inset, env(safe-area-inset-top, 0px)));
+    z-index: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 28%, transparent) 28%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 66%, transparent) 58%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 90%, transparent) 82%,
+        var(--plip-nav-bg, var(--plip-surface)) 100%
+      ),
+      var(--plip-shell-aura-grad, linear-gradient(115deg, #fff1be 22%, #ee87cb 66%, #b060ff 100%));
+    opacity: 0.21;
+    transition: opacity 240ms ease;
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content::before {
+    opacity: 0.21;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content .plip-aura-surface,
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content .plip-sticky-header[data-scrolled="true"],
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content .plip-nav-bar[data-scrolled="true"] {
+    background: transparent;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) {
+    --plip-field-bg: var(--plip-card-bg);
+    --plip-field-hover-bg: var(--plip-card-bg);
+    --plip-field-elevated-focus-bg: var(--plip-card-bg);
+    --plip-field-shadow: var(--plip-elev-ctrl);
+    --plip-field-hover-shadow: var(--plip-elev-card);
+    --plip-btn-secondary-bg: var(--plip-card-bg);
+    --plip-btn-secondary-hover-bg: var(--plip-card-bg);
+    --plip-btn-secondary-shadow: var(--plip-elev-ctrl);
+    --plip-btn-secondary-hover-shadow: var(--plip-elev-card);
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) :is(.plip-shelf-status, .plip-segmented) {
+    background: var(--plip-card-bg);
+    box-shadow: var(--plip-elev-ctrl);
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) :is(.plip-shelf-status-tab, .plip-segmented-item)[aria-pressed="true"],
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-segmented-item:is([aria-selected="true"], [aria-checked="true"], [data-active="true"]) {
+    background: var(--plip-accent-soft-solid);
+    color: var(--plip-accent);
+    box-shadow: none;
+
+    @media not (pointer: coarse) {
+      background: var(--plip-ctrl-fill);
+      color: var(--plip-ink);
+      box-shadow: none;
+    }
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) :is(.plip-shelf-status-tab, .plip-segmented-item)[aria-pressed="true"],
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-segmented-item:is([aria-selected="true"], [aria-checked="true"], [data-active="true"]) {
+    background: var(--plip-accent-soft-solid);
+    color: var(--plip-accent);
+    box-shadow: none;
+
+    @media not (pointer: coarse) {
+      background: var(--plip-ctrl-fill-hover);
+      color: var(--plip-ink);
+      box-shadow: none;
+    }
+  }
+
+  @media (pointer: coarse) {
+    :root:not([data-eink="on"])
+      .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"] {
+      background: var(--plip-accent-soft-solid-hover);
+    }
+
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar) .plip-btn[data-variant="soft"] {
+      --plip-control-h-sm: 2.125rem;
+      --plip-control-font-sm: 0.84375rem;
+      --plip-control-px-sm: 0.6875rem;
+    }
+
+    :root:not([data-eink="on"])
+      .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"]:enabled:active {
+      background: color-mix(in srgb, var(--plip-accent) 22%, var(--plip-surface));
+    }
+
+    :root[data-theme="dark"]:not([data-eink="on"])
+      .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content :is(.plip-sticky-header, .plip-nav-bar, .plip-aura-controls) .plip-btn[data-variant="soft"]:enabled:active {
+      background: color-mix(in srgb, var(--plip-accent) 32%, var(--plip-surface));
+    }
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content [data-opaque-subpage="true"]:not(.contents) {
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content [data-opaque-subpage="true"]:not(.contents)::before {
+    content: "";
+    position: absolute;
+    inset: var(--plip-subpage-aura-top, 0px) 0 auto 0;
+    height: calc(380px + var(--plip-top-inset, env(safe-area-inset-top, 0px)));
+    z-index: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(
+        to bottom,
+        transparent 0%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 28%, transparent) 28%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 66%, transparent) 58%,
+        color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 90%, transparent) 82%,
+        var(--plip-nav-bg, var(--plip-surface)) 100%
+      ),
+      var(--plip-shell-aura-grad, linear-gradient(115deg, #fff1be 22%, #ee87cb 66%, #b060ff 100%));
+    opacity: 0.21;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content .plip-safe-top [data-opaque-subpage="true"]:not(.contents) {
+    --plip-subpage-aura-top: calc(-1 * max(14px, var(--plip-top-inset, env(safe-area-inset-top, 0px))));
+  }
+
+  :root[data-theme="dark"]:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content [data-opaque-subpage="true"]:not(.contents)::before {
+    opacity: 0.21;
+  }
+
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"]) > .plip-workspace-content [data-opaque-subpage="true"]:not(.contents) > * {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/* Active & hover state overrides that intentionally beat base Tailwind utilities
+   (e.g. font-medium on .plip-rail-item and page-desktop:text-* on .plip-nav-back). */
+.plip-rail-item[aria-current="page"] {
+  background: var(--plip-card-bg);
+  box-shadow: var(--plip-rail-active-shadow);
+  color: var(--plip-ink);
+  font-weight: 600;
+}
+
+.plip-rail-item[aria-current="page"] svg {
+  color: var(--plip-accent);
+}
+
+.plip-rail-nav[data-indicator] .plip-rail-item[aria-current="page"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (hover: hover) {
+  .plip-nav-back:enabled:hover {
+    @variant page-desktop {
+      color: var(--plip-ink);
+    }
+  }
+}
+
+.plip-reader-chrome[aria-hidden="true"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

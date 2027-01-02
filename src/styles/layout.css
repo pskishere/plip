@@ -1,0 +1,224 @@
+@media (min-width: 40rem) {
+  .plip-content-scroll {
+    --plip-scroll-bottom: calc(max(48px, var(--plip-bottom-chrome-height, 0px) + 16px) + var(--plip-pager-clearance, 0px));
+  }
+}
+
+.plip-page-gutter {
+  --plip-page-gutter: 0.875rem;
+  padding-inline-start: max(
+    calc(var(--plip-page-gutter) + var(--plip-safe-left, env(safe-area-inset-left, 0px))),
+    var(--plip-page-gutter-start-min, 0px)
+  );
+  padding-inline-end: max(
+    calc(var(--plip-page-gutter) + var(--plip-safe-right, env(safe-area-inset-right, 0px))),
+    var(--plip-page-gutter-end-min, 0px)
+  );
+}
+
+@container page (min-width: 520px) {
+  .plip-page-gutter {
+    --plip-page-gutter: 1.25rem;
+  }
+}
+
+@container page (min-width: 820px) {
+  .plip-page-gutter {
+    --plip-page-gutter: 1.75rem;
+  }
+}
+
+.plip-shelf-stage {
+  container-name: shelf;
+  container-type: inline-size;
+}
+
+.plip-shelf-filters {
+  scroll-padding-inline: 8px;
+}
+
+.plip-shelf-filters[data-fade="true"] {
+  mask-image: linear-gradient(to right, black calc(100% - 8px), transparent);
+  @variant page-desktop {
+    mask-image: none;
+  }
+}
+
+/* Fluid edge-to-edge bookshelf grid:
+   `auto-fill` with `minmax(<min>, 1fr)` keeps sparse shelves compact on the left
+   while filling full rows flush to the right gutter across every screen tier. */
+.plip-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  column-gap: 20px;
+  row-gap: 22px;
+}
+@container shelf (min-width: 1200px) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+    column-gap: 22px;
+    row-gap: 24px;
+  }
+}
+@media (pointer: coarse) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    column-gap: 16px;
+    row-gap: 20px;
+  }
+}
+@container shelf (max-width: 819px) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    column-gap: 16px;
+    row-gap: 20px;
+  }
+}
+@container shelf (max-width: 559px) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    row-gap: 18px;
+    column-gap: 16px;
+  }
+}
+@container shelf (max-width: 440px) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 18px;
+    column-gap: 30px;
+    padding-inline: 12px;
+  }
+}
+@container shelf (max-width: 414px) {
+  .plip-shelf-grid {
+    column-gap: 25px;
+    padding-inline: 7px;
+  }
+}
+@container shelf (max-width: 375px) {
+  .plip-shelf-grid {
+    column-gap: 22px;
+    padding-inline: 6px;
+  }
+}
+@container shelf (max-width: 319px) {
+  .plip-shelf-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 14px;
+    padding-inline: 0;
+  }
+}
+
+/* Hardware dual-screen foldable & half-folded book posture crease avoidance */
+@media (horizontal-viewport-segments: 2) {
+  .plip-shelf-stage .plip-page-gutter {
+    --plip-page-gutter-start-min: 16px;
+    --plip-page-gutter-end-min: 16px;
+  }
+  .plip-shelf-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    column-gap: max(
+      18px,
+      calc(env(viewport-segment-left 1 0, 0px) - env(viewport-segment-right 0 0, 0px))
+    );
+  }
+  .plip-book-spine {
+    left: calc(
+      env(viewport-segment-right 0 0, 50%) +
+      (env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%)) / 2
+    );
+    width: max(
+      1.5rem,
+      calc(env(viewport-segment-left 1 0, 0px) - env(viewport-segment-right 0 0, 0px))
+    );
+  }
+  .plip-profile-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: max(36px, calc(var(--plip-hinge-gap, 0px) + 28px));
+    align-items: start;
+  }
+  .plip-notes-grid,
+  .plip-agent-suggestions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: max(36px, calc(var(--plip-hinge-gap, 0px) + 28px));
+  }
+  .plip-notes-empty {
+    max-width: calc(50% - 18px);
+  }
+}
+
+html[data-fold-posture="folded"] .plip-shelf-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: max(18px, var(--plip-hinge-gap, 18px));
+}
+
+html[data-fold-posture="folded"] .plip-profile-settings {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: max(36px, calc(var(--plip-hinge-gap, 0px) + 28px));
+  align-items: start;
+}
+
+html[data-fold-posture="folded"] .plip-notes-grid,
+html[data-fold-posture="folded"] .plip-agent-suggestions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: max(36px, calc(var(--plip-hinge-gap, 0px) + 28px));
+}
+
+html[data-fold-posture="folded"] .plip-notes-empty {
+  max-width: calc(50% - 18px);
+}
+
+@media (vertical-viewport-segments: 2) {
+  .plip-reader-chrome-bottom {
+    padding-bottom: max(12px, var(--plip-safe-bottom));
+  }
+}
+
+.plip-app-drawer,
+.plip-reader-drawer-overlay > aside {
+  contain: layout style;
+}
+
+/* Defer off-screen rendering for trailing shelf cards, list rows, notes, and long transcript cues */
+.plip-deferred-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 218px;
+}
+
+@container shelf (max-width: 559px) {
+  .plip-deferred-card {
+    contain-intrinsic-size: auto none auto 186px;
+  }
+}
+
+.plip-deferred-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 84px;
+}
+
+.plip-deferred-note {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 180px;
+}
+
+.plip-deferred-cue {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 72px;
+}
+
+@supports not (content-visibility: auto) {
+  .plip-deferred-card,
+  .plip-deferred-row,
+  .plip-deferred-note,
+  .plip-deferred-cue {
+    contain: layout style paint;
+  }
+}
+
+.plip-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.plip-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

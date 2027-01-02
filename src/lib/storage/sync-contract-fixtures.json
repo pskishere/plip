@@ -1,0 +1,229 @@
+{
+  "version": 1,
+  "maxStoredJobs": 60,
+  "assetPaths": [
+    {
+      "asset": "plip-jobs-v1.json",
+      "expectedPath": "global/plip-jobs-v1.json"
+    },
+    {
+      "asset": "plip-collections-v1.json",
+      "expectedPath": "global/plip-collections-v1.json"
+    },
+    {
+      "asset": "plip-agent-v1.json",
+      "expectedPath": "global/plip-agent-v1.json"
+    },
+    {
+      "asset": "plip-book-v2-0123456789abcdef0123456789abcdef.json",
+      "expectedPath": "books/0123456789abcdef0123456789abcdef/plip-book-v2-0123456789abcdef0123456789abcdef.json"
+    },
+    {
+      "asset": "plip-study-v1-0123456789abcdef0123456789abcdef-fedcba9876543210.json.gz",
+      "expectedPath": "books/0123456789abcdef0123456789abcdef/plip-study-v1-0123456789abcdef0123456789abcdef-fedcba9876543210.json.gz"
+    },
+    {
+      "asset": "plip-part-v1-abc-0",
+      "expectedPath": "tmp/plip-part-v1-abc-0"
+    }
+  ],
+  "jobsMerge": {
+    "now": 1750000100000,
+    "remote": {
+      "updatedAt": 1750000050000,
+      "jobs": [
+        {
+          "id": "book_translation:book_1:zh-CN",
+          "kind": "book_translation",
+          "bookId": "book_1",
+          "bookTitle": "Book 1",
+          "status": "done",
+          "createdAt": 1750000000000,
+          "updatedAt": 1750000020000,
+          "targetLanguage": "zh-CN",
+          "completedBy": "desktop-a",
+          "completedChapters": 12,
+          "totalChapters": 12
+        },
+        {
+          "id": "book_translation:book_2:en",
+          "kind": "book_translation",
+          "bookId": "book_2",
+          "bookTitle": "Book 2",
+          "status": "running",
+          "createdAt": 1750000000000,
+          "updatedAt": 1750000030000,
+          "targetLanguage": "en",
+          "claimedBy": "dev-alpha",
+          "leaseExpiresAt": 1750000270000
+        },
+        {
+          "id": "book_translation:book_removed:ja",
+          "kind": "book_translation",
+          "bookId": "book_removed",
+          "bookTitle": "Removed",
+          "status": "done",
+          "createdAt": 1750000000000,
+          "updatedAt": 1750000010000,
+          "targetLanguage": "ja"
+        }
+      ],
+      "removedJobs": {}
+    },
+    "local": {
+      "updatedAt": 1750000060000,
+      "jobs": [
+        {
+          "id": "book_translation:book_1:zh-CN",
+          "kind": "book_translation",
+          "bookId": "book_1",
+          "bookTitle": "Book 1",
+          "status": "pending",
+          "createdAt": 1750000000000,
+          "updatedAt": 1750000020000,
+          "targetLanguage": "zh-CN"
+        },
+        {
+          "id": "book_translation:book_2:en",
+          "kind": "book_translation",
+          "bookId": "book_2",
+          "bookTitle": "Book 2",
+          "status": "running",
+          "createdAt": 1750000000000,
+          "updatedAt": 1750000030000,
+          "targetLanguage": "en",
+          "claimedBy": "dev-zeta",
+          "leaseExpiresAt": 1750000290000
+        }
+      ],
+      "removedJobs": {
+        "book_translation:book_removed:ja": 1750000040000
+      }
+    },
+    "expected": {
+      "book1Status": "done",
+      "book2ClaimedBy": "dev-zeta",
+      "book2LeaseExpiresAt": 1750000290000,
+      "removedAbsentId": "book_translation:book_removed:ja"
+    }
+  },
+  "chapterTranslationMerge": {
+    "key": "book_translation_v1:6:book_1:zh-CN:0",
+    "remote": {
+      "signature": "sig-ch1",
+      "engine": "hy_mt",
+      "updatedAt": 1000,
+      "paragraphs": {
+        "0": "Remote 0",
+        "1": "Remote 1"
+      }
+    },
+    "local": {
+      "signature": "sig-ch1",
+      "engine": "llm",
+      "updatedAt": 2000,
+      "paragraphs": {
+        "1": "Local 1",
+        "2": "Local 2"
+      }
+    },
+    "expectedPreferLocal": {
+      "0": "Remote 0",
+      "1": "Local 1",
+      "2": "Local 2"
+    },
+    "expectedPreferRemote": {
+      "0": "Remote 0",
+      "1": "Remote 1",
+      "2": "Local 2"
+    },
+    "expectedUpdatedAt": 2000
+  },
+  "chapterStudyMerge": {
+    "key": "book_study_v1:6:book_1:source:0",
+    "remote": {
+      "signature": "sig-s1",
+      "version": 2,
+      "explanationLanguage": "Simplified Chinese",
+      "updatedAt": 1000,
+      "paragraphs": {
+        "0": {
+          "textHash": "h0",
+          "difficultWords": [
+            {
+              "term": "foo",
+              "meaning": "bar"
+            }
+          ],
+          "keywords": [],
+          "grammar": []
+        }
+      }
+    },
+    "local": {
+      "signature": "sig-s1",
+      "version": 2,
+      "explanationLanguage": "Simplified Chinese",
+      "updatedAt": 2000,
+      "paragraphs": {
+        "1": {
+          "textHash": "h1",
+          "difficultWords": [],
+          "keywords": [
+            {
+              "term": "baz",
+              "explanation": "qux"
+            }
+          ],
+          "grammar": []
+        }
+      }
+    },
+    "expectedParagraphKeys": ["0", "1"],
+    "expectedUpdatedAt": 2000
+  },
+  "glossaryMerge": {
+    "key": "book_glossary_v1:6:book_1",
+    "remote": {
+      "updatedAt": 1000,
+      "entries": [
+        {
+          "source": "Dharma",
+          "target": "佛法"
+        },
+        {
+          "source": "Sangha",
+          "target": "僧伽"
+        }
+      ]
+    },
+    "local": {
+      "updatedAt": 2000,
+      "entries": [
+        {
+          "source": "dharma",
+          "target": "正法"
+        },
+        {
+          "source": "Bodhi",
+          "target": "菩提"
+        }
+      ]
+    },
+    "expectedPreferLocalEntries": [
+      {
+        "source": "dharma",
+        "target": "正法"
+      },
+      {
+        "source": "Bodhi",
+        "target": "菩提"
+      },
+      {
+        "source": "Sangha",
+        "target": "僧伽"
+      }
+    ],
+    "expectedUpdatedAt": 2000
+  }
+}

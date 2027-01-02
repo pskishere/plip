@@ -1,0 +1,126 @@
+[
+  {
+    "id": "community",
+    "sourceInput": "github:pskishere/plip-community-plugins",
+    "registryUrl": "https://github.com/pskishere/plip-community-plugins/releases/download/plugins-latest/registry.json",
+    "repositoryUrl": "https://github.com/pskishere/plip-community-plugins",
+    "repositoryLabel": "pskishere/plip-community-plugins",
+    "locales": {
+      "zh-CN": {
+        "title": "社区插件源",
+        "description": "独立维护的外部内容源插件（书源、视频源等），适用于非 App Store 客户端与网页版。"
+      },
+      "zh-TW": {
+        "title": "社群外掛來源",
+        "description": "獨立維護的外部內容來源外掛（書源、影音來源等），適用於非 App Store 用戶端與網頁版。"
+      },
+      "en": {
+        "title": "Community Plugins",
+        "description": "Independently maintained external source plugins (book & media sources) for standalone desktop, sideloaded mobile, and Web builds."
+      },
+      "ja": {
+        "title": "コミュニティプラグイン",
+        "description": "独立して管理されている外部ソースプラグイン（書源・動画ソースなど）。スタンドアロン版および Web 版で利用できます。"
+      }
+    },
+    "snapshot": {
+      "schemaVersion": 1,
+      "name": "GitHub · pskishere/plip-community-plugins",
+      "description": "Independent community source plugins for Plip",
+      "updatedAt": "2026-12-29T17:05:54.630Z",
+      "publicKeys": {
+        "community-2026": "3IbDDOuPVBOZ8voIuJZ9DI5Q9+z0kNbKvcj5/GRbfE4="
+      },
+      "plugins": [
+        {
+          "id": "plip.youtube",
+          "name": "YouTube Source",
+          "version": "1.0.3",
+          "minAppVersion": "1.0.2",
+          "description": "Import YouTube videos, playlists, subscriptions, and subtitles",
+          "capabilities": [
+            "media-resolve",
+            "media-collection",
+            "media-subtitles"
+          ],
+          "platforms": [
+            "desktop",
+            "android",
+            "ios"
+          ],
+          "downloadUrl": "https://github.com/pskishere/plip-community-plugins/releases/download/plugins-latest/plip.youtube-1.0.3.plipx",
+          "sha256": "f7dfac0bb047124166e95889268e7d41d79597bc97c1524d304645b9382a4916",
+          "signature": {
+            "algorithm": "ed25519",
+            "keyId": "community-2026",
+            "value": "eQqlb4TMnMfzP6NU1GCaLry/PWtp52p1fnGcEI0O7JGdeWVURhPdV2tN0q//TB6FbcswIHKSUndbVAK1wN7yDw=="
+          },
+          "sizeBytes": 8626,
+          "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSI+CiAgPHBhdGggZD0iTTIxLjQ1IDcuMjJhMi41MiAyLjUyIDAgMCAwLTEuNzgtMS43OUMxOC4xIDUgMTIgNSAxMiA1cy02LjEgMC03LjY3LjQzYTIuNTIgMi41MiAwIDAgMC0xLjc4IDEuNzlDMi4xMiA4LjggMi4xMiAxMiAyLjEyIDEyczAgMy4yLjQzIDQuNzhhMi41MiAyLjUyIDAgMCAwIDEuNzggMS43OUM1LjkgMTkgMTIgMTkgMTIgMTlzNi4xIDAgNy42Ny0uNDNhMi41MiAyLjUyIDAgMCAwIDEuNzgtMS43OWMuNDMtMS41OC40My00Ljc4LjQzLTQuNzhzMC0zLjItLjQzLTQuNzhaIiBzdHJva2U9IiMwMDAwMDAiIHN0cm9rZS13aWR0aD0iMS44NSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xMC4xIDkuNDVhLjQ1LjQ1IDAgMCAxIC42Ny0uMzlsNC40OCAyLjU1YS40NS40NSAwIDAgMSAwIC43OGwtNC40OCAyLjU1YS40NS40NSAwIDAgMS0uNjctLjM5VjkuNDVaIiBmaWxsPSIjMDAwMDAwIi8+Cjwvc3ZnPgo=",
+          "locales": {
+            "zh-CN": {
+              "name": "YouTube 视频源",
+              "description": "导入 YouTube 视频、播放列表、关注频道与字幕"
+            },
+            "zh-TW": {
+              "name": "YouTube 影片來源",
+              "description": "匯入 YouTube 影片、播放清單、關注頻道與字幕"
+            },
+            "en": {
+              "name": "YouTube Source",
+              "description": "Import YouTube videos, playlists, subscriptions, and subtitles"
+            },
+            "ja": {
+              "name": "YouTube ソース",
+              "description": "YouTube の動画、再生リスト、登録チャンネル、字幕を取り込みます"
+            }
+          }
+        },
+        {
+          "id": "plip.zlib",
+          "name": "zlib Source",
+          "version": "1.0.3",
+          "minAppVersion": "1.0.2",
+          "description": "Search and import ebooks from Z-Library",
+          "capabilities": [
+            "book-search",
+            "book-download"
+          ],
+          "platforms": [
+            "desktop",
+            "android",
+            "ios",
+            "web"
+          ],
+          "downloadUrl": "https://github.com/pskishere/plip-community-plugins/releases/download/plugins-latest/plip.zlib-1.0.3.plipx",
+          "sha256": "152042ac71e851c6431ebf916dfee53ff37638114c861974373309c347e5ee21",
+          "signature": {
+            "algorithm": "ed25519",
+            "keyId": "community-2026",
+            "value": "A2CKhmLZt5Zi7fC41V4yoZfXvSjy0DcDOOpc2hKg1spTetB1vhnxzHMv3og0QFG/6Ejk2VIZ2vLqgsA0aQnJDg=="
+          },
+          "sizeBytes": 4274,
+          "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIGZpbGw9Im5vbmUiPgogIDxwYXRoIGQ9Ik05MDkuNiA4NTQuNUw2NDkuOSA1OTQuOEM2OTAuMiA1NDIuNyA3MTIgNDc5IDcxMiA0MTJjMC04MC4yLTMxLjMtMTU1LjQtODcuOS0yMTIuMS01Ni42LTU2LjctMTMyLTg3LjktMjEyLjEtODcuOXMtMTU1LjUgMzEuMy0yMTIuMSA4Ny45QzE0My4yIDI1Ni41IDExMiAzMzEuOCAxMTIgNDEyYzAgODAuMSAzMS4zIDE1NS41IDg3LjkgMjEyLjFDMjU2LjUgNjgwLjggMzMxLjggNzEyIDQxMiA3MTJjNjcgMCAxMzAuNi0yMS44IDE4Mi43LTYybDI1OS43IDI1OS42YzMuMiAzLjIgOC40IDMuMiAxMS42IDBsNDMuNi00My41YzMuMi0zLjIgMy4yLTguNCAwLTExLjZ6TTU3MC40IDU3MC40QzUyOCA2MTIuNyA0NzEuOCA2MzYgNDEyIDYzNnMtMTE2LTIzLjMtMTU4LjQtNjUuNkMyMTEuMyA1MjggMTg4IDQ3MS44IDE4OCA0MTJzMjMuMy0xMTYuMSA2NS42LTE1OC40QzI5NiAyMTEuMyAzNTIuMiAxODggNDEyIDE4OHMxMTYuMSAyMy4yIDE1OC40IDY1LjZTNjM2IDM1Mi4yIDYzNiA0MTJzLTIzLjMgMTE2LjEtNjUuNiAxNTguNHoiIGZpbGw9IiMwMDAwMDAiLz4KPC9zdmc+Cg==",
+          "locales": {
+            "zh-CN": {
+              "name": "zlib 书源",
+              "description": "搜索并导入 Z-Library 电子书"
+            },
+            "zh-TW": {
+              "name": "zlib 書源",
+              "description": "搜尋並匯入 Z-Library 電子書"
+            },
+            "en": {
+              "name": "zlib Source",
+              "description": "Search and import ebooks from Z-Library"
+            },
+            "ja": {
+              "name": "zlib ソース",
+              "description": "Z-Library の電子書籍を検索してインポートします"
+            }
+          }
+        }
+      ]
+    }
+  }
+]

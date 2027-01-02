@@ -1,0 +1,83 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "plip-control",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+
+  // Static assets (Web Reader /app/*, Plugin Registry /plugins/*, site CSS/images)
+  // served directly from Cloudflare edge at zero Worker request/CPU cost.
+  "assets": {
+    "directory": "./public-assets",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/",
+      "/privacy",
+      "/privacy/",
+      "/yt-embed",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/llms.txt",
+      "/llms-full.txt",
+      "/admin",
+      "/admin/*",
+      "/healthz",
+      "/api/*",
+      "/downloads/*",
+      "/app",
+      "/app/api/*"
+    ]
+  },
+
+  // D1 (Free tier: 5 GB storage, 5M reads/day, 100k writes/day)
+  // Create once with: pnpm dlx wrangler d1 create plip-control-db
+  // Then replace database_id below and run: pnpm dlx wrangler d1 migrations apply plip-control-db --remote --config cloudflare/wrangler.jsonc
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "plip-control-db",
+      "database_id": "0ff4aee4-ed6a-4d28-8709-61cb483c578c",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Durable Objects (Free tier requires SQLite-backed classes via new_sqlite_classes)
+  // Uses WebSocket Hibernation API so idle online devices consume 0 GB-seconds.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DEVICE_HUB",
+        "class_name": "DeviceChannelDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DeviceChannelDO"]
+    }
+  ],
+
+  // Non-secret runtime variables. Override in Cloudflare Dashboard or per-env.
+  // Secrets MUST be set via `pnpm dlx wrangler secret put <NAME> --config cloudflare/wrangler.jsonc`:
+  //   PLIP_ADMIN_PASSWORD, PLIP_IDENTITY_KEY,
+  //   APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY
+  "vars": {
+    "PLIP_ORIGIN": "https://plip.ycheung.cn",
+    // Allows EdgeOne / CDN back-to-origin Host header when proxying plip.ycheung.cn -> workers.dev
+    "PLIP_ALLOWED_HOSTS": "plip-control.pskishere.workers.dev",
+    "PLIP_WEB_ORIGINS": "",
+    "PLIP_MODELSCOPE_MIRROR_REPO": "pskishere/plip-offline-models",
+    "PLIP_MODELSCOPE_MIRROR_REVISION": "master",
+    "PLIP_TRANSLATION_MODELS_MIRRORS": "",
+    "PLIP_DOWNLOAD_HOSTS": ""
+  }
+}

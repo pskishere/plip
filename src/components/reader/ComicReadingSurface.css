@@ -1,0 +1,112 @@
+.plip-comic-surface {
+  position: relative;
+  flex: 1 1 0%;
+  width: 100%;
+  min-height: 0;
+  background: var(--plip-paper);
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.plip-comic-surface:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.plip-comic-strip {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: pan-y;
+}
+
+.plip-comic-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.plip-comic-strip-track {
+  position: relative;
+  width: min(100%, 920px);
+  margin-inline: auto;
+}
+
+.plip-comic-strip-page {
+  position: absolute;
+  inset-inline: 0;
+}
+
+.plip-comic-strip-page img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+}
+
+.plip-comic-placeholder {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  background: var(--plip-surface-muted);
+}
+
+.plip-comic-retry {
+  z-index: 1;
+  border-radius: 999px;
+  padding: 0.55rem 0.9rem;
+  color: var(--plip-ink);
+  background: var(--plip-surface);
+  box-shadow: var(--plip-shadow);
+  cursor: pointer;
+}
+
+.plip-comic-paged {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  height: 100%;
+  touch-action: auto;
+}
+
+.plip-comic-spread {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.plip-comic-paged-page {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  place-items: center;
+}
+
+.plip-comic-paged-page img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+}
+
+.plip-comic-spread[data-paired] .plip-comic-paged-page:first-child img {
+  object-position: right center;
+}
+
+.plip-comic-spread[data-paired] .plip-comic-paged-page:last-child img {
+  object-position: left center;
+}
+
+.plip-comic-spread[data-paired][dir="rtl"] .plip-comic-paged-page:first-child img {
+  object-position: left center;
+}
+
+.plip-comic-spread[data-paired][dir="rtl"] .plip-comic-paged-page:last-child img {
+  object-position: right center;
+}

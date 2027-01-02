@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Plip";
+"CFBundleName" = "Plip";
+"NSLocalNetworkUsageDescription" = "Plip 需要存取區域網路以啟動 Wi-Fi 傳書服務，方便同一網路下的裝置向書架上傳書籍。";

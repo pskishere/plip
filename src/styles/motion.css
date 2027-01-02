@@ -1,0 +1,985 @@
+/* Shared interaction motion, transitions, gestures, and WebView blur caps. */
+:root {
+  --plip-motion-ease: cubic-bezier(0.22, 0.8, 0.22, 1);
+  --plip-motion-exit-ease: cubic-bezier(0.28, 0.76, 0.22, 1);
+  /* Single-segment cubic-bezier curves stay 100% GPU-composited in CoreAnimation
+     across both macOS and iOS WKWebView (avoiding main-thread linear() fallback). */
+  --plip-spring-snappy: cubic-bezier(0.2, 0.88, 0.26, 1);
+  --plip-spring-sheet: cubic-bezier(0.24, 0.84, 0.22, 1);
+  --plip-spring-pill: cubic-bezier(0.2, 0.88, 0.28, 1);
+  --plip-spring-screen: cubic-bezier(0.24, 0.82, 0.2, 1);
+  --plip-subpage-enter-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --plip-subpage-exit-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --plip-subpage-push-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --plip-subpage-pop-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --plip-panel-enter-duration: 380ms;
+  --plip-panel-enter-fallback-duration: 360ms;
+  --plip-panel-exit-duration: 300ms;
+  --plip-reader-expand-duration: 480ms;
+  --plip-motion-paired-duration: 340ms;
+  --plip-motion-paired-shift: -24px;
+  --plip-motion-overlay-shadow: -12px 0 28px -18px rgb(15 23 42 / 0.28);
+}
+
+html[data-ios] {
+  --plip-spring-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --plip-spring-screen: cubic-bezier(0.32, 0.72, 0, 1);
+  --plip-panel-enter-duration: 340ms;
+  --plip-panel-enter-fallback-duration: 340ms;
+  --plip-panel-exit-duration: 280ms;
+  --plip-reader-expand-duration: 460ms;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --plip-spring-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+    --plip-spring-screen: cubic-bezier(0.32, 0.72, 0, 1);
+    --plip-panel-enter-duration: 340ms;
+    --plip-panel-enter-fallback-duration: 340ms;
+    --plip-panel-exit-duration: 280ms;
+    --plip-reader-expand-duration: 460ms;
+    --plip-motion-overlay-shadow: -4px 0 12px -6px rgb(15 23 42 / 0.18);
+  }
+}
+
+@keyframes plip-eq-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.plip-app-drawer {
+  padding-bottom: var(--plip-safe-bottom);
+  --plip-panel-y: 100%;
+  --plip-panel-x: 0px;
+}
+
+.plip-app-drawer:has(> .plip-settings-stage),
+.plip-app-drawer:has(> .plip-drawer-scroll-body) {
+  padding-bottom: 0;
+}
+
+.plip-app-drawer[data-drawer-placement="side"] {
+  --plip-panel-y: 0px;
+  --plip-panel-x: 100%;
+}
+
+@media (min-width: 640px) {
+  .plip-app-drawer {
+    padding-bottom: 0;
+    --plip-panel-y: 0px;
+    --plip-panel-x: 100%;
+  }
+}
+
+.plip-motion-panel-left { --plip-panel-x: -100%; }
+.plip-motion-panel-right { --plip-panel-x: 100%; }
+
+/* Reader TOC/Notes/Search/Translation drawers morph into bottom sheets on phones (< 640px)
+   and slide smoothly between 74dvh / 92dvh detents with zero horizontal off-canvas jump. */
+@media (max-width: 639.98px) {
+  .plip-reader-sheet-mobile {
+    --plip-panel-x: 0px;
+    --plip-panel-y: 100%;
+  }
+}
+
+.plip-motion-popover {
+  transform-origin: var(--plip-popover-origin, 50% 0%);
+}
+
+/* Keep floating study popovers/cards on a dedicated, isolated GPU layer
+   for their full lifetime so macOS WKWebView never tears down and flashes
+   the fixed overlay over transform-translated multi-column pages when hover
+   transitions fire underneath or inside the popover. */
+.plip-study-interactive.plip-motion-popover {
+  isolation: isolate;
+  contain: layout paint;
+  will-change: transform, opacity;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.plip-mini-player {
+  --plip-popover-origin: 50% 100%;
+  --plip-popover-offset: 8px;
+}
+
+.plip-agent-compact-window {
+  --plip-popover-transform: none;
+}
+
+.plip-reader-screen[data-motion-state="closing"] {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+
+[data-motion-state="closing"] {
+  pointer-events: none;
+}
+
+.plip-motion-overlay[data-motion-state="closing"]:has(> [data-motion-gesture-exit]),
+.plip-motion-screen[data-motion-state="closing"][data-motion-gesture-exit],
+.plip-collection-page.plip-collection-page-closing[data-motion-gesture-exit] {
+  visibility: hidden;
+}
+
+@keyframes plip-motion-page-in {
+  from { opacity: 0.76; }
+}
+
+@keyframes plip-motion-overlay-in {
+  from { opacity: 0; }
+}
+
+@keyframes plip-motion-panel-in {
+  from { transform: translate3d(var(--plip-panel-x, 0px), var(--plip-panel-y, 0px), 0); }
+}
+
+@keyframes plip-motion-popover-in {
+  from {
+    opacity: 0;
+    transform: var(--plip-popover-transform, translate3d(0, var(--plip-popover-offset, -4px), 0) scale(0.965));
+  }
+}
+
+@keyframes plip-motion-state-icon-in {
+  from {
+    opacity: 0.6;
+    scale: 0.86;
+  }
+}
+
+@keyframes plip-motion-screen-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes plip-motion-screen-push-in {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+/* Section switch: directional cross-dissolve with a crisp micro-glide aligned to
+   the navigation axis (horizontal for bottom tab bar, vertical for left/Duo rail).
+   Outgoing clears out fast first so transparent Radiant/Accent canopies never ghost. */
+@keyframes plip-page-enter-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--plip-tab-enter-x, 14px), var(--plip-tab-enter-y, 0px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes plip-page-enter-back {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--plip-tab-enter-x, 14px) * -1), calc(var(--plip-tab-enter-y, 0px) * -1), 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes plip-page-leave-forward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(var(--plip-tab-leave-x, -10px), var(--plip-tab-leave-y, 0px), 0);
+  }
+}
+
+@keyframes plip-page-leave-back {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(calc(var(--plip-tab-leave-x, -10px) * -1), calc(var(--plip-tab-leave-y, 0px) * -1), 0);
+  }
+}
+
+/* The page behind a view that is leaving settles back into place. */
+@keyframes plip-motion-underlay-settle-in {
+  from {
+    transform: translate3d(var(--plip-motion-paired-shift), 0, 0);
+  }
+}
+
+/* The collection page occupies the same cell as the shelf. Clipping keeps its
+   slide from widening the scrollport and shoving the first book off screen. */
+.plip-shelf-layers {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "layer";
+  overflow-x: clip;
+}
+
+.plip-shelf-layers > * {
+  grid-area: layer;
+  min-width: 0;
+}
+
+.plip-collection-page {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--plip-surface);
+}
+
+/* Keep parked and mini-mode videos at opacity: 1 and visibility: visible inside
+   the viewport, occluded behind the opaque workspace / reader instead of hidden
+   with opacity: 0 or visibility: hidden. Apple WebKit can auto-pause a <video>
+   when its ancestor drops to opacity: 0, gets `inert`, or rebuilds its root
+   stacking context. Declared outside reduced-motion so parking always works. */
+.plip-reader-screen.plip-reader-held {
+  z-index: 0 !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+#root:has(.plip-reader-held) .plip-video-float-box {
+  z-index: 0 !important;
+  pointer-events: none !important;
+}
+
+#root:has(.plip-reader-held) .plip-video-mini-hud,
+#root:has(.plip-reader-screen[data-motion-state="closing"]) .plip-video-mini-hud {
+  display: none !important;
+}
+
+.plip-video-float-box video {
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+}
+
+body:has(> video[data-plip-held="1"]) #root {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Promote animated layers only while actively closing/sliding so idle screens
+     and popovers do not hold permanent Retina GPU backing stores. */
+  .plip-motion-panel[data-motion-state="closing"],
+  .plip-motion-screen[data-motion-state="closing"],
+  .plip-collection-page-closing {
+    will-change: transform;
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+
+  /* Isolate subpage layout and paint during slide transitions without creating
+     a layout containing block on .plip-reader-screen or .plip-motion-panel. */
+  .plip-motion-screen:not(.plip-reader-screen),
+  .plip-collection-page {
+    contain: layout paint;
+  }
+
+  .plip-motion-overlay:not(:has(> [data-motion-scrim])) {
+    transition: opacity 330ms var(--plip-motion-ease);
+  }
+
+  .plip-motion-overlay > [data-motion-scrim] {
+    transition: opacity 360ms var(--plip-motion-ease);
+  }
+
+  .plip-motion-panel:not([data-ios-back-outgoing]) {
+    transition: transform var(--plip-panel-enter-duration) var(--plip-spring-sheet);
+  }
+
+  .plip-motion-dialog {
+    transition: opacity 270ms var(--plip-motion-ease), transform 350ms var(--plip-spring-pill);
+  }
+
+  .plip-motion-overlay:not(:has(> [data-motion-scrim]))[data-motion-state="closing"] {
+    opacity: 0;
+    transition: opacity 280ms var(--plip-motion-exit-ease);
+  }
+
+  .plip-motion-overlay[data-motion-state="closing"] > [data-motion-scrim] {
+    opacity: 0;
+    transition: opacity 320ms var(--plip-motion-exit-ease);
+  }
+
+  .plip-motion-overlay[data-motion-state="closing"] > .plip-motion-panel:not([data-ios-back-outgoing]) {
+    transform: translate3d(var(--plip-panel-x, 0px), var(--plip-panel-y, 0px), 0);
+    transition: transform var(--plip-panel-exit-duration) var(--plip-motion-exit-ease);
+  }
+
+  .plip-motion-overlay[data-motion-state="closing"] > .plip-motion-dialog {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+    transition: opacity 230ms var(--plip-motion-exit-ease), transform 265ms var(--plip-motion-exit-ease);
+  }
+
+  .plip-motion-popover {
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    transition: opacity 140ms cubic-bezier(0.2, 0.85, 0.25, 1), transform 170ms cubic-bezier(0.2, 0.88, 0.28, 1);
+  }
+
+  .plip-motion-popover.plip-menu {
+    contain: layout style;
+  }
+
+  .plip-motion-popover[data-motion-state="closing"] {
+    opacity: 0;
+    transform: var(--plip-popover-transform, translate3d(0, var(--plip-popover-offset, -4px), 0) scale(0.975));
+    transition: opacity 115ms cubic-bezier(0.32, 0.72, 0.24, 1), transform 125ms cubic-bezier(0.32, 0.72, 0.24, 1);
+  }
+
+  @starting-style {
+    .plip-motion-overlay:not(:has(> [data-motion-scrim]))[data-motion-state="open"] {
+      opacity: 0;
+    }
+
+    .plip-motion-overlay[data-motion-state="open"] > [data-motion-scrim] {
+      opacity: 0;
+    }
+
+    .plip-motion-overlay[data-motion-state="open"] > .plip-motion-panel:not([data-ios-back-outgoing]) {
+      transform: translate3d(var(--plip-panel-x, 0px), var(--plip-panel-y, 0px), 0);
+    }
+
+    .plip-motion-overlay[data-motion-state="open"] > .plip-motion-dialog {
+      opacity: 0;
+      transform: translate3d(0, 10px, 0) scale(0.96);
+    }
+
+    .plip-motion-popover[data-motion-state="open"] {
+      opacity: 0;
+      transform: var(--plip-popover-transform, translate3d(0, var(--plip-popover-offset, -4px), 0) scale(0.965));
+    }
+
+    .plip-motion-screen:not(.plip-reader-screen)[data-motion-state="open"]:not([data-ios-back-outgoing]) {
+      opacity: 0;
+    }
+  }
+
+  [data-motion-entry-fallback] .plip-motion-overlay:not(:has(> [data-motion-scrim]))[data-motion-state="open"],
+  [data-motion-entry-fallback] .plip-motion-overlay[data-motion-state="open"] > [data-motion-scrim] {
+    animation: plip-motion-overlay-in 330ms var(--plip-motion-ease);
+  }
+
+  [data-motion-entry-fallback] .plip-motion-overlay[data-motion-state="open"] > .plip-motion-panel:not([data-ios-back-outgoing]) {
+    animation: plip-motion-panel-in var(--plip-panel-enter-fallback-duration) var(--plip-spring-sheet);
+  }
+
+  [data-motion-entry-fallback] .plip-motion-popover[data-motion-state="open"] {
+    animation: plip-motion-popover-in 170ms cubic-bezier(0.2, 0.88, 0.28, 1);
+  }
+
+  [data-motion-entry-fallback] .plip-motion-screen:not(.plip-reader-screen)[data-motion-state="open"]:not([data-ios-back-outgoing]) {
+    animation: plip-motion-screen-in 160ms var(--plip-subpage-enter-ease);
+  }
+
+  .plip-motion-page:not([data-ios-back-incoming]):not([data-ios-back-outgoing]) {
+    animation: plip-motion-page-in 320ms var(--plip-motion-ease);
+  }
+
+  /* Secondary screens already animate as a whole layer; avoid a slower inner fade. */
+  .plip-motion-screen .plip-motion-page:not([data-ios-back-incoming]):not([data-ios-back-outgoing]),
+  .plip-collection-page .plip-motion-page:not([data-ios-back-incoming]):not([data-ios-back-outgoing]) {
+    animation: none;
+  }
+
+  /* Desktop secondary pages (settings subpages, book detail, edit, collection,
+     Wi-Fi transfer, media source) use a crisp, restrained fade with
+     no horizontal drift or underlay parallax ghosting. */
+  .plip-motion-screen:not(.plip-reader-screen):not([data-motion-state]):not([data-ios-back-outgoing]) {
+    animation: plip-motion-screen-in 160ms var(--plip-subpage-enter-ease);
+  }
+
+  .plip-motion-screen:not(.plip-reader-screen)[data-motion-state]:not([data-ios-back-outgoing]) {
+    transition: opacity 160ms var(--plip-subpage-enter-ease);
+  }
+
+  .plip-motion-screen:not(.plip-reader-screen)[data-motion-state="closing"]:not([data-ios-back-outgoing]) {
+    opacity: 0;
+    transition: opacity 130ms var(--plip-subpage-exit-ease);
+  }
+
+  /* The collection subpage matches other desktop secondary pages with a crisp
+     fade, while mobile/touch promotes it to the same horizontal push/pop below.
+     Subpages wrapped in `<ScreenPresence>` carry `.plip-motion-screen` and
+     animate via that layer instead. */
+  .plip-collection-page:not(.plip-motion-screen) {
+    opacity: 0;
+  }
+
+  .plip-collection-page:not(.plip-motion-screen).plip-collection-page-in:not([data-ios-back-outgoing]) {
+    opacity: 1;
+    transition: opacity 160ms var(--plip-subpage-enter-ease);
+  }
+
+  .plip-collection-page:not(.plip-motion-screen).plip-collection-page-closing:not([data-ios-back-outgoing]) {
+    opacity: 0;
+    transition: opacity 130ms var(--plip-subpage-exit-ease);
+  }
+
+  /* On mobile and touch devices, every pushed subpage (settings, book detail,
+     edit, collection, Wi-Fi transfer, media source) uses a crisp,
+     native horizontal push/pop synchronized with the underlay and swipe-back. */
+  @media (max-width: 639px), (pointer: coarse) {
+    :root {
+      --plip-motion-paired-shift: -24%;
+    }
+
+    .plip-motion-screen:not(.plip-reader-screen)[data-motion-state]:not([data-ios-back-outgoing]) {
+      transition: transform 340ms var(--plip-subpage-push-ease);
+      box-shadow: var(--plip-motion-overlay-shadow);
+    }
+
+    @starting-style {
+      .plip-motion-screen:not(.plip-reader-screen)[data-motion-state="open"]:not([data-ios-back-outgoing]) {
+        opacity: 1;
+        transform: translate3d(100%, 0, 0);
+      }
+    }
+
+    .plip-motion-screen:not(.plip-reader-screen)[data-motion-state="closing"]:not([data-ios-back-outgoing]) {
+      opacity: 1;
+      transform: translate3d(100%, 0, 0);
+      transition: transform 300ms var(--plip-subpage-pop-ease);
+    }
+
+    [data-motion-entry-fallback] .plip-motion-screen:not(.plip-reader-screen)[data-motion-state="open"]:not([data-ios-back-outgoing]),
+    .plip-motion-screen:not(.plip-reader-screen):not([data-motion-state]):not([data-ios-back-outgoing]) {
+      animation: plip-motion-screen-push-in 340ms var(--plip-subpage-push-ease);
+    }
+
+    .plip-collection-page:not(.plip-motion-screen) {
+      opacity: 1;
+      transform: translate3d(100%, 0, 0);
+      box-shadow: var(--plip-motion-overlay-shadow);
+    }
+
+    .plip-collection-page:not(.plip-motion-screen).plip-collection-page-in:not([data-ios-back-outgoing]) {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+      transition: transform 340ms var(--plip-subpage-push-ease);
+    }
+
+    .plip-collection-page:not(.plip-motion-screen).plip-collection-page-closing:not([data-ios-back-outgoing]) {
+      opacity: 1;
+      transform: translate3d(100%, 0, 0);
+      transition: transform 300ms var(--plip-subpage-pop-ease);
+    }
+
+    /* A page waiting behind a pushed subpage shifts left in lockstep on enter
+       and settles back in lockstep on exit, matching interactive edge-swipe. */
+    .plip-underlay-stage,
+    .plip-settings-index {
+      transition: transform 300ms var(--plip-subpage-pop-ease), visibility 0ms linear 0ms;
+    }
+
+    .plip-underlay-stage.plip-underlay-parked,
+    .plip-settings-index.plip-underlay-parked {
+      transform: translate3d(var(--plip-motion-paired-shift), 0, 0);
+      transition: transform 340ms var(--plip-subpage-push-ease), visibility 0ms linear 0ms;
+    }
+
+    .plip-underlay-stage.plip-ios-back-retained,
+    .plip-settings-index.plip-ios-back-retained {
+      transition: transform 340ms var(--plip-subpage-push-ease), visibility 0ms linear 340ms;
+    }
+  }
+
+  /* Layered 3D book-opening flight stage:
+     - `.plip-book-open-under` (z: 9) holds the dim scrim + expanding paper leaf
+       directly behind `.plip-reader-screen` (z: 10), so live ReaderView can
+       bloom smoothly onto the expanding paper in one continuous flow.
+     - `.plip-book-open-over` (z: 15) holds the left-spine-welded book cover
+       swinging cleanly open above both layers. */
+  .plip-reader-screen[data-reader-flight] {
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  .plip-reader-screen:is([data-reader-flight], [data-ios-back-outgoing]) :is(.plip-reader-toolbar, .plip-mini-player-card, .plip-voice-popover, .backdrop-blur-md, .backdrop-blur-xl, .backdrop-blur-2xl) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .plip-book-open-under,
+  .plip-book-open-over {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    isolation: isolate;
+  }
+
+  .plip-book-open-under {
+    z-index: 9;
+  }
+
+  .plip-book-open-over {
+    z-index: 15;
+  }
+
+  .plip-book-open-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background: rgb(15 23 42 / 0.14);
+    will-change: opacity;
+  }
+
+  :root[data-theme="dark"] .plip-book-open-scrim {
+    background: rgb(0 0 0 / 0.36);
+  }
+
+  .plip-book-open-paper {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    transform-origin: 0 0;
+    background-color: var(--plip-paper);
+    will-change: transform;
+    box-shadow: 0 18px 46px -12px rgb(15 23 42 / 0.24);
+  }
+
+  :root[data-theme="dark"] .plip-book-open-paper {
+    box-shadow: 0 22px 54px -10px rgb(0 0 0 / 0.54);
+  }
+
+  @media (pointer: coarse) {
+    .plip-book-open-paper {
+      box-shadow: 0 10px 26px -6px rgb(15 23 42 / 0.18);
+    }
+  }
+
+  /* Realistic book gutter shadow cast by the opening front cover onto the paper leaf. */
+  .plip-book-open-spine {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 32px;
+    background: linear-gradient(
+      90deg,
+      rgb(15 23 42 / 0.18) 0%,
+      rgb(15 23 42 / 0.07) 32%,
+      transparent 100%
+    );
+    will-change: opacity;
+  }
+
+  :root[data-theme="dark"] .plip-book-open-spine {
+    background: linear-gradient(
+      90deg,
+      rgb(0 0 0 / 0.42) 0%,
+      rgb(0 0 0 / 0.14) 35%,
+      transparent 100%
+    );
+  }
+
+  .plip-book-open-cover-carrier {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    perspective-origin: 25% 50%;
+    will-change: transform;
+  }
+
+  .plip-book-open-cover-flap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-origin: 0% 50%;
+    will-change: transform, opacity;
+  }
+
+  .plip-book-open-cover-front {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+
+  [data-book-cover-flight] {
+    opacity: 0 !important;
+    transition: none !important;
+  }
+
+  .plip-reader-backstage[data-reader-backstage-hold] {
+    visibility: visible !important;
+  }
+
+  /* A video page already has its picture on the shelf, so it fades and rises
+     quietly without obscuring the floating video preview. */
+  .plip-reader-screen.plip-reader-quiet.plip-motion-screen[data-motion-state]:not([data-ios-back-outgoing]) {
+    transition: opacity 340ms var(--plip-motion-ease), transform 380ms var(--plip-spring-screen);
+    box-shadow: none;
+  }
+
+  @starting-style {
+    .plip-reader-screen.plip-reader-quiet.plip-motion-screen[data-motion-state="open"]:not([data-ios-back-outgoing]) {
+      opacity: 0;
+      transform: translate3d(0, 14px, 0);
+    }
+  }
+
+  .plip-reader-screen.plip-reader-quiet.plip-motion-screen[data-motion-state="closing"]:not([data-ios-back-outgoing]) {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+    transition: opacity 290ms var(--plip-motion-exit-ease), transform 310ms var(--plip-motion-exit-ease);
+  }
+
+  .plip-reader-backstage {
+    transition: visibility 0ms linear 0ms;
+  }
+
+  .plip-reader-backstage.plip-ios-back-retained {
+    transition: visibility 0ms linear var(--plip-reader-expand-duration);
+  }
+
+  /* A paired push: a covering view slides in from the right while the page
+     underneath waits just off to the left, and both reverse on the way back.
+     Used by the AI history<->chat and full-text results<->shelf transitions. */
+  .plip-agent-chat-layer {
+    transition: translate 380ms var(--plip-spring-screen);
+  }
+
+  .plip-agent-history-overlay-layer,
+  .plip-shelf-text-results {
+    translate: 0 0;
+    transition: translate var(--plip-motion-paired-duration) var(--plip-spring-screen);
+    background: var(--plip-surface);
+    box-shadow: var(--plip-motion-overlay-shadow);
+  }
+
+  .plip-shelf-text-results-closing {
+    translate: 100% 0;
+    transition: translate var(--plip-motion-paired-duration) var(--plip-motion-exit-ease);
+  }
+
+  @starting-style {
+    .plip-agent-history-overlay-layer,
+    .plip-shelf-text-results {
+      translate: 100% 0;
+    }
+  }
+
+  .plip-shelf-returning {
+    animation: plip-motion-underlay-settle-in var(--plip-motion-paired-duration) var(--plip-spring-screen) both;
+  }
+
+  .plip-tab-highlight {
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, scale 200ms var(--plip-spring-pill);
+  }
+
+  .plip-tab-highlight-vertical {
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  }
+
+  .plip-rail-nav[data-indicator="animated"] .plip-rail-indicator {
+    will-change: transform;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 160ms ease;
+  }
+
+  .plip-workspace-content {
+    transition: background-color 200ms var(--plip-motion-ease);
+  }
+
+  .plip-mobile-navigation[data-scrubbing] .plip-tab-highlight {
+    will-change: transform;
+    transition: scale 160ms var(--plip-motion-ease);
+    scale: 1.06 1.07;
+  }
+
+  .plip-kept-page[data-page-enter],
+  .plip-kept-page[data-leaving] {
+    will-change: transform, opacity;
+    contain: layout style paint;
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+
+  .plip-kept-page[data-page-enter="forward"] {
+    animation: plip-page-enter-forward 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .plip-kept-page[data-page-enter="back"] {
+    animation: plip-page-enter-back 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .plip-kept-page[data-leaving="forward"] {
+    animation: plip-page-leave-forward 105ms cubic-bezier(0.32, 0, 0.67, 0) both;
+  }
+
+  .plip-kept-page[data-leaving="back"] {
+    animation: plip-page-leave-back 105ms cubic-bezier(0.32, 0, 0.67, 0) both;
+  }
+
+  /* Press feedback for tappable controls — layered inside `@layer components` so
+     component-level Tailwind `transition-*` utilities are never silently hijacked. */
+  @layer components {
+    button,
+    [role="button"],
+    [role="tab"],
+    [role="switch"],
+    [role="checkbox"],
+    summary,
+    a[href],
+    .plip-press-control,
+    .plip-rail-item,
+    .plip-mobile-navigation > button,
+    .plip-shelf-status-tab,
+    .plip-reader-tool-actions > button,
+    .plip-selection-actions > button,
+    .plip-mini-player button {
+      transition: scale 180ms var(--plip-spring-pill),
+        background-color 140ms ease-out, color 140ms ease-out,
+        opacity 140ms ease-out;
+    }
+
+    /* Keep dropdown options crisp and lightweight. */
+    .plip-menu-item,
+    [role="option"],
+    [role="menuitem"] {
+      transition: background-color 85ms ease-out, color 85ms ease-out;
+    }
+  }
+
+  button:not(:disabled, [aria-disabled="true"]):active,
+  [role="button"]:not(:disabled, [aria-disabled="true"]):active,
+  [role="tab"]:not(:disabled, [aria-disabled="true"]):active,
+  [role="checkbox"]:not(:disabled, [aria-disabled="true"]):active,
+  input[type="checkbox"]:not(:disabled):active,
+  input[type="radio"]:not(:disabled):active,
+  summary:not(:disabled, [aria-disabled="true"]):active {
+    scale: 0.96;
+    transition-duration: 85ms;
+  }
+
+  /* Large surfaces (cards, rows) shrink far less than a compact control, so
+     the same press reads as a jolt on a wide row. They lean on a tint layer
+     instead, drawn by a `.plip-press-tint` child. */
+  .plip-press-surface:not(:disabled, [aria-disabled="true"]):active {
+    scale: 0.99;
+    transition-duration: 85ms;
+  }
+
+  .plip-press-surface:not(:disabled, [aria-disabled="true"]):active .plip-press-tint {
+    opacity: 1;
+  }
+
+  /* Settings rows are wide. Shrinking one on press reads as the page dipping,
+     so clicks there avoid scale and heavy gray row flashes. */
+  .plip-settings-module :is(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], summary, a[href], input[type="checkbox"], input[type="radio"]):active {
+    scale: none;
+  }
+
+  .plip-settings-nav-row:not(:disabled):active,
+  .plip-settings-card button:not(:disabled):active,
+  .plip-action-sheet-item:not(:disabled):active {
+    scale: none;
+  }
+
+  button.plip-settings-nav-row:enabled:active {
+    opacity: 0.68;
+    transition-duration: 55ms;
+  }
+
+  .plip-motion-state-icon {
+    animation: plip-motion-state-icon-in 145ms var(--plip-motion-ease);
+  }
+
+  .plip-reader-chrome {
+    transition: translate 340ms var(--plip-spring-screen), opacity 240ms var(--plip-motion-ease);
+  }
+
+  /* Bottom HUD is a transparent wrapper around glass children (.plip-reader-toolbar,
+     MiniPlayerBar); keep it off a permanent compositing backdrop-root so WebKit
+     lets child backdrop-filter blur the reading surface behind the wrapper. */
+  .plip-reader-chrome-bottom {
+    will-change: auto;
+    -webkit-backface-visibility: visible;
+    backface-visibility: visible;
+  }
+
+  .plip-reader-chrome[aria-hidden="true"] {
+    transition: translate 240ms var(--plip-motion-exit-ease), opacity 200ms var(--plip-motion-exit-ease);
+  }
+
+  .plip-setting-switch {
+    transition: scale 180ms var(--plip-spring-pill), background-color 200ms ease-out;
+  }
+
+  .plip-setting-switch::before {
+    transition: transform 240ms var(--plip-spring-pill), background-color 180ms ease-out;
+  }
+}
+
+/* Touch feedback that is not motion: kill the grey tap flash and the double
+   tap zoom delay so a tap registers on the frame the finger lands. */
+:where(button, [role="button"], [role="tab"], [role="switch"], [role="checkbox"], summary, a[href], input, label, .plip-mark) {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* The press tint a `.plip-press-surface` draws while it is held. It sits over
+   the surface but under its content, so text and covers stay readable. */
+.plip-press-tint {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--plip-ink) 9%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plip-press-tint {
+    transition: opacity 120ms ease-out;
+  }
+}
+
+/* Animated Audio Equalizer Bars */
+.plip-eq-bar {
+  display: inline-block;
+  width: 2.5px;
+  border-radius: 9999px;
+  background-color: currentColor;
+  transform-origin: bottom center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plip-eq-bar {
+    animation: plip-eq-bounce 0.9s ease-in-out infinite;
+  }
+
+  /* Pause equalizer animations whenever hidden behind a dismissed reader HUD. */
+  [aria-hidden="true"] .plip-eq-bar {
+    animation-play-state: paused;
+  }
+}
+
+.plip-eq-bar:nth-child(1) {
+  height: 10px;
+  animation-delay: 0s;
+}
+
+.plip-eq-bar:nth-child(2) {
+  height: 14px;
+  animation-delay: 0.2s;
+}
+
+.plip-eq-bar:nth-child(3) {
+  height: 9px;
+  animation-delay: 0.42s;
+}
+
+.plip-eq-bar:nth-child(4) {
+  height: 13px;
+  animation-delay: 0.15s;
+}
+
+/* iOS interactive edge-swipe back gesture states */
+.plip-ios-back-retained {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.plip-ios-back-retained[data-ios-back-incoming] {
+  visibility: visible !important;
+}
+
+[data-ios-back-outgoing],
+[data-ios-back-incoming] {
+  will-change: transform;
+  translate: none !important;
+  transition: none !important;
+}
+
+[data-ios-back-screen][data-ios-back-outgoing] {
+  box-shadow: -8px 0 24px -4px rgb(0 0 0 / 18%);
+}
+
+/* Mobile WebView performance tuning: avoid multi-pass pretty text wrapping and oversized
+ * GPU backdrop blur kernels during touch scrolling, chapter opening, and font-size reflow.
+ * The 24px and 40px blurs (backdrop-blur-xl / 2xl) are capped everywhere on a coarse pointer,
+ * not only the bars that sit over the reading surface. */
+@media (pointer: coarse) {
+  .plip-content {
+    text-rendering: auto;
+  }
+
+  .plip-content p,
+  .plip-content blockquote,
+  .plip-content li {
+    text-wrap: wrap;
+  }
+
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl {
+    -webkit-backdrop-filter: blur(12px) saturate(1.25) !important;
+    backdrop-filter: blur(12px) saturate(1.25) !important;
+  }
+
+  /* Match native iOS UISheetPresentationController scrims: pure translucent
+     opacity compositing with zero per-frame full-viewport blur re-raster. */
+  [data-motion-scrim],
+  .plip-modal-overlay {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* Bottom-sheet grabber pill & swipe-dismiss drag override (layered so sm:hidden / pointer-fine:hidden win) */
+@layer components {
+  .plip-sheet-grabber-zone {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding-top: 10px;
+    padding-bottom: 4px;
+    background: var(--plip-surface);
+    touch-action: none;
+    cursor: grab;
+  }
+
+  .plip-sheet-grabber {
+    width: 36px;
+    height: 4px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--plip-ink-muted) 42%, transparent);
+  }
+}
+
+.plip-app-drawer[data-sheet-dragging],
+.plip-motion-overlay[data-sheet-dragging],
+.plip-motion-panel[data-sheet-dragging],
+[data-motion-scrim][data-sheet-dragging] {
+  transition: none !important;
+  will-change: transform, opacity;
+}
+
+/* Long-press tactile charge on book cards */
+.plip-card-charging {
+  scale: 0.95 !important;
+  transition: scale 280ms var(--plip-motion-ease) !important;
+}

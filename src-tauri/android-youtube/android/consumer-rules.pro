@@ -1,0 +1,2 @@
+-keep class com.pskishere.plip.youtube.YoutubeSignInPlugin { *; }
+-keep class com.pskishere.plip.youtube.YoutubeLoginActivity { *; }

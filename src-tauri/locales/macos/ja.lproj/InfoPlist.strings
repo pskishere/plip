@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Plip";
+"CFBundleName" = "Plip";
+"NSLocalNetworkUsageDescription" = "Plip は Wi-Fi 書籍転送サーバーを起動し、同じネットワーク上の端末から本棚へ書籍を送信するためにローカルネットワークへのアクセスを使用します。";

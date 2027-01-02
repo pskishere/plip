@@ -1,0 +1,160 @@
+{
+  "name": "Plip",
+  "short_name": "Plip",
+  "description": "A local-first reader for ebooks, PDFs, comics, and media with no account required — featuring offline and AI bilingual translation, highlights and notes, narration, AI Q&A, .plipx plugins, and WebDAV sync.",
+  "id": "./plip",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "background_color": "#f6f6f6",
+  "theme_color": "#ffffff",
+  "orientation": "any",
+  "categories": [
+    "books",
+    "education",
+    "productivity",
+    "utilities"
+  ],
+  "launch_handler": {
+    "client_mode": [
+      "focus-existing",
+      "auto"
+    ]
+  },
+  "icons": [
+    {
+      "src": "./plip-app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./plip-logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./plip-logo-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./pwa-screenshot-wide.webp",
+      "sizes": "1600x1000",
+      "type": "image/webp",
+      "form_factor": "wide",
+      "label": "Plip desktop bookshelf"
+    },
+    {
+      "src": "./pwa-screenshot-narrow.webp",
+      "sizes": "780x1696",
+      "type": "image/webp",
+      "form_factor": "narrow",
+      "label": "Plip mobile bookshelf"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Bookshelf",
+      "short_name": "Bookshelf",
+      "url": "./#/shelf",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Notes",
+      "short_name": "Notes",
+      "url": "./#/notes",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Settings",
+      "short_name": "Settings",
+      "url": "./#/profile/settings",
+      "icons": [
+        {
+          "src": "./plip-app-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "application/epub+zip": [
+          ".epub",
+          ".kepub"
+        ],
+        "application/pdf": [
+          ".pdf"
+        ],
+        "text/plain": [
+          ".txt"
+        ],
+        "text/markdown": [
+          ".md",
+          ".markdown"
+        ],
+        "application/x-mobipocket-ebook": [
+          ".mobi",
+          ".azw",
+          ".azw3",
+          ".kf8"
+        ],
+        "application/x-fictionbook+xml": [
+          ".fb2",
+          ".fbz"
+        ],
+        "image/vnd.djvu": [
+          ".djvu",
+          ".djv"
+        ],
+        "application/vnd.comicbook+zip": [
+          ".cbz"
+        ],
+        "application/vnd.comicbook-rar": [
+          ".cbr"
+        ],
+        "application/x-cb7": [
+          ".cb7"
+        ],
+        "application/x-cbt": [
+          ".cbt"
+        ],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
+          ".docx"
+        ],
+        "application/rtf": [
+          ".rtf"
+        ],
+        "application/vnd.oasis.opendocument.text": [
+          ".odt"
+        ]
+      }
+    }
+  ],
+  "lang": "en"
+}

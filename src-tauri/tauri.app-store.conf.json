@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "pnpm build --mode app-store --outDir dist-app-store",
+    "frontendDist": "../dist-app-store",
+    "features": [
+      "app-store"
+    ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "resources": [],
+    "iOS": {
+      "bundleVersion": "170"
+    },
+    "macOS": {
+      "bundleVersion": "170",
+      "entitlements": "Entitlements.mac-app-store.plist"
+    }
+  }
+}

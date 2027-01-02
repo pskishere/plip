@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "android-updates",
+  "description": "Check, download, and open signed Android updates from the main window.",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": [
+    "plip-android-update:allow-info",
+    "plip-android-update:allow-check",
+    "plip-android-update:allow-download",
+    "plip-android-update:allow-install"
+  ]
+}

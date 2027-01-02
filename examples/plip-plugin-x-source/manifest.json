@@ -1,0 +1,97 @@
+{
+  "id": "community.x-source",
+  "name": "X Source",
+  "kind": "source",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.2",
+  "platforms": ["desktop", "android", "ios", "web"],
+  "capabilities": ["knowledge-source", "declarative-ui"],
+  "domains": [
+    "api.fxtwitter.com",
+    "cdn.syndication.twimg.com",
+    "api.x.com",
+    "api.twitter.com",
+    "api.twitterapi.io"
+  ],
+  "settings": [
+    {
+      "key": "searchMode",
+      "type": "select",
+      "label": "数据源模式",
+      "description": "默认混合模式：免密钥使用 FxTwitter 解析公开推文、X 长文章、Thread 与博主专栏；填写可选 API Key 后自动开启站内关键词搜推。",
+      "default": "hybrid",
+      "options": [
+        { "value": "hybrid", "label": "混合模式（免密钥 + 可选 Key）" },
+        { "value": "public-only", "label": "仅免密钥公开" },
+        { "value": "x-api-v2", "label": "官方 X API v2" },
+        { "value": "twitterapi-compat", "label": "第三方兼容 API" }
+      ]
+    },
+    {
+      "key": "apiKey",
+      "type": "secret",
+      "label": "API Key（可选）",
+      "description": "留空也能免密钥解析 X 链接、长文章、Thread 与关注博主；填写后可由宿主加密托管，用于站内关键词按热度搜推。",
+      "placeholder": "Bearer Token 或兼容 Key",
+      "required": false
+    },
+    {
+      "key": "watchlist",
+      "type": "text",
+      "label": "关注博主",
+      "description": "逗号分隔的 X 用户名（不含或含 @ 均可，如 karpathy, swyx, simonw）。免密钥搜索主题时自动巡检这些博主的最新 X 长文章与深度推文。",
+      "placeholder": "karpathy, swyx, simonw",
+      "default": ""
+    },
+    {
+      "key": "minLongTextChars",
+      "type": "number",
+      "label": "长推最低字数",
+      "description": "低于此有效字符数且不含深度外链的推文会被标为短推（仅作 AI 参考，不建议入库）。",
+      "default": 450,
+      "min": 200,
+      "max": 3000
+    },
+    {
+      "key": "minLikes",
+      "type": "number",
+      "label": "最低点赞数",
+      "description": "启用站内 API 搜索时过滤低互动帖子（0 表示不限）。",
+      "default": 0,
+      "min": 0,
+      "max": 100000
+    },
+    {
+      "key": "includeShortTweets",
+      "type": "boolean",
+      "label": "保留短推参考",
+      "description": "开启后短推会以「短推/不可入库」标记提供给 AI 汇总观点；关闭后仅返回 X 长文、Thread 与外链文章。",
+      "default": true
+    }
+  ],
+  "aiHints": {
+    "summary": "查看与搜索 X (Twitter) 公开推文、X Article 长文章、连载 Thread 与外链干货：支持直接传 x.com 链接拆全文、传 @博主 查长文与动态，以及关键词搜索（免密钥配合 web_search 或可选 X API Key）。短推仅作参考，仅长文章/深度 Thread/外链文章建议入库。",
+    "languages": ["zh", "en", "ja"],
+    "keywords": ["twitter", "x.com", "推特", "推文", "thread", "x article", "长推", "博主"]
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "X 信息源",
+      "description": "让 AI 浏览与解析 X (Twitter) 公开长文章、Thread 与外链资源，自动区分短推与值得入库的干货长文"
+    },
+    "zh-TW": {
+      "name": "X 資訊來源",
+      "description": "讓 AI 瀏覽與解析 X (Twitter) 公開長文章、Thread 與外鏈資源，自動區分短推與值得入庫的深度長文"
+    },
+    "en": {
+      "name": "X Source",
+      "description": "Let AI inspect X (Twitter) public X Articles, unrolled threads, and linked essays while filtering out short tweets from library imports"
+    },
+    "ja": {
+      "name": "X ソース",
+      "description": "AI が X (Twitter) の公開長文記事・スレッド・外部記事を収集解析し、短文ポストを除いて本棚候補を厳選します"
+    }
+  },
+  "entry": "index.js",
+  "icon": "icon.svg"
+}

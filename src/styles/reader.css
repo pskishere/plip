@@ -1,0 +1,1830 @@
+/* Seamless tactile cotton-paper background for Light (pure white), Sepia, and Dark themes */
+[data-paper="light"][data-paper-texture="on"],
+.plip-paper-swatch-textured[data-swatch-paper="light"] {
+  --plip-paper: #fafafa;
+  --plip-paper-texture-img: url("../assets/paper-texture-light.webp");
+}
+
+[data-paper="sepia"][data-paper-texture="on"],
+.plip-paper-swatch-textured[data-swatch-paper="sepia"] {
+  --plip-paper: #f4efe4;
+  --plip-paper-texture-img: url("../assets/paper-texture-sepia.webp");
+}
+
+[data-paper="dark"][data-paper-texture="on"],
+.plip-paper-swatch-textured[data-swatch-paper="dark"] {
+  --plip-paper: #1f1f1f;
+  --plip-paper-texture-img: url("../assets/paper-texture-dark.webp");
+}
+
+[data-paper="dark"][data-dark-paper="graphite"] {
+  --plip-paper: #303032;
+}
+
+[data-paper="dark"][data-dark-paper="graphite"][data-paper-texture="on"],
+.plip-paper-swatch-textured[data-swatch-paper="dark"][data-swatch-dark-paper="graphite"] {
+  --plip-paper: #303032;
+  --plip-paper-texture-img: url("../assets/paper-texture-dark-graphite.webp");
+}
+
+[data-paper="dark"][data-dark-paper="slate"] {
+  --plip-paper: #2a2e37;
+}
+
+[data-paper="dark"][data-dark-paper="slate"][data-paper-texture="on"],
+.plip-paper-swatch-textured[data-swatch-paper="dark"][data-swatch-dark-paper="slate"] {
+  --plip-paper: #2a2e37;
+  --plip-paper-texture-img: url("../assets/paper-texture-dark-slate.webp");
+}
+
+[data-paper][data-paper-texture="on"] :is(.plip-paper-surface, .plip-paper-face:not(.plip-paper-back-bleed), .plip-paper-band) {
+  background-image: var(--plip-paper-texture-img);
+  background-size: 320px 320px;
+  background-repeat: repeat;
+}
+
+/* Softly feather the top edge of textured paper into --plip-paper in standalone PWAs
+   so the solid system status bar above the viewport never forms a hard horizontal seam. */
+html[data-pwa-standalone] [data-paper][data-paper-texture="on"] .plip-paper-surface {
+  background-image:
+    linear-gradient(to bottom, var(--plip-paper) 0px, transparent 18px),
+    var(--plip-paper-texture-img);
+  background-size: 100% 18px, 320px 320px;
+  background-repeat: no-repeat, repeat;
+  background-position: top left, top left;
+}
+
+.plip-paper-swatch-textured[data-swatch-paper] {
+  background-color: var(--plip-paper) !important;
+  background-image: var(--plip-paper-texture-img);
+  background-size: 220px 220px;
+  background-repeat: repeat;
+}
+
+/* Adapt original PDF pages to Dark & Sepia reading papers without blinding white glare */
+[data-paper="dark"] .plip-pdf-surface canvas,
+[data-paper="dark"] .plip-pdf-facing-slot canvas {
+  filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
+}
+
+[data-paper="sepia"] .plip-pdf-surface canvas,
+[data-paper="sepia"] .plip-pdf-facing-slot canvas {
+  filter: sepia(0.22) contrast(0.97) brightness(0.97);
+}
+
+/* CJK & Publication Typography Perfection */
+.plip-content {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-break: strict;
+  /* Avoid hanging-punctuation: first/last because WebKit clips hung brackets
+     at .plip-dual-viewport's overflow:hidden edge and shifts every wrapped line
+     of a paragraph containing <ruby> negatively to the left. */
+  hanging-punctuation: none;
+  font-kerning: normal;
+  font-optical-sizing: auto;
+  text-autospace: normal;
+  text-rendering: auto;
+}
+
+.plip-content h1,
+.plip-content h2,
+.plip-content h3,
+.plip-content h4 {
+  text-wrap: balance;
+}
+
+.plip-content [lang^="en"] {
+  hyphens: auto;
+  hyphenate-limit-chars: 6 3 2;
+}
+
+/* A segment of a long chapter in scroll mode.
+   A mounted segment keeps the height its content needs, and an unmounted one
+   stands in with the height it had, so mounting or emptying a segment never
+   moves the text below it. */
+.plip-reader-segment {
+  contain: layout style;
+}
+
+/* Hard relayout boundaries for reader running footers (ReaderClock, page counter,
+   and progress %) so per-minute clock updates never dirty `.plip-page-stage`
+   (`container: page / inline-size`) or trigger interleaved multi-column relayout. */
+.plip-reader-footer {
+  height: calc(1.25rem + max(8px, var(--plip-safe-bottom)));
+  contain: strict;
+}
+
+.plip-reader-footer-scroll {
+  height: calc(1.75rem + max(8px, var(--plip-safe-bottom)));
+  contain: strict;
+}
+
+/* Native CSS Custom Highlight API (zero DOM mutation for search & TTS follow) */
+::highlight(plip-search) {
+  background-color: rgba(251, 191, 36, 0.36);
+  color: inherit;
+}
+
+[data-theme="dark"] ::highlight(plip-search),
+[data-paper="dark"] ::highlight(plip-search) {
+  background-color: rgba(251, 191, 36, 0.26);
+  color: inherit;
+}
+
+[data-paper="light"] ::highlight(plip-search),
+[data-paper="sepia"] ::highlight(plip-search) {
+  background-color: rgba(251, 191, 36, 0.36);
+  color: inherit;
+}
+
+::highlight(plip-search-active) {
+  background-color: rgba(249, 115, 22, 0.62);
+  color: inherit;
+}
+
+[data-theme="dark"] ::highlight(plip-search-active),
+[data-paper="dark"] ::highlight(plip-search-active) {
+  background-color: rgba(251, 146, 60, 0.56);
+  color: inherit;
+}
+
+[data-paper="light"] ::highlight(plip-search-active),
+[data-paper="sepia"] ::highlight(plip-search-active) {
+  background-color: rgba(249, 115, 22, 0.62);
+  color: inherit;
+}
+
+::highlight(plip-tts-sentence) {
+  background-color: color-mix(in srgb, var(--plip-accent) 26%, transparent);
+  color: inherit;
+}
+
+[data-theme="dark"] ::highlight(plip-tts-sentence),
+[data-paper="dark"] ::highlight(plip-tts-sentence) {
+  background-color: color-mix(in srgb, var(--plip-accent) 34%, transparent);
+  color: inherit;
+}
+
+[data-paper="light"] ::highlight(plip-tts-sentence) {
+  background-color: color-mix(in srgb, var(--plip-accent) 26%, transparent);
+  color: inherit;
+}
+
+[data-paper="sepia"] ::highlight(plip-tts-sentence) {
+  background-color: color-mix(in srgb, var(--plip-accent) 24%, transparent);
+  color: inherit;
+}
+
+.plip-content img,
+.plip-content figure,
+.plip-content pre,
+.plip-content table {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+[data-web-article] img {
+  max-height: clamp(200px, 42vh, 420px);
+  width: auto;
+  max-width: 100%;
+  margin-inline: auto;
+  object-fit: contain;
+  border-radius: 0.75rem;
+}
+
+[data-web-article] figure {
+  margin-block: 1rem;
+}
+
+[data-web-article] figcaption {
+  max-width: 62ch;
+  margin-inline: auto;
+  margin-top: 0.5rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.plip-font-sans {
+  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei",
+    -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.plip-font-serif {
+  font-family: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC",
+    "SimSun", Georgia, serif;
+}
+
+.plip-font-kai {
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "LXGW WenKai", Georgia, serif;
+}
+
+.plip-font-mono {
+  font-family: "JetBrains Mono", "SF Mono", Menlo, Monaco, "PingFang SC", monospace;
+}
+
+/* Custom ultra-thin sleek scrollbar (precomputed theme tokens avoid per-node color-mix) */
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--plip-scrollbar-thumb) transparent;
+  }
+}
+::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--plip-scrollbar-thumb);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--plip-scrollbar-thumb-hover);
+}
+
+.plip-tab-scrollbar::-webkit-scrollbar {
+  height: 2px;
+}
+
+/* Book cover realistic spine crease */
+/* Sharp 0px complete book covers with V3 airy borderless elevation · zero hover jump */
+.plip-book-cover {
+  position: relative;
+  overflow: hidden;
+  contain: layout style;
+  border-radius: 0;
+  box-shadow: 0 14px 24px -10px rgba(15, 23, 43, 0.22), 0 4px 10px -4px rgba(15, 23, 43, 0.12);
+
+  @media (max-width: 639.98px) {
+    box-shadow: 0 8px 16px -6px rgba(15, 23, 43, 0.18), 0 2px 6px -2px rgba(15, 23, 43, 0.10);
+  }
+
+  @variant dark {
+    box-shadow: 0 16px 28px -8px rgba(0, 0, 0, 0.56);
+  }
+}
+/* Only typographic fallback covers use @container cover queries; avoid 100+ container roots on image covers. */
+.plip-book-cover[data-cover-kind="typo"] {
+  container-name: cover;
+  container-type: inline-size;
+}
+.plip-book-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(0, 0, 0, 0.14) 3.2%,
+    rgba(255, 255, 255, 0.14) 5.4%,
+    transparent 11%
+  );
+  z-index: 2;
+}
+
+@keyframes plip-cover-import-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+/* Highlight & underline marks */
+.plip-mark {
+  cursor: pointer;
+  border-radius: 2px;
+  transition: background-color 0.12s ease;
+}
+@media (hover: hover) {
+  .plip-mark:hover {
+    filter: brightness(0.95);
+  }
+}
+
+/* Pressing a highlight opens its annotation: the mark dims a touch further so
+   the tap reads as a press and not as a plain click. */
+.plip-mark:active {
+  filter: brightness(0.86);
+}
+
+.plip-mark-wavy-blue {
+  text-decoration: underline wavy var(--plip-accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.plip-mark-wavy-amber {
+  text-decoration: underline wavy #e88b00;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.plip-mark-wavy-pink {
+  text-decoration: underline wavy #e54d82;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.plip-mark-wavy-green {
+  text-decoration: underline wavy #16a36b;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+.plip-mark-wavy-purple {
+  text-decoration: underline wavy #8250df;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+
+.plip-mark-underline-blue {
+  border-bottom: 2px solid var(--plip-accent);
+  padding-bottom: 1px;
+}
+.plip-mark-underline-amber {
+  border-bottom: 2px solid #e88b00;
+  padding-bottom: 1px;
+}
+.plip-mark-underline-pink {
+  border-bottom: 2px solid #e54d82;
+  padding-bottom: 1px;
+}
+.plip-mark-underline-green {
+  border-bottom: 2px solid #16a36b;
+  padding-bottom: 1px;
+}
+.plip-mark-underline-purple {
+  border-bottom: 2px solid #8250df;
+  padding-bottom: 1px;
+}
+
+.plip-mark-highlight-blue {
+  background-color: color-mix(in srgb, var(--plip-accent) 20%, transparent);
+  padding: 1px 0;
+}
+.plip-mark-highlight-amber {
+  background-color: rgba(245, 166, 35, 0.28);
+  padding: 1px 0;
+}
+.plip-mark-highlight-pink {
+  background-color: rgba(236, 72, 153, 0.22);
+  padding: 1px 0;
+}
+.plip-mark-highlight-green {
+  background-color: rgba(16, 185, 129, 0.22);
+  padding: 1px 0;
+}
+.plip-mark-highlight-purple {
+  background-color: rgba(139, 92, 246, 0.22);
+  padding: 1px 0;
+}
+
+.plip-page-stage[data-paper="dark"] .plip-mark-highlight-blue {
+  background-color: color-mix(in srgb, var(--plip-accent) 30%, transparent);
+}
+.plip-page-stage[data-paper="dark"] .plip-mark-highlight-amber {
+  background-color: rgba(245, 158, 11, 0.3);
+}
+.plip-page-stage[data-paper="dark"] .plip-mark-highlight-pink {
+  background-color: rgba(236, 72, 153, 0.28);
+}
+.plip-page-stage[data-paper="dark"] .plip-mark-highlight-green {
+  background-color: rgba(16, 185, 129, 0.28);
+}
+.plip-page-stage[data-paper="dark"] .plip-mark-highlight-purple {
+  background-color: rgba(139, 92, 246, 0.3);
+}
+
+/* Inline thought bubble */
+.plip-thought-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: 3px;
+  margin-right: 2px;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px 9px 9px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  text-indent: 0;
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+  border: 0;
+  cursor: pointer;
+  transition: scale 140ms var(--plip-motion-ease), transform 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+@media (hover: hover) {
+  .plip-thought-badge:hover {
+    background-color: var(--plip-accent);
+    color: var(--plip-on-accent);
+    transform: scale(1.08);
+  }
+}
+
+/* Inline footnote marker */
+.plip-footnote-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  margin: 0 2px;
+  padding: 0 4px;
+  height: 16px;
+  min-width: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  text-indent: 0;
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+  cursor: pointer;
+  user-select: none;
+  transition: scale 140ms var(--plip-motion-ease), background-color 0.15s ease, color 0.15s ease;
+}
+@media (hover: hover) {
+  .plip-footnote-btn:hover {
+    background-color: var(--plip-accent);
+    color: var(--plip-on-accent);
+  }
+}
+
+/* Flash animation when jumping from search/notes */
+@keyframes plip-block-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--plip-accent) 24%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.plip-flash-block {
+  animation: plip-block-flash 1.8s ease-out;
+  border-radius: 6px;
+}
+
+/* Current paragraph and narrated sentence highlight */
+.plip-tts-active {
+  background-color: var(--plip-tts-bg);
+  border-radius: 6px;
+  transition: background-color 0.22s ease;
+}
+
+/* The floating video can be resized down to a thumbnail; the HUD has to
+   shrink with it or the controls spill out of the frame. */
+.plip-video-hud-container {
+  container-name: video-hud;
+  container-type: inline-size;
+}
+
+.plip-video-hud-button {
+  inline-size: 1.875rem;
+  block-size: 1.875rem;
+  min-inline-size: 1.875rem;
+  font-size: 0.6875rem;
+}
+
+.plip-video-hud-play {
+  inline-size: 1.375rem;
+  block-size: 1.375rem;
+  min-inline-size: 1.375rem;
+}
+
+.plip-video-hud-play .plip-video-hud-icon {
+  inline-size: 0.6875rem;
+  block-size: 0.6875rem;
+}
+
+.plip-video-hud-icon {
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+}
+
+.plip-video-hud-time {
+  display: inline-flex;
+  align-items: center;
+  block-size: 1.875rem;
+  font-size: 0.625rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.plip-video-hud-menu {
+  font-size: 0.6875rem;
+  inline-size: 3.5rem;
+}
+
+.plip-video-hud {
+  padding-block-start: 1.75rem;
+  padding-inline: 0.625rem;
+  padding-block-end: 0.375rem;
+}
+
+@container video-hud (max-width: 340px) {
+  .plip-video-hud-button {
+    inline-size: 1.5rem;
+    block-size: 1.5rem;
+    min-inline-size: 1.5rem;
+    font-size: 0.5625rem;
+  }
+
+  .plip-video-hud-play {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    min-inline-size: 1.125rem;
+  }
+
+  .plip-video-hud-play .plip-video-hud-icon {
+    inline-size: 0.625rem;
+    block-size: 0.625rem;
+  }
+
+  .plip-video-hud-icon {
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
+  }
+
+  .plip-video-hud-time {
+    block-size: 1.5rem;
+    font-size: 0.5625rem;
+  }
+
+  .plip-video-hud-menu {
+    font-size: 0.5625rem;
+    inline-size: 2.75rem;
+  }
+
+  .plip-video-hud {
+    padding-block-start: 1.25rem;
+    padding-inline: 0.375rem;
+    padding-block-end: 0.25rem;
+  }
+}
+
+@container video-hud (max-width: 240px) {
+  .plip-video-hud-button {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    min-inline-size: 1.25rem;
+    font-size: 0.5rem;
+  }
+
+  .plip-video-hud-play {
+    inline-size: 1rem;
+    block-size: 1rem;
+    min-inline-size: 1rem;
+  }
+
+  .plip-video-hud-play .plip-video-hud-icon {
+    inline-size: 0.5625rem;
+    block-size: 0.5625rem;
+  }
+
+  .plip-video-hud-icon {
+    inline-size: 0.625rem;
+    block-size: 0.625rem;
+  }
+
+  .plip-video-hud-time {
+    block-size: 1.25rem;
+    font-size: 0.5rem;
+  }
+}
+
+.plip-tts-inline-highlight {
+  background-color: color-mix(in srgb, var(--plip-accent) 26%, transparent);
+  color: inherit;
+  padding: 2px 0;
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 0.18s ease;
+}
+
+[data-paper="sepia"] .plip-tts-inline-highlight {
+  background-color: color-mix(in srgb, var(--plip-accent) 24%, transparent);
+}
+
+[data-paper="dark"] .plip-tts-inline-highlight {
+  background-color: color-mix(in srgb, var(--plip-accent) 34%, transparent);
+}
+
+.plip-content ::selection {
+  background-color: color-mix(in srgb, var(--plip-accent) 24%, transparent);
+}
+
+[data-tight-selection="true"] .plip-content ::selection,
+[data-tight-selection="true"].plip-content ::selection,
+[data-tight-selection="true"] .plip-content::selection,
+[data-tight-selection="true"].plip-content::selection {
+  background-color: transparent;
+  color: inherit;
+}
+
+/* Unisolated tight highlight overlay placed after reading content in DOM order so
+   each rect's mix-blend-mode blends directly with the paper texture and text ink
+   beneath it without creating a stacking-context veil over the glyphs. */
+.plip-highlight-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.plip-highlight-layer {
+  pointer-events: none;
+}
+
+.plip-highlight-rect {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 3px;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+[data-paper="dark"] .plip-highlight-rect {
+  mix-blend-mode: screen;
+}
+
+.plip-highlight-rect-search {
+  background-color: rgba(251, 191, 36, 0.38);
+}
+
+[data-paper="dark"] .plip-highlight-rect-search {
+  background-color: rgba(251, 191, 36, 0.28);
+}
+
+.plip-highlight-rect-search-active {
+  background-color: rgba(249, 115, 22, 0.56);
+}
+
+[data-paper="dark"] .plip-highlight-rect-search-active {
+  background-color: rgba(251, 146, 60, 0.5);
+}
+
+.plip-highlight-rect-tts {
+  background-color: color-mix(in srgb, var(--plip-accent) 26%, transparent);
+}
+
+[data-paper="sepia"] .plip-highlight-rect-tts {
+  background-color: color-mix(in srgb, var(--plip-accent) 24%, transparent);
+}
+
+[data-paper="dark"] .plip-highlight-rect-tts {
+  background-color: color-mix(in srgb, var(--plip-accent) 36%, transparent);
+}
+
+.plip-selection-rect {
+  background-color: color-mix(in srgb, var(--plip-accent) 22%, transparent);
+}
+
+[data-paper="dark"] .plip-selection-rect {
+  background-color: color-mix(in srgb, var(--plip-accent) 36%, transparent);
+}
+
+/* ==========================================================================
+   Close-reading / Study Annotations (Pinyin, Difficult Words, Keywords, Grammar, Sentence Audio)
+   ========================================================================== */
+.plip-has-ruby {
+  line-height: 2.15;
+}
+
+/* Reset inherited large paragraph line-height on <ruby> so WebKit includes <rt>
+   annotation height in the line box's logical ascent rather than painting it as
+   visual overflow that slices across multi-column page breaks. */
+.plip-content ruby,
+.plip-study-ruby {
+  line-height: 1;
+}
+
+.plip-study-ruby {
+  ruby-position: over;
+  ruby-align: center;
+}
+
+.plip-study-rt {
+  font-size: 0.54em;
+  line-height: 1;
+  font-weight: 400;
+  color: var(--plip-ink-muted);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  letter-spacing: 0;
+  text-indent: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+.plip-study-rt-phonetic {
+  font-size: 0.56em;
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  opacity: 0.88;
+}
+
+.plip-study-token {
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background-color 0.14s ease, text-decoration-color 0.14s ease;
+}
+
+.plip-study-gloss {
+  display: inline-block;
+  margin-inline-start: 0.24em;
+  margin-inline-end: 0.08em;
+  padding: 0.06em 0.36em;
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--plip-accent) 9%, var(--plip-surface-muted));
+  color: color-mix(in srgb, var(--plip-ink-soft) 90%, var(--plip-accent));
+  font-size: 0.85em;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0;
+  text-indent: 0;
+  vertical-align: -0.24em;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+[data-paper="dark"] .plip-study-gloss {
+  background-color: color-mix(in srgb, var(--plip-accent) 18%, var(--plip-surface-muted));
+  color: color-mix(in srgb, var(--plip-ink) 82%, var(--plip-accent));
+}
+
+.plip-study-trans-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  padding: 0.5px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-indent: 0;
+  background-color: color-mix(in srgb, var(--plip-accent) 12%, var(--plip-surface-muted));
+  color: var(--plip-accent);
+}
+
+.plip-study-grammar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-inline-start: 0.28em;
+  margin-inline-end: 0.12em;
+  height: 17px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  text-indent: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0.78;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.plip-study-grammar-badge:hover {
+  opacity: 1;
+  background-color: var(--plip-accent);
+  color: var(--plip-on-accent);
+}
+
+.plip-study-word {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in srgb, var(--plip-accent) 72%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+
+.plip-study-keyword {
+  background-color: color-mix(in srgb, var(--plip-accent) 11%, transparent);
+  padding: 0 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+[data-paper="dark"] .plip-study-keyword {
+  background-color: color-mix(in srgb, var(--plip-accent) 20%, transparent);
+}
+
+@media (hover: hover) {
+  .plip-study-token:hover {
+    background-color: color-mix(in srgb, var(--plip-accent) 18%, transparent);
+  }
+
+  /* Pause underlying page hover transitions while a floating study popover/card
+     is open so moving the cursor around the overlay does not trigger transient
+     opacity/background compositing churn behind it in WKWebView. */
+  :is(.plip-reader-screen, .plip-paper-surface)[data-study-overlay-open="true"] .plip-study-token:hover {
+    background-color: transparent;
+  }
+
+  :is(.plip-reader-screen, .plip-paper-surface)[data-study-overlay-open="true"] .plip-study-paragraph:hover .plip-study-inline-actions:not([data-active="true"]) {
+    opacity: 0.68;
+  }
+}
+
+.plip-study-sentence {
+  border-radius: 3px;
+  transition: background-color 0.14s ease;
+}
+
+.plip-study-sentence[data-study-hover="true"] {
+  background-color: color-mix(in srgb, var(--plip-accent) 8%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.plip-study-sentence-playing {
+  background-color: color-mix(in srgb, var(--plip-accent) 16%, transparent) !important;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Discreet inline paragraph-end controls: kept flat (`inline` + `inline-block` + CSS
+   `::before` glyphs, zero `<svg>` or nested `inline-flex`) so 2,000+ paragraph chapters
+   in CSS multi-column mode avoid thousands of WebKit FlexFormattingContext & CG::Path allocations. */
+.plip-study-inline-actions {
+  display: inline;
+  white-space: nowrap;
+  margin-inline-start: 6px;
+  text-indent: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0.68;
+  transition: opacity 0.16s ease;
+}
+
+.plip-study-paragraph:hover .plip-study-inline-actions,
+.plip-study-paragraph:focus-within .plip-study-inline-actions,
+.plip-study-inline-actions[data-active="true"] {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .plip-study-inline-actions {
+    opacity: 0.75;
+  }
+}
+
+.plip-study-inline-btn {
+  display: inline-block;
+  vertical-align: middle;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--plip-surface-muted);
+  color: var(--plip-ink-soft);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  text-indent: 0;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.plip-study-inline-btn + .plip-study-inline-btn {
+  margin-inline-start: 3px;
+}
+
+.plip-study-inline-btn[data-study-icon="play"],
+.plip-study-inline-btn[data-study-icon="stop"],
+.plip-study-inline-btn[data-study-icon="loading"] {
+  padding: 0;
+}
+
+.plip-study-inline-btn[data-study-icon]::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.plip-study-inline-btn[data-study-icon="play"]::before {
+  width: 8px;
+  height: 9px;
+  margin-inline-start: 1px;
+  transform: translateY(-0.5px);
+  background-color: currentColor;
+  clip-path: polygon(12% 6%, 94% 50%, 12% 94%);
+}
+
+.plip-study-inline-btn[data-study-icon="stop"]::before {
+  width: 7px;
+  height: 7px;
+  transform: translateY(-0.5px);
+  border-radius: 1.5px;
+  background-color: currentColor;
+}
+
+.plip-study-inline-btn[data-study-icon="loading"]::before {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plip-study-inline-btn[data-study-icon="loading"]::before {
+    animation: plip-study-spin 0.75s linear infinite;
+  }
+}
+
+@keyframes plip-study-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.plip-study-inline-btn[data-study-icon="sparkle"]::before {
+  width: 9px;
+  height: 9px;
+  margin-inline-end: 3px;
+  transform: translateY(-0.5px);
+  background-color: currentColor;
+  clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+}
+
+.plip-study-inline-toggle {
+  padding: 0 6px 0 5px;
+}
+
+.plip-study-inline-count {
+  margin-inline-start: 2px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.plip-study-inline-btn:hover,
+.plip-study-inline-btn.is-active {
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+}
+
+/* Floating Scrollable Study Paragraph Card */
+.plip-study-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 1rem;
+  background-color: var(--plip-surface);
+  box-shadow: var(--plip-toolbar-shadow);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  text-indent: 0;
+  text-align: start;
+  color: var(--plip-ink);
+  user-select: text;
+}
+
+.plip-study-card-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0.7rem 0.9rem 0.35rem;
+}
+
+.plip-study-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.7rem 0.9rem 0.85rem;
+}
+
+.plip-study-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--plip-accent);
+}
+
+.plip-study-section {
+  margin-top: 0.65rem;
+}
+
+.plip-study-card-body > .plip-study-section:first-child {
+  margin-top: 0;
+}
+
+.plip-study-section-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 0.35rem;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--plip-ink-muted);
+}
+
+.plip-study-sentence-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 6px;
+}
+
+.plip-study-sentence-row:hover {
+  background-color: color-mix(in srgb, var(--plip-ink) 4%, transparent);
+}
+
+.plip-study-grammar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background-color: var(--plip-surface-muted);
+}
+
+.plip-study-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.plip-study-structure {
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-weight: 500;
+  color: var(--plip-ink);
+  background-color: var(--plip-surface-muted);
+  border-radius: 6px;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+}
+
+.plip-study-word-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background-color: var(--plip-surface-muted);
+}
+
+.plip-study-pos {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+  background-color: var(--plip-surface-muted);
+  color: var(--plip-ink-soft);
+}
+
+.plip-study-keyword-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  background-color: var(--plip-surface-muted);
+}
+
+.plip-study-mini-play,
+.plip-study-rate-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--plip-ctrl-fill);
+  color: var(--plip-ink-soft);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.plip-study-mini-play:hover,
+.plip-study-rate-btn:hover {
+  background-color: var(--plip-ctrl-fill-hover);
+  color: var(--plip-ink);
+}
+
+.plip-study-mini-play.is-active,
+.plip-study-rate-btn.is-active {
+  background-color: var(--plip-accent);
+  color: var(--plip-on-accent);
+}
+
+.plip-study-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--plip-ctrl-fill);
+  color: var(--plip-ink-soft);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.plip-study-pill-btn:hover:enabled {
+  background-color: var(--plip-ctrl-fill-hover);
+  color: var(--plip-ink);
+}
+
+.plip-study-pill-btn.is-active {
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+}
+
+.plip-study-pill-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.plip-study-hover-pill {
+  contain: layout style;
+  animation: plip-study-pill-in 220ms var(--plip-spring-pill);
+}
+
+@keyframes plip-study-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ==========================================================================
+   English Phonics Breakdown Card (Editorial typography for adult readers)
+   ========================================================================== */
+.plip-phonics-card {
+  --plip-phonics-stressed-bg: rgba(194, 89, 52, 0.1);
+  --plip-phonics-stressed-ink: #9a3f20;
+  --plip-phonics-stressed-sub: #b4532e;
+  --plip-phonics-vowel-bg: color-mix(in srgb, var(--plip-ink) 5%, transparent);
+  --plip-phonics-r-bg: rgba(180, 114, 18, 0.1);
+  --plip-phonics-r-ink: #8a560b;
+  --plip-phonics-r-sub: #9e6514;
+  --plip-phonics-affix-bg: rgba(109, 76, 181, 0.095);
+  --plip-phonics-affix-ink: #5b3fa0;
+  --plip-phonics-affix-sub: #6d4cb5;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  color: var(--plip-ink);
+}
+
+[data-paper="sepia"] .plip-phonics-card {
+  --plip-phonics-stressed-bg: rgba(176, 74, 38, 0.11);
+  --plip-phonics-stressed-ink: #8c3719;
+  --plip-phonics-stressed-sub: #a44926;
+  --plip-phonics-vowel-bg: color-mix(in srgb, var(--plip-ink) 6%, transparent);
+  --plip-phonics-r-bg: rgba(161, 96, 12, 0.12);
+  --plip-phonics-r-ink: #7c4a08;
+  --plip-phonics-r-sub: #935910;
+  --plip-phonics-affix-bg: rgba(109, 76, 181, 0.105);
+  --plip-phonics-affix-ink: #543a94;
+  --plip-phonics-affix-sub: #6849ab;
+}
+
+[data-theme="dark"] .plip-phonics-card,
+[data-paper="dark"] .plip-phonics-card {
+  --plip-phonics-stressed-bg: rgba(240, 146, 108, 0.15);
+  --plip-phonics-stressed-ink: #f3b193;
+  --plip-phonics-stressed-sub: #e49c7c;
+  --plip-phonics-vowel-bg: color-mix(in srgb, var(--plip-ink) 8.5%, transparent);
+  --plip-phonics-r-bg: rgba(240, 180, 90, 0.14);
+  --plip-phonics-r-ink: #ecc17d;
+  --plip-phonics-r-sub: #d9ac66;
+  --plip-phonics-affix-bg: rgba(196, 176, 242, 0.13);
+  --plip-phonics-affix-ink: #cbbaf5;
+  --plip-phonics-affix-sub: #b7a1ec;
+}
+
+.plip-phonics-card-compact {
+  gap: 0.4375rem;
+}
+
+/* Header row */
+.plip-phonics-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem 0.5rem;
+}
+
+.plip-phonics-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.plip-phonics-title {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--plip-ink-muted);
+}
+
+.plip-phonics-source-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 1.0625rem;
+  padding: 0 0.375rem;
+  border-radius: 9999px;
+  background-color: var(--plip-ctrl-fill);
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--plip-ink-muted);
+  white-space: nowrap;
+}
+
+.plip-phonics-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
+/* Notation segmented pill (IPA / 直觉拼读) */
+.plip-phonics-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 1.375rem;
+  padding: 2px;
+  border-radius: 0.4375rem;
+  background-color: var(--plip-ctrl-fill);
+}
+
+.plip-phonics-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 0.4375rem;
+  border: 0;
+  border-radius: 0.3125rem;
+  background: transparent;
+  color: var(--plip-ink-muted);
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.plip-phonics-toggle-btn:focus-visible {
+  outline: 2px solid var(--plip-accent);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .plip-phonics-toggle-btn:not(.is-active):hover {
+    color: var(--plip-ink);
+  }
+}
+
+.plip-phonics-toggle-btn.is-active {
+  background-color: var(--plip-surface);
+  color: var(--plip-ink);
+  font-weight: 600;
+  box-shadow: var(--plip-elev-ctrl);
+}
+
+/* Blend playback button */
+.plip-phonics-blend-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 1.375rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+  font-size: 0.65625rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.plip-phonics-blend-btn:focus-visible {
+  outline: 2px solid var(--plip-accent);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .plip-phonics-blend-btn:not(.is-active):hover {
+    background-color: color-mix(in srgb, var(--plip-accent) 16%, transparent);
+  }
+}
+
+.plip-phonics-blend-btn.is-active {
+  background-color: var(--plip-accent);
+  color: var(--plip-on-accent);
+}
+
+/* Syllable & grapheme tile strip */
+.plip-phonics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.4375rem 0.25rem;
+}
+
+.plip-phonics-card-compact .plip-phonics-strip {
+  gap: 0.375rem 0.2rem;
+}
+
+.plip-phonics-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.0625rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--plip-ink-muted) 62%, transparent);
+  user-select: none;
+}
+
+.plip-phonics-syllable {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  border-radius: 0.625rem;
+  background-color: var(--plip-ctrl-fill);
+  overflow: hidden;
+  transition: background-color 160ms ease, opacity 160ms ease;
+}
+
+.plip-phonics-card-compact .plip-phonics-syllable {
+  border-radius: 0.5rem;
+}
+
+.plip-phonics-syllable.is-unstressed {
+  opacity: 0.9;
+}
+
+.plip-phonics-syllable.is-unstressed:hover,
+.plip-phonics-syllable.is-unstressed:focus-within,
+.plip-phonics-syllable.is-playing {
+  opacity: 1;
+}
+
+.plip-phonics-syllable.is-primary-stress {
+  background-color: color-mix(in srgb, var(--plip-accent) 7%, var(--plip-ctrl-fill));
+}
+
+.plip-phonics-syllable.is-secondary-stress {
+  background-color: color-mix(in srgb, var(--plip-ctrl-fill) 88%, var(--plip-ink) 4%);
+}
+
+.plip-phonics-syllable.is-playing {
+  background-color: var(--plip-accent-soft-solid);
+  box-shadow: none;
+}
+
+.plip-phonics-strip.is-blending-word .plip-phonics-syllable {
+  opacity: 1;
+  background-color: var(--plip-accent-soft);
+  box-shadow: none;
+}
+
+/* Chunks row inside each syllable */
+.plip-phonics-chunks {
+  display: inline-flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  padding: 0.25rem 0.25rem 0.2rem;
+}
+
+.plip-phonics-card-compact .plip-phonics-chunks {
+  padding: 0.1875rem 0.2rem 0.15rem;
+}
+
+.plip-phonics-chunk {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.0625rem;
+  min-width: 1.5rem;
+  padding: 0.22rem 0.34rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--plip-ink);
+  text-align: center;
+  user-select: none;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.plip-phonics-card-compact .plip-phonics-chunk {
+  min-width: 1.3rem;
+  padding: 0.16rem 0.26rem;
+  border-radius: 0.3125rem;
+}
+
+.plip-phonics-grapheme {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: 0.01em;
+}
+
+.plip-phonics-card-compact .plip-phonics-grapheme {
+  font-size: 0.8125rem;
+}
+
+.plip-phonics-syllable.is-primary-stress .plip-phonics-grapheme {
+  font-weight: 650;
+}
+
+.plip-phonics-syllable.is-unstressed .plip-phonics-grapheme {
+  font-weight: 450;
+}
+
+.plip-phonics-phoneme {
+  font-size: 0.6875rem;
+  line-height: 1.15;
+  color: var(--plip-ink-muted);
+  white-space: nowrap;
+}
+
+.plip-phonics-card-compact .plip-phonics-phoneme {
+  font-size: 0.625rem;
+}
+
+.plip-phonics-phoneme.is-ipa {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Noto Sans", system-ui, sans-serif;
+}
+
+.plip-phonics-phoneme.is-respelling {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+/* Semantic chunk styling (calm editorial tints across Light / Sepia / Dark) */
+.plip-phonics-chunk-consonant {
+  color: var(--plip-ink);
+}
+
+.plip-phonics-chunk-stressed_vowel {
+  background-color: var(--plip-phonics-stressed-bg);
+  color: var(--plip-phonics-stressed-ink);
+}
+
+.plip-phonics-chunk-stressed_vowel .plip-phonics-phoneme {
+  color: var(--plip-phonics-stressed-sub);
+}
+
+.plip-phonics-chunk-vowel {
+  background-color: var(--plip-phonics-vowel-bg);
+  color: var(--plip-ink);
+}
+
+.plip-phonics-chunk-vowel .plip-phonics-phoneme {
+  color: var(--plip-ink-soft);
+}
+
+.plip-phonics-chunk-r_controlled {
+  background-color: var(--plip-phonics-r-bg);
+  color: var(--plip-phonics-r-ink);
+}
+
+.plip-phonics-chunk-r_controlled .plip-phonics-phoneme {
+  color: var(--plip-phonics-r-sub);
+}
+
+.plip-phonics-chunk-schwa {
+  background-color: color-mix(in srgb, var(--plip-ink) 3%, transparent);
+  color: var(--plip-ink-soft);
+}
+
+.plip-phonics-chunk-schwa .plip-phonics-grapheme {
+  font-weight: 400;
+}
+
+.plip-phonics-chunk-schwa .plip-phonics-phoneme {
+  color: var(--plip-ink-muted);
+  font-style: italic;
+}
+
+.plip-phonics-chunk-digraph_special {
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+}
+
+.plip-phonics-chunk-digraph_special .plip-phonics-phoneme {
+  color: color-mix(in srgb, var(--plip-accent) 82%, var(--plip-ink-soft));
+}
+
+.plip-phonics-chunk-affix {
+  background-color: var(--plip-phonics-affix-bg);
+  color: var(--plip-phonics-affix-ink);
+}
+
+.plip-phonics-chunk-affix .plip-phonics-phoneme {
+  color: var(--plip-phonics-affix-sub);
+}
+
+.plip-phonics-chunk-silent {
+  cursor: default;
+  color: var(--plip-ink-muted);
+}
+
+.plip-phonics-chunk-silent .plip-phonics-grapheme {
+  font-weight: 400;
+  opacity: 0.7;
+  text-decoration-line: line-through;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in srgb, var(--plip-ink-muted) 82%, transparent);
+  text-decoration-thickness: 1.5px;
+}
+
+.plip-phonics-chunk-silent .plip-phonics-phoneme {
+  opacity: 0.62;
+}
+
+/* Syllable footer label */
+.plip-phonics-syl-footer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.12rem;
+  width: 100%;
+  padding: 0.2rem 0.375rem 0.25rem;
+  color: var(--plip-ink-soft);
+  font-size: 0.65625rem;
+  line-height: 1.1;
+  user-select: none;
+  transition: color 130ms ease;
+}
+
+.plip-phonics-card-compact .plip-phonics-syl-footer {
+  padding: 0.14rem 0.3rem 0.1875rem;
+  font-size: 0.625rem;
+}
+
+.plip-phonics-syllable.is-primary-stress .plip-phonics-syl-footer {
+  color: var(--plip-ink);
+  font-weight: 600;
+}
+
+.plip-phonics-syllable.is-playing .plip-phonics-syl-footer {
+  color: var(--plip-accent);
+}
+
+.plip-phonics-stress-mark.is-primary {
+  color: var(--plip-accent);
+  font-weight: 700;
+}
+
+.plip-phonics-stress-mark.is-secondary {
+  color: var(--plip-ink-muted);
+  font-weight: 600;
+}
+
+.plip-phonics-syl-label.is-ipa {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Noto Sans", system-ui, sans-serif;
+}
+
+.plip-phonics-syl-label.is-respelling {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.015em;
+}
+
+/* Adult Memory Insights */
+.plip-phonics-insights {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.plip-phonics-card-compact .plip-phonics-insights {
+  gap: 0.3125rem;
+}
+
+.plip-phonics-insight {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.4375rem 0.5625rem;
+  border-radius: 0.5rem;
+  background-color: var(--plip-surface-muted);
+}
+
+.plip-phonics-card-compact .plip-phonics-insight {
+  padding: 0.34rem 0.48rem;
+  gap: 0.16rem;
+}
+
+.plip-phonics-insight-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+}
+
+.plip-phonics-pattern {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 0.3125rem;
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Noto Sans", system-ui, sans-serif;
+  font-size: 0.65625rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.plip-phonics-tag {
+  font-size: 0.625rem;
+  font-weight: 500;
+  color: var(--plip-ink-muted);
+}
+
+.plip-phonics-insight-summary {
+  margin: 0;
+  font-size: 0.71875rem;
+  line-height: 1.48;
+  color: var(--plip-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.plip-phonics-card-compact .plip-phonics-insight-summary {
+  font-size: 0.6875rem;
+  line-height: 1.42;
+}
+
+.plip-phonics-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.1875rem;
+  margin-top: 0.0625rem;
+}
+
+.plip-phonics-examples-icon {
+  margin-inline-end: 0.125rem;
+  color: var(--plip-ink-muted);
+  opacity: 0.72;
+}
+
+.plip-phonics-example-sep {
+  font-size: 0.6875rem;
+  color: color-mix(in srgb, var(--plip-ink-muted) 65%, transparent);
+  user-select: none;
+}
+
+.plip-phonics-example-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.3125rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--plip-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.plip-phonics-example-btn:focus-visible {
+  outline: 2px solid var(--plip-accent);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .plip-phonics-example-btn:hover {
+    background-color: var(--plip-surface-hover);
+    color: var(--plip-accent);
+  }
+}
+
+.plip-phonics-example-btn.is-playing {
+  background-color: var(--plip-accent-soft);
+  color: var(--plip-accent);
+}
+
+.plip-phonics-more-btn {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.2rem;
+  padding: 0.15rem 0.375rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--plip-ink-muted);
+  font-size: 0.65625rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.plip-phonics-more-btn:focus-visible {
+  outline: 2px solid var(--plip-accent);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .plip-phonics-more-btn:hover {
+    background-color: var(--plip-surface-hover);
+    color: var(--plip-ink);
+  }
+}
+
+/* Minimal editorial legend (drawer variant only) */
+.plip-phonics-legend {
+  margin: 0;
+  font-size: 0.625rem;
+  line-height: 1.4;
+  color: var(--plip-ink-muted);
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plip-phonics-syllable,
+  .plip-phonics-chunk,
+  .plip-phonics-syl-trigger,
+  .plip-phonics-toggle-btn,
+  .plip-phonics-blend-btn,
+  .plip-phonics-example-btn,
+  .plip-phonics-more-btn {
+    transition: none;
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "example.sepia-study-pack",
+  "name": "Sepia Study Pack",
+  "kind": "resource",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.2",
+  "platforms": ["desktop", "android", "ios", "web"],
+  "capabilities": ["reader-theme", "prompt-templates"],
+  "domains": [],
+  "resources": {
+    "theme": "theme.json",
+    "prompts": "prompts.json"
+  },
+  "icon": "icon.svg"
+}

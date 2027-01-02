@@ -1,0 +1,37 @@
+@import "../../src/index.css";
+@source "../../src";
+@source "./";
+
+/* Subtle editorial polish specific to the Chrome extension reader view */
+[data-paper="dark"] [data-web-article] img {
+  filter: brightness(0.92) contrast(1.03);
+  transition: filter 180ms ease;
+}
+
+[data-paper="dark"] [data-web-article] img:hover {
+  filter: brightness(1) contrast(1);
+}
+
+@keyframes plip-ext-shimmer {
+  0% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.78;
+  }
+  100% {
+    opacity: 0.42;
+  }
+}
+
+.plip-ext-skeleton-bar {
+  background: color-mix(in srgb, var(--plip-ink-muted) 18%, transparent);
+  animation: plip-ext-shimmer 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plip-ext-skeleton-bar {
+    animation: none;
+    opacity: 0.55;
+  }
+}

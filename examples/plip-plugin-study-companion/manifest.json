@@ -1,0 +1,27 @@
+{
+  "id": "example.study-companion",
+  "name": "Study Companion",
+  "kind": "source",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.2",
+  "platforms": ["desktop", "android", "ios", "web"],
+  "capabilities": ["declarative-ui", "knowledge-source", "dictionary-lookup"],
+  "domains": [],
+  "aiHints": {
+    "summary": "离线词根拆解、概念卡与研究笔记知识源示例插件",
+    "languages": ["zh", "en"],
+    "keywords": ["词根", "卡片", "自测", "study"]
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "研读伴侣（示例）",
+      "description": "离线词根拆解、概念卡与研究笔记知识源示例插件"
+    },
+    "en": {
+      "name": "Study Companion (Example)",
+      "description": "Offline etymology breakdown, declarative study cards, and research notes knowledge source"
+    }
+  },
+  "entry": "index.js",
+  "icon": "icon.svg"
+}

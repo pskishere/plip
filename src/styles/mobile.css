@@ -1,0 +1,120 @@
+/* Safe area helpers */
+.plip-safe-top {
+  padding-top: max(14px, var(--plip-top-inset, env(safe-area-inset-top, 0px)));
+}
+.plip-safe-bottom {
+  padding-bottom: var(--plip-safe-bottom);
+}
+.plip-safe-x {
+  --plip-safe-left: 0px;
+  --plip-safe-right: 0px;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Native Android runs edge-to-edge behind the transparent status bar and display
+   cutout so Radiant/Accent ambient canopies and Reader paper textures flow to y = 0,
+   while `--plip-top-inset` keeps all headers, subpages, drawers, and toasts clear. */
+html[data-android-native] {
+  --plip-top-inset: max(env(safe-area-inset-top, 0px), var(--plip-android-safe-top, 0px));
+}
+
+/* macOS narrow windows (<640px) where the left sidebar collapses: keep `<main>` and
+   all pushed subpages full-bleed to y = 0 behind the native traffic lights so there is
+   never a two-tone horizontal seam, while reserving exact traffic-light clearance inside
+   `.plip-workspace-content` without affecting the Reader's side-by-side titlebar. */
+@media (max-width: 639.98px) and (pointer: fine) {
+  html[data-mac-overlay] .plip-workspace-content {
+    --plip-top-inset: 28px;
+  }
+}
+
+/* Desktop PWA Window Controls Overlay (Chrome / Edge): extend the sidebar and
+   content surfaces behind native window controls while reserving the overlay
+   bar height via `--plip-top-inset` so headers, drawers, and reader bars clear
+   both the macOS traffic lights and Chrome's top-right overlay buttons. */
+html[data-pwa-wco] {
+  --plip-top-inset: env(titlebar-area-height, 38px);
+}
+
+html[data-pwa-wco] .plip-workspace-stage .plip-sticky-header {
+  padding-top: 4px;
+}
+
+.plip-wco-drag-strip {
+  position: fixed;
+  top: env(titlebar-area-y, 0px);
+  left: env(titlebar-area-x, 0px);
+  width: env(titlebar-area-width, 100%);
+  height: env(titlebar-area-height, 0px);
+  z-index: 35;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+html[data-pwa-wco] .plip-rail-brand {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+html[data-pwa-wco] .plip-rail-brand :is(a, button) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* ==================== iPhone Duo ==================== */
+
+/* The Duo keeps its clock and indicators in the status column on the right
+   edge, yet the platform still reports that column as a full-width top inset.
+   Nothing in the content area sits under it, so the Duo pages start just
+   below the top edge instead of dropping half a screen. */
+html[data-duo-right-rail],
+html[data-duo-wide] {
+  --plip-top-inset: 22px;
+  /* The Duo has no bottom tab bar, so the composer would otherwise sit on the
+     very edge of the screen. A small pad is enough. */
+  --plip-composer-bottom-inset: 12px;
+}
+
+/* The Duo carries its navigation in one floating rail on the right edge. The
+   narrow screen parks it in the status column; the wide screen gives it its
+   own column there. */
+:root {
+  --plip-duo-rail: 84px;
+}
+
+/* The wide screen: the content runs to the left edge and stops just before the
+   rail, which also covers the status column on the orientation that turns the
+   column into a corner and out of the platform's safe-area report. */
+.plip-duo-wide-gutter {
+  padding-inline-start: env(safe-area-inset-left, 0px);
+  padding-inline-end: max(
+    env(safe-area-inset-right, 0px),
+    var(--plip-duo-column, 0px),
+    var(--plip-duo-rail, 84px)
+  );
+}
+
+/* The unfolded screen is roomy: the shelf takes the desktop grid density and
+   the conversation keeps a comfortable reading width instead of running the
+   full width of the panel. */
+html[data-duo-wide] .plip-shelf-grid {
+  grid-template-columns: repeat(auto-fill, minmax(0, 112px));
+  column-gap: 18px;
+  row-gap: 22px;
+}
+
+html[data-duo-wide] .plip-agent-thread,
+html[data-duo-wide] .plip-agent-composer-row {
+  width: 100%;
+  max-width: 58rem;
+  margin-inline: auto;
+}
+
+@media (max-width: 639px) {
+  html,
+  body,
+  #root {
+    background-color: var(--plip-surface);
+  }
+}

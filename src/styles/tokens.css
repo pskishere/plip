@@ -1,0 +1,384 @@
+:root {
+  --plip-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--plip-android-safe-bottom, 0px));
+  --plip-z-sticky: 20;
+  --plip-z-hud: 30;
+  --plip-z-reader-drawer: 40;
+  --plip-z-popover: 50;
+  --plip-z-overlay-dim: 54;
+  --plip-z-overlay-tint: 55;
+  --plip-z-float: 55;
+  --plip-z-agent: 65;
+  --plip-z-modal: 70;
+  --plip-z-select: 75;
+  --plip-z-lightbox: 80;
+  --plip-z-toast: 85;
+
+  /* Unified V4 adaptive control size ladder (fine pointer / desktop default).
+     5 semantic tiers: xs (24px) / sm (28px) / md (32px standard) / lg (34px search & prominent) / form (38px auth input). */
+  --plip-control-h: 1.75rem;
+  --plip-control-font: 0.75rem;
+  --plip-control-px: 0.625rem;
+  --plip-control-radius: 0.4375rem;
+
+  --plip-control-h-xs: 1.5rem;
+  --plip-control-h-sm: var(--plip-control-h);
+  --plip-control-h-md: 2rem;
+  --plip-control-h-lg: 2.125rem;
+  --plip-control-h-form: 2.375rem;
+
+  --plip-control-font-xs: 0.6875rem;
+  --plip-control-font-sm: var(--plip-control-font);
+  --plip-control-font-md: 0.78125rem;
+  --plip-control-font-lg: 0.78125rem;
+  --plip-control-font-form: 0.8125rem;
+
+  --plip-control-px-xs: 0.5rem;
+  --plip-control-px-sm: var(--plip-control-px);
+  --plip-control-px-md: 0.75rem;
+  --plip-control-px-lg: 0.75rem;
+  --plip-control-px-form: 0.75rem;
+
+  --plip-control-radius-xs: 0.375rem;
+  --plip-control-radius-sm: var(--plip-control-radius);
+  --plip-control-radius-md: 0.5rem;
+  --plip-control-radius-lg: 0.5625rem;
+
+  --plip-control-option-h: 1.875rem;
+}
+
+/* Touch devices (phones & tablets): comfortable iOS/Android touch geometry
+   while `.plip-nav-hit::after` preserves a 44pt+ invisible touch hit target. */
+@media (pointer: coarse) {
+  :root {
+    --plip-control-h: 2rem;
+    --plip-control-font: 0.8125rem;
+    --plip-control-px: 0.625rem;
+
+    --plip-control-h-xs: 1.75rem;
+    --plip-control-h-md: 2.1875rem;
+    --plip-control-h-lg: 2.375rem;
+    --plip-control-h-form: 2.625rem;
+
+    --plip-control-font-xs: 0.71875rem;
+    --plip-control-font-md: 0.84375rem;
+    --plip-control-font-lg: 0.84375rem;
+    --plip-control-font-form: 0.875rem;
+
+    --plip-control-px-xs: 0.5rem;
+    --plip-control-px-md: 0.75rem;
+    --plip-control-px-lg: 0.75rem;
+    --plip-control-px-form: 0.75rem;
+
+    --plip-control-option-h: 2.25rem;
+  }
+}
+
+:root,
+[data-paper="light"],
+[data-paper="sepia"] {
+  --plip-accent: var(--plip-user-accent-light, #1b88ee);
+  --plip-accent-hover: var(--plip-user-accent-light-hover, #1374d4);
+  --plip-on-accent: #ffffff;
+  --plip-accent-soft: var(--plip-user-accent-light-soft, rgba(27, 136, 238, 0.09));
+  --plip-accent-soft-solid: color-mix(in srgb, var(--plip-accent) 10%, var(--plip-surface));
+  --plip-accent-soft-solid-hover: color-mix(in srgb, var(--plip-accent) 16%, var(--plip-surface));
+  --plip-danger: #dc2626;
+  --plip-on-danger: #ffffff;
+  --plip-danger-soft: rgba(220, 38, 38, 0.085);
+  --plip-danger-hover: rgba(220, 38, 38, 0.14);
+  --plip-success: #168054;
+  --plip-success-soft: rgba(22, 128, 84, 0.085);
+  --plip-success-ink: #116643;
+  --plip-warning: #b45309;
+  --plip-warning-soft: rgba(217, 119, 6, 0.12);
+  --plip-warning-ink: #92400e;
+  --plip-info: #1374d4;
+  --plip-info-soft: rgba(27, 136, 238, 0.10);
+  --plip-info-ink: #0f5eb0;
+  --plip-task-translation: #1374d4;
+  --plip-task-audio: #b86e0a;
+  --plip-task-caption: #0c7a5c;
+  --plip-task-download: #6d4cb5;
+  --plip-bg: #f1f1f2;
+  --plip-paper: #ffffff;
+  --plip-surface: #ffffff;
+  --plip-surface-hover: #eceef1;
+  --plip-surface-muted: #f5f6f8;
+  --plip-ctrl-fill: #f0f2f5;
+  --plip-ctrl-fill-hover: #e5e8ed;
+  --plip-ctrl-well: #d6dae1;
+  --plip-border: rgba(15, 23, 43, 0.07);
+  --plip-border-strong: rgba(15, 23, 43, 0.14);
+  --plip-ring-soft: rgba(15, 23, 43, 0.06);
+  --plip-ring: rgba(15, 23, 43, 0.10);
+  --plip-ring-hover: rgba(15, 23, 43, 0.18);
+  --plip-ink: #2b313a;
+  --plip-ink-soft: #5c6370;
+  --plip-ink-muted: #848c99;
+  --plip-ink-slash: #d2d6de;
+
+  /* Crisp tonal elevation system: whenever a white card, button, chip, menu, or
+     drawer sits on a white surface, a single restrained inset hairline + soft
+     ambient shadow provides clean perimeter separation without heavy borders. */
+  --plip-elev-card: 0 4px 14px -4px rgba(15, 23, 43, 0.105), 0 1.5px 4px -1px rgba(15, 23, 43, 0.068), inset 0 0 0 1px rgba(15, 23, 43, 0.09);
+  --plip-elev-ctrl: 0 1.5px 5px -1px rgba(15, 23, 43, 0.095), 0 1px 2px rgba(15, 23, 43, 0.055), inset 0 0 0 1px rgba(15, 23, 43, 0.09);
+  --plip-elev-focus: inset 0 0 0 1px color-mix(in srgb, var(--plip-accent) 72%, transparent);
+
+  --plip-control-shadow: var(--plip-elev-ctrl);
+  --plip-canvas-shadow: 0 2px 12px -4px rgba(15, 23, 43, 0.075), 0 1px 3px rgba(15, 23, 43, 0.035), inset 0 0 0 1px rgba(15, 23, 43, 0.055);
+  --plip-rail-active-shadow: var(--plip-elev-ctrl);
+  --plip-settings-card-shadow: var(--plip-elev-card);
+  --plip-set-module-bg: #ffffff;
+  --plip-card-bg: #ffffff;
+  --plip-set-seg-track: var(--plip-ctrl-fill);
+  --plip-set-prog-track: color-mix(in srgb, var(--plip-ink) 10%, transparent);
+  --plip-menu-bg: #ffffff;
+  --plip-float-bg: #ffffff;
+  --plip-menu-hover: var(--plip-ctrl-fill);
+  --plip-menu-shadow: 0 10px 28px -6px rgba(15, 23, 43, 0.14), 0 2px 6px -1px rgba(15, 23, 43, 0.07), inset 0 0 0 1px rgba(15, 23, 43, 0.08);
+  --plip-field-bg: var(--plip-ctrl-fill);
+  --plip-field-hover-bg: var(--plip-ctrl-fill-hover);
+  --plip-field-shadow: none;
+  --plip-field-hover-shadow: none;
+  --plip-field-focus-shadow: var(--plip-elev-focus);
+  --plip-shadow: var(--plip-elev-card);
+  --plip-shadow-lg: var(--plip-toolbar-shadow);
+  --plip-popover-bg: #2b313a;
+  --plip-popover-text: #fafafa;
+  --plip-code-bg: var(--plip-surface-muted);
+  --plip-quote-bg: color-mix(in srgb, var(--plip-accent) 5%, transparent);
+  --plip-tts-bg: color-mix(in srgb, var(--plip-accent) 10%, transparent);
+  --plip-composer-bg: var(--plip-ctrl-fill);
+  --plip-composer-control-bg: rgba(15, 23, 43, 0.05);
+  --plip-field-elevated-bg: var(--plip-ctrl-fill);
+  --plip-field-elevated-focus-bg: #ffffff;
+  --plip-field-elevated-shadow: none;
+  --plip-field-elevated-focus-shadow: var(--plip-elev-focus);
+  --plip-btn-secondary-bg: var(--plip-surface);
+  --plip-btn-secondary-hover-bg: var(--plip-surface);
+  --plip-btn-secondary-shadow: var(--plip-elev-ctrl);
+  --plip-btn-secondary-hover-shadow: 0 3px 10px -2px rgba(15, 23, 43, 0.12), 0 1px 3px rgba(15, 23, 43, 0.065), inset 0 0 0 1px rgba(15, 23, 43, 0.13);
+  --plip-btn-secondary-disabled-bg: color-mix(in srgb, var(--plip-ink) 5.5%, transparent);
+  --plip-settings-stage-bg: #f6f7f9;
+  --plip-topic-shadow: var(--plip-elev-ctrl);
+  --plip-topbar-shadow: 0 2px 14px -4px rgba(0, 0, 0, 0.06);
+  --plip-toolbar-shadow: 0 6px 18px -4px rgba(15, 23, 43, 0.14), 0 2px 6px -1px rgba(15, 23, 43, 0.08), inset 0 0 0 1px rgba(15, 23, 43, 0.11);
+  --plip-popover-shadow: 0 18px 42px -8px rgba(0, 0, 0, 0.22), 0 4px 12px -4px rgba(0, 0, 0, 0.10);
+  --plip-drawer-shadow: 0 14px 36px -8px rgba(15, 23, 43, 0.15), 0 3px 10px -2px rgba(15, 23, 43, 0.07), inset 0 0 0 1px rgba(15, 23, 43, 0.08);
+  --plip-modal-scrim: rgba(0, 0, 0, 0.24);
+  --plip-modal-shadow: 0 24px 56px -12px rgba(0, 0, 0, 0.19), 0 6px 18px -4px rgba(0, 0, 0, 0.08);
+  --plip-player-shadow: var(--plip-toolbar-shadow);
+  --plip-scrollbar-thumb: color-mix(in srgb, var(--plip-ink-muted) 30%, transparent);
+  --plip-scrollbar-thumb-hover: color-mix(in srgb, var(--plip-ink-muted) 55%, transparent);
+  color-scheme: light;
+}
+
+:root:not([data-theme="dark"])[data-shell-palette="slate"],
+:root[data-shell-palette="slate"] [data-paper="light"] {
+  --plip-bg: #e6eef8;
+  --plip-surface: #ffffff;
+  --plip-surface-muted: #f3f6fb;
+  --plip-surface-hover: #e8eff9;
+  --plip-ctrl-fill: #edf2f8;
+  --plip-ctrl-fill-hover: #e2eaf4;
+  --plip-ctrl-well: #cfe0f2;
+  --plip-ring-soft: rgba(15, 23, 43, 0.06);
+  --plip-ring: rgba(15, 23, 43, 0.10);
+  --plip-ring-hover: rgba(15, 23, 43, 0.18);
+  --plip-ink: #2b313a;
+  --plip-ink-soft: #596373;
+  --plip-ink-muted: #7f8a9c;
+  --plip-ink-slash: #cbd5e1;
+  --plip-set-module-bg: #ffffff;
+  --plip-card-bg: #ffffff;
+  --plip-menu-bg: #ffffff;
+  --plip-float-bg: #ffffff;
+  --plip-field-elevated-focus-bg: #ffffff;
+  --plip-elev-card: 0 4px 14px -4px rgba(15, 23, 43, 0.11), 0 1.5px 4px -1px rgba(15, 23, 43, 0.072), inset 0 0 0 1px rgba(15, 23, 43, 0.095);
+  --plip-elev-ctrl: 0 1.5px 5px -1px rgba(15, 23, 43, 0.10), 0 1px 2px rgba(15, 23, 43, 0.058), inset 0 0 0 1px rgba(15, 23, 43, 0.095);
+  --plip-elev-focus: inset 0 0 0 1px color-mix(in srgb, var(--plip-accent) 72%, transparent);
+  --plip-canvas-shadow: 0 2px 12px -4px rgba(15, 23, 43, 0.078), 0 1px 3px rgba(15, 23, 43, 0.036), inset 0 0 0 1px rgba(15, 23, 43, 0.058);
+  --plip-menu-shadow: 0 10px 28px -6px rgba(15, 23, 43, 0.15), 0 2px 6px -1px rgba(15, 23, 43, 0.075), inset 0 0 0 1px rgba(15, 23, 43, 0.085);
+  --plip-popover-bg: #273142;
+  --plip-popover-text: #f8fafc;
+  --plip-composer-control-bg: rgba(15, 23, 42, 0.05);
+  --plip-settings-stage-bg: #f3f6fb;
+  --plip-topbar-shadow: 0 2px 14px -4px rgba(15, 23, 42, 0.06);
+  --plip-toolbar-shadow: 0 6px 18px -4px rgba(15, 23, 43, 0.15), 0 2px 6px -1px rgba(15, 23, 43, 0.085), inset 0 0 0 1px rgba(15, 23, 43, 0.115);
+  --plip-popover-shadow: 0 18px 42px -8px rgba(15, 23, 43, 0.24), 0 4px 12px -4px rgba(15, 23, 43, 0.10);
+  --plip-drawer-shadow: 0 14px 36px -8px rgba(15, 23, 43, 0.155), 0 3px 10px -2px rgba(15, 23, 43, 0.075), inset 0 0 0 1px rgba(15, 23, 43, 0.085);
+  --plip-modal-scrim: rgba(15, 23, 43, 0.24);
+  --plip-modal-shadow: 0 24px 56px -12px rgba(15, 23, 43, 0.20), 0 6px 18px -4px rgba(15, 23, 43, 0.08);
+  --plip-player-shadow: var(--plip-toolbar-shadow);
+}
+
+[data-paper="sepia"] {
+  --plip-paper: #f5f1e8;
+  --plip-surface: #fbf8f1;
+  --plip-surface-muted: #ede7da;
+  --plip-surface-hover: #e5ddcd;
+  --plip-ctrl-fill: #e8e0d0;
+  --plip-ctrl-fill-hover: #ddd3c0;
+  --plip-ctrl-well: #cec3ae;
+  --plip-border: rgba(55, 52, 46, 0.10);
+  --plip-border-strong: rgba(55, 52, 46, 0.18);
+  --plip-ring-soft: rgba(55, 52, 46, 0.07);
+  --plip-ring: rgba(55, 52, 46, 0.12);
+  --plip-ring-hover: rgba(55, 52, 46, 0.22);
+  --plip-ink: #37342e;
+  --plip-ink-soft: #635d52;
+  --plip-ink-muted: #8b8478;
+  --plip-ink-slash: #c9c0b0;
+  --plip-elev-card: 0 4px 14px -4px rgba(53, 47, 39, 0.12), 0 1.5px 4px -1px rgba(53, 47, 39, 0.075), inset 0 0 0 1px rgba(55, 52, 46, 0.11);
+  --plip-elev-ctrl: 0 1.5px 5px -1px rgba(53, 47, 39, 0.11), 0 1px 2px rgba(53, 47, 39, 0.06), inset 0 0 0 1px rgba(55, 52, 46, 0.11);
+  --plip-elev-focus: inset 0 0 0 1px color-mix(in srgb, var(--plip-accent) 75%, transparent);
+  --plip-btn-secondary-hover-shadow: 0 3px 10px -2px rgba(53, 47, 39, 0.14), 0 1px 3px rgba(53, 47, 39, 0.075), inset 0 0 0 1px rgba(55, 52, 46, 0.15);
+  --plip-field-shadow: none;
+  --plip-field-hover-shadow: none;
+  --plip-field-elevated-shadow: none;
+  --plip-field-elevated-focus-bg: var(--plip-surface);
+  --plip-settings-card-shadow: var(--plip-elev-card);
+  --plip-set-module-bg: var(--plip-surface);
+  --plip-card-bg: var(--plip-set-module-bg);
+  --plip-set-seg-track: var(--plip-ctrl-fill);
+  --plip-set-prog-track: rgba(55, 52, 46, 0.12);
+  --plip-menu-bg: var(--plip-surface);
+  --plip-float-bg: var(--plip-surface);
+  --plip-menu-hover: var(--plip-ctrl-fill);
+  --plip-menu-shadow: 0 12px 30px -6px rgba(53, 47, 39, 0.16), 0 2px 8px -1px rgba(53, 47, 39, 0.08), inset 0 0 0 1px rgba(55, 52, 46, 0.10);
+  --plip-topbar-shadow: 0 2px 14px -4px rgba(53, 47, 39, 0.07);
+  --plip-toolbar-shadow: 0 6px 18px -4px rgba(53, 47, 39, 0.18), 0 2px 6px -1px rgba(53, 47, 39, 0.10), inset 0 0 0 1px rgba(55, 52, 46, 0.14);
+  --plip-drawer-shadow: 0 16px 38px -8px rgba(53, 47, 39, 0.16), 0 3px 10px -2px rgba(53, 47, 39, 0.08), inset 0 0 0 1px rgba(55, 52, 46, 0.10);
+  --plip-modal-shadow: 0 24px 56px -12px rgba(53, 47, 39, 0.24), 0 6px 18px -4px rgba(53, 47, 39, 0.10);
+  --plip-success: #14744b;
+  --plip-success-soft: rgba(20, 116, 75, 0.12);
+  --plip-success-ink: #0f5c3b;
+  --plip-warning: #a14d08;
+  --plip-warning-soft: rgba(180, 83, 9, 0.13);
+  --plip-warning-ink: #7c3a06;
+  --plip-info: #136bc4;
+  --plip-info-soft: rgba(19, 107, 196, 0.11);
+  --plip-info-ink: #0e539c;
+  --plip-composer-bg: var(--plip-ctrl-fill);
+  --plip-composer-control-bg: rgba(55, 52, 46, 0.06);
+  --plip-popover-bg: #322c25;
+  --plip-popover-text: #faf6ee;
+  --plip-popover-shadow: 0 18px 42px -8px rgba(53, 47, 39, 0.28), 0 4px 12px -4px rgba(53, 47, 39, 0.14);
+  --plip-player-shadow: var(--plip-toolbar-shadow);
+}
+
+:root[data-theme="dark"],
+[data-paper="dark"] {
+  --plip-accent: var(--plip-user-accent-dark, #3397f5);
+  --plip-accent-hover: var(--plip-user-accent-dark-hover, #4ea7fa);
+  --plip-on-accent: #ffffff;
+  --plip-accent-soft: var(--plip-user-accent-dark-soft, rgba(51, 151, 245, 0.15));
+  --plip-accent-soft-solid: color-mix(in srgb, var(--plip-accent) 18%, var(--plip-surface));
+  --plip-accent-soft-solid-hover: color-mix(in srgb, var(--plip-accent) 26%, var(--plip-surface));
+  --plip-danger: #f87171;
+  --plip-on-danger: #ffffff;
+  --plip-danger-soft: rgba(248, 113, 113, 0.14);
+  --plip-danger-hover: rgba(248, 113, 113, 0.22);
+  --plip-success: #34d399;
+  --plip-success-soft: rgba(52, 211, 153, 0.14);
+  --plip-success-ink: #6ee7b7;
+  --plip-warning: #fbbf24;
+  --plip-warning-soft: rgba(251, 191, 36, 0.15);
+  --plip-warning-ink: #fcd34d;
+  --plip-info: #60a5fa;
+  --plip-info-soft: rgba(96, 165, 250, 0.15);
+  --plip-info-ink: #93c5fd;
+  --plip-task-translation: #6eb6f8;
+  --plip-task-audio: #f0b45a;
+  --plip-task-caption: #5dccaa;
+  --plip-task-download: #c4b0f2;
+  --plip-bg: #141414;
+  --plip-paper: #202020;
+  --plip-surface: #202021;
+  --plip-surface-hover: #2e2e30;
+  --plip-surface-muted: #1a1a1b;
+  --plip-ctrl-fill: rgba(255, 255, 255, 0.075);
+  --plip-ctrl-fill-hover: rgba(255, 255, 255, 0.12);
+  --plip-ctrl-well: rgba(255, 255, 255, 0.17);
+  --plip-border: rgba(255, 255, 255, 0.1);
+  --plip-border-strong: rgba(255, 255, 255, 0.22);
+  --plip-ring-soft: rgba(255, 255, 255, 0.075);
+  --plip-ring: rgba(255, 255, 255, 0.125);
+  --plip-ring-hover: rgba(255, 255, 255, 0.22);
+  --plip-ink: #e2e2e4;
+  --plip-ink-soft: #a0a0a5;
+  --plip-ink-muted: #75757b;
+  --plip-ink-slash: #4b4b50;
+  --plip-elev-card: 0 6px 18px -4px rgba(0, 0, 0, 0.44), 0 1.5px 4px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.085);
+  --plip-elev-ctrl: 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --plip-elev-focus: inset 0 0 0 1px color-mix(in srgb, var(--plip-accent) 82%, transparent);
+  --plip-control-shadow: var(--plip-elev-ctrl);
+  --plip-canvas-shadow: 0 6px 24px -6px rgba(0, 0, 0, 0.44);
+  --plip-rail-active-shadow: var(--plip-elev-ctrl);
+  --plip-settings-card-shadow: var(--plip-elev-card);
+  --plip-set-module-bg: color-mix(in srgb, var(--plip-surface) 92%, white 8%);
+  --plip-card-bg: var(--plip-set-module-bg);
+  --plip-set-seg-track: var(--plip-ctrl-fill);
+  --plip-set-prog-track: rgba(255, 255, 255, 0.13);
+  --plip-menu-bg: color-mix(in srgb, var(--plip-surface) 92%, white 8%);
+  --plip-float-bg: color-mix(in srgb, var(--plip-surface) 86%, white 14%);
+  --plip-menu-hover: rgba(255, 255, 255, 0.08);
+  --plip-menu-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.56), 0 4px 12px -2px rgba(0, 0, 0, 0.30), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --plip-field-bg: var(--plip-ctrl-fill);
+  --plip-field-hover-bg: var(--plip-ctrl-fill-hover);
+  --plip-field-shadow: none;
+  --plip-field-hover-shadow: none;
+  --plip-field-focus-shadow: var(--plip-elev-focus);
+  --plip-shadow: var(--plip-elev-card);
+  --plip-shadow-lg: var(--plip-toolbar-shadow);
+  --plip-popover-bg: #2c2c2e;
+  --plip-popover-text: #f5f5f7;
+  --plip-code-bg: #181819;
+  --plip-quote-bg: rgba(255, 255, 255, 0.05);
+  --plip-tts-bg: color-mix(in srgb, var(--plip-accent) 17%, transparent);
+  --plip-composer-bg: var(--plip-ctrl-fill);
+  --plip-composer-control-bg: rgba(255, 255, 255, 0.08);
+  --plip-field-elevated-bg: var(--plip-ctrl-fill);
+  --plip-field-elevated-focus-bg: color-mix(in srgb, var(--plip-surface) 88%, white 12%);
+  --plip-field-elevated-shadow: none;
+  --plip-field-elevated-focus-shadow: var(--plip-elev-focus);
+  --plip-btn-secondary-bg: color-mix(in srgb, var(--plip-surface) 88%, white 12%);
+  --plip-btn-secondary-hover-bg: color-mix(in srgb, var(--plip-surface) 82%, white 18%);
+  --plip-btn-secondary-shadow: var(--plip-elev-ctrl);
+  --plip-btn-secondary-hover-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.42), 0 1.5px 4px rgba(0, 0, 0, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+  --plip-btn-secondary-disabled-bg: color-mix(in srgb, var(--plip-ink) 9%, transparent);
+  --plip-settings-stage-bg: var(--plip-bg);
+  --plip-topic-shadow: var(--plip-elev-ctrl);
+  --plip-topbar-shadow: 0 2px 16px -4px rgba(0, 0, 0, 0.34);
+  --plip-toolbar-shadow: 0 8px 22px -4px rgba(0, 0, 0, 0.54), 0 2px 8px -1px rgba(0, 0, 0, 0.34), inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+  --plip-popover-shadow: 0 20px 44px -10px rgba(0, 0, 0, 0.58), 0 4px 14px -4px rgba(0, 0, 0, 0.30);
+  --plip-drawer-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.56), 0 4px 14px -4px rgba(0, 0, 0, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --plip-modal-scrim: rgba(0, 0, 0, 0.5);
+  --plip-modal-shadow: 0 28px 64px -12px rgba(0, 0, 0, 0.72), 0 8px 22px -6px rgba(0, 0, 0, 0.42);
+  --plip-player-shadow: var(--plip-toolbar-shadow);
+  --plip-scrollbar-thumb: color-mix(in srgb, var(--plip-ink-muted) 30%, transparent);
+  --plip-scrollbar-thumb-hover: color-mix(in srgb, var(--plip-ink-muted) 55%, transparent);
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"][data-shell-palette="slate"],
+:root[data-shell-palette="slate"] [data-paper="dark"] {
+  --plip-bg: #10151f;
+  --plip-surface: #161c27;
+  --plip-surface-muted: #1b2230;
+  --plip-surface-hover: #252e3f;
+  --plip-ctrl-fill: rgba(206, 224, 255, 0.08);
+  --plip-ctrl-fill-hover: rgba(206, 224, 255, 0.13);
+  --plip-ctrl-well: rgba(206, 224, 255, 0.18);
+  --plip-ink: #d6dde8;
+  --plip-ink-soft: #97a3b6;
+  --plip-ink-muted: #6f7c91;
+  --plip-ink-slash: #445269;
+  --plip-settings-stage-bg: var(--plip-bg);
+  --plip-set-module-bg: color-mix(in srgb, var(--plip-surface) 92%, white 8%);
+  --plip-card-bg: var(--plip-set-module-bg);
+  --plip-menu-bg: #1e2635;
+  --plip-popover-bg: #263144;
+  --plip-popover-text: #f1f5f9;
+  --plip-code-bg: #131822;
+}

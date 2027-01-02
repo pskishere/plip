@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#242424" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Plip" />
+    <meta
+      name="description"
+      content="Free, local-first PWA reader for EPUB, PDF, MOBI, AZW3, FB2, DjVu, comics &amp; local media — no account needed. Offline &amp; AI translation, notes, AI Q&amp;A, .plipx plugins &amp; WebDAV sync."
+    />
+    <link rel="canonical" href="https://plip.ycheung.cn/app/" />
+    <link rel="alternate" type="text/plain" href="https://plip.ycheung.cn/llms.txt" title="LLMs.txt" />
+    <link rel="alternate" type="text/plain" href="https://plip.ycheung.cn/llms-full.txt" title="LLMs-Full.txt" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./plip-favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./plip-apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Plip" />
+    <meta property="og:title" content="Plip Web Reader · Local-First Ebook, PDF &amp; Comic PWA" />
+    <meta
+      property="og:description"
+      content="Free, local-first web reader (PWA) for ebooks, PDFs, comics &amp; media — no account required. Offline &amp; AI bilingual translation, highlights &amp; notes, AI Q&amp;A, .plipx plugins &amp; WebDAV sync."
+    />
+    <meta property="og:url" content="https://plip.ycheung.cn/app/" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="zh_CN" />
+    <meta property="og:locale:alternate" content="zh_TW" />
+    <meta property="og:locale:alternate" content="ja_JP" />
+    <meta property="og:image" content="https://plip.ycheung.cn/plip-library-en.webp" />
+    <meta property="og:image:type" content="image/webp" />
+    <meta property="og:image:width" content="1600" />
+    <meta property="og:image:height" content="1000" />
+    <meta property="og:image:alt" content="Plip Web Reader bookshelf interface" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@ycheungc" />
+    <meta name="twitter:creator" content="@ycheungc" />
+    <meta name="twitter:title" content="Plip Web Reader · Local-First Ebook, PDF &amp; Comic PWA" />
+    <meta
+      name="twitter:description"
+      content="Free, local-first web reader (PWA) for ebooks, PDFs, comics &amp; media — no account required. Offline &amp; AI bilingual translation, notes, AI Q&amp;A, .plipx plugins &amp; WebDAV sync."
+    />
+    <meta name="twitter:image" content="https://plip.ycheung.cn/plip-library-en.webp" />
+    <meta name="twitter:image:alt" content="Plip Web Reader bookshelf interface" />
+    <title>Plip Web Reader · Local-First Ebook, PDF &amp; Comic PWA</title>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "@id": "https://plip.ycheung.cn/app/#webapp",
+            "name": "Plip Web Reader",
+            "alternateName": ["Plip", "Plip 网页版阅读器"],
+            "url": "https://plip.ycheung.cn/app/",
+            "description": "Local-first Progressive Web App reader for EPUB, PDF, MOBI, AZW3, FB2, DjVu, TXT, Markdown, DOCX, RTF, ODT, comics, and local audio/video with offline and AI bilingual translation, offline Chinese Pinyin and English phonics, highlights and notes, AI Q&A, sandboxed .plipx plugins, and optional user-owned WebDAV sync. No account required.",
+            "applicationCategory": ["UtilitiesApplication", "EducationApplication"],
+            "applicationSubCategory": "Local-First Ebook, PDF, Comic & Media Reader",
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript, IndexedDB, WebAssembly, and Service Worker support (Chrome 95+, Edge 95+, Safari 15.4+, Firefox 102+).",
+            "softwareVersion": "1.0.2",
+            "inLanguage": ["zh-Hans", "zh-Hant", "en", "ja"],
+            "isAccessibleForFree": true,
+            "image": "https://plip.ycheung.cn/plip-library-en.webp",
+            "screenshot": [
+              "https://plip.ycheung.cn/plip-library-en.webp",
+              "https://plip.ycheung.cn/plip-library.webp"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD",
+              "availability": "https://schema.org/InStock"
+            },
+            "featureList": [
+              "Local-first library stored in your browser with no account required",
+              "Import EPUB, PDF, MOBI, AZW3, FB2, DjVu, TXT, Markdown, DOCX, RTF, ODT, CBZ/CBR/CB7/CBT comics, local audio/video, and web articles",
+              "Single-page, two-page spread, and scroll layouts with paper textures and Simplified/Traditional Chinese conversion",
+              "Offline WebAssembly (Bergamot) and AI bilingual side-by-side translation across 10 target languages including Classical-to-modern Chinese, with full-book EPUB export",
+              "Offline Chinese Pinyin, offline English phonics breakdowns, dictionary lookup, grammar analysis, and spaced-repetition vocabulary review",
+              "Multi-color highlights, thought cards, and Markdown export",
+              "Text-to-speech narration and interactive subtitle study for local media",
+              "AI reading companion, library Q&A with citations, and optional web search with bring-your-own API keys or local Ollama",
+              "Modular sandboxed .plipx plugin extensions",
+              "Optional user-owned WebDAV cloud sync and full local ZIP backup",
+              "Installable offline-capable Progressive Web App (PWA)"
+            ],
+            "isPartOf": {
+              "@type": "WebSite",
+              "@id": "https://plip.ycheung.cn/#website",
+              "name": "Plip",
+              "url": "https://plip.ycheung.cn/"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "@id": "https://plip.ycheung.cn/#organization",
+              "name": "Plip",
+              "url": "https://plip.ycheung.cn/",
+              "logo": "https://plip.ycheung.cn/plip-logo.png",
+              "sameAs": [
+                "https://github.com/pskishere/plip",
+                "https://github.com/pskishere/plip-community-plugins",
+                "https://x.com/ycheungc"
+              ]
+            },
+            "sameAs": [
+              "https://github.com/pskishere/plip",
+              "https://github.com/pskishere/plip-community-plugins",
+              "https://x.com/ycheungc"
+            ]
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Plip",
+                "item": "https://plip.ycheung.cn/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Web Reader",
+                "item": "https://plip.ycheung.cn/app/"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <main style="max-width:44rem;margin:0 auto;padding:2.5rem 1.25rem;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC',sans-serif;line-height:1.7;color:#19232e">
+        <h1>Plip — Local-First Web Reader</h1>
+        <p lang="en">
+          Plip Web Reader is an installable, local-first Progressive Web App (PWA) for reading ebooks, PDFs, comics, and local media directly in your browser — with no account required and all library data stored locally on your device by default.
+        </p>
+        <p lang="zh-CN">
+          Plip 网页版是一款本地优先、无需账号即可使用的电子书、PDF、漫画与影音阅读器（PWA）。书库与笔记默认保存在本机浏览器中，支持离线阅读与自有 WebDAV 云盘同步。
+        </p>
+        <h2>Supported Formats &amp; Capabilities</h2>
+        <ul>
+          <li><strong>Formats:</strong> EPUB, PDF, MOBI, AZW3, FB2, DjVu, TXT, Markdown, DOCX, RTF, ODT, CBZ/CBR/CB7/CBT comics, local audio/video, and web articles.</li>
+          <li><strong>Reading &amp; Translation:</strong> Single-page, two-page spread, and scroll modes, offline WebAssembly and AI bilingual side-by-side translation, offline Pinyin and English phonics breakdowns, dictionary lookup, and TTS narration.</li>
+          <li><strong>Notes &amp; AI:</strong> Multi-color highlights, thoughts, Markdown export, and AI Q&amp;A with your own API keys or local Ollama.</li>
+          <li><strong>Privacy &amp; Extensibility:</strong> Local-first storage, optional user-owned WebDAV cloud sync, local ZIP backups, and sandboxed <code>.plipx</code> plugins.</li>
+        </ul>
+        <p>Please enable JavaScript to launch the interactive Plip Web Reader.</p>
+        <nav aria-label="Plip links">
+          <p>
+            <a href="https://plip.ycheung.cn/">Plip Home &amp; Native Downloads</a> ·
+            <a href="https://plip.ycheung.cn/plugins/">Plip Plugin Directory (.plipx)</a> ·
+            <a href="https://plip.ycheung.cn/plugins/docs/">Plugin Docs</a> ·
+            <a href="https://plip.ycheung.cn/privacy">Privacy Policy</a> ·
+            <a href="https://plip.ycheung.cn/llms.txt">LLMs.txt</a> ·
+            <a href="https://github.com/pskishere/plip">GitHub Repository</a>
+          </p>
+        </nav>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

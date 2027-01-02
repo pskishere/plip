@@ -1,0 +1,1092 @@
+/* Profile settings and their inline controls. */
+@layer components {
+  .plip-settings-stage {
+    --plip-settings-inset: 0.875rem;
+    --plip-settings-icon-size: 1rem;
+    --plip-settings-column-gap: 0.5625rem;
+    --plip-settings-value-gap: 0.375rem;
+    --plip-nav-bg: var(--plip-settings-stage-bg);
+    background: var(--plip-settings-stage-bg);
+  }
+
+  @media (pointer: coarse), (max-width: 639.98px) {
+    .plip-settings-stage {
+      --plip-settings-inset: 1rem;
+      --plip-settings-icon-size: 1.125rem;
+      --plip-settings-column-gap: 0.625rem;
+    }
+  }
+
+  /* Inside the desktop inset floating canvas, unify Settings onto the same solid
+     L1 surface as Bookshelf/Notes/AI/zlib while giving grouped cards a crisp hairline. */
+  @media (min-width: 640px) {
+    .plip-workspace-canvas.plip-settings-stage,
+    .plip-workspace-canvas .plip-settings-stage {
+      --plip-nav-bg: var(--plip-surface);
+      background: var(--plip-surface);
+    }
+
+    .plip-workspace-canvas :is(.plip-settings-card, .plip-settings-grouped-list) {
+      box-shadow: var(--plip-settings-card-shadow);
+
+      @variant dark {
+        background: var(--plip-card-bg);
+      }
+    }
+  }
+
+  /* =========================================================================
+     V3 Settings Subpage Module System ([data-opaque-subpage="true"])
+     Preserves Settings Index untouched while upgrading all subpages to pure
+     L1 canvas + single-layer #f8fafc Quiet Silk modules, zero nested boxes,
+     recessed segmented controls, Swiss .plip-set-kv forms & soft squircles.
+     ========================================================================= */
+  [data-opaque-subpage="true"].plip-settings-stage {
+    --plip-nav-bg: var(--plip-surface);
+    background: var(--plip-surface);
+  }
+
+  [data-opaque-subpage="true"] .plip-settings-card,
+  .plip-workspace-canvas [data-opaque-subpage="true"] .plip-settings-card {
+    container-name: set-module;
+    container-type: inline-size;
+    border-radius: 0.75rem;
+    background: var(--plip-set-module-bg);
+    box-shadow: var(--plip-settings-card-shadow);
+    padding: 1rem 1.125rem;
+
+    @variant dark {
+      background: var(--plip-set-module-bg);
+    }
+  }
+
+  .plip-settings-module-card {
+    container-name: set-module;
+    container-type: inline-size;
+    padding-block: 0.75rem;
+  }
+
+  [data-opaque-subpage="true"] .plip-settings-module-title {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  [data-opaque-subpage="true"] .plip-settings-module-title > .plip-settings-row-icon {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  @media (pointer: coarse), (max-width: 639.98px) {
+    [data-opaque-subpage="true"] .plip-settings-module-title {
+      font-size: 1rem;
+    }
+
+    [data-opaque-subpage="true"] .plip-settings-module-title > .plip-settings-row-icon {
+      width: 1.125rem;
+      height: 1.125rem;
+    }
+  }
+
+  .plip-set-subhead {
+    font-size: 0.84375rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--plip-ink);
+  }
+
+  @media (max-width: 639px) {
+    [data-opaque-subpage="true"] .plip-settings-card,
+    .plip-workspace-canvas [data-opaque-subpage="true"] .plip-settings-card {
+      padding: 0.9375rem 1rem;
+    }
+  }
+
+  /* Recessed soft track for SegmentedControl inside settings modules:
+     match --plip-control-h-md (32px desktop / 35px touch) so segmented options match inputs & selects. */
+  [data-opaque-subpage="true"] .plip-settings-card .plip-segmented {
+    block-size: var(--plip-control-h-md);
+    min-block-size: var(--plip-control-h-md);
+    padding: 2px;
+    border-radius: calc(var(--plip-control-radius-md) + 2px);
+    background: var(--plip-set-seg-track);
+    gap: 2px;
+  }
+
+  [data-opaque-subpage="true"] .plip-settings-card .plip-segmented-item {
+    height: 100%;
+    border-radius: calc(var(--plip-control-radius-md) - 1px);
+    padding-inline: 0.625rem;
+    font-size: var(--plip-control-font-md);
+  }
+
+  @media (hover: hover) {
+    [data-opaque-subpage="true"] .plip-settings-card .plip-segmented-item:enabled:not([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-active="true"]):hover {
+      background: transparent;
+      color: var(--plip-ink);
+    }
+  }
+
+  [data-opaque-subpage="true"] .plip-settings-card .plip-settings-field {
+    border-radius: var(--plip-control-radius-md);
+  }
+
+  /* Swiss 2-column horizontal label + right-aligned compact control row:
+     stays single-line on phones and desktop instead of stretching giant boxed wells. */
+  .plip-set-kv {
+    display: grid;
+    grid-template-columns: minmax(5.5rem, 1fr) minmax(0, 26rem);
+    align-items: center;
+    gap: 0.5rem 0.875rem;
+    min-width: 0;
+  }
+
+  .plip-set-kv > :last-child {
+    justify-self: end;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .plip-chat-select-service {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .plip-chat-select-search {
+    min-width: 8.25rem;
+    max-width: 100%;
+  }
+
+  .plip-set-kv-label {
+    font-size: 0.84375rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--plip-ink);
+  }
+
+  @media (pointer: coarse), (max-width: 639.98px) {
+    .plip-set-subhead,
+    .plip-set-kv-label {
+      font-size: 0.90625rem;
+    }
+  }
+
+  /* Single-band Desktop Task row (borderless icon + 2-line title/meta + right-aligned actions) */
+  .plip-set-task {
+    display: grid;
+    grid-template-columns: var(--plip-settings-icon-size, 1rem) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    min-width: 0;
+  }
+
+  .plip-set-task-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+  }
+
+  .plip-set-task-act {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.375rem 0.5rem;
+    max-width: 100%;
+    flex-shrink: 0;
+  }
+
+  /* Borderless vertical rhythm between visible sibling rows in wide lists */
+  .plip-set-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .plip-set-list > * {
+    position: relative;
+    padding-block: 0.125rem;
+  }
+
+  .plip-set-list > :first-child {
+    padding-block-start: 0;
+  }
+
+  .plip-set-list > :last-child {
+    padding-block-end: 0;
+  }
+
+  .plip-set-list[data-inset="icon"] {
+    --plip-list-inset: calc(var(--plip-settings-icon-size, 1rem) + 0.75rem);
+  }
+
+  .plip-set-list[data-inset="cover"] {
+    --plip-list-inset: calc(1.875rem + 0.75rem);
+  }
+
+  /* Delicate Retina-crisp light gray hairline separators for multi-row lists */
+  .plip-set-list[data-dividers="true"] {
+    gap: 0;
+  }
+
+  .plip-set-list[data-dividers="true"] > * {
+    padding-block: 0.9375rem;
+  }
+
+  @media (pointer: coarse), (max-width: 639.98px) {
+    .plip-set-list {
+      gap: 0.625rem;
+    }
+
+    .plip-set-list > * {
+      padding-block: 0.1875rem;
+    }
+
+    .plip-set-list[data-dividers="true"] {
+      gap: 0;
+    }
+
+    .plip-set-list[data-dividers="true"] > * {
+      padding-block: 1rem;
+    }
+  }
+
+  .plip-set-list[data-dividers="true"] > :first-child {
+    padding-block-start: 0;
+  }
+
+  .plip-set-list[data-dividers="true"] > :last-child {
+    padding-block-end: 0;
+  }
+
+  .plip-set-list[data-dividers="true"] > * + *::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    inset-inline-start: var(--plip-list-inset, 0);
+    inset-inline-end: 0;
+    height: 1px;
+    background: var(--plip-border);
+    pointer-events: none;
+  }
+
+  @media (min-resolution: 2dppx) {
+    .plip-set-list[data-dividers="true"] > * + *::before {
+      transform: scaleY(0.5);
+      transform-origin: top;
+      background: color-mix(in srgb, var(--plip-ink) 11%, transparent);
+    }
+  }
+
+  /* Open configuration row inside #f8fafc modules */
+  .plip-set-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    min-height: 1.75rem;
+    min-width: 0;
+  }
+
+  .plip-set-row[data-nowrap="true"] {
+    flex-wrap: nowrap;
+  }
+
+  .plip-set-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--plip-ink-muted);
+    white-space: nowrap;
+  }
+
+  .plip-set-dot::before {
+    content: "";
+    width: 0.40625rem;
+    height: 0.40625rem;
+    border-radius: 9999px;
+    background: var(--plip-success);
+    flex-shrink: 0;
+  }
+
+  .plip-set-dot[data-state="idle"]::before {
+    background: color-mix(in srgb, var(--plip-ink-muted) 55%, transparent);
+  }
+
+  .plip-set-dot[data-state="danger"]::before {
+    background: var(--plip-danger);
+  }
+
+  .plip-set-dot[data-state="busy"]::before {
+    background: var(--plip-accent);
+    box-shadow: 0 0 0 3px var(--plip-accent-soft);
+  }
+
+  .plip-set-prog {
+    width: 100%;
+    height: 0.25rem;
+    border-radius: 9999px;
+    background: var(--plip-set-prog-track);
+    overflow: hidden;
+  }
+
+  .plip-set-prog > span,
+  .plip-set-prog > div {
+    display: block;
+    height: 100%;
+    border-radius: 9999px;
+    background: var(--plip-accent);
+  }
+
+  /* Clean borderless icon slot for plugin, MCP & task rows (matches settings row icons) */
+  .plip-set-app-ico {
+    width: var(--plip-settings-icon-size, 1rem);
+    height: var(--plip-settings-icon-size, 1rem);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    background: transparent;
+    color: var(--plip-accent);
+  }
+
+  .plip-set-app-ico[data-tone="blue"] {
+    color: var(--plip-info);
+  }
+
+  .plip-set-app-ico[data-tone="rose"] {
+    color: var(--plip-danger);
+  }
+
+  .plip-set-app-ico[data-tone="amber"] {
+    color: var(--plip-warning);
+  }
+
+  .plip-set-app-ico[data-tone="emerald"] {
+    color: var(--plip-success);
+  }
+
+  .plip-set-app-ico[data-tone="violet"] {
+    color: var(--plip-task-download);
+  }
+
+  /* Aligned equal-weight numeric metrics strip (Knowledge Base) */
+  .plip-set-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+
+  .plip-set-metric-num {
+    font-size: 1.125rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    color: var(--plip-ink);
+  }
+
+  .plip-set-metric-lbl {
+    font-size: 0.6875rem;
+    color: var(--plip-ink-muted);
+    margin-top: 0.125rem;
+  }
+
+  /* Soft recessed sub-panel inside white settings modules (composers, download prompts) */
+  .plip-set-inset-box {
+    border-radius: 0.625rem;
+    background: var(--plip-surface-muted);
+    box-shadow: none;
+  }
+
+  /* Plugin settings form fields: stack label over full-width control on compact/mobile
+     panes so verbose third-party labels never wrap into narrow multi-line columns and
+     selects/inputs get full width; switch to spacious 2-column alignment at >=520px. */
+  .plip-plugin-settings-panel {
+    container-type: inline-size;
+    container-name: plugin-settings;
+  }
+
+  .plip-plugin-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+
+  .plip-plugin-field > :last-child {
+    width: 100%;
+    min-width: 0;
+  }
+
+  @container plugin-settings (min-width: 520px) {
+    .plip-plugin-field {
+      grid-template-columns: minmax(10.5rem, 1fr) minmax(0, 24rem);
+      gap: 0.5rem 1rem;
+    }
+
+    .plip-plugin-field > :last-child {
+      justify-self: end;
+    }
+  }
+
+  .plip-profile-settings {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.875rem;
+    padding-block-start: 0.375rem;
+  }
+
+  .plip-settings-account {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.625rem;
+  }
+
+  .plip-settings-account-meta {
+    margin-block-start: 0.125rem;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .plip-brand-light {
+    @variant dark {
+      display: none;
+    }
+  }
+
+  .plip-brand-dark {
+    display: none;
+
+    @variant dark {
+      display: block;
+    }
+  }
+
+  .plip-provider-logo {
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+  }
+
+  .plip-provider-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .plip-provider-logo[data-provider-brand="openai"] img {
+    scale: 1.45;
+  }
+
+  .plip-provider-sign-in {
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    max-width: 100%;
+    border-radius: 0.5rem;
+    color: var(--plip-provider-button-text);
+    padding: 0.375rem 0.8125rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.25;
+  }
+
+  .plip-provider-sign-in::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 4px 0;
+    border-radius: inherit;
+    background: var(--plip-provider-button-bg);
+  }
+
+  .plip-provider-sign-in[data-provider-brand="google"] {
+    --plip-provider-button-bg: var(--plip-btn-secondary-bg);
+    --plip-provider-button-text: var(--plip-ink);
+    gap: 0.375rem;
+    padding-inline: 0.625rem;
+    font-family: inherit;
+    font-size: 0.75rem;
+  }
+
+  .plip-provider-sign-in[data-provider-brand="google"]::before {
+    inset-block: 7px;
+    box-shadow: var(--plip-btn-secondary-shadow);
+  }
+
+  .plip-provider-sign-in[data-provider-brand="google"] > .plip-provider-logo {
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+
+  .plip-provider-sign-in[data-provider-brand="openai"] {
+    --plip-provider-button-bg: var(--plip-ctrl-fill);
+    --plip-provider-button-text: var(--plip-ink);
+  }
+
+  .plip-provider-sign-in:is([data-provider-brand="minimax"], [data-provider-brand="claude"], [data-provider-brand="kimi"], [data-provider-brand="qwen"], [data-provider-brand="mistral"]) {
+    --plip-provider-button-bg: color-mix(in srgb, var(--plip-provider-accent) 10%, var(--plip-surface));
+    --plip-provider-button-text: var(--plip-provider-accent);
+  }
+
+  @media (hover: hover) {
+    .plip-provider-sign-in:enabled:hover::before {
+      background: color-mix(in srgb, var(--plip-provider-button-bg), var(--plip-provider-button-text) 6%);
+    }
+  }
+
+  .plip-brand-openai { --plip-provider-accent: #171717; @variant dark { --plip-provider-accent: #f3f3f3; } }
+  .plip-brand-glm { --plip-provider-accent: #375dc1; @variant dark { --plip-provider-accent: #b1c0ff; } }
+  .plip-brand-minimax { --plip-provider-accent: #a62856; @variant dark { --plip-provider-accent: #ff9ebd; } }
+  .plip-brand-kimi { --plip-provider-accent: #005baa; @variant dark { --plip-provider-accent: #8bc7ff; } }
+  .plip-brand-gemini { --plip-provider-accent: #285fcb; @variant dark { --plip-provider-accent: #a8c7fa; } }
+  .plip-brand-claude { --plip-provider-accent: #96472c; @variant dark { --plip-provider-accent: #f6b198; } }
+  .plip-brand-deepseek { --plip-provider-accent: #3e53bc; @variant dark { --plip-provider-accent: #aab8ff; } }
+  .plip-brand-qwen { --plip-provider-accent: #6550b5; @variant dark { --plip-provider-accent: #c8baff; } }
+  .plip-brand-mistral { --plip-provider-accent: #985008; @variant dark { --plip-provider-accent: #ffbc6d; } }
+
+  .plip-provider-sign-in:enabled {
+    cursor: pointer;
+  }
+
+  .plip-provider-sign-in:focus-visible {
+    outline: 2px solid var(--plip-accent);
+    outline-offset: 2px;
+  }
+
+  .plip-provider-sign-in:disabled {
+    opacity: 0.5;
+  }
+
+  .plip-settings-account-status {
+    margin-block-start: 0;
+    padding-inline: var(--plip-settings-inset);
+  }
+
+  .plip-settings-card {
+    min-width: 0;
+    border-radius: 0.75rem;
+    background: var(--plip-card-bg);
+    box-shadow: var(--plip-settings-card-shadow);
+    padding-inline: var(--plip-settings-inset);
+  }
+
+  /* Native-style inset grouped settings list */
+  .plip-settings-grouped-list {
+    overflow: hidden;
+    border-radius: 0.75rem;
+    background: var(--plip-card-bg);
+    box-shadow: var(--plip-settings-card-shadow);
+  }
+
+  .plip-settings-nav-row {
+    position: relative;
+    min-height: 2.625rem;
+    padding-inline: var(--plip-settings-inset);
+    padding-block: 0.625rem;
+    gap: var(--plip-settings-column-gap);
+  }
+
+  .plip-settings-row {
+    display: grid;
+    grid-template-columns: var(--plip-settings-icon-size) minmax(0, 1fr) minmax(0, 0.95fr);
+    align-items: center;
+    gap: var(--plip-settings-column-gap);
+    width: 100%;
+    min-height: 2.625rem;
+    padding-block: 0.375rem;
+  }
+
+  .plip-settings-row-icon {
+    width: var(--plip-settings-icon-size);
+    height: var(--plip-settings-icon-size);
+    color: var(--plip-accent);
+  }
+
+  .plip-settings-row-label {
+    font-size: 0.84375rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    overflow-wrap: anywhere;
+  }
+
+  @media (pointer: coarse), (max-width: 639.98px) {
+    .plip-settings-nav-row {
+      min-height: 3.125rem;
+      padding-block: 0.75rem;
+    }
+
+    .plip-settings-row {
+      min-height: 3rem;
+      padding-block: 0.4375rem;
+    }
+
+    .plip-settings-row-label {
+      font-size: 0.96875rem;
+      line-height: 1.375rem;
+    }
+  }
+
+  /* Swatches stay one row at the end while the label is short. The group will
+     not split, so a narrow card drops every color onto the next line instead
+     of leaving the last one alone. Dots only shrink once that line is full. */
+  .plip-settings-row-accent {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--plip-settings-column-gap);
+    row-gap: 0.5rem;
+  }
+
+  .plip-settings-row-route {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.5rem;
+    row-gap: 0.5rem;
+    width: 100%;
+    min-height: 1.75rem;
+  }
+
+  .plip-settings-row-route-head {
+    display: flex;
+    align-items: center;
+    gap: var(--plip-settings-column-gap);
+    flex: 9999 0 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .plip-settings-row-route-controls {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .plip-settings-row-accent .plip-settings-row-label {
+    flex: 1 1 auto;
+    min-width: max-content;
+  }
+
+  .plip-settings-accent {
+    display: flex;
+    flex: 1 0 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    min-width: min(100%, max-content);
+    max-width: 100%;
+    margin-inline-start: auto;
+    padding-block: 0.125rem;
+  }
+
+  .plip-settings-accent > button {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: 0 1 1.25rem;
+    min-width: 0.875rem;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .plip-settings-accent > button {
+      transition: transform 140ms ease;
+    }
+
+    .plip-settings-accent > button:active {
+      transform: scale(0.94);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) and (hover: hover) {
+    .plip-settings-accent > button:hover {
+      transform: scale(1.1);
+    }
+  }
+
+  .plip-settings-accent > button:focus-visible {
+    outline: 2px solid var(--plip-accent);
+    outline-offset: 2px;
+  }
+
+  .plip-settings-module-title {
+    display: flex;
+    align-items: center;
+    gap: var(--plip-settings-column-gap);
+  }
+
+  .plip-settings-module-title > svg {
+    flex: none;
+  }
+
+  /* Every text field of the settings shares one Catalyst layered hairline surface
+     with calm neutral hover & focus (zero bright colored focus border). */
+  .plip-settings-field {
+    height: var(--plip-control-h-md);
+    min-block-size: var(--plip-control-h-md);
+    width: 100%;
+    min-width: 0;
+    border-radius: var(--plip-control-radius-md);
+    border: 0;
+    background: var(--plip-field-elevated-bg);
+    padding-inline: var(--plip-control-px-md);
+    font-size: var(--plip-control-font-md);
+    font-weight: 400;
+    color: var(--plip-ink);
+    outline: none;
+    box-shadow: var(--plip-field-elevated-shadow);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .plip-settings-field[data-size="sm"] {
+    height: var(--plip-control-h-sm);
+    min-block-size: var(--plip-control-h-sm);
+    border-radius: var(--plip-control-radius-sm);
+    padding-inline: var(--plip-control-px-sm);
+    font-size: var(--plip-control-font-sm);
+  }
+
+  .plip-settings-field[data-size="lg"] {
+    height: var(--plip-control-h-lg);
+    min-block-size: var(--plip-control-h-lg);
+    border-radius: var(--plip-control-radius-lg);
+    padding-inline: var(--plip-control-px-lg);
+    font-size: var(--plip-control-font-lg);
+  }
+
+  .plip-settings-field[data-size="form"] {
+    height: var(--plip-control-h-form);
+    min-block-size: var(--plip-control-h-form);
+    border-radius: var(--plip-control-radius-lg);
+    padding-inline: var(--plip-control-px-form);
+    font-size: var(--plip-control-font-form);
+  }
+
+  @media (hover: hover) {
+    .plip-settings-field:enabled:not(:focus):not(:focus-visible):hover {
+      background: var(--plip-field-hover-bg);
+      box-shadow: var(--plip-field-hover-shadow);
+    }
+  }
+
+  .plip-settings-action {
+    min-block-size: var(--plip-control-h-sm);
+    padding-inline: var(--plip-control-px-sm);
+    border-radius: var(--plip-control-radius-sm);
+    font-size: var(--plip-control-font-sm);
+    line-height: 1.25;
+  }
+
+  .plip-settings-field::placeholder {
+    color: var(--plip-ink-muted);
+  }
+
+  .plip-settings-field:focus,
+  .plip-settings-field:focus-visible,
+  .plip-settings-field:enabled:focus,
+  .plip-settings-field:enabled:focus-visible {
+    outline: none;
+    border: 0;
+    background: var(--plip-field-elevated-focus-bg);
+    box-shadow: var(--plip-field-elevated-focus-shadow);
+  }
+
+  .plip-settings-field[aria-invalid="true"] {
+    outline: none;
+    background: var(--plip-danger-soft);
+    box-shadow: none;
+  }
+
+  .plip-settings-field[aria-invalid="true"]:focus,
+  .plip-settings-field[aria-invalid="true"]:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--plip-danger);
+  }
+
+  .plip-settings-secret {
+    position: relative;
+  }
+
+  .plip-settings-secret > input {
+    padding-inline-end: var(--plip-control-h-md);
+  }
+
+  .plip-settings-secret > button {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    display: flex;
+    width: var(--plip-control-h-md);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    color: var(--plip-ink-muted);
+    transition: color 120ms ease;
+  }
+
+  .plip-settings-secret > button:hover {
+    color: var(--plip-ink-soft);
+  }
+
+  .plip-chat-config {
+    --plip-chat-face-height: var(--plip-control-h-md);
+    --plip-chat-control-inset: 0px;
+    --plip-chat-control-height: calc(var(--plip-chat-face-height) + 2 * var(--plip-chat-control-inset));
+  }
+
+  /* Match the height of SelectMenu (.plip-chat-select) so every control aligns cleanly. */
+  .plip-chat-config .plip-settings-field {
+    height: var(--plip-chat-control-height);
+    min-block-size: var(--plip-chat-control-height);
+  }
+
+  .plip-chat-config .plip-provider-sign-in {
+    gap: 0.375rem;
+    padding-inline: var(--plip-control-px-md);
+    font-size: var(--plip-control-font-md);
+  }
+
+  .plip-chat-config .plip-provider-sign-in > .plip-provider-logo {
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+
+  .plip-chat-config .plip-provider-sign-in::before {
+    inset-block: var(--plip-chat-control-inset);
+  }
+
+  @container page (min-width: 720px) {
+    .plip-profile-settings {
+      gap: 0.875rem;
+      padding-block-start: 0.375rem;
+    }
+  }
+
+  /* Responsive module-level container overrides MUST live after the base rules above
+     because @container adds zero specificity. */
+  @container set-module (max-width: 540px) {
+    .plip-set-task {
+      grid-template-columns: var(--plip-settings-icon-size, 1rem) minmax(0, 1fr);
+      align-items: start;
+      row-gap: 0.4375rem;
+    }
+
+    .plip-set-task > .plip-set-app-ico {
+      margin-top: 0.125rem;
+    }
+
+    .plip-set-task-act {
+      grid-column: 1 / -1;
+      justify-self: end;
+      justify-content: flex-end;
+      gap: 0.375rem 0.625rem;
+      padding-top: 0;
+    }
+  }
+
+  @container set-module (max-width: 440px) {
+    .plip-set-kv {
+      grid-template-columns: minmax(4.75rem, 1fr) minmax(11.5rem, 16.5rem);
+      gap: 0.5rem 0.75rem;
+    }
+
+    .plip-set-metrics {
+      gap: 0.5rem;
+    }
+
+    .plip-set-metric-num {
+      font-size: 1rem;
+    }
+  }
+
+  @container set-module (max-width: 250px) {
+    .plip-set-kv {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.3125rem;
+    }
+
+    .plip-set-kv > :last-child {
+      justify-self: stretch;
+      width: 100%;
+      max-width: 100%;
+    }
+  }
+}
+
+/* SelectMenu modifier classes kept unlayered so they intentionally override
+   SelectMenu's default Tailwind utility classes (padding, gap, text/bg colors). */
+.plip-provider-option {
+  color: var(--plip-provider-accent);
+}
+
+.plip-provider-select {
+  color: var(--plip-ink);
+  background: var(--plip-field-elevated-bg);
+  box-shadow: var(--plip-field-elevated-shadow);
+}
+
+.plip-provider-select:enabled:not([aria-expanded="true"]):hover {
+  background: var(--plip-field-hover-bg);
+  box-shadow: var(--plip-field-hover-shadow);
+}
+
+.plip-provider-select:enabled[aria-expanded="true"],
+.plip-provider-select:enabled:focus-visible {
+  background: var(--plip-field-elevated-focus-bg);
+  box-shadow: var(--plip-field-elevated-focus-shadow);
+}
+
+/* Elevated crisp white inputs & selects inside soft-recessed inline panels
+   (e.g. plugin settings / inline account auth) so controls separate cleanly
+   from `--plip-surface-muted` instead of blending into matching gray fill. */
+.plip-set-inset-box :is(.plip-settings-field:not([aria-invalid="true"]), .plip-provider-select) {
+  background: var(--plip-surface);
+  box-shadow: var(--plip-elev-ctrl);
+}
+
+.plip-set-inset-box .plip-provider-select:enabled:not([aria-expanded="true"]):hover,
+.plip-set-inset-box .plip-settings-field:not([aria-invalid="true"]):hover {
+  background: var(--plip-surface);
+  box-shadow: var(--plip-btn-secondary-hover-shadow);
+}
+
+.plip-set-inset-box :is(.plip-settings-field:not([aria-invalid="true"]), .plip-provider-select):focus,
+.plip-set-inset-box :is(.plip-settings-field:not([aria-invalid="true"]), .plip-provider-select):focus-visible,
+.plip-set-inset-box .plip-provider-select:enabled[aria-expanded="true"] {
+  background: var(--plip-field-elevated-focus-bg);
+  box-shadow: var(--plip-field-elevated-focus-shadow);
+}
+
+.plip-set-inset-box .plip-settings-field[aria-invalid="true"] {
+  background: var(--plip-danger-soft);
+  box-shadow: none;
+}
+
+.plip-set-inset-box .plip-settings-field[aria-invalid="true"]:focus,
+.plip-set-inset-box .plip-settings-field[aria-invalid="true"]:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--plip-danger);
+}
+
+.plip-provider-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--plip-provider-accent) 8%, var(--plip-surface));
+}
+
+.plip-provider-option:hover,
+.plip-provider-option[data-active] {
+  background-color: color-mix(in srgb, var(--plip-provider-accent) 13%, var(--plip-surface));
+}
+
+.plip-settings-route-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: space-between;
+  block-size: var(--plip-control-h-md);
+  min-block-size: var(--plip-control-h-md);
+  border-radius: var(--plip-control-radius-md);
+  gap: 0.3125rem;
+  padding-inline: var(--plip-control-px-md);
+  font-size: var(--plip-control-font-md);
+  color: var(--plip-ink);
+}
+
+.plip-settings-language {
+  justify-self: end;
+  block-size: auto;
+  min-block-size: 2.25rem;
+  gap: var(--plip-settings-value-gap);
+  padding-inline: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+[data-opaque-subpage="true"] .plip-set-row .plip-settings-language {
+  min-block-size: var(--plip-control-h-md);
+}
+
+@media (pointer: coarse), (max-width: 639.98px) {
+  .plip-settings-language {
+    font-size: 0.875rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .plip-settings-language {
+    min-block-size: 2.375rem;
+  }
+
+  [data-opaque-subpage="true"] .plip-set-row .plip-settings-language {
+    min-block-size: var(--plip-control-h-md);
+  }
+}
+
+.plip-settings-language:enabled:is(:hover, [aria-expanded="true"]) {
+  background: transparent;
+  box-shadow: none;
+}
+
+.plip-settings-language > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.plip-settings-select {
+  block-size: var(--plip-control-h-md);
+  min-block-size: var(--plip-control-h-md);
+  padding-inline: var(--plip-control-px-md);
+  font-size: var(--plip-control-font-md);
+  font-weight: 400;
+  color: var(--plip-ink);
+}
+
+.plip-settings-select[data-size="lg"] {
+  block-size: var(--plip-control-h-lg);
+  min-block-size: var(--plip-control-h-lg);
+  padding-inline: var(--plip-control-px-lg);
+  border-radius: var(--plip-control-radius-lg);
+  font-size: var(--plip-control-font-lg);
+}
+
+.plip-chat-config :is(.plip-chat-select, .plip-provider-sign-in) {
+  block-size: var(--plip-chat-control-height);
+  min-block-size: var(--plip-chat-control-height);
+  padding-inline: var(--plip-control-px-md);
+  border-radius: var(--plip-control-radius-md);
+  font-size: var(--plip-control-font-md);
+}
+
+.plip-chat-config .plip-settings-action {
+  block-size: var(--plip-chat-control-height);
+  min-block-size: var(--plip-chat-control-height);
+  padding-inline: var(--plip-control-px-md);
+  border-radius: var(--plip-control-radius-md);
+  font-size: var(--plip-control-font-md);
+}
+
+.plip-chat-config .plip-chat-select {
+  justify-content: space-between;
+  gap: 0.375rem;
+  padding-inline: 0.5625rem 0.5rem;
+  font-weight: 400;
+}
+
+.plip-chat-config .plip-chat-select > .plip-provider-logo {
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}

@@ -1,0 +1,454 @@
+/* Interactive surfaces: composer, agent fades/history rail, action sheets, lightbox,
+   pull-to-refresh indicator, shared close button, and inline webpage importer. */
+
+/* Keep the AI compose box and reader companion textarea on the same borderless
+   pure-white elevated card surface as assistant replies (no border, no focus ring).
+   Kept unlayered so PlipAgentDrawer's utility class and older installed feature
+   plugin bundles cannot override it back to a gray fill. */
+.plip-chat-input {
+  border: 0;
+  outline: none;
+  background-color: var(--plip-card-bg);
+  box-shadow: var(--plip-toolbar-shadow);
+  transition: background-color 140ms ease;
+}
+
+.plip-chat-input:focus,
+.plip-chat-input:focus-within {
+  border: 0;
+  outline: none;
+  background-color: var(--plip-card-bg);
+  box-shadow: var(--plip-toolbar-shadow);
+}
+
+/* Keep a tight, unclipped shadow when the composer is docked directly above a mobile keyboard. */
+:is([data-keyboard-chat-native], [data-keyboard-chat-active]) .plip-chat-input:focus,
+:is([data-keyboard-chat-native], [data-keyboard-chat-active]) .plip-chat-input:focus-within {
+  box-shadow: var(--plip-toolbar-shadow);
+}
+
+textarea.plip-chat-input:focus {
+  background-color: var(--plip-card-bg);
+}
+
+.plip-chat-input [role="radiogroup"] {
+  background-color: var(--plip-composer-control-bg);
+}
+
+@keyframes plip-lightbox-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes plip-lightbox-img-in {
+  from {
+    opacity: 0.5;
+    transform: translate3d(0, 12px, 0) scale(0.93);
+  }
+}
+
+@keyframes plip-web-import-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.992);
+  }
+}
+
+@layer components {
+  @media (pointer: fine) {
+    .plip-agent-composer-input {
+      min-block-size: calc(2 * 1.6em);
+    }
+  }
+
+  /* GPU-composited edge gradient viewport fades (zero full-viewport alpha mask-image FBOs):
+     Replacing offscreen `-webkit-mask-image` with lightweight `::before`/`::after` gradient
+     overlays eliminates WKWebView mask FBO allocations and mid-scroll mask rebuild hitches
+     across iOS, iPad, Android, desktop canvases, and all slide/bottom drawers so scrolling
+     and horizontal tab-swipes stay locked at native 120Hz ProMotion. */
+  .plip-scroll-viewport {
+    position: relative;
+    --plip-mask-top: 10px;
+    --plip-mask-bottom: 46px;
+  }
+
+  @media (min-width: 40rem) {
+    .plip-scroll-viewport {
+      --plip-mask-bottom: 36px;
+    }
+  }
+
+  .plip-scroll-viewport::before,
+  .plip-scroll-viewport::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .plip-scroll-viewport::before {
+    top: 0;
+    height: var(--plip-mask-top);
+    background: linear-gradient(
+      to bottom,
+      var(--plip-nav-bg, var(--plip-surface)) 0%,
+      color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 42%, transparent) 45%,
+      transparent 100%
+    );
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+
+  .plip-scroll-viewport[data-scrolled="true"]::before {
+    opacity: 1;
+  }
+
+  /* Under translucent Radiant/Accent mobile morning sky, keep top edge whisper-soft
+     so scrolling covers feather smoothly without forming a pale band over the pastel sky. */
+  :root:is([data-shell-aura="radiant"], [data-shell-aura="accent"])
+    .plip-workspace-stage:not([data-inset-shell="true"])
+    .plip-scroll-viewport::before {
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 78%, transparent) 0%,
+      color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 32%, transparent) 50%,
+      transparent 100%
+    );
+  }
+
+  .plip-scroll-viewport::after {
+    bottom: 0;
+    height: var(--plip-mask-bottom);
+    background: linear-gradient(
+      to top,
+      var(--plip-nav-bg, var(--plip-surface)) 0%,
+      color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 78%, transparent) 32%,
+      color-mix(in srgb, var(--plip-nav-bg, var(--plip-surface)) 36%, transparent) 66%,
+      transparent 100%
+    );
+  }
+
+  .plip-scroll-viewport[data-fade-bottom="false"]::after {
+    display: none;
+  }
+
+  .plip-drawer-header {
+    position: relative;
+    z-index: 5;
+    background: var(--plip-surface);
+  }
+
+  .plip-drawer-header::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--plip-border);
+    pointer-events: none;
+  }
+
+  .plip-drawer-header::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    height: 12px;
+    background: linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--plip-ink) 3.2%, transparent) 0%,
+      transparent 100%
+    );
+    pointer-events: none;
+  }
+
+  @media (min-resolution: 2dppx) {
+    .plip-drawer-header::after {
+      transform: scaleY(0.5);
+      transform-origin: bottom;
+      background: color-mix(in srgb, var(--plip-ink) 12%, transparent);
+    }
+  }
+
+  :root[data-theme="dark"] .plip-drawer-header::before,
+  [data-paper="dark"] .plip-drawer-header::before {
+    background: linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 0.22) 0%,
+      transparent 100%
+    );
+  }
+
+  /* Native-feel Action Sheet rows (layered so utility text colors apply cleanly) */
+  .plip-action-sheet-item {
+    display: flex;
+    width: 100%;
+    min-height: 2.75rem;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.625rem 0.875rem;
+    text-align: start;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--plip-ink);
+    transition: background-color 120ms ease;
+    cursor: pointer;
+  }
+
+  @media (hover: hover) {
+    .plip-action-sheet-item:hover {
+      background: var(--plip-surface-hover);
+    }
+  }
+
+  .plip-action-sheet-item:active {
+    background: var(--plip-surface-hover);
+  }
+
+  /* Fullscreen immersive image lightbox on mobile */
+  .plip-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: var(--plip-z-lightbox);
+    display: flex;
+    flex-direction: column;
+    background: #000000;
+    color: #ffffff;
+    touch-action: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .plip-lightbox-enter {
+      animation: plip-lightbox-in 340ms var(--plip-motion-ease) backwards;
+    }
+
+    .plip-lightbox-img-enter {
+      animation: plip-lightbox-img-in 400ms var(--plip-spring-screen) backwards;
+    }
+  }
+
+  /* Bookshelf Pull-to-Refresh indicator (compositor-only overlay, zero layout reflow) */
+  .plip-ptr-indicator {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    height: 44px;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    color: var(--plip-ink-muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* One shared close-button standard across every surface: 28px disc,
+     19px SVG box (~10px optical XMark cross), with a 44px touch hit-area kept via ::before on coarse pointers. */
+  .plip-close-button {
+    position: relative;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: 9999px;
+  }
+
+  .plip-close-button > svg {
+    inline-size: 1.1875rem;
+    block-size: 1.1875rem;
+    flex-shrink: 0;
+  }
+
+  @media (pointer: coarse) {
+    .plip-close-button {
+      inline-size: 1.875rem;
+      block-size: 1.875rem;
+    }
+
+    .plip-close-button > svg {
+      inline-size: 1.25rem;
+      block-size: 1.25rem;
+    }
+  }
+
+  /* The conversation tab is a short pill, so its close control is smaller than the
+     shared 24px square and the glyph stays centered inside it. */
+  .plip-close-button.plip-tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    margin-inline-end: 0.25rem;
+    padding: 0;
+    border-radius: 9999px;
+  }
+
+  .plip-close-button.plip-close-clear {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--plip-ink-muted);
+  }
+
+  @media (hover: hover) {
+    .plip-close-button.plip-close-clear:enabled:hover {
+      background: var(--plip-surface-hover);
+      color: var(--plip-ink);
+    }
+  }
+
+  .plip-close-button.plip-close-clear > svg {
+    inline-size: 0.9375rem;
+    block-size: 0.9375rem;
+  }
+
+  .plip-close-button.plip-tab-close > svg {
+    inline-size: 0.8125rem;
+    block-size: 0.8125rem;
+  }
+
+  @media (pointer: coarse) {
+    .plip-close-button::before {
+      content: "";
+      position: absolute;
+      inset: 50% auto auto 50%;
+      inline-size: 2.75rem;
+      block-size: 2.75rem;
+      translate: -50% -50%;
+      border-radius: 50%;
+    }
+  }
+
+  /* Inline webpage link importer on the bookshelf */
+  .plip-web-import-card {
+    border: 0;
+    background: var(--plip-card-bg);
+    box-shadow: var(--plip-elev-card);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .plip-web-import-card {
+      animation: plip-web-import-in 360ms var(--plip-spring-screen);
+    }
+  }
+
+  .plip-web-import-badge {
+    background: var(--plip-accent-soft);
+    color: var(--plip-accent);
+  }
+
+  .plip-web-import-field {
+    border: 0;
+    background: var(--plip-field-bg);
+    box-shadow: var(--plip-field-shadow);
+    transition: background-color 140ms ease;
+  }
+
+  @media (hover: hover) {
+    .plip-web-import-field:hover {
+      background: var(--plip-field-hover-bg);
+      box-shadow: var(--plip-field-hover-shadow);
+    }
+  }
+
+  .plip-web-import-field:focus-within {
+    background: var(--plip-field-elevated-focus-bg);
+    box-shadow: var(--plip-field-elevated-focus-shadow);
+    outline: none;
+  }
+
+  .plip-web-import-field[data-invalid="true"] {
+    background: var(--plip-danger-soft);
+    box-shadow: none;
+  }
+
+  .plip-web-import-field[data-invalid="true"]:focus-within {
+    background: var(--plip-field-elevated-focus-bg);
+    box-shadow: inset 0 0 0 1px var(--plip-danger);
+  }
+
+  .plip-web-import-field[data-disabled="true"] {
+    opacity: 0.65;
+  }
+
+  .plip-web-import-btn-secondary {
+    border: 0;
+    border-radius: var(--plip-control-radius-md);
+    padding-inline: calc(var(--plip-control-px-md) + 4px);
+    background: var(--plip-btn-secondary-bg);
+    color: var(--plip-ink-soft);
+    box-shadow: var(--plip-btn-secondary-shadow);
+    cursor: pointer;
+    transition: background-color 130ms ease, color 130ms ease, transform 110ms ease;
+  }
+
+  @media (hover: hover) {
+    .plip-web-import-btn-secondary:enabled:hover {
+      background: var(--plip-btn-secondary-hover-bg);
+      color: var(--plip-ink);
+      box-shadow: var(--plip-btn-secondary-hover-shadow);
+    }
+  }
+
+  .plip-web-import-btn-secondary:enabled:active {
+    transform: scale(0.985);
+  }
+
+  .plip-web-import-btn-secondary:disabled:not([data-busy="true"]) {
+    background: var(--plip-btn-secondary-disabled-bg);
+    color: var(--plip-ink-muted);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  .plip-web-import-btn-secondary[data-busy="true"] {
+    background: var(--plip-accent-soft-solid);
+    color: var(--plip-accent);
+    box-shadow: none;
+    cursor: wait;
+  }
+
+  .plip-web-import-btn-primary {
+    border: 0;
+    border-radius: var(--plip-control-radius-md);
+    padding-inline: calc(var(--plip-control-px-md) + 4px);
+    background: var(--plip-accent);
+    color: var(--plip-on-accent);
+    box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--plip-accent) 42%, transparent), 0 1px 2px rgba(15, 23, 43, 0.12);
+    cursor: pointer;
+    transition: background-color 130ms ease, transform 110ms ease;
+  }
+
+  @media (hover: hover) {
+    .plip-web-import-btn-primary:enabled:hover {
+      background: var(--plip-accent-hover);
+    }
+  }
+
+  .plip-web-import-btn-primary:enabled:active {
+    transform: scale(0.985);
+  }
+
+  .plip-web-import-btn-primary:disabled:not([data-busy="true"]) {
+    background: var(--plip-accent-soft-solid);
+    color: color-mix(in srgb, var(--plip-accent) 70%, var(--plip-ink-muted));
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  .plip-web-import-btn-primary[data-busy="true"] {
+    background: var(--plip-accent);
+    color: var(--plip-on-accent);
+    opacity: 0.9;
+    box-shadow: none;
+    cursor: wait;
+  }
+}

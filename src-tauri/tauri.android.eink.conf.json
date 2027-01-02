@@ -1,0 +1,11 @@
+{
+  "build": {
+    "beforeBuildCommand": "PLIP_EINK_BUILD=1 pnpm build"
+  },
+  "bundle": {
+    "android": {
+      "versionCode": 1000170
+    },
+    "resources": []
+  }
+}

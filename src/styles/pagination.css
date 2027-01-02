@@ -1,0 +1,453 @@
+/* Paginated Layout & Realistic Paper-Curl Animation */
+.plip-dual-viewport {
+  overflow: hidden;
+  position: relative;
+  /* Hard relayout boundary so HUD, clock, or hover mutations outside the page
+     viewport never cascade through `.plip-page-stage` container queries into
+     WebKit's interleaved full-chapter `RenderMultiColumnFlow` layout (and vice versa). */
+  contain: strict;
+}
+
+.plip-book-spine {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1.5rem;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, transparent, rgb(0 0 0 / 4%), transparent);
+}
+
+.plip-dual-track {
+  height: 100%;
+  column-fill: auto;
+}
+
+.plip-dual-track.plip-no-page-transition {
+  transition: none !important;
+}
+
+/* Allow body paragraphs to flow naturally all the way to the bottom of each column */
+.plip-dual-track p {
+  orphans: 1;
+  widows: 1;
+}
+
+.plip-paragraph-translation {
+  color: var(--plip-translation-color, inherit);
+  font-size: 1em;
+  line-height: inherit;
+  text-align: start;
+  text-indent: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  widows: 1;
+  orphans: 1;
+}
+
+/* Keep headings attached to their following paragraph instead of orphaned at page bottom */
+.plip-dual-track h1,
+.plip-dual-track h2,
+.plip-dual-track h3 {
+  break-after: avoid-column;
+  break-inside: avoid-column;
+}
+
+.plip-dual-track blockquote,
+.plip-dual-track pre,
+.plip-dual-track figure {
+  break-inside: avoid-column;
+}
+
+.plip-dual-track figure {
+  margin-top: 0.85rem;
+  margin-bottom: 0.85rem;
+}
+
+.plip-dual-track figure img {
+  max-height: max(150px, calc(var(--plip-page-h, 60dvh) - 44px));
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.plip-content figure img[data-sized-reader-image] {
+  display: block;
+  width: min(100%, var(--plip-image-width));
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  aspect-ratio: var(--plip-image-ratio);
+}
+
+.plip-dual-track figure img[data-sized-reader-image] {
+  --plip-image-height-limit: max(150px, calc(var(--plip-page-h, 60dvh) - 44px));
+  width: min(100%, var(--plip-image-width), calc(var(--plip-image-height-limit) * var(--plip-image-ratio)));
+}
+
+.plip-image-spread-viewport {
+  overscroll-behavior: none;
+}
+
+/* PDF book spread: two facing pages, separated by the ebook's column gutter. */
+.plip-pdf-spread .plip-pdf-surface,
+.plip-pdf-spread .plip-pdf-facing-slot {
+  position: relative;
+  flex: 0 1 auto;
+}
+
+.plip-pdf-page-shell {
+  position: relative;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.plip-pdf-text-layer {
+  color-scheme: only light;
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.plip-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.plip-pdf-text-layer > :not(.markedContent),
+.plip-pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.plip-pdf-text-layer .markedContent {
+  display: contents;
+}
+
+.plip-pdf-text-layer ::selection {
+  background: color-mix(in srgb, var(--plip-accent) 28%, transparent);
+  color: transparent;
+}
+
+.plip-pdf-text-layer br::selection {
+  background: transparent;
+}
+
+.plip-pdf-text-layer [data-pdf-anno-id] {
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.plip-pdf-text-layer [data-pdf-anno-color="yellow"] { background-color: rgba(250, 204, 21, 0.32); }
+.plip-pdf-text-layer [data-pdf-anno-color="blue"] { background-color: rgba(56, 189, 248, 0.28); }
+.plip-pdf-text-layer [data-pdf-anno-color="pink"] { background-color: rgba(244, 114, 182, 0.28); }
+.plip-pdf-text-layer [data-pdf-anno-color="green"] { background-color: rgba(74, 222, 128, 0.28); }
+.plip-pdf-text-layer [data-pdf-anno-color="purple"] { background-color: rgba(192, 132, 252, 0.28); }
+
+.plip-image-pages {
+  position: relative;
+  height: 100%;
+}
+
+.plip-image-spread {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  padding-block: 0.5rem;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.plip-image-spread[data-image-active-spread] {
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 1;
+}
+
+.plip-image-spread[data-image-previous-spread] {
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plip-image-spread[data-image-turn] {
+    --plip-image-turn-offset: 24px;
+    --plip-image-turn-direction: 1;
+    background-color: var(--plip-paper);
+    animation: plip-image-turn-in 320ms var(--plip-spring-screen) both;
+  }
+
+  .plip-image-spread[data-image-turn-direction="prev"] {
+    --plip-image-turn-direction: -1;
+  }
+
+}
+
+@keyframes plip-image-turn-in {
+  from {
+    opacity: 0.36;
+    transform: translateX(calc(var(--plip-image-turn-offset) * var(--plip-image-turn-direction)));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.plip-image-spread figure {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+
+.plip-image-spread img {
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  min-height: 0;
+  justify-self: center;
+  object-fit: contain;
+  cursor: default;
+}
+
+.plip-image-spread figcaption {
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--plip-ink-muted);
+}
+
+.plip-reading-width[data-page-width="narrow"] {
+  max-inline-size: 740px;
+}
+
+/* Reserve space for the desktop hover toolbar and page arrows beside the text (fine pointers only). */
+@media (min-width: 768px) and (pointer: fine) {
+  .plip-gutter {
+    --plip-page-gutter-end-min: 64px;
+  }
+}
+
+@media (min-width: 1024px) and (pointer: fine) {
+  .plip-paged-gutter {
+    --plip-page-gutter-start-min: 60px;
+    --plip-page-gutter-end-min: 108px;
+  }
+}
+
+/* Transient, noninteractive faces of the turning leaf. The live reader stays selectable underneath. */
+.plip-paper-turn-host,
+.plip-paper-stage,
+.plip-paper-leaf,
+.plip-paper-face {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.plip-paper-turn-host {
+  z-index: 25;
+  overflow: hidden;
+  user-select: none;
+}
+html.plip-paper-dragging,
+html.plip-paper-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
+.plip-paper-slide {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  contain: layout paint;
+  overflow: hidden;
+}
+.plip-paper-slide-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+.plip-paper-slide-bottom {
+  z-index: 1;
+}
+.plip-paper-slide-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: #000;
+  opacity: 0;
+  will-change: opacity;
+}
+.plip-paper-slide-top {
+  z-index: 3;
+  overflow: visible;
+}
+.plip-paper-slide-shadow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 28px;
+  pointer-events: none;
+  opacity: 0;
+  will-change: opacity;
+  background: linear-gradient(
+    to right,
+    rgb(15 23 42 / 18%) 0%,
+    rgb(15 23 42 / 8%) 28%,
+    rgb(15 23 42 / 2.2%) 64%,
+    transparent 100%
+  );
+}
+.plip-paper-slide-shadow[data-dark="true"] {
+  background: linear-gradient(
+    to right,
+    rgb(0 0 0 / 54%) 0%,
+    rgb(0 0 0 / 26%) 32%,
+    rgb(0 0 0 / 7%) 68%,
+    transparent 100%
+  );
+}
+.plip-paper-stage {
+  inset: 0;
+  contain: layout paint;
+}
+.plip-paper-face {
+  top: 0;
+  bottom: 0;
+  height: 100%;
+}
+.plip-paper-shadow {
+  position: absolute;
+  top: 0;
+  width: 200%;
+  max-width: none;
+  height: 100%;
+  will-change: opacity;
+  opacity: 0;
+}
+.plip-paper-band {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  overflow: hidden;
+  transform-origin: 0 0;
+  will-change: transform;
+  contain: layout style;
+  background: var(--plip-paper);
+}
+.plip-paper-band::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--plip-face-light);
+}
+.plip-paper-face {
+  overflow: hidden;
+  background: var(--plip-paper);
+}
+/* While a PDF curl is up, the spread it captured is the only page on screen.
+   The next spread is already mounted underneath and is often a different height,
+   so without this its footer shows as a second page under the cards.
+   Opacity, not visibility: hiding a canvas makes WebKit drop its pixels, so the
+   page repaints the moment the curl comes off. */
+.plip-pdf-turn-hold {
+  opacity: 0 !important;
+}
+/* Scanned pages set visibility:visible on their own spread, which paints through
+   a merely `invisible` reader while the PDF original is open. The page images
+   sit under the PDF cards; the "第 N 页" captions hang below them. */
+[data-pdf-original-open="true"] .plip-image-pages {
+  opacity: 0 !important;
+}
+.plip-reader-covered .plip-image-spread,
+[data-pdf-original-open="true"] .plip-image-spread {
+  visibility: hidden !important;
+}
+.plip-paper-back:not(.plip-paper-back-bleed) {
+  transform: scaleX(-1);
+}
+.plip-paper-band[data-back] {
+  background-color: color-mix(in srgb, var(--plip-paper) 96%, var(--plip-ink));
+}
+[data-paper="dark"] .plip-paper-band[data-back] {
+  background-color: color-mix(in srgb, var(--plip-paper) 93%, #ffffff);
+}
+.plip-paper-band[data-back] > .plip-paper-back-bleed {
+  background: transparent;
+  opacity: 0.15;
+}
+[data-paper="dark"] .plip-paper-band[data-back] > .plip-paper-back-bleed {
+  opacity: 0.09;
+}
+.plip-paper-band:not([data-back]) > .plip-paper-back,
+.plip-paper-band[data-back] > .plip-paper-face:not(.plip-paper-back) {
+  opacity: 0;
+}
+.plip-paper-columns {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  column-count: 1;
+  column-fill: auto;
+}
+.plip-paper-chapter-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 2rem;
+  text-align: center;
+  color: var(--plip-ink-muted);
+  pointer-events: none;
+}
+.plip-paper-chapter-hint-label {
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+.plip-paper-chapter-hint-title {
+  max-width: 24ch;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--plip-ink-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plip-paper-turn-host { display: none; }
+  .plip-dual-track { transition: none; }
+}

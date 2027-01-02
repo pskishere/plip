@@ -1,0 +1,8 @@
+Plip includes Bergamot Translator 0.4.9 for on-device translation.
+License: Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/)
+Source: https://github.com/browsermt/bergamot-translator/tree/8cc5d0495479c9ec56eafafd6bcd7fb5b929ca98
+
+Plip includes a compressed pronunciation dictionary derived from the CMU Pronouncing Dictionary (cmudict).
+Copyright (c) 1993-2015 Carnegie Mellon University. All rights reserved.
+License: BSD-2-Clause License (https://github.com/cmusphinx/cmudict/blob/master/LICENSE)
+Source: https://github.com/cmusphinx/cmudict

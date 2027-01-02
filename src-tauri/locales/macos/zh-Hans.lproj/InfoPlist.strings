@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "Plip";
+"CFBundleName" = "Plip";
+"NSLocalNetworkUsageDescription" = "Plip 需要访问本地网络以启动局域网 Wi-Fi 传书服务，方便同一网络下的设备向书架上传书籍。";
